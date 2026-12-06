@@ -21,6 +21,7 @@
 //! - Record IDs are derived from canonical payload hashes, never from
 //!   randomized ML-DSA/SLH-DSA signature bytes.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::util::encode_cbor;
 pub use freenet_crypto::{
@@ -488,7 +489,7 @@ pub fn governance_required_algs(config_required: &[AlgId]) -> Vec<AlgId> {
             out.push(alg);
         }
     }
-    out.sort_by_key(|a| a.0);
+    out.compact_sort_by_key(|a| a.0);
     out.dedup();
     out
 }

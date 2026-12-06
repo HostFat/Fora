@@ -1,3 +1,4 @@
+use crate::sort::CompactSort;
 use crate::board_state::id::BoardId;
 use crate::board_state::member::{AuthorizedMember, MemberId};
 use crate::board_state::ChatBoardParametersV1;
@@ -492,7 +493,7 @@ impl BansV1 {
             let owner_id = parameters.owner_id();
             let current_owner = parent_state.ownership.current_owner(parameters);
             let mut extra_bans_vec = self.0.clone();
-            extra_bans_vec.sort_by_cached_key(|b| {
+            extra_bans_vec.compact_sort_by_cached_key(|b| {
                 let is_owner = b.banned_by == owner_id || b.banned_by == current_owner;
                 (
                     is_owner,
@@ -817,7 +818,7 @@ impl ComposableState for BansV1 {
         }
 
         // Sort for deterministic ordering (CRDT convergence requirement, ms-aligned with summary/cap)
-        self.0.sort_by(|a, b| {
+        self.0.compact_sort_by(|a, b| {
             crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
                 .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                 .then_with(|| a.id().cmp(&b.id()))
@@ -855,7 +856,7 @@ impl BansV1 {
         }
         let mut kept = Vec::new();
         for mut list in by_banner.into_values() {
-            list.sort_by(|a, b| {
+            list.compact_sort_by(|a, b| {
                 crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
                     .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                     .then_with(|| a.id().cmp(&b.id()))
@@ -873,7 +874,7 @@ impl BansV1 {
                 }
             }
         }
-        kept.sort_by(|a, b| {
+        kept.compact_sort_by(|a, b| {
             crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
                 .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                 .then_with(|| a.id().cmp(&b.id()))
@@ -898,7 +899,7 @@ impl BansV1 {
         let current_owner = parent_state.ownership.current_owner(parameters);
         let max_bans = parent_state.configuration.configuration.max_user_bans;
 
-        self.0.sort_by(|a, b| {
+        self.0.compact_sort_by(|a, b| {
             crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
                 .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                 .then_with(|| a.id().cmp(&b.id()))
@@ -1209,11 +1210,11 @@ impl BanRevocationsV1 {
         if self.revocations.len() > MAX_BAN_REVOCATIONS {
             // Retain the newest revocations deterministically by (revoked_at desc, ban_id asc).
             self.revocations
-                .sort_by_key(|r| std::cmp::Reverse(revocation_retention_rank(r)));
+                .compact_sort_by_key(|r| std::cmp::Reverse(revocation_retention_rank(r)));
             self.revocations.truncate(MAX_BAN_REVOCATIONS);
         }
         self.revocations
-            .sort_by_key(|entry| entry.revocation.ban_id.0 .0);
+            .compact_sort_by_key(|entry| entry.revocation.ban_id.0 .0);
     }
 
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {

@@ -83,7 +83,7 @@ enum DecodedBackup {
 }
 
 fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
-    if let Ok(backup) = ciborium::from_reader::<BackupV1, _>(plain) {
+    if let Ok(backup) = fora_core::cbor_de::decode_slice::<BackupV1>(plain) {
         if backup.format == CURRENT_BACKUP_FORMAT {
             return Ok(DecodedBackup::Current(Box::new(backup)));
         }
@@ -93,13 +93,13 @@ fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
         // Format 1 or 2 with empty map/profiles can accidentally deserialize into BackupV1;
         // re-parse via LegacyBackupV2 so legacy handling runs uniformly.
     }
-    let legacy = ciborium::from_reader::<LegacyBackupV2, _>(plain)
+    let legacy = fora_core::cbor_de::decode_slice::<LegacyBackupV2>(plain)
         .map_err(|error| format!("This is not a Fora backup: {error}"))?;
     if legacy.format == 1 || legacy.format == 2 {
         Ok(DecodedBackup::Legacy(legacy))
     } else if legacy.format == CURRENT_BACKUP_FORMAT {
         // Re-run BackupV1 decode to surface the exact deserialization error.
-        ciborium::from_reader::<BackupV1, _>(plain)
+        fora_core::cbor_de::decode_slice::<BackupV1>(plain)
             .map(|backup| DecodedBackup::Current(Box::new(backup)))
             .map_err(|error| format!("This is not a Fora backup: {error}"))
     } else {
@@ -134,7 +134,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
         }
     };
     if let Some(bytes) = &dm {
-        if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
+        if let Ok(parsed) = fora_core::cbor_de::decode_slice::<fora_dm_core::delegate::DmBackupV1>(
             bytes.as_slice(),
         ) {
             dioxus::logger::tracing::info!(
@@ -176,7 +176,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
 }
 
 async fn import_dm_backup_to_delegate(dm_bytes: Vec<u8>) -> Result<(), String> {
-    if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
+    if let Ok(parsed) = fora_core::cbor_de::decode_slice::<fora_dm_core::delegate::DmBackupV1>(
         dm_bytes.as_slice(),
     ) {
         dioxus::logger::tracing::info!(

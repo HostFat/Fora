@@ -1,5 +1,6 @@
 //! Sections (categories and groups) in the board index.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::privacy::SealedBytes;
@@ -348,13 +349,13 @@ impl SectionsV1 {
 
     fn sort(&mut self) {
         self.sections
-            .sort_by_key(|entry| (entry.section.id.0 .0, entry.section.generation));
+            .compact_sort_by_key(|entry| (entry.section.id.0 .0, entry.section.generation));
     }
 
     fn enforce_cap_and_sort(&mut self) {
         if self.sections.len() > MAX_SECTIONS {
             self.sections
-                .sort_by_key(|entry| std::cmp::Reverse(section_retention_rank(entry)));
+                .compact_sort_by_key(|entry| std::cmp::Reverse(section_retention_rank(entry)));
             self.sections.truncate(MAX_SECTIONS);
         }
         self.sort();
@@ -400,7 +401,7 @@ impl SectionsV1 {
         let mut sections = std::mem::take(&mut self.sections);
         sections.retain(|entry| self.verify_entry(state, parameters, entry).is_ok());
         self.sections = sections;
-        self.sections.sort_by_cached_key(|entry| {
+        self.sections.compact_sort_by_cached_key(|entry| {
             (
                 entry.section.id.0 .0,
                 std::cmp::Reverse(section_rank(state, parameters, entry)),

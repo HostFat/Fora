@@ -1,5 +1,6 @@
 //! One discussion backed by a `plaza-topic` contract.
 
+use fora_core::sort::CompactSort;
 pub(crate) mod helpers;
 mod reply_composer;
 mod widgets;
@@ -731,7 +732,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     };
 
     let mut posts: Vec<_> = state.posts().values().cloned().collect();
-    posts.sort_by_key(|post| (post.post.created_at, *post.id().as_bytes()));
+    posts.compact_sort_by_key(|post| (post.post.created_at, *post.id().as_bytes()));
     let visible_posts: Vec<_> = posts
         .into_iter()
         .filter(|post| !state.is_deleted(post.id()))
@@ -1197,7 +1198,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 .iter()
                                 .filter(|entry| !entry.section.deleted && !entry.section.is_group)
                                 .collect();
-                            secs.sort_by_key(|entry| entry.section.display_order_key());
+                            secs.compact_sort_by_key(|entry| entry.section.display_order_key());
                             secs
                         } {
                             {
@@ -1549,7 +1550,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     earlier_parts.with_mut(|parts| {
                                                                         if !parts.contains(&previous) {
                                                                             parts.push(previous);
-                                                                            parts.sort_unstable();
+                                                                            parts.compact_sort();
                                                                         }
                                                                     });
                                                                 }
@@ -1853,7 +1854,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     })
                                     .cloned()
                                     .collect();
-                                previous_posts.sort_by_key(|post| (post.post.created_at, *post.id().as_bytes()));
+                                previous_posts.compact_sort_by_key(|post| (post.post.created_at, *post.id().as_bytes()));
                                 rsx! {
                                     for post in previous_posts {
                                         {

@@ -20,7 +20,7 @@ use crate::components::app::document_title::update_document_title;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, BOARDS_LOADED, DELEGATE_HAD_BOARDS};
 use crate::util::owner_vk_to_contract_key;
-use ciborium::de::from_reader;
+use fora_core::cbor_de::decode_slice;
 use dioxus::logger::tracing::{debug, error, info, warn};
 use dioxus::prelude::ReadableExt;
 
@@ -328,7 +328,7 @@ impl ResponseHandler {
                         )
                     {
                         if let OutboundDelegateMsg::ApplicationMessage(app_msg) = v {
-                            match from_reader::<DmDelegateResponseEnvelope, _>(
+                            match decode_slice::<DmDelegateResponseEnvelope>(
                                 app_msg.payload.as_slice(),
                             ) {
                                 Ok(envelope) => {
@@ -358,7 +358,7 @@ impl ResponseHandler {
                             );
 
                             // Try to deserialize as a response
-                            let deserialization_result = from_reader::<ChatDelegateResponseMsg, _>(
+                            let deserialization_result = decode_slice::<ChatDelegateResponseMsg>(
                                 app_msg.payload.as_slice(),
                             );
 
@@ -640,9 +640,8 @@ impl ResponseHandler {
                                             == crate::components::app::chat_delegate::OWNED_IMAGES_STORAGE_KEY
                                         {
                                             let loaded = value.and_then(|bytes| {
-                                                match from_reader::<
+                                                match decode_slice::<
                                                     Vec<crate::board_data::OwnedImage>,
-                                                    _,
                                                 >(&bytes[..])
                                                 {
                                                     Ok(list) => Some(list),

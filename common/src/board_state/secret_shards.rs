@@ -9,6 +9,7 @@
 //! keeps every shard small (`<= 1 MiB`), lets each member fetch only their own
 //! 1/32 bucket, and keeps the root `fora-contract` free of per-member secrets.
 
+use crate::sort::CompactSort;
 use crate::board_state::category_secrets::CategorySecretSet;
 use crate::board_state::member::MemberId;
 use crate::board_state::member_shards::{
@@ -442,7 +443,7 @@ fn retain_newest_versions(
     max_blobs: usize,
     owner_epochs: &[OwnerEpoch],
 ) -> bool {
-    versions.sort_by_key(|v| v.record.version);
+    versions.compact_sort_by_key(|v| v.record.version);
     versions.dedup_by_key(|v| v.record.version);
     // Drop any version record from an earlier owner epoch whose version number
     // is >= a version record signed by a strictly newer owner epoch, preventing
@@ -480,7 +481,7 @@ fn retain_newest_versions(
         blobs.retain(|b| b.secret.secret_version >= min_v);
     }
     if blobs.len() > max_blobs {
-        blobs.sort_by(|a, b| {
+        blobs.compact_sort_by(|a, b| {
             b.secret
                 .secret_version
                 .cmp(&a.secret.secret_version)
@@ -488,7 +489,7 @@ fn retain_newest_versions(
         });
         blobs.truncate(max_blobs);
     }
-    blobs.sort_by_key(|b| (b.secret.secret_version, b.secret.member_id.0 .0));
+    blobs.compact_sort_by_key(|b| (b.secret.secret_version, b.secret.member_id.0 .0));
     trimmed
 }
 
@@ -998,7 +999,7 @@ impl SecretShardStateV1 {
         }
         next.category_secrets
             .retain(|s| !s.versions.is_empty() || !s.encrypted_secrets.is_empty());
-        next.category_secrets.sort_by_key(|s| s.category_id.0 .0);
+        next.category_secrets.compact_sort_by_key(|s| s.category_id.0 .0);
         next.category_secrets.truncate(MAX_CATEGORY_SETS_PER_SHARD);
 
         // PQ member keys
@@ -1027,7 +1028,7 @@ impl SecretShardStateV1 {
         }
         next.pq_member_keys = by_member.into_values().collect();
         next.pq_member_keys
-            .sort_by_key(|e| *e.member_id().as_bytes());
+            .compact_sort_by_key(|e| *e.member_id().as_bytes());
         next.pq_member_keys.truncate(MAX_PQ_KEYS_PER_SHARD);
 
         // PQ sealed sets (keep highest `(owner_epoch, version, Reverse(sig_tie))` per scope)
@@ -1062,7 +1063,7 @@ impl SecretShardStateV1 {
                 None => next.pq_secrets.push(set.clone()),
             }
         }
-        next.pq_secrets.sort_by(|a, b| a.set.scope.cmp(&b.set.scope));
+        next.pq_secrets.compact_sort_by(|a, b| a.set.scope.cmp(&b.set.scope));
         next.pq_secrets.truncate(MAX_PQ_SETS_PER_SHARD);
 
         *self = next;
@@ -1523,7 +1524,7 @@ impl SecretShardStateV1 {
                 None => target.secrets.versions.push(v.clone()),
             }
         }
-        target.secrets.versions.sort_by_key(|v| v.record.version);
+        target.secrets.versions.compact_sort_by_key(|v| v.record.version);
         if let Some(max_v) = target.secrets.versions.iter().map(|v| v.record.version).max() {
             target.secrets.current_version = target.secrets.current_version.max(max_v);
         }
@@ -1584,7 +1585,7 @@ impl SecretShardStateV1 {
                     None => set.versions.push(v.clone()),
                 }
             }
-            set.versions.sort_by_key(|v| v.record.version);
+            set.versions.compact_sort_by_key(|v| v.record.version);
             if let Some(max_v) = set.versions.iter().map(|v| v.record.version).max() {
                 set.current_version = set.current_version.max(max_v);
             }
@@ -1666,7 +1667,7 @@ impl SecretShardStateV1 {
                         existing
                             .set
                             .secrets
-                            .sort_by_key(|s| *s.member_id.as_bytes());
+                            .compact_sort_by_key(|s| *s.member_id.as_bytes());
                     }
                 }
                 None => target.pq_secrets.sets.push(set.clone()),

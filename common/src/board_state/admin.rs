@@ -1,3 +1,4 @@
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::ownership::OwnershipV1;
 use crate::board_state::ChatBoardParametersV1;
@@ -326,11 +327,11 @@ impl ComposableState for AdminsV1 {
             }
 
             // Deterministic ordering and cap for CRDT convergence.
-            self.admins.sort_by_key(|a| a.admin.id());
+            self.admins.compact_sort_by_key(|a| a.admin.id());
             if self.admins.len() > max_admins {
                 self.admins.truncate(max_admins);
             }
-            self.revoked.sort_by_key(|r| r.id());
+            self.revoked.compact_sort_by_key(|r| r.id());
         }
 
         Ok(())

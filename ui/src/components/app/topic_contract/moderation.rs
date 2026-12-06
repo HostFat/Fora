@@ -1,5 +1,6 @@
 //! Section management, topic move/merge/split, reporting, and authority propagation.
 
+use fora_core::sort::CompactSort;
 use super::*;
 
 pub(super) fn section_snapshot_from_board(
@@ -1341,7 +1342,7 @@ pub async fn propagate_authority(owner: KeySetId) -> Result<(), String> {
             )
         })
         .collect();
-    cached_targets.sort_by_key(|(last_used, _, _)| std::cmp::Reverse(*last_used));
+    cached_targets.compact_sort_by_key(|(last_used, _, _)| std::cmp::Reverse(*last_used));
     cached_targets.truncate(MAX_PROACTIVE_AUTHORITY_SYNC_TOPICS);
     for (_, topic_id, part) in cached_targets {
         if let Err(error) = sync_topic_authority(owner, topic_id, part).await {

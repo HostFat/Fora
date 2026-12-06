@@ -1,3 +1,4 @@
+use fora_core::sort::CompactSort;
 pub(crate) mod board_features_field;
 pub(crate) mod board_name_field;
 pub(crate) mod board_sidebar;
@@ -201,7 +202,7 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
             })
         })
         .collect();
-    out.sort_by_key(|e| e.archived);
+    out.compact_sort_by_key(|e| e.archived);
     out
 }
 

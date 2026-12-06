@@ -508,7 +508,7 @@ pub fn verify_viso_identity_state(
     viso_pk: &VerifyingKey,
     cbor_bytes: &[u8],
 ) -> Result<VerifiedVisoPersona, String> {
-    let state: VisoIdentityStateV1 = ciborium::de::from_reader(cbor_bytes)
+    let state: VisoIdentityStateV1 = fora_core::cbor_de::decode_slice(cbor_bytes)
         .map_err(|e| format!("Failed to decode Viso identity state: {e}"))?;
     if let Some(ref destroyed) = state.destroyed {
         if check_viso_destroyed(destroyed, viso_pk) {
@@ -519,7 +519,7 @@ pub fn verify_viso_identity_state(
 
     if let Some(slot) = state.slots.get("profile") {
         if !slot.bytes.is_empty() && check_viso_slot(slot, "profile", viso_pk) {
-            if let Ok(p) = ciborium::de::from_reader::<VisoProfileSlot, _>(slot.bytes.as_slice()) {
+            if let Ok(p) = fora_core::cbor_de::decode_slice::<VisoProfileSlot>(slot.bytes.as_slice()) {
                 out.profile = Some(p);
             }
         }
@@ -532,7 +532,7 @@ pub fn verify_viso_identity_state(
     if let Some(slot) = state.slots.get("ante") {
         if !slot.bytes.is_empty() && check_viso_slot(slot, "ante", viso_pk) {
             if let Ok(wire) =
-                ciborium::de::from_reader::<VisoAnteSlotWire, _>(slot.bytes.as_slice())
+                fora_core::cbor_de::decode_slice::<VisoAnteSlotWire>(slot.bytes.as_slice())
             {
                 if wire.identity_vk == viso_pk.to_bytes()
                     && wire.purpose == "viso:persona-level:v1"

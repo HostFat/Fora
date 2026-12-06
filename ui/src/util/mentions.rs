@@ -4,6 +4,7 @@
 //! `@[Nickname](mention:<member-id>)` token so a chip stays attached to the
 //! member even after a rename. Both forms are rendered as one chip.
 
+use fora_core::sort::CompactSort;
 use crate::board_data::BoardData;
 use fora_core::board_state::member::MemberId;
 use std::collections::HashSet;
@@ -47,7 +48,7 @@ impl MentionDirectory {
                 }
             })
             .collect();
-        members.sort_by(|a, b| {
+        members.compact_sort_by(|a, b| {
             b.name
                 .chars()
                 .count()
@@ -107,7 +108,7 @@ impl MentionDirectory {
             .filter(|member| query.is_empty() || member.lower.contains(&query))
             .cloned()
             .collect();
-        matches.sort_by(|a, b| {
+        matches.compact_sort_by(|a, b| {
             b.lower
                 .starts_with(&query)
                 .cmp(&a.lower.starts_with(&query))

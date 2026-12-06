@@ -10,6 +10,7 @@
 //! - Vault payloads are CBOR-encoded, length-prefixed, padded to 4 KiB blocks,
 //!   and sealed with `ChaCha20-Poly1305` under `derive_vault_enc_key(&master_seed)`.
 
+use fora_core::sort::CompactSort;
 use crate::board_data::{BoardData, Boards, IdentityProfile, NotificationMode};
 use crate::components::app::sync_info::SYNC_INFO;
 use crate::components::app::BOARDS;
@@ -101,7 +102,7 @@ impl MasterSeedStoreV1 {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut store: Self = ciborium::de::from_reader(bytes).ok()?;
+        let mut store: Self = fora_core::cbor_de::decode_slice(bytes).ok()?;
         if store.master_seed == [0u8; 32] {
             return None;
         }
@@ -616,7 +617,7 @@ pub fn build_vault_payload(
             directory_ping_ghostkey: p.directory_ping_ghostkey,
         });
     }
-    profiles.sort_by_key(|p| p.hd_index);
+    profiles.compact_sort_by_key(|p| p.hd_index);
 
     let ordered = boards.ordered_keys();
     let order_pos: HashMap<KeySetId, u32> = ordered
@@ -689,7 +690,7 @@ pub fn build_vault_payload(
             updated_at_ms,
         });
     }
-    vault_boards.sort_by(|a, b| a.owner_vk.as_bytes().cmp(b.owner_vk.as_bytes()));
+    vault_boards.compact_sort_by(|a, b| a.owner_vk.as_bytes().cmp(b.owner_vk.as_bytes()));
 
     let fallback_rem_ts = now_ms();
     let mut removed_board_timestamps = BTreeMap::new();
@@ -779,7 +780,7 @@ pub fn open_vault_payload(
     let mut padded = decrypted?;
     let mut plain = unpad_vault_plaintext(&padded)?;
     padded.zeroize();
-    let payload: VaultPayloadV1 = ciborium::de::from_reader(plain.as_slice())
+    let payload: VaultPayloadV1 = fora_core::cbor_de::decode_slice(plain.as_slice())
         .map_err(|e| format!("Could not decode personal vault payload: {e}"))?;
     plain.zeroize();
     Ok(payload)
@@ -1531,7 +1532,7 @@ fn apply_vault_payload_to_local_inner(
             }
         }
         if !vault_order_hints.is_empty() {
-            vault_order_hints.sort_by_key(|(idx, vk)| (*idx, *vk.as_bytes()));
+            vault_order_hints.compact_sort_by_key(|(idx, vk)| (*idx, *vk.as_bytes()));
             let hinted: std::collections::HashSet<KeySetId> =
                 vault_order_hints.iter().map(|(_, vk)| *vk).collect();
             let mut next_order: Vec<KeySetId> =

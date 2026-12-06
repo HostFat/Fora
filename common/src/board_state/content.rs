@@ -196,7 +196,8 @@ fn encode_cbor<T: Serialize>(value: &T) -> Vec<u8> {
 
 /// Decode a value from CBOR bytes
 fn decode_cbor<T: serde::de::DeserializeOwned>(data: &[u8], type_name: &str) -> Result<T, String> {
-    ciborium::from_reader(data).map_err(|e| format!("Failed to decode {}: {}", type_name, e))
+    crate::cbor_de::decode_slice(data)
+        .map_err(|e| format!("Failed to decode {}: {}", type_name, e))
 }
 
 /// Keeps new default fields out of the bytes that signatures cover.

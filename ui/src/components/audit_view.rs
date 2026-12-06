@@ -1,5 +1,6 @@
 //! Public moderation history assembled from the state records.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
 use crate::util::format_utc_as_local_time;
@@ -145,7 +146,7 @@ pub fn AuditView() -> Element {
         ));
     }
 
-    entries.sort_by_key(|(timestamp, _)| std::cmp::Reverse(*timestamp));
+    entries.compact_sort_by_key(|(timestamp, _)| std::cmp::Reverse(*timestamp));
     entries.truncate(100);
 
     rsx! {

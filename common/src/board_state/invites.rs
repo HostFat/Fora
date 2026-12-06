@@ -9,6 +9,7 @@
 //! trusted clock, and checking `SystemTime::now` in validation would make peers
 //! disagree.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::roles::{AuthorityProof, RoleId};
 use crate::board_state::ChatBoardParametersV1;
@@ -425,10 +426,10 @@ impl InviteTokensV1 {
     fn enforce_cap_and_sort(&mut self) {
         if self.tokens.len() > MAX_INVITE_TOKENS {
             self.tokens
-                .sort_by_key(|t| std::cmp::Reverse(token_retention_rank(t)));
+                .compact_sort_by_key(|t| std::cmp::Reverse(token_retention_rank(t)));
             self.tokens.truncate(MAX_INVITE_TOKENS);
         }
-        self.tokens.sort_by_key(|t| t.token.id);
+        self.tokens.compact_sort_by_key(|t| t.token.id);
     }
 
     /// Prune tokens that no longer pass verification (for example after an

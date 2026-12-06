@@ -5,6 +5,7 @@
 //! encoding + X25519 non-low-order point check) and `KemCiphertext` algorithm
 //! tag, along with hybrid PQ signatures and recipient membership.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::roles::{
@@ -454,7 +455,7 @@ impl PqSecretsV1 {
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
         self.keys
             .retain(|entry| verify_key(state, parameters, entry).is_ok());
-        self.keys.sort_by_cached_key(|entry| {
+        self.keys.compact_sort_by_cached_key(|entry| {
             (
                 entry.key.member_id.0 .0,
                 std::cmp::Reverse(entry.key.version),
@@ -462,7 +463,7 @@ impl PqSecretsV1 {
             )
         });
         self.keys.dedup_by_key(|entry| entry.key.member_id);
-        self.keys.sort_by_key(|entry| entry.key.member_id.0 .0);
+        self.keys.compact_sort_by_key(|entry| entry.key.member_id.0 .0);
 
         // A set is one signed blob, so a secret for a departed member cannot
         // be trimmed without breaking the signature. `verify_set` rejects the
@@ -475,7 +476,7 @@ impl PqSecretsV1 {
             .collect();
         self.sets
             .retain(|entry| verify_set(state, parameters, &key_lookup, entry).is_ok());
-        self.sets.sort_by_cached_key(|entry| {
+        self.sets.compact_sort_by_cached_key(|entry| {
             (
                 entry.set.scope.clone(),
                 std::cmp::Reverse(entry.set.version),
@@ -483,7 +484,7 @@ impl PqSecretsV1 {
             )
         });
         self.sets.dedup_by_key(|entry| entry.set.scope.clone());
-        self.sets.sort_by_key(|entry| entry.set.scope.clone());
+        self.sets.compact_sort_by_key(|entry| entry.set.scope.clone());
     }
 }
 
@@ -633,8 +634,8 @@ impl ComposableState for PqSecretsV1 {
                 }
             }
         }
-        candidate.keys.sort_by_key(|entry| entry.key.member_id.0 .0);
-        candidate.sets.sort_by_key(|entry| entry.set.scope.clone());
+        candidate.keys.compact_sort_by_key(|entry| entry.key.member_id.0 .0);
+        candidate.sets.compact_sort_by_key(|entry| entry.set.scope.clone());
         *self = candidate;
         Ok(())
     }

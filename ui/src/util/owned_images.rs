@@ -1,5 +1,6 @@
 //! The images this device uploaded: renewal and reuse.
 
+use fora_core::sort::CompactSort;
 use crate::board_data::{OwnedChunkCopy, OwnedImage};
 use crate::components::app::chat_delegate::{
     save_boards_to_delegate, send_delegate_request, OWNED_IMAGES_STORAGE_KEY,
@@ -188,7 +189,7 @@ pub async fn save_if_dirty() -> Result<(), String> {
     {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
-        }) => ciborium::from_reader::<Vec<OwnedImage>, _>(&bytes[..]).ok(),
+        }) => fora_core::cbor_de::decode_slice::<Vec<OwnedImage>>(&bytes[..]).ok(),
         _ => None,
     };
     if let Some(stored) = stored {
@@ -304,7 +305,7 @@ pub fn mark_published(images: &[ImageRef]) {
 /// Newest first.
 pub fn list() -> Vec<OwnedImage> {
     let mut owned = BOARDS.read().owned_images.clone();
-    owned.sort_by_key(|entry| std::cmp::Reverse(entry.uploaded_at));
+    owned.compact_sort_by_key(|entry| std::cmp::Reverse(entry.uploaded_at));
     owned
 }
 
@@ -319,7 +320,7 @@ pub fn plaintext_for(instance: &[u8; 32]) -> Option<(Vec<u8>, String)> {
         .find(|entry| entry.image.instance == *instance)?
         .clone();
     let state: fora_blob_core::BlobStateV1 =
-        ciborium::from_reader(&owned.state[..]).ok()?;
+        fora_core::cbor_de::decode_slice(&owned.state[..]).ok()?;
     if !state.chunks.is_empty() || state.data.is_empty() {
         return None;
     }

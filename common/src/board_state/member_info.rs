@@ -1,3 +1,4 @@
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::privacy::SealedBytes;
 use crate::board_state::ChatBoardParametersV1;
@@ -235,7 +236,7 @@ impl ComposableState for MemberInfoV1 {
 
         // Sort for deterministic ordering (CRDT convergence requirement)
         self.member_info
-            .sort_by_key(|info| info.member_info.member_id);
+            .compact_sort_by_key(|info| info.member_info.member_id);
 
         Ok(())
     }

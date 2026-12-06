@@ -8,6 +8,7 @@
 //! cannot decrypt its name or its posts. The contract validates signatures and
 //! versions, not who may read.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::privacy::SecretVersion;
@@ -353,7 +354,7 @@ impl ComposableState for CategorySecretsV1 {
                         None => set.versions.push(record.clone()),
                     }
                 }
-                set.versions.sort_by_key(|v| v.record.version);
+                set.versions.compact_sort_by_key(|v| v.record.version);
                 set.current_version = set
                     .versions
                     .iter()
@@ -419,9 +420,9 @@ impl ComposableState for CategorySecretsV1 {
                 }
 
                 set.encrypted_secrets
-                    .sort_by_key(|s| (s.secret.secret_version, s.secret.member_id));
+                    .compact_sort_by_key(|s| (s.secret.secret_version, s.secret.member_id));
             }
-            next.categories.sort_by_key(|s| s.category_id);
+            next.categories.compact_sort_by_key(|s| s.category_id);
             *self = next;
         }
         Ok(())

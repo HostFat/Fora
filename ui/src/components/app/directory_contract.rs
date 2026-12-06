@@ -591,7 +591,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     match response {
         ContractResponse::GetResponse { state, .. } => {
             if !state.as_ref().is_empty() {
-                let incoming: DirectoryStateV1 = ciborium::de::from_reader(state.as_ref())
+                let incoming: DirectoryStateV1 = fora_core::cbor_de::decode_slice(state.as_ref())
                     .map_err(|e| format!("decode directory state: {e}"))?;
                 let mut merged = DIRECTORY_STATE.peek().clone();
                 merged.merge_state(&params, &incoming)?;
@@ -633,26 +633,26 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             match update {
                 UpdateData::State(bytes) => {
                     if !bytes.as_ref().is_empty() {
-                        let incoming: DirectoryStateV1 = ciborium::de::from_reader(bytes.as_ref())
+                        let incoming: DirectoryStateV1 = fora_core::cbor_de::decode_slice(bytes.as_ref())
                             .map_err(|e| format!("decode directory notification state: {e}"))?;
                         merged.merge_state(&params, &incoming)?;
                     }
                 }
                 UpdateData::Delta(bytes) => {
                     if !bytes.as_ref().is_empty() {
-                        let delta: DirectoryDeltaV1 = ciborium::de::from_reader(bytes.as_ref())
+                        let delta: DirectoryDeltaV1 = fora_core::cbor_de::decode_slice(bytes.as_ref())
                             .map_err(|e| format!("decode directory notification delta: {e}"))?;
                         merged.apply_delta(&params, &delta)?;
                     }
                 }
                 UpdateData::StateAndDelta { state, delta } => {
                     if !state.as_ref().is_empty() {
-                        let incoming: DirectoryStateV1 = ciborium::de::from_reader(state.as_ref())
+                        let incoming: DirectoryStateV1 = fora_core::cbor_de::decode_slice(state.as_ref())
                             .map_err(|e| format!("decode directory state: {e}"))?;
                         merged.merge_state(&params, &incoming)?;
                     }
                     if !delta.as_ref().is_empty() {
-                        let d: DirectoryDeltaV1 = ciborium::de::from_reader(delta.as_ref())
+                        let d: DirectoryDeltaV1 = fora_core::cbor_de::decode_slice(delta.as_ref())
                             .map_err(|e| format!("decode directory delta: {e}"))?;
                         merged.apply_delta(&params, &d)?;
                     }

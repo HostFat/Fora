@@ -1,6 +1,7 @@
 //! The section and group creator. The fields are the ones `SectionV1` already
 //! stores; the submit path is `create_section_with_options`.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
 use crate::components::category_card::{color_preset_label, COLOR_PRESETS};
@@ -88,7 +89,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
         .iter()
         .filter(|entry| !entry.section.deleted && entry.section.is_group)
         .collect();
-    group_entries.sort_by_key(|entry| entry.section.display_order_key());
+    group_entries.compact_sort_by_key(|entry| entry.section.display_order_key());
     let groups: Vec<(MessageId, String)> = group_entries
         .into_iter()
         .map(|entry| {

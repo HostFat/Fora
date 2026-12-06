@@ -759,7 +759,7 @@ impl GhostKeyProofV1 {
 
         // Decode CBOR ScopedPayload (accepting both byte-string and sequence encodings).
         let scoped: GhostkeyScopedPayloadWire =
-            ciborium::de::from_reader(self.scoped_payload.as_slice())
+            crate::cbor_de::decode_slice(self.scoped_payload.as_slice())
                 .map_err(|e| format!("invalid GhostKey scoped payload CBOR: {e}"))?;
         if !matches!(scoped.requestor, GhostkeyRequestorWire::WebApp(_)) {
             return Err("GhostKey signature must be scoped to a Freenet WebApp".to_string());

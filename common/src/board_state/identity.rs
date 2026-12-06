@@ -95,7 +95,7 @@ impl IdentityExport {
         let decoded = bs58::decode(&payload)
             .into_vec()
             .map_err(|e| format!("Base58 decode error: {}", e))?;
-        let export: Self = ciborium::de::from_reader(&decoded[..])
+        let export: Self = crate::cbor_de::decode_slice(&decoded[..])
             .map_err(|e| format!("Deserialization error: {}", e))?;
 
         // Validate that the signing key matches the authorized member's verifying key

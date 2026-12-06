@@ -5,6 +5,7 @@
 //! contract where other members can deposit encrypted DM invite tokens.
 //! Actual DM messages live in separate 1:1 `plaza-dm` contracts.
 
+use crate::sort::CompactSort;
 use crate::board_state::member_shards::{merge_owner_keys, verify_owner_keys_binding};
 use crate::crypto::{
     identity_key_set_id, payload_id_hash, sig_tie_hash, ForaSigningKey, KeySetId, SignatureSet,
@@ -235,7 +236,7 @@ impl DmInboxPolicyV1 {
         require_board_commitment: bool,
         mut allowed_tags: Vec<KeySetId>,
     ) -> Self {
-        allowed_tags.sort();
+        allowed_tags.compact_sort();
         allowed_tags.dedup();
         allowed_tags.truncate(MAX_DM_INBOX_COMMITMENTS);
         let recipient_id = recipient_sk.key_set_id();
@@ -845,7 +846,7 @@ impl DmInboxStateV1 {
                 .or_insert_with(|| d.clone());
         }
         let mut dismissed: Vec<DmInboxDismissalV1> = dismissed_by_id.into_values().collect();
-        dismissed.sort_by(|a, b| {
+        dismissed.compact_sort_by(|a, b| {
             (b.dismissed_at, b.entry_id)
                 .cmp(&(a.dismissed_at, a.entry_id))
                 .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
@@ -902,7 +903,7 @@ impl DmInboxStateV1 {
                 .or_insert_with(|| e.clone());
         }
         let mut entries: Vec<DmInboxEntryV1> = entries_by_id.into_values().collect();
-        entries.sort_by(|a, b| {
+        entries.compact_sort_by(|a, b| {
             (b.created_at, b.id)
                 .cmp(&(a.created_at, a.id))
                 .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))

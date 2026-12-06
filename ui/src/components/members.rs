@@ -1,3 +1,4 @@
+use fora_core::sort::CompactSort;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::sync_info::SYNC_INFO;
 use crate::components::app::{
@@ -49,7 +50,7 @@ impl Invitation {
         let decoded = bs58::decode(s)
             .into_vec()
             .map_err(|e| format!("Base58 decode error: {}", e))?;
-        ciborium::de::from_reader(&decoded[..]).map_err(|e| format!("Deserialization error: {}", e))
+        fora_core::cbor_de::decode_slice(&decoded[..]).map_err(|e| format!("Deserialization error: {}", e))
     }
 }
 
@@ -517,7 +518,7 @@ pub fn MembersView() -> Element {
         }
         // Keep the current member at the top; the stable sort preserves the
         // invite-tree order for everyone else.
-        all_members.sort_by_key(|row| !row.is_self);
+        all_members.compact_sort_by_key(|row| !row.is_self);
 
         Some(all_members)
     })()
@@ -698,7 +699,7 @@ pub fn MembersView() -> Element {
         })
         .collect();
     let name_asc = *sort_name_asc.read();
-    filtered_members.sort_by(|(a, _), (b, _)| {
+    filtered_members.compact_sort_by(|(a, _), (b, _)| {
         let ord = a
             .nickname
             .to_lowercase()

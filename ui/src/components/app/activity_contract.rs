@@ -217,7 +217,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             let network = if state.as_ref().is_empty() {
                 ActivityStateV1::default()
             } else {
-                ciborium::de::from_reader::<ActivityStateV1, _>(state.as_ref())
+                fora_core::cbor_de::decode_slice::<ActivityStateV1>(state.as_ref())
                     .map_err(|error| format!("decode activity state: {error}"))?
             };
             network
@@ -303,7 +303,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::State(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let network =
-                            ciborium::de::from_reader::<ActivityStateV1, _>(bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ActivityStateV1>(bytes.as_ref())
                                 .map_err(|error| format!("decode activity update: {error}"))?;
                         let delta = ActivityDeltaV1 {
                             owner_keys: network.owner_keys,
@@ -316,7 +316,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
                 UpdateData::Delta(bytes) => {
                     if !bytes.as_ref().is_empty() {
-                        let delta = ciborium::de::from_reader::<ActivityDeltaV1, _>(bytes.as_ref())
+                        let delta = fora_core::cbor_de::decode_slice::<ActivityDeltaV1>(bytes.as_ref())
                             .map_err(|error| format!("decode activity delta: {error}"))?;
                         activity
                             .apply_delta(&params, &delta)
@@ -329,7 +329,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 } => {
                     if !state_bytes.as_ref().is_empty() {
                         let network =
-                            ciborium::de::from_reader::<ActivityStateV1, _>(state_bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ActivityStateV1>(state_bytes.as_ref())
                                 .map_err(|error| format!("decode activity update: {error}"))?;
                         let delta = ActivityDeltaV1 {
                             owner_keys: network.owner_keys,
@@ -341,7 +341,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                     if !delta_bytes.as_ref().is_empty() {
                         let delta =
-                            ciborium::de::from_reader::<ActivityDeltaV1, _>(delta_bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ActivityDeltaV1>(delta_bytes.as_ref())
                                 .map_err(|error| format!("decode activity delta: {error}"))?;
                         activity
                             .apply_delta(&params, &delta)

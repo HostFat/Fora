@@ -257,7 +257,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             let network = if state.as_ref().is_empty() {
                 ReportFeedStateV1::default()
             } else {
-                ciborium::de::from_reader::<ReportFeedStateV1, _>(state.as_ref())
+                fora_core::cbor_de::decode_slice::<ReportFeedStateV1>(state.as_ref())
                     .map_err(|error| format!("decode moderation state: {error}"))?
             };
             network
@@ -361,7 +361,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::State(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let network =
-                            ciborium::de::from_reader::<ReportFeedStateV1, _>(bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ReportFeedStateV1>(bytes.as_ref())
                                 .map_err(|error| format!("decode moderation update: {error}"))?;
                         let delta = ReportFeedDeltaV1 {
                             owner_keys: network.owner_keys,
@@ -380,7 +380,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::Delta(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let delta =
-                            ciborium::de::from_reader::<ReportFeedDeltaV1, _>(bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ReportFeedDeltaV1>(bytes.as_ref())
                                 .map_err(|error| format!("decode moderation delta: {error}"))?;
                         state
                             .apply_delta(&params, &delta)
@@ -392,7 +392,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
-                        let network = ciborium::de::from_reader::<ReportFeedStateV1, _>(
+                        let network = fora_core::cbor_de::decode_slice::<ReportFeedStateV1>(
                             state_bytes.as_ref(),
                         )
                         .map_err(|error| format!("decode moderation update: {error}"))?;
@@ -410,7 +410,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             .map_err(|error| format!("apply moderation state: {error}"))?;
                     }
                     if !delta_bytes.as_ref().is_empty() {
-                        let delta = ciborium::de::from_reader::<ReportFeedDeltaV1, _>(
+                        let delta = fora_core::cbor_de::decode_slice::<ReportFeedDeltaV1>(
                             delta_bytes.as_ref(),
                         )
                         .map_err(|error| format!("decode moderation delta: {error}"))?;

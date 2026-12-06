@@ -21,15 +21,7 @@ pub fn decode_cbor<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 
 /// Deserialize a single canonical CBOR value from `bytes`, rejecting trailing bytes.
 pub fn decode_cbor_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    let mut cursor = bytes;
-    let value = ciborium::de::from_reader(&mut cursor).map_err(|error| error.to_string())?;
-    if !cursor.is_empty() {
-        return Err(format!(
-            "unexpected {} trailing byte(s) after CBOR value",
-            cursor.len()
-        ));
-    }
-    Ok(value)
+    crate::cbor_de::decode_slice_exact(bytes)
 }
 
 /// Sign a CBOR-serializable board payload with `HYBRID_DEFAULT` (`Ed25519 + ML-DSA-65`).

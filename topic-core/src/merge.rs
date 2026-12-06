@@ -1,5 +1,6 @@
 //! Verification and deterministic CRDT merge helpers for `plaza-topic`.
 
+use fora_core::sort::CompactSort;
 use crate::types::*;
 use crate::{
     value_hash, verify_topic_struct_with_algs, AuthorizedAuthorityRootV1, MemberStatusProofV1,
@@ -1447,8 +1448,8 @@ pub(crate) fn merge_admins(
             admins.revoked.push(revocation);
         }
     }
-    admins.admins.sort_by_key(|entry| entry.admin.id());
-    admins.revoked.sort_by_key(|entry| entry.id());
+    admins.admins.compact_sort_by_key(|entry| entry.admin.id());
+    admins.revoked.compact_sort_by_key(|entry| entry.id());
     admins
 }
 
@@ -1742,7 +1743,7 @@ pub(crate) fn enforce_posts_rate_limit_and_cap(
             }
         }
         for mut list in by_author.into_values() {
-            list.sort_by_key(|(id, post)| (post.post.created_at, *id));
+            list.compact_sort_by_key(|(id, post)| (post.post.created_at, *id));
             let mut accepted_times: Vec<i64> = Vec::new();
             for (id, post) in list {
                 let t = post.post.created_at;
@@ -1764,7 +1765,7 @@ pub(crate) fn enforce_posts_rate_limit_and_cap(
             .iter()
             .map(|(id, post)| (post.post.created_at, *id))
             .collect();
-        ranked.sort();
+        ranked.compact_sort();
         let keep_ids: HashSet<MessageId> = ranked
             .into_iter()
             .take(max_posts)
@@ -1804,10 +1805,12 @@ pub(crate) fn decode_move_snapshot(
     let fora_core::board_state::privacy::SealedBytes::Public { value } = payload else {
         return Err("a section move payload must be public".to_string());
     };
-    if let Ok(auth) = ciborium::de::from_reader::<AuthorizedSectionSnapshotV1, _>(value.as_slice()) {
+    if let Ok(auth) =
+        fora_core::cbor_de::decode_slice::<AuthorizedSectionSnapshotV1>(value.as_slice())
+    {
         return Ok(MoveSnapshotPayload::Authorized(auth));
     }
-    let raw: SectionSnapshotV1 = ciborium::de::from_reader(value.as_slice())
+    let raw: SectionSnapshotV1 = fora_core::cbor_de::decode_slice(value.as_slice())
         .map_err(|error| format!("decode section move: {error}"))?;
     Ok(MoveSnapshotPayload::LegacyRaw(raw))
 }
@@ -1860,7 +1863,7 @@ pub(crate) fn enforce_participants_cap(
     if participants.len() <= max_participants {
         return;
     }
-    participants.sort_by_key(|p| {
+    participants.compact_sort_by_key(|p| {
         let tier: u8 = if core_protected.contains(&p.record.member_id) {
             0
         } else if secondary_protected.contains(&p.record.member_id) {
@@ -1970,7 +1973,7 @@ pub(crate) fn enforce_actions_cap(
         if list.len() > cap {
             match bucket {
                 ActionBucket::PowUpdates(_) => {
-                    list.sort_by_cached_key(|a| {
+                    list.compact_sort_by_cached_key(|a| {
                         (
                             std::cmp::Reverse(a.action.created_at),
                             std::cmp::Reverse(a.action.generation),
@@ -1980,7 +1983,7 @@ pub(crate) fn enforce_actions_cap(
                     });
                 }
                 ActionBucket::Moves(_) => {
-                    list.sort_by_cached_key(|a| {
+                    list.compact_sort_by_cached_key(|a| {
                         (
                             std::cmp::Reverse(a.action.generation),
                             std::cmp::Reverse(a.action.created_at),
@@ -1990,7 +1993,7 @@ pub(crate) fn enforce_actions_cap(
                     });
                 }
                 _ => {
-                    list.sort_by_cached_key(|a| {
+                    list.compact_sort_by_cached_key(|a| {
                         (
                             std::cmp::Reverse(a.action.generation),
                             a.id(),
@@ -2009,7 +2012,7 @@ pub(crate) fn enforce_actions_cap(
     // earlier timestamps first so future-dated spam (created_at = i64::MAX) is
     // evicted first.
     if compacted.len() > max_actions {
-        compacted.sort_by_cached_key(|a| {
+        compacted.compact_sort_by_cached_key(|a| {
             (
                 std::cmp::Reverse(action_priority(a, target_authors)),
                 a.action.created_at,
@@ -2030,7 +2033,7 @@ pub(crate) fn enforce_approvals_cap(
     if approvals.len() <= max_approvals {
         return;
     }
-    approvals.sort_by(|a, b| {
+    approvals.compact_sort_by(|a, b| {
         let a_key = (
             a.approval.created_at,
             a.approval.generation,
@@ -2262,7 +2265,7 @@ pub(crate) fn normalize_participants(participants: &mut Vec<AuthorizedParticipan
     for p in std::mem::take(participants) {
         merge_participant(&mut dedup, &p);
     }
-    dedup.sort_by_key(|p| p.record.member_id.0 .0);
+    dedup.compact_sort_by_key(|p| p.record.member_id.0 .0);
     *participants = dedup;
 }
 
@@ -2271,7 +2274,7 @@ pub(crate) fn normalize_trust(trust: &mut Vec<AuthorizedTrustV1>) {
     for t in std::mem::take(trust) {
         merge_trust(&mut dedup, &t);
     }
-    dedup.sort_by_key(|t| {
+    dedup.compact_sort_by_key(|t| {
         (
             t.trust.member_id.0 .0,
             t.trust.generation,
@@ -2286,7 +2289,7 @@ pub(crate) fn normalize_approvals(approvals: &mut Vec<AuthorizedTopicApprovalV1>
     for a in std::mem::take(approvals) {
         merge_approval(&mut dedup, &a);
     }
-    dedup.sort_by_key(|a| {
+    dedup.compact_sort_by_key(|a| {
         (
             a.approval.target.0 .0,
             a.approval.generation,

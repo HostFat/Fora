@@ -66,13 +66,15 @@ fn is_removed(board: &KeySetId, id: &str) -> bool {
 /// missing because both fields default, so the envelope would silently swallow
 /// an old value.
 pub fn decode_store(bytes: &[u8]) -> Option<PendingUploadsStoreV1> {
-    if let Ok(queues) = ciborium::from_reader::<HashMap<KeySetId, Vec<PendingUpload>>, _>(bytes) {
+    if let Ok(queues) =
+        fora_core::cbor_de::decode_slice::<HashMap<KeySetId, Vec<PendingUpload>>>(bytes)
+    {
         return Some(PendingUploadsStoreV1 {
             queues,
             removed: HashMap::new(),
         });
     }
-    match ciborium::from_reader::<PendingUploadsStoreV1, _>(bytes) {
+    match fora_core::cbor_de::decode_slice::<PendingUploadsStoreV1>(bytes) {
         Ok(store) => Some(store),
         Err(error) => {
             warn!("Could not decode the pending uploads: {error}");

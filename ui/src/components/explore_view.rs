@@ -7,6 +7,7 @@
 //! Plus client-side search, tag filtering, a "New" boards filter (`first_listed_at`),
 //! and the user's global opt-out toggle for background directory activity pings.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{
     directory_contract::{
         self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
@@ -194,7 +195,7 @@ fn rank_active_now(
 ) -> Vec<EvaluatedEntry> {
     let mut ranked = entries.to_vec();
     if prefs.weighted_ranking {
-        ranked.sort_by(|a, b| {
+        ranked.compact_sort_by(|a, b| {
             let a_multi = a.active_days_30d >= 2;
             let b_multi = b.active_days_30d >= 2;
             let a_w = a.weighted_score_7d.saturating_add(a.listing_weight);
@@ -206,7 +207,7 @@ fn rank_active_now(
                 .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
         });
     } else {
-        ranked.sort_by(|a, b| {
+        ranked.compact_sort_by(|a, b| {
             b.last_activity_at
                 .cmp(&a.last_activity_at)
                 .then_with(|| b.score_7d.cmp(&a.score_7d))
@@ -222,7 +223,7 @@ fn rank_top_30d(
 ) -> Vec<EvaluatedEntry> {
     let mut ranked = entries.to_vec();
     if prefs.weighted_ranking {
-        ranked.sort_by(|a, b| {
+        ranked.compact_sort_by(|a, b| {
             let a_w = a.weighted_score_30d.saturating_add(a.listing_weight);
             let b_w = b.weighted_score_30d.saturating_add(b.listing_weight);
             b_w.cmp(&a_w)
@@ -231,7 +232,7 @@ fn rank_top_30d(
                 .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
         });
     } else {
-        ranked.sort_by(|a, b| {
+        ranked.compact_sort_by(|a, b| {
             b.score_30d
                 .cmp(&a.score_30d)
                 .then_with(|| b.active_days_30d.cmp(&a.active_days_30d))
@@ -248,7 +249,7 @@ fn rank_newest(
     prefs: &DirectoryFilterPrefsV1,
 ) -> Vec<EvaluatedEntry> {
     let mut ranked = entries.to_vec();
-    ranked.sort_by(|a, b| {
+    ranked.compact_sort_by(|a, b| {
         b.entry
             .listing
             .first_listed_at

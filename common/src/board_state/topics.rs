@@ -1,6 +1,7 @@
 //! Topic index stored in the board: titles, activity hints and moderation
 //! flags. The discussion itself lives in the topic contract.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::privacy::SealedBytes;
@@ -811,17 +812,17 @@ impl TopicIndexV1 {
 
     fn sort(&mut self) {
         self.entries
-            .sort_by_key(|entry| (entry.entry.topic_id.0 .0, entry.entry.generation));
+            .compact_sort_by_key(|entry| (entry.entry.topic_id.0 .0, entry.entry.generation));
         self.activity
-            .sort_by_key(|entry| (entry.activity.topic_id.0 .0, entry.activity.generation));
-        self.flags.sort_by_key(|entry| {
+            .compact_sort_by_key(|entry| (entry.activity.topic_id.0 .0, entry.activity.generation));
+        self.flags.compact_sort_by_key(|entry| {
             (
                 entry.flag.topic_id.0 .0,
                 entry.flag.kind,
                 entry.flag.generation,
             )
         });
-        self.reports.sort_by_key(|entry| {
+        self.reports.compact_sort_by_key(|entry| {
             (
                 entry.report.topic_id.0 .0,
                 entry.report.post_id.map(|id| id.0 .0),
@@ -829,7 +830,7 @@ impl TopicIndexV1 {
                 entry.report.generation,
             )
         });
-        self.report_resolutions.sort_by_key(|entry| {
+        self.report_resolutions.compact_sort_by_key(|entry| {
             (
                 entry.resolution.topic_id.0 .0,
                 entry.resolution.post_id.map(|id| id.0 .0),
@@ -842,7 +843,7 @@ impl TopicIndexV1 {
     /// Keep the highest-generation record per key (matching `apply_delta`
     /// tie-breakers) and restore canonical sort order.
     fn dedup_highest(&mut self) {
-        self.entries.sort_by_cached_key(|entry| {
+        self.entries.compact_sort_by_cached_key(|entry| {
             (
                 entry.entry.topic_id.0 .0,
                 std::cmp::Reverse(entry.entry.generation),
@@ -852,7 +853,7 @@ impl TopicIndexV1 {
         });
         self.entries.dedup_by_key(|entry| entry.entry.topic_id);
 
-        self.activity.sort_by_cached_key(|entry| {
+        self.activity.compact_sort_by_cached_key(|entry| {
             (
                 entry.activity.topic_id.0 .0,
                 std::cmp::Reverse(entry.activity.generation),
@@ -861,7 +862,7 @@ impl TopicIndexV1 {
         });
         self.activity.dedup_by_key(|entry| entry.activity.topic_id);
 
-        self.flags.sort_by_cached_key(|entry| {
+        self.flags.compact_sort_by_cached_key(|entry| {
             (
                 entry.flag.topic_id.0 .0,
                 entry.flag.kind,
@@ -874,7 +875,7 @@ impl TopicIndexV1 {
         self.flags
             .dedup_by_key(|entry| (entry.flag.topic_id, entry.flag.kind));
 
-        self.reports.sort_by_cached_key(|entry| {
+        self.reports.compact_sort_by_cached_key(|entry| {
             (
                 entry.report.topic_id.0 .0,
                 entry.report.post_id.map(|id| id.0 .0),
@@ -891,7 +892,7 @@ impl TopicIndexV1 {
             )
         });
 
-        self.report_resolutions.sort_by_cached_key(|entry| {
+        self.report_resolutions.compact_sort_by_cached_key(|entry| {
             (
                 entry.resolution.topic_id.0 .0,
                 entry.resolution.post_id.map(|id| id.0 .0),
@@ -930,7 +931,7 @@ impl TopicIndexV1 {
         }
         let mut kept_entries = Vec::new();
         for mut list in by_author.into_values() {
-            list.sort_by_key(|e| (e.entry.created_at, e.entry.topic_id));
+            list.compact_sort_by_key(|e| (e.entry.created_at, e.entry.topic_id));
             let mut accepted_times: Vec<i64> = Vec::new();
             for entry in list {
                 let t = entry.entry.created_at;
@@ -945,7 +946,7 @@ impl TopicIndexV1 {
             }
         }
         if kept_entries.len() > MAX_TOPICS {
-            kept_entries.sort_by_key(|e| (e.entry.created_at, e.entry.topic_id));
+            kept_entries.compact_sort_by_key(|e| (e.entry.created_at, e.entry.topic_id));
             kept_entries.truncate(MAX_TOPICS);
         }
         self.entries = kept_entries;
@@ -958,7 +959,7 @@ impl TopicIndexV1 {
             .retain(|a| live_topics.contains(&a.activity.topic_id));
         if self.activity.len() > MAX_TOPIC_ACTIVITY {
             self.activity
-                .sort_by_key(|a| (std::cmp::Reverse(a.activity.last_activity), a.activity.topic_id));
+                .compact_sort_by_key(|a| (std::cmp::Reverse(a.activity.last_activity), a.activity.topic_id));
             self.activity.truncate(MAX_TOPIC_ACTIVITY);
         }
 
@@ -980,7 +981,7 @@ impl TopicIndexV1 {
             }
         }
         for mut list in part_by_member.into_values() {
-            list.sort_by_key(|f| (f.flag.created_at, f.flag.topic_id, f.flag.kind));
+            list.compact_sort_by_key(|f| (f.flag.created_at, f.flag.topic_id, f.flag.kind));
             let mut window_kept = Vec::with_capacity(list.len());
             let mut accepted_times: Vec<i64> = Vec::new();
             for flag in list {
@@ -995,7 +996,7 @@ impl TopicIndexV1 {
                 }
             }
             if window_kept.len() > MAX_NON_MODERATOR_PART_FLAGS {
-                window_kept.sort_by(|a, b| {
+                window_kept.compact_sort_by(|a, b| {
                     (b.flag.created_at, b.flag.topic_id, b.flag.kind)
                         .cmp(&(a.flag.created_at, a.flag.topic_id, a.flag.kind))
                 });
@@ -1004,7 +1005,7 @@ impl TopicIndexV1 {
             kept_flags.extend(window_kept);
         }
         if kept_flags.len() > MAX_TOPIC_FLAGS {
-            kept_flags.sort_by_cached_key(|f| {
+            kept_flags.compact_sort_by_cached_key(|f| {
                 let signer = f.signer.unwrap_or(founding_owner);
                 let is_priv = f.flag.kind != TopicFlagKind::Part
                     || Self::is_privileged_part_signer(
@@ -1036,7 +1037,7 @@ impl TopicIndexV1 {
         }
         let mut kept_reports = Vec::new();
         for mut list in by_reporter.into_values() {
-            list.sort_by_key(|r| {
+            list.compact_sort_by_key(|r| {
                 (
                     r.report.created_at,
                     r.report.topic_id,
@@ -1058,7 +1059,7 @@ impl TopicIndexV1 {
             }
         }
         if kept_reports.len() > MAX_TOPIC_REPORTS {
-            kept_reports.sort_by_key(|r| {
+            kept_reports.compact_sort_by_key(|r| {
                 (
                     r.report.created_at,
                     r.report.topic_id,
@@ -1084,7 +1085,7 @@ impl TopicIndexV1 {
             ))
         });
         if self.report_resolutions.len() > MAX_TOPIC_REPORTS {
-            self.report_resolutions.sort_by_key(|res| {
+            self.report_resolutions.compact_sort_by_key(|res| {
                 (
                     res.resolution.created_at,
                     res.resolution.topic_id,

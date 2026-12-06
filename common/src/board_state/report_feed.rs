@@ -7,6 +7,7 @@
 //! signature and the moderator authority against the board state before it
 //! shows an entry.
 
+use crate::sort::CompactSort;
 use crate::board_state::image_retirements::{AuthorizedImageRetirement, MAX_RETIREMENT_REASON};
 use crate::board_state::member::MemberId;
 use crate::board_state::member_moderation::{
@@ -735,7 +736,7 @@ impl ReportFeedStateV1 {
         }
         for mut list in by_reporter.into_values() {
             // 1) Greedy earliest-first sliding window acceptance for hourly burst limit.
-            list.sort_by_key(|entry| (entry.report.created_at, report_key(entry)));
+            list.compact_sort_by_key(|entry| (entry.report.created_at, report_key(entry)));
             let mut window_kept = Vec::with_capacity(list.len());
             let mut accepted_times: Vec<i64> = Vec::new();
             for entry in list {
@@ -751,7 +752,7 @@ impl ReportFeedStateV1 {
             }
             // 2) Per-reporter cap: keep unresolved over resolved, then newest.
             if window_kept.len() > MAX_REPORTS_PER_REPORTER {
-                window_kept.sort_by_cached_key(|entry| {
+                window_kept.compact_sort_by_cached_key(|entry| {
                     let key = report_key(entry);
                     std::cmp::Reverse((!resolved_set.contains(&key), entry.report.created_at, key))
                 });
@@ -763,7 +764,7 @@ impl ReportFeedStateV1 {
 
         // Global cap: keep unresolved reports over resolved reports, newest first.
         if next.reports.len() > MAX_REPORT_FEED {
-            next.reports.sort_by_cached_key(|entry| {
+            next.reports.compact_sort_by_cached_key(|entry| {
                 let key = report_key(entry);
                 std::cmp::Reverse((!resolved_set.contains(&key), entry.report.created_at, key))
             });
@@ -780,7 +781,7 @@ impl ReportFeedStateV1 {
 
         // Deterministic caps for board-wide moderation lists.
         if next.image_retirements.len() > MAX_IMAGE_RETIREMENTS {
-            next.image_retirements.sort_by_cached_key(|entry| {
+            next.image_retirements.compact_sort_by_cached_key(|entry| {
                 (std::cmp::Reverse(entry.retirement.created_at), entry.id().0 .0)
             });
             next.image_retirements.truncate(MAX_IMAGE_RETIREMENTS);
@@ -792,7 +793,7 @@ impl ReportFeedStateV1 {
         }
         for mut list in by_target.into_values() {
             if list.len() > MAX_WARNINGS_PER_MEMBER {
-                list.sort_by_cached_key(|entry| {
+                list.compact_sort_by_cached_key(|entry| {
                     (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
                 });
                 list.truncate(MAX_WARNINGS_PER_MEMBER);
@@ -800,13 +801,13 @@ impl ReportFeedStateV1 {
             next.warnings.extend(list);
         }
         if next.warnings.len() > MAX_BOARD_WARNINGS {
-            next.warnings.sort_by_cached_key(|entry| {
+            next.warnings.compact_sort_by_cached_key(|entry| {
                 (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
             });
             next.warnings.truncate(MAX_BOARD_WARNINGS);
         }
         if next.suspensions.len() > MAX_BOARD_SUSPENSIONS {
-            next.suspensions.sort_by_cached_key(|entry| {
+            next.suspensions.compact_sort_by_cached_key(|entry| {
                 (
                     std::cmp::Reverse(entry.suspension.until),
                     std::cmp::Reverse(entry.suspension.created_at),
@@ -893,7 +894,7 @@ impl ReportFeedStateV1 {
             }
             if list.len() >= MAX_FEED_REPORTS_PER_HOUR {
                 let mut times: Vec<i64> = list.iter().map(|e| e.report.created_at).collect();
-                times.sort_unstable();
+                times.compact_sort();
                 reporter_timestamps.insert(reporter, times);
             }
         }
@@ -1182,7 +1183,7 @@ impl ReportFeedStateV1 {
         target
             .image_retirements
             .retirements
-            .sort_by_cached_key(|e| e.id().0 .0);
+            .compact_sort_by_cached_key(|e| e.id().0 .0);
         for w in &self.warnings {
             let id = w.id();
             match target.warnings.warnings.iter_mut().find(|e| e.id() == id) {
@@ -1194,7 +1195,7 @@ impl ReportFeedStateV1 {
                 None => target.warnings.warnings.push(w.clone()),
             }
         }
-        target.warnings.warnings.sort_by_cached_key(|e| e.id().0 .0);
+        target.warnings.warnings.compact_sort_by_cached_key(|e| e.id().0 .0);
         for s in &self.suspensions {
             match target
                 .suspensions
@@ -1216,21 +1217,21 @@ impl ReportFeedStateV1 {
         target
             .suspensions
             .suspensions
-            .sort_by_key(|e| e.suspension.target.0 .0);
+            .compact_sort_by_key(|e| e.suspension.target.0 .0);
     }
 
     /// Deterministic order so independent merges produce the same bytes.
     fn normalize(&mut self) {
         self.ownership_transfers
-            .sort_by_key(|t| t.transfer.generation);
-        self.reports.sort_by_key(|entry| {
+            .compact_sort_by_key(|t| t.transfer.generation);
+        self.reports.compact_sort_by_key(|entry| {
             (
                 *entry.report.topic_id.as_bytes(),
                 entry.report.post_id.map(|id| *id.as_bytes()),
                 *entry.report.reporter.as_bytes(),
             )
         });
-        self.resolutions.sort_by_key(|entry| {
+        self.resolutions.compact_sort_by_key(|entry| {
             (
                 *entry.resolution.topic_id.as_bytes(),
                 entry.resolution.post_id.map(|id| *id.as_bytes()),
@@ -1238,10 +1239,10 @@ impl ReportFeedStateV1 {
             )
         });
         self.image_retirements
-            .sort_by_cached_key(|entry| entry.id().0 .0);
-        self.warnings.sort_by_cached_key(|entry| entry.id().0 .0);
+            .compact_sort_by_cached_key(|entry| entry.id().0 .0);
+        self.warnings.compact_sort_by_cached_key(|entry| entry.id().0 .0);
         self.suspensions
-            .sort_by_key(|entry| entry.suspension.target.0 .0);
+            .compact_sort_by_key(|entry| entry.suspension.target.0 .0);
     }
 }
 

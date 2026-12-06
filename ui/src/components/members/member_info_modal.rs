@@ -1,3 +1,4 @@
+use fora_core::sort::CompactSort;
 pub mod ban_button;
 mod invited_by_field;
 mod nickname_field;
@@ -343,7 +344,7 @@ pub fn MemberInfoModal() -> Element {
                 (id, title, entry.entry.created_at)
             })
             .collect();
-        authored_topics.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+        authored_topics.compact_sort_by_key(|entry| std::cmp::Reverse(entry.2));
         let topic_count = authored_topics.len();
         authored_topics.truncate(30);
         let board_id_b58 = owner_key_signal

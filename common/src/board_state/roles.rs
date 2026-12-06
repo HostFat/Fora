@@ -3,6 +3,7 @@
 //! Records are owner-signed and carry a generation, like admins: the highest
 //! generation wins and a tombstone wins ties, so merging is order independent.
 
+use crate::sort::CompactSort;
 use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
@@ -869,18 +870,18 @@ fn assignment_rank(
 impl RolesV1 {
     fn enforce_caps_and_sort(&mut self) {
         if self.roles.len() > MAX_ROLES {
-            self.roles.sort_by_key(|r| Reverse(role_retention_rank(r)));
+            self.roles.compact_sort_by_key(|r| Reverse(role_retention_rank(r)));
             self.roles.truncate(MAX_ROLES);
         }
-        self.roles.sort_by_key(|role| role.role.id);
+        self.roles.compact_sort_by_key(|role| role.role.id);
 
         if self.assignments.len() > MAX_ROLE_ASSIGNMENTS {
             self.assignments
-                .sort_by_key(|a| Reverse(assignment_retention_rank(a)));
+                .compact_sort_by_key(|a| Reverse(assignment_retention_rank(a)));
             self.assignments.truncate(MAX_ROLE_ASSIGNMENTS);
         }
         self.assignments
-            .sort_by_key(|a| (a.assignment.role_id, a.assignment.member_id));
+            .compact_sort_by_key(|a| (a.assignment.role_id, a.assignment.member_id));
     }
 
     /// Drop records that a revoked admin/manager proof or key deactivation no
@@ -1192,7 +1193,7 @@ impl ComposableState for RolesV1 {
                     }
                 }
             }
-            combined.roles.sort_by_key(|r| r.role.id);
+            combined.roles.compact_sort_by_key(|r| r.role.id);
 
             // Evaluate assignment authority with merged role definitions visible,
             // while keeping `assignments` at the pre-delta set so a manager cannot

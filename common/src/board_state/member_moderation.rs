@@ -5,6 +5,7 @@
 //! the contract cannot use wall-clock time deterministically, so clients stop a
 //! suspended member from posting until `until` instead of removing them.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::reports::ReportReason;
@@ -179,13 +180,13 @@ impl WarningsV1 {
             .iter()
             .filter(|entry| entry.warning.target == member)
             .collect();
-        list.sort_by_key(|entry| std::cmp::Reverse(entry.warning.created_at));
+        list.compact_sort_by_key(|entry| std::cmp::Reverse(entry.warning.created_at));
         list
     }
 
     fn enforce_per_member_cap(&mut self) {
         self.warnings
-            .sort_by_cached_key(|entry| (entry.id().0 .0, sig_tie_hash(&entry.signature)));
+            .compact_sort_by_cached_key(|entry| (entry.id().0 .0, sig_tie_hash(&entry.signature)));
         self.warnings.dedup_by_key(|entry| entry.id());
 
         let mut by_member: BTreeMap<MemberId, Vec<AuthorizedWarning>> = BTreeMap::new();
@@ -198,14 +199,14 @@ impl WarningsV1 {
         let mut kept = Vec::new();
         for mut list in by_member.into_values() {
             if list.len() > MAX_WARNINGS_PER_MEMBER {
-                list.sort_by_cached_key(|entry| {
+                list.compact_sort_by_cached_key(|entry| {
                     (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
                 });
                 list.truncate(MAX_WARNINGS_PER_MEMBER);
             }
             kept.extend(list);
         }
-        kept.sort_by_cached_key(|entry| entry.id().0 .0);
+        kept.compact_sort_by_cached_key(|entry| entry.id().0 .0);
         self.warnings = kept;
     }
 
@@ -544,7 +545,7 @@ impl SuspensionsV1 {
                 && member_ids.contains(&entry.suspension.target)
                 && verify_suspension(state, parameters, entry).is_ok()
         });
-        self.suspensions.sort_by_cached_key(|entry| {
+        self.suspensions.compact_sort_by_cached_key(|entry| {
             (
                 entry.suspension.target.0 .0,
                 std::cmp::Reverse(entry.suspension.generation),
@@ -555,7 +556,7 @@ impl SuspensionsV1 {
         self.suspensions
             .dedup_by_key(|entry| entry.suspension.target);
         self.suspensions
-            .sort_by_key(|entry| entry.suspension.target.0 .0);
+            .compact_sort_by_key(|entry| entry.suspension.target.0 .0);
     }
 }
 
@@ -668,7 +669,7 @@ impl ComposableState for SuspensionsV1 {
             }
         }
         next.suspensions
-            .sort_by_key(|entry| entry.suspension.target.0 .0);
+            .compact_sort_by_key(|entry| entry.suspension.target.0 .0);
         *self = next;
         Ok(())
     }

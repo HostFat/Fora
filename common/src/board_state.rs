@@ -1,60 +1,135 @@
+use crate::sort::CompactSort;
 pub mod admin;
+#[cfg(not(feature = "slim-root"))]
 pub mod activity;
 pub mod authority;
 pub mod ban;
+#[cfg(not(feature = "slim-root"))]
 pub mod category_secrets;
 pub mod configuration;
 pub mod content;
 pub mod id;
 pub mod identity;
 pub mod identity_proof;
+#[cfg(not(feature = "slim-root"))]
 pub mod image_retirements;
 pub mod images;
 pub mod invites;
+#[cfg(not(feature = "slim-root"))]
 pub mod mail_addresses;
 pub mod member;
 pub mod member_info;
 pub mod member_moderation;
+#[cfg(not(feature = "slim-root"))]
 pub mod member_shards;
 pub mod message;
 pub mod notice;
 pub mod ownership;
+#[cfg(not(feature = "slim-root"))]
 pub mod pages;
+#[cfg(not(feature = "slim-root"))]
 pub mod pq_secrets;
 pub mod privacy;
+#[cfg(not(feature = "slim-root"))]
 pub mod profiles;
 pub mod rate_limit;
+#[cfg(not(feature = "slim-root"))]
 pub mod report_feed;
 pub mod reports;
 pub mod roles;
+#[cfg(not(feature = "slim-root"))]
 pub mod secret;
+#[cfg(not(feature = "slim-root"))]
 pub mod secret_shards;
+#[cfg(not(feature = "slim-root"))]
 pub mod section_pages;
 pub mod sections;
+pub mod slim_root;
+#[cfg(not(feature = "slim-root"))]
 pub mod topics;
 pub mod upgrade;
 pub mod version;
 
 use crate::board_state::admin::AdminsV1;
 use crate::board_state::ban::BansV1;
+#[cfg(all(test, not(feature = "slim-root")))]
 use crate::board_state::category_secrets::CategorySecretsV1;
 use crate::board_state::configuration::AuthorizedConfigurationV1;
 use crate::board_state::invites::InviteTokensV1;
-use crate::board_state::mail_addresses::MailAddressesV1;
-use crate::board_state::member::{MemberId, MembersV1};
+use crate::board_state::member::MemberId;
+#[cfg(all(test, not(feature = "slim-root")))]
+use crate::board_state::member::MembersV1;
+#[cfg(all(test, not(feature = "slim-root")))]
 use crate::board_state::member_info::MemberInfoV1;
 use crate::board_state::roles::RolesV1;
+#[cfg(all(test, not(feature = "slim-root")))]
 use crate::board_state::secret::BoardSecretsV1;
 use crate::board_state::sections::SectionsV1;
-use crate::board_state::topics::TopicIndexV1;
 use crate::board_state::upgrade::OptionalUpgradeV1;
 use crate::board_state::version::StateVersion;
+#[cfg(not(feature = "slim-root"))]
+use crate::crypto::sig_tie_hash;
 use crate::crypto::{
-    governance_required_algs, identity_key_set_id, sig_tie_hash, AlgId, KeySetId, VerifyingKeySet,
+    governance_required_algs, identity_key_set_id, AlgId, KeySetId, VerifyingKeySet,
 };
 use freenet_scaffold_macro::composable;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardMembersField = crate::board_state::member::MembersV1;
+#[cfg(feature = "slim-root")]
+type BoardMembersField = crate::board_state::slim_root::SlimMembersV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardMemberInfoField = crate::board_state::member_info::MemberInfoV1;
+#[cfg(feature = "slim-root")]
+type BoardMemberInfoField = crate::board_state::slim_root::SlimMemberInfoV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardCategorySecretsField = crate::board_state::category_secrets::CategorySecretsV1;
+#[cfg(feature = "slim-root")]
+type BoardCategorySecretsField = crate::board_state::slim_root::SlimCategorySecretsV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardSecretsField = crate::board_state::secret::BoardSecretsV1;
+#[cfg(feature = "slim-root")]
+type BoardSecretsField = crate::board_state::slim_root::SlimBoardSecretsV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardPqSecretsField = crate::board_state::pq_secrets::PqSecretsV1;
+#[cfg(feature = "slim-root")]
+type BoardPqSecretsField = crate::board_state::slim_root::SlimPqSecretsV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardWarningsField = crate::board_state::member_moderation::WarningsV1;
+#[cfg(feature = "slim-root")]
+type BoardWarningsField = crate::board_state::slim_root::SlimWarningsV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardSuspensionsField = crate::board_state::member_moderation::SuspensionsV1;
+#[cfg(feature = "slim-root")]
+type BoardSuspensionsField = crate::board_state::slim_root::SlimSuspensionsV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardImageRetirementsField = crate::board_state::image_retirements::ImageRetirementsV1;
+#[cfg(feature = "slim-root")]
+type BoardImageRetirementsField = crate::board_state::slim_root::SlimImageRetirementsV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardMailAddressesField = crate::board_state::mail_addresses::MailAddressesV1;
+#[cfg(feature = "slim-root")]
+type BoardMailAddressesField = crate::board_state::slim_root::SlimMailAddressesV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardTopicsField = crate::board_state::topics::TopicIndexV1;
+#[cfg(feature = "slim-root")]
+type BoardTopicsField = crate::board_state::slim_root::SlimTopicIndexV1;
+
+#[cfg(not(feature = "slim-root"))]
+type BoardTopicPagesField = crate::board_state::pages::TopicPageListV1;
+#[cfg(feature = "slim-root")]
+type BoardTopicPagesField = crate::board_state::slim_root::SlimTopicPageListV1;
 
 /// Immutable founding owner verifying key set bound to `ChatBoardParametersV1.owner`.
 ///
@@ -253,34 +328,34 @@ pub struct ChatBoardStateV1 {
     pub invites: InviteTokensV1,
 
     /// The members in the chat board along with who invited them
-    pub members: MembersV1,
+    pub members: BoardMembersField,
 
     /// Metadata about members like their nickname, can be updated by members themselves.
-    pub member_info: MemberInfoV1,
+    pub member_info: BoardMemberInfoField,
 
     /// Per-category secrets for restricted sections.
     #[serde(default)]
-    pub category_secrets: CategorySecretsV1,
+    pub category_secrets: BoardCategorySecretsField,
 
     /// Secret distribution for private boards.
-    pub secrets: BoardSecretsV1,
+    pub secrets: BoardSecretsField,
 
     /// PQ KEM keys and sealed board/category secrets.
     #[serde(default)]
-    pub pq_secrets: crate::board_state::pq_secrets::PqSecretsV1,
+    pub pq_secrets: BoardPqSecretsField,
 
     /// Warnings addressed to members.
     #[serde(default)]
-    pub warnings: crate::board_state::member_moderation::WarningsV1,
+    pub warnings: BoardWarningsField,
 
     /// Temporary suspensions addressed to members.
     #[serde(default)]
-    pub suspensions: crate::board_state::member_moderation::SuspensionsV1,
+    pub suspensions: BoardSuspensionsField,
 
     /// Signed retirements of images, including images uploaded by others, and
     /// the hash denylist derived from them.
     #[serde(default)]
-    pub image_retirements: crate::board_state::image_retirements::ImageRetirementsV1,
+    pub image_retirements: BoardImageRetirementsField,
 
     /// If this contract has been replaced by a new contract this will contain the new contract address.
     /// This can only be set by the owner.
@@ -295,7 +370,7 @@ pub struct ChatBoardStateV1 {
     /// existing CBOR states keep decoding positionally. A record with a
     /// `None` address is a tombstone that clears the value.
     #[serde(default)]
-    pub mail_addresses: MailAddressesV1,
+    pub mail_addresses: BoardMailAddressesField,
 
     /// Layout mode for this board (`SectionedTopicIndex`).
     #[serde(default)]
@@ -307,7 +382,7 @@ pub struct ChatBoardStateV1 {
 
     /// Topic index for section child boards.
     #[serde(default)]
-    pub topics: TopicIndexV1,
+    pub topics: BoardTopicsField,
 
     /// Owner-signed Merkle root of the member authority. It is the last
     /// composable field so its verification sees the authority records that
@@ -318,7 +393,7 @@ pub struct ChatBoardStateV1 {
     /// Owner-signed list of extra topic-entry pages. Only a section manifest
     /// (page 0) uses it; other boards keep it empty.
     #[serde(default)]
-    pub topic_pages: crate::board_state::pages::TopicPageListV1,
+    pub topic_pages: BoardTopicPagesField,
 
     /// Optional board-wide news banner displayed across every view of the forum.
     /// Editable by the active owner or by an admin granted `can_edit_news`.
@@ -357,26 +432,37 @@ impl ChatBoardStateV1 {
     /// governance (`configuration`, `admin`, `ownership`, `bans`, `ban_revocations`,
     /// `roles`, `invites`, `sections`, `upgrade`, `version`, `mode`, `authority_root`)
     /// is sent to and stored on the root `fora-contract`.
+    #[cfg(feature = "slim-root")]
+    pub fn slim_root_projection(&self) -> Self {
+        self.clone()
+    }
+
+    #[cfg(not(feature = "slim-root"))]
     pub fn slim_root_projection(&self) -> Self {
         let mut slim = self.clone();
         slim.members.members.clear();
         slim.member_info.member_info.clear();
-        slim.secrets = BoardSecretsV1::default();
-        slim.category_secrets = CategorySecretsV1::default();
-        slim.pq_secrets = crate::board_state::pq_secrets::PqSecretsV1::default();
-        slim.mail_addresses = MailAddressesV1::default();
-        slim.warnings = crate::board_state::member_moderation::WarningsV1::default();
-        slim.suspensions = crate::board_state::member_moderation::SuspensionsV1::default();
-        slim.image_retirements =
-            crate::board_state::image_retirements::ImageRetirementsV1::default();
-        slim.topics = TopicIndexV1::default();
-        slim.topic_pages = crate::board_state::pages::TopicPageListV1::default();
+        slim.secrets = BoardSecretsField::default();
+        slim.category_secrets = BoardCategorySecretsField::default();
+        slim.pq_secrets = BoardPqSecretsField::default();
+        slim.mail_addresses = BoardMailAddressesField::default();
+        slim.warnings = BoardWarningsField::default();
+        slim.suspensions = BoardSuspensionsField::default();
+        slim.image_retirements = BoardImageRetirementsField::default();
+        slim.topics = BoardTopicsField::default();
+        slim.topic_pages = BoardTopicPagesField::default();
         slim
     }
 
     /// Enforce that a root `fora-contract` state contains no inline sharded
     /// fields (members, profiles, secrets, mail addresses, moderation records,
     /// or section topics).
+    #[cfg(feature = "slim-root")]
+    pub fn verify_slim_root(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(not(feature = "slim-root"))]
     pub fn verify_slim_root(&self) -> Result<(), String> {
         if !self.members.members.is_empty() {
             return Err("root board state must not store inline members (use member-contract)".into());
@@ -426,6 +512,7 @@ impl ChatBoardStateV1 {
     /// sections and messages are unchanged, so the full cleanup (which
     /// re-verifies every entry and report) can be skipped. The topic part
     /// verifies every record in the delta and the index limits.
+    #[cfg(not(feature = "slim-root"))]
     pub fn apply_topics_delta(
         &mut self,
         parameters: &ChatBoardParametersV1,
@@ -564,35 +651,39 @@ impl ChatBoardStateV1 {
             self.suspensions.verify(self, parameters)?;
         }
 
-        // MemberInfo: AuthorityTree only hashes the max-version entry per
-        // covered member. Verify owner, uncovered members, and any duplicate
-        // entries for covered members.
-        let mut max_version_by_member: std::collections::HashMap<MemberId, u32> =
-            std::collections::HashMap::new();
-        for info in &self.member_info.member_info {
-            let id = info.member_info.member_id;
-            max_version_by_member
-                .entry(id)
-                .and_modify(|v| *v = (*v).max(info.member_info.version))
-                .or_insert(info.member_info.version);
-        }
-        let mut seen_covered_max = std::collections::HashSet::new();
-        let uncovered: Vec<_> = self
-            .member_info
-            .member_info
-            .iter()
-            .filter(|info| {
+        #[cfg(not(feature = "slim-root"))]
+        {
+            // MemberInfo: AuthorityTree only hashes the max-version entry per
+            // covered member. Verify owner, uncovered members, and any duplicate
+            // entries for covered members.
+            let mut max_version_by_member: std::collections::HashMap<MemberId, u32> =
+                std::collections::HashMap::new();
+            for info in &self.member_info.member_info {
                 let id = info.member_info.member_id;
-                if id == parameters.owner_id() || !covered.contains(&id) {
-                    return true;
-                }
-                let is_max = max_version_by_member.get(&id) == Some(&info.member_info.version);
-                !(is_max && seen_covered_max.insert(id))
-            })
-            .cloned()
-            .collect();
-        self.member_info
-            .verify_records(self, parameters, &uncovered)
+                max_version_by_member
+                    .entry(id)
+                    .and_modify(|v| *v = (*v).max(info.member_info.version))
+                    .or_insert(info.member_info.version);
+            }
+            let mut seen_covered_max = std::collections::HashSet::new();
+            let uncovered: Vec<_> = self
+                .member_info
+                .member_info
+                .iter()
+                .filter(|info| {
+                    let id = info.member_info.member_id;
+                    if id == parameters.owner_id() || !covered.contains(&id) {
+                        return true;
+                    }
+                    let is_max = max_version_by_member.get(&id) == Some(&info.member_info.version);
+                    !(is_max && seen_covered_max.insert(id))
+                })
+                .cloned()
+                .collect();
+            self.member_info
+                .verify_records(self, parameters, &uncovered)?;
+        }
+        Ok(())
     }
 
     pub fn verify_sectioned_layout(
@@ -600,8 +691,9 @@ impl ChatBoardStateV1 {
         _parameters: &ChatBoardParametersV1,
         section: Option<crate::board_state::sections::SectionId>,
     ) -> Result<(), String> {
-        match section {
-            Some(section_id) => {
+        #[cfg(feature = "slim-root")]
+        {
+            if let Some(section_id) = section {
                 if !self
                     .sections
                     .sections
@@ -610,26 +702,42 @@ impl ChatBoardStateV1 {
                 {
                     return Err("a section board must contain its own section".to_string());
                 }
-                for entry in &self.topics.entries {
-                    if entry.entry.section != Some(section_id) {
-                        return Err("a section board cannot index topics of another section".to_string());
+            }
+            return Ok(());
+        }
+        #[cfg(not(feature = "slim-root"))]
+        {
+            match section {
+                Some(section_id) => {
+                    if !self
+                        .sections
+                        .sections
+                        .iter()
+                        .any(|entry| entry.section.id == section_id)
+                    {
+                        return Err("a section board must contain its own section".to_string());
+                    }
+                    for entry in &self.topics.entries {
+                        if entry.entry.section != Some(section_id) {
+                            return Err("a section board cannot index topics of another section".to_string());
+                        }
+                    }
+                }
+                None => {
+                    if !self.topics.entries.is_empty()
+                        || !self.topics.activity.is_empty()
+                        || !self.topics.flags.is_empty()
+                        || !self.topics.reports.is_empty()
+                        || !self.topics.report_resolutions.is_empty()
+                    {
+                        return Err(
+                            "a sectioned board keeps topics in its section boards".to_string()
+                        );
                     }
                 }
             }
-            None => {
-                if !self.topics.entries.is_empty()
-                    || !self.topics.activity.is_empty()
-                    || !self.topics.flags.is_empty()
-                    || !self.topics.reports.is_empty()
-                    || !self.topics.report_resolutions.is_empty()
-                {
-                    return Err(
-                        "a sectioned board keeps topics in its section boards".to_string()
-                    );
-                }
-            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Verify a non-topic delta after it was applied. The topic part already
@@ -682,6 +790,7 @@ impl ChatBoardStateV1 {
             }
             self.invites.verify(self, parameters)?;
         }
+        #[cfg(not(feature = "slim-root"))]
         if let Some(records) = delta.member_info.as_ref() {
             // Verify only the delta records actually retained after apply/cleanup
             // (skipped/banned members' records were legitimately dropped).
@@ -741,11 +850,13 @@ impl ChatBoardStateV1 {
         {
             self.notice.verify(self, parameters)?;
         }
+        #[cfg(not(feature = "slim-root"))]
         self.topics.verify_limits()?;
         Ok(())
     }
 }
 
+#[cfg(not(feature = "slim-root"))]
 impl ChatBoardStateV1Delta {
     /// A delta that only changes the topic index has no cross-part authority
     /// or member changes. The contract can verify it without re-verifying the
@@ -853,7 +964,7 @@ impl ChatBoardStateV1 {
         self.admin.resolve_conflicts_with_ownership(&self.ownership);
         let max_admins = self.configuration.configuration.max_admins;
         if self.admin.admins.len() > max_admins {
-            self.admin.admins.sort_by_key(|a| a.admin.id());
+            self.admin.admins.compact_sort_by_key(|a| a.admin.id());
             self.admin.admins.truncate(max_admins);
         }
 
@@ -876,35 +987,38 @@ impl ChatBoardStateV1 {
         // by the owner or by a current key-distribution role. Dropping the
         // others keeps the state valid after a member is pruned or a role
         // loses the permission.
-        let current_owner = self.ownership.current_owner(parameters);
-        let authorized_signers: HashSet<MemberId> = std::iter::once(owner_id)
-            .chain(std::iter::once(current_owner))
-            .chain(
-                self.members
-                    .members
-                    .iter()
-                    .map(|member| member.member.id())
-                    .filter(|member_id| self.roles.can_distribute_keys(member_id)),
-            )
-            .collect();
-        for set in &mut self.category_secrets.categories {
-            let current_version = set.current_version;
-            set.encrypted_secrets.retain(|blob| {
-                let signer = blob.signer.unwrap_or(owner_id);
-                authorized_signers.contains(&signer)
-                    && (blob.secret.member_id == owner_id
-                        || blob.secret.member_id == current_owner
-                        || current_member_ids.contains(&blob.secret.member_id))
-                    && blob.secret.secret_version <= current_version
-                    && !blob.secret.ciphertext.is_empty()
-                    && blob.secret.ciphertext.len() <= 4096
-            });
+        #[cfg(not(feature = "slim-root"))]
+        {
+            let current_owner = self.ownership.current_owner(parameters);
+            let authorized_signers: HashSet<MemberId> = std::iter::once(owner_id)
+                .chain(std::iter::once(current_owner))
+                .chain(
+                    self.members
+                        .members
+                        .iter()
+                        .map(|member| member.member.id())
+                        .filter(|member_id| self.roles.can_distribute_keys(member_id)),
+                )
+                .collect();
+            for set in &mut self.category_secrets.categories {
+                let current_version = set.current_version;
+                set.encrypted_secrets.retain(|blob| {
+                    let signer = blob.signer.unwrap_or(owner_id);
+                    authorized_signers.contains(&signer)
+                        && (blob.secret.member_id == owner_id
+                            || blob.secret.member_id == current_owner
+                            || current_member_ids.contains(&blob.secret.member_id))
+                        && blob.secret.secret_version <= current_version
+                        && !blob.secret.ciphertext.is_empty()
+                        && blob.secret.ciphertext.len() <= 4096
+                });
+            }
+            // Drop empty sets: they are unauthenticated and would otherwise be an
+            // unbounded, replicated growth vector.
+            self.category_secrets
+                .categories
+                .retain(|set| !set.versions.is_empty() || !set.encrypted_secrets.is_empty());
         }
-        // Drop empty sets: they are unauthenticated and would otherwise be an
-        // unbounded, replicated growth vector.
-        self.category_secrets
-            .categories
-            .retain(|set| !set.versions.is_empty() || !set.encrypted_secrets.is_empty());
 
         // Index sections run before PQ secrets so PqScope::Category resolves
         // against the cleaned section set.
@@ -912,25 +1026,28 @@ impl ChatBoardStateV1 {
         sections.cleanup(self, parameters);
         self.sections = sections;
 
-        let mut pq = std::mem::take(&mut self.pq_secrets);
-        pq.cleanup(self, parameters);
-        self.pq_secrets = pq;
+        #[cfg(not(feature = "slim-root"))]
+        {
+            let mut pq = std::mem::take(&mut self.pq_secrets);
+            pq.cleanup(self, parameters);
+            self.pq_secrets = pq;
 
-        let mut warnings = std::mem::take(&mut self.warnings);
-        warnings.cleanup(self, parameters);
-        self.warnings = warnings;
+            let mut warnings = std::mem::take(&mut self.warnings);
+            warnings.cleanup(self, parameters);
+            self.warnings = warnings;
 
-        let mut suspensions = std::mem::take(&mut self.suspensions);
-        suspensions.cleanup(self, parameters);
-        self.suspensions = suspensions;
+            let mut suspensions = std::mem::take(&mut self.suspensions);
+            suspensions.cleanup(self, parameters);
+            self.suspensions = suspensions;
 
-        let mut retirements = std::mem::take(&mut self.image_retirements);
-        retirements.cleanup(self, parameters);
-        self.image_retirements = retirements;
+            let mut retirements = std::mem::take(&mut self.image_retirements);
+            retirements.cleanup(self, parameters);
+            self.image_retirements = retirements;
 
-        let mut topics = std::mem::take(&mut self.topics);
-        topics.cleanup(self, parameters);
-        self.topics = topics;
+            let mut topics = std::mem::take(&mut self.topics);
+            topics.cleanup(self, parameters);
+            self.topics = topics;
+        }
 
         // 5e. Drop any board notice whose signer lost news-edit authority, was
         // deactivated, or whose sealing no longer matches `privacy_mode`, so
@@ -941,16 +1058,19 @@ impl ChatBoardStateV1 {
 
         // 6. Re-sort and deduplicate deterministically before checking the
         // authority root and deterministic pruning watermark.
-        self.members.members.sort_by(|a, b| {
-            a.member
-                .id()
-                .cmp(&b.member.id())
-                .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
-        });
-        self.members.members.dedup_by_key(|m| m.member.id());
-        self.member_info
-            .member_info
-            .sort_by_key(|info| info.member_info.member_id);
+        #[cfg(not(feature = "slim-root"))]
+        {
+            self.members.members.compact_sort_by(|a, b| {
+                a.member
+                    .id()
+                    .cmp(&b.member.id())
+                    .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
+            });
+            self.members.members.dedup_by_key(|m| m.member.id());
+            self.member_info
+                .member_info
+                .compact_sort_by_key(|info| info.member_info.member_id);
+        }
 
         // The root is a commitment, not the authority itself. A member-driven
         // delta, member cleanup, or ownership transfer can invalidate it
@@ -1021,11 +1141,16 @@ impl ChatBoardStateV1 {
             return false;
         }
         let cutoff = watermark - Self::EXPIRED_RECORD_RETENTION_MS;
-        let suspensions_before = self.suspensions.suspensions.len();
-        self.suspensions
-            .suspensions
-            .retain(|entry| entry.suspension.until >= cutoff);
-        let pruned_suspensions = self.suspensions.suspensions.len() != suspensions_before;
+        #[cfg(not(feature = "slim-root"))]
+        let pruned_suspensions = {
+            let suspensions_before = self.suspensions.suspensions.len();
+            self.suspensions
+                .suspensions
+                .retain(|entry| entry.suspension.until >= cutoff);
+            self.suspensions.suspensions.len() != suspensions_before
+        };
+        #[cfg(feature = "slim-root")]
+        let pruned_suspensions = false;
 
         let referenced_tokens: HashSet<[u8; 16]> = self
             .members
@@ -1057,6 +1182,10 @@ impl ChatBoardStateV1 {
     /// Keep at most `max_uses` members per invite link, choosing the lowest
     /// member ids. Deterministic, so peers that merge joins in a different order
     /// still keep the same members.
+    #[cfg(feature = "slim-root")]
+    pub(crate) fn enforce_invite_caps(&mut self) {}
+
+    #[cfg(not(feature = "slim-root"))]
     pub(crate) fn enforce_invite_caps(&mut self) {
         let tokens: Vec<_> = self.invites.tokens.clone();
         for token in tokens {
@@ -1079,7 +1208,7 @@ impl ChatBoardStateV1 {
             if joined.len() <= max as usize {
                 continue;
             }
-            joined.sort();
+            joined.compact_sort();
             let keep: HashSet<MemberId> = joined.into_iter().take(max as usize).collect();
             self.members.members.retain(|m| match &m.member.join_proof {
                 Some(proof) if proof.token_id == token.token.id => keep.contains(&m.member.id()),

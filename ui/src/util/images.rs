@@ -4,6 +4,7 @@
 //! then records only the instance id and the hash in the message. Downloads
 //! are on demand and verified against the hash in the message.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::ecies::{decrypt_with_symmetric_key, encrypt_with_symmetric_key};
@@ -253,7 +254,7 @@ pub async fn upload_image(
                 .try_into()
                 .map_err(|_| "Unexpected contract id length".to_string())?;
             if let Ok(existing) = fetch_blob_state(instance).await {
-                if let Ok(blob) = ciborium::de::from_reader::<BlobStateV1, &[u8]>(&existing[..]) {
+                if let Ok(blob) = fora_core::cbor_de::decode_slice::<BlobStateV1>(&existing[..]) {
                     if !blob.retired
                         && blob.data.len() == state.data.len()
                         && image_sha256(&blob.data) == parameters.sha256
@@ -326,7 +327,7 @@ pub async fn upload_image(
             .try_into()
             .map_err(|_| "Unexpected contract id length".to_string())?;
         if let Ok(state) = fetch_blob_state(manifest_instance).await {
-            if let Ok(blob) = ciborium::de::from_reader::<BlobStateV1, &[u8]>(&state[..]) {
+            if let Ok(blob) = fora_core::cbor_de::decode_slice::<BlobStateV1>(&state[..]) {
                 if !blob.retired && blob.is_manifest() && blob.chunks == refs {
                     if let Some(progress) = progress {
                         progress(size as usize, size as usize);
@@ -740,7 +741,7 @@ pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
         }
     };
 
-    let blob = match ciborium::de::from_reader::<BlobStateV1, &[u8]>(state) {
+    let blob = match fora_core::cbor_de::decode_slice::<BlobStateV1>(state) {
         Ok(blob) => blob,
         Err(error) => {
             fail_image(instance, error.to_string());
@@ -962,7 +963,7 @@ fn start_chunk_load(instance: [u8; 32], expected: [u8; 32], manifest: BlobStateV
                         return;
                     }
                 };
-                match ciborium::de::from_reader::<BlobStateV1, &[u8]>(&state[..]) {
+                match fora_core::cbor_de::decode_slice::<BlobStateV1>(&state[..]) {
                     Ok(blob) if blob.retired => {
                         fail_image(instance, "a chunk was retired".to_string());
                         return;
@@ -1110,7 +1111,7 @@ fn fail_image(instance: [u8; 32], reason: String) {
 /// lever that follows the live admin list.
 pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     let state_bytes = fetch_blob_state(instance).await?;
-    let state = ciborium::de::from_reader::<BlobStateV1, &[u8]>(&state_bytes[..])
+    let state = fora_core::cbor_de::decode_slice::<BlobStateV1>(&state_bytes[..])
         .map_err(|error| error.to_string())?;
     if state.retired {
         fail_image(instance, "retired".to_string());
@@ -1146,7 +1147,7 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
             let Ok(chunk_bytes) = fetch_blob_state(chunk.instance).await else {
                 continue;
             };
-            let Ok(chunk_state) = ciborium::de::from_reader::<BlobStateV1, &[u8]>(&chunk_bytes[..])
+            let Ok(chunk_state) = fora_core::cbor_de::decode_slice::<BlobStateV1>(&chunk_bytes[..])
             else {
                 continue;
             };
@@ -1303,12 +1304,12 @@ fn resolve_retirement_signer(
                     .is_some_and(|thumb| thumb.instance == instance_bytes)
         })
         .and_then(|entry| {
-            ciborium::de::from_reader::<BlobParametersV1, &[u8]>(&entry.parameters[..]).ok()
+            fora_core::cbor_de::decode_slice::<BlobParametersV1>(&entry.parameters[..]).ok()
         });
 
     let current_board_key = CURRENT_BOARD.peek().owner_key;
     let mut sorted_keys: Vec<KeySetId> = boards.map.keys().copied().collect();
-    sorted_keys.sort_by_key(|k| {
+    sorted_keys.compact_sort_by_key(|k| {
         let is_current = current_board_key == Some(*k);
         (!is_current, k.to_bytes())
     });

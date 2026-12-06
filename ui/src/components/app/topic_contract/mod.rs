@@ -5,6 +5,8 @@
 //! this module.
 
 
+#[cfg(target_arch = "wasm32")]
+use fora_core::sort::CompactSort;
 mod actions;
 mod moderation;
 
@@ -306,7 +308,7 @@ pub fn resubscribe_active_topics() {
             })
             .map(|(id, conv)| (*id, conv.last_used))
             .collect();
-        to_resubscribe.sort_by_key(|(_, last_used)| std::cmp::Reverse(*last_used));
+        to_resubscribe.compact_sort_by_key(|(_, last_used)| std::cmp::Reverse(*last_used));
         let ids: Vec<ContractInstanceId> =
             to_resubscribe.into_iter().map(|(id, _)| id).collect();
         let has_pending_deltas = !PENDING_TOPIC_DELTAS

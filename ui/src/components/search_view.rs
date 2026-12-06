@@ -1,5 +1,6 @@
 //! Local full-text search over the topics and cached pages this client holds.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::topic_contract;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
@@ -128,7 +129,7 @@ fn TopicSearchView() -> Element {
         .iter()
         .filter(|entry| !entry.section.deleted)
         .collect();
-    section_entries.sort_by_key(|entry| entry.section.display_order_key());
+    section_entries.compact_sort_by_key(|entry| entry.section.display_order_key());
     let sections: Vec<_> = section_entries
         .into_iter()
         .map(|entry| {
@@ -278,9 +279,9 @@ fn TopicSearchView() -> Element {
         combined
     };
     if *oldest_first.read() {
-        hits.sort_by_key(|hit| hit.4);
+        hits.compact_sort_by_key(|hit| hit.4);
     } else {
-        hits.sort_by_key(|hit| std::cmp::Reverse(hit.4));
+        hits.compact_sort_by_key(|hit| std::cmp::Reverse(hit.4));
     }
     hits.truncate(100);
 

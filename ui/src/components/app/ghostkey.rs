@@ -118,7 +118,7 @@ struct ScopedPayloadEnvelope {
 }
 
 fn extract_signed_payload(scoped_payload: &[u8]) -> Option<Vec<u8>> {
-    ciborium::de::from_reader::<ScopedPayloadEnvelope, _>(scoped_payload)
+    fora_core::cbor_de::decode_slice::<ScopedPayloadEnvelope>(scoped_payload)
         .ok()
         .map(|env| env.payload)
 }
@@ -269,7 +269,7 @@ pub fn fail_all_pending(reason: &str) {
 /// Called by `response_handler.rs` whenever a `HostResponse::DelegateResponse`
 /// arrives for the resolved GhostKeys delegate key.
 pub fn complete_pending_response(payload: &[u8]) -> bool {
-    let mut parsed = ciborium::de::from_reader::<GhostkeyResponse, _>(payload)
+    let mut parsed = fora_core::cbor_de::decode_slice::<GhostkeyResponse>(payload)
         .map_err(|e| format!("Failed to decode GhostKey delegate response: {e}"));
     loop {
         let sender = {

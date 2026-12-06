@@ -310,7 +310,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if let Some((owner_vk, owner_sk, hd_idx, _seq)) = gap_hit {
                 if !state.as_ref().is_empty() {
                     if let Ok(board_state) =
-                        ciborium::de::from_reader::<fora_core::ChatBoardStateV1, _>(state.as_ref())
+                        fora_core::cbor_de::decode_slice::<fora_core::ChatBoardStateV1>(state.as_ref())
                     {
                         let board_params =
                             fora_core::board_state::ChatBoardParametersV1 { owner: owner_vk };
@@ -430,7 +430,7 @@ fn decode_and_verify_vault_state(
     if bytes.is_empty() {
         return None;
     }
-    let state: VaultContractStateV1 = ciborium::de::from_reader(bytes).ok()?;
+    let state: VaultContractStateV1 = fora_core::cbor_de::decode_slice(bytes).ok()?;
     if state.verify(params).is_err() {
         warn!("Ignoring remote vault state that failed PQ signature verification");
         return None;
@@ -445,7 +445,7 @@ fn decode_delta_as_state(
     if bytes.is_empty() {
         return None;
     }
-    let delta: VaultDeltaV1 = ciborium::de::from_reader(bytes).ok()?;
+    let delta: VaultDeltaV1 = fora_core::cbor_de::decode_slice(bytes).ok()?;
     delta.snapshot.verify(params).ok()?;
     Some(VaultContractStateV1 {
         snapshot: Some(delta.snapshot),

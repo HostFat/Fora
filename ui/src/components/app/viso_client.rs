@@ -344,7 +344,7 @@ pub async fn maybe_handle_viso_callback() {
     };
     let _ = delete_raw_value_from_delegate(VISO_PENDING_STORAGE_KEY).await;
 
-    let pending: PendingVisoConnect = match ciborium::de::from_reader(pending_bytes.as_slice()) {
+    let pending: PendingVisoConnect = match fora_core::cbor_de::decode_slice(pending_bytes.as_slice()) {
         Ok(p) => p,
         Err(e) => {
             crate::components::app::toasts::show_error(format!(

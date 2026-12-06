@@ -1,3 +1,4 @@
+use fora_core::sort::CompactSort;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use dioxus::logger::tracing::{error, info, warn};
 use dioxus::prelude::*;
@@ -2331,7 +2332,7 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
 /// ever modifying or overwriting existing instances in the current delegate.
 async fn merge_legacy_owned_images(legacy_bytes: Vec<u8>) -> Result<(), String> {
     let legacy_list: Vec<crate::board_data::OwnedImage> =
-        ciborium::from_reader(legacy_bytes.as_slice())
+        fora_core::cbor_de::decode_slice(legacy_bytes.as_slice())
             .map_err(|e| format!("decode legacy owned_images: {e}"))?;
     if legacy_list.is_empty() {
         return Ok(());
@@ -2347,7 +2348,7 @@ async fn merge_legacy_owned_images(legacy_bytes: Vec<u8>) -> Result<(), String> 
     };
 
     let mut current_list: Vec<crate::board_data::OwnedImage> = match current_bytes {
-        Some(bytes) => ciborium::from_reader(bytes.as_slice()).unwrap_or_default(),
+        Some(bytes) => fora_core::cbor_de::decode_slice(bytes.as_slice()).unwrap_or_default(),
         None => Vec::new(),
     };
 
@@ -2548,7 +2549,7 @@ async fn fire_legacy_migration_request() {
         // Always process `signing_keys_vault_v1` before `boards_data` so a
         // scrubbed legacy board map can hydrate immediately from the vault.
         let mut entries = entries;
-        entries.sort_by_key(|(key, _)| {
+        entries.compact_sort_by_key(|(key, _)| {
             if key.as_bytes() == SIGNING_KEYS_VAULT_STORAGE_KEY {
                 0u8
             } else if key.as_bytes() == BOARDS_STORAGE_KEY {
@@ -2683,10 +2684,7 @@ async fn fire_legacy_migration_request() {
                                 if let Some(ref mut set) = current_keys {
                                     set.insert(OWNED_IMAGES_STORAGE_KEY.to_vec());
                                 }
-                                if let Ok(list) = ciborium::from_reader::<
-                                    Vec<crate::board_data::OwnedImage>,
-                                    _,
-                                >(value_for_ui.as_slice())
+                                if let Ok(list) = fora_core::cbor_de::decode_slice::<                                    Vec<crate::board_data::OwnedImage>>(value_for_ui.as_slice())
                                 {
                                     crate::util::defer(move || {
                                         crate::util::owned_images::apply_loaded(Some(list));

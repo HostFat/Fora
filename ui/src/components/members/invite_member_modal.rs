@@ -1,3 +1,4 @@
+use fora_core::sort::CompactSort;
 use crate::board_data::BoardData;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::components::icons::Ld;
@@ -113,7 +114,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                             .board_state
                             .members
                             .members
-                            .sort_by_key(|m| m.member.id());
+                            .compact_sort_by_key(|m| m.member.id());
                     }
                 });
                 crate::components::app::mark_needs_sync(owner_vk);

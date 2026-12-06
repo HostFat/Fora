@@ -1,5 +1,6 @@
 //! Topic post content codecs, reactions, polls, edits, and post approvals.
 
+use fora_core::sort::CompactSort;
 use super::*;
 
 pub(super) fn encode_content(
@@ -12,7 +13,7 @@ pub(super) fn encode_content(
 
 pub(super) fn decode_content(board: &BoardData, sealed: &SealedBytes) -> Option<TopicPostContentV1> {
     let bytes = open_action_payload(board, sealed)?;
-    ciborium::de::from_reader::<TopicPostContentV1, _>(bytes.as_slice()).ok()
+    fora_core::cbor_de::decode_slice::<TopicPostContentV1>(bytes.as_slice()).ok()
 }
 
 /// Decode typed post content, falling back to a plain-text reply written before
@@ -187,7 +188,7 @@ pub fn poll_votes(
         let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
             continue;
         };
-        let Ok(vote) = ciborium::de::from_reader::<PollVoteV1, _>(bytes.as_slice()) else {
+        let Ok(vote) = fora_core::cbor_de::decode_slice::<PollVoteV1>(bytes.as_slice()) else {
             continue;
         };
         if vote.poll != poll_id || vote.validate_for(&poll).is_err() {
@@ -358,7 +359,7 @@ pub fn effective_topic_content(
     let Some(bytes) = open_action_payload(board, &action.action.payload) else {
         return Some(fallback);
     };
-    let Ok(edit) = ciborium::de::from_reader::<TopicEditV1, _>(bytes.as_slice()) else {
+    let Ok(edit) = fora_core::cbor_de::decode_slice::<TopicEditV1>(bytes.as_slice()) else {
         return Some(fallback);
     };
     Some((edit.title, edit.body))
@@ -391,12 +392,12 @@ pub fn topic_versions(board: &BoardData, state: &TopicStateV1) -> Vec<(i64, Stri
         .iter()
         .filter(|entry| entry.action.target == target && entry.action.kind == TopicActionKind::Edit)
         .collect();
-    edits.sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
+    edits.compact_sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
     for entry in edits {
         let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
             continue;
         };
-        let Ok(edit) = ciborium::de::from_reader::<TopicEditV1, _>(bytes.as_slice()) else {
+        let Ok(edit) = fora_core::cbor_de::decode_slice::<TopicEditV1>(bytes.as_slice()) else {
             continue;
         };
         let title = read_text(board, &edit.title).unwrap_or_default();
@@ -426,12 +427,12 @@ pub fn post_versions(
         .into_iter()
         .filter(|entry| entry.action.target == post_id && entry.action.kind == TopicActionKind::Edit)
         .collect();
-    edits.sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
+    edits.compact_sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
     for entry in edits {
         let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
             continue;
         };
-        let Ok(edit) = ciborium::de::from_reader::<PostEditV1, _>(bytes.as_slice()) else {
+        let Ok(edit) = fora_core::cbor_de::decode_slice::<PostEditV1>(bytes.as_slice()) else {
             continue;
         };
         if let Some(TopicPostContentV1::Text(text)) = read_post_content(board, &edit.content) {
@@ -469,7 +470,7 @@ pub fn effective_post_content(
     let Some(bytes) = open_action_payload(board, &action.action.payload) else {
         return Some(post.post.content.clone());
     };
-    match ciborium::de::from_reader::<PostEditV1, _>(bytes.as_slice()) {
+    match fora_core::cbor_de::decode_slice::<PostEditV1>(bytes.as_slice()) {
         Ok(edit) => Some(edit.content),
         Err(_) => Some(post.post.content.clone()),
     }

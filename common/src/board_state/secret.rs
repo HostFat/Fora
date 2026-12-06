@@ -1,3 +1,4 @@
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::privacy::{BoardCipherSpec, SecretVersion};
@@ -422,9 +423,9 @@ impl ComposableState for BoardSecretsV1 {
         }
 
         // Sort for deterministic ordering (CRDT convergence requirement)
-        self.versions.sort_by_key(|v| v.record.version);
+        self.versions.compact_sort_by_key(|v| v.record.version);
         self.encrypted_secrets
-            .sort_by_key(|s| (s.secret.secret_version, s.secret.member_id));
+            .compact_sort_by_key(|s| (s.secret.secret_version, s.secret.member_id));
 
         Ok(())
     }

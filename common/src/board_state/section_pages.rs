@@ -16,6 +16,7 @@
 //! - Authors can still edit titles/previews of topics on a sealed page via
 //!   `entry_edits`, verified directly against the sealed entry's key.
 
+use crate::sort::CompactSort;
 use crate::board_state::admin::AdminsV1;
 use crate::board_state::invites::AuthorizedInviteToken;
 use crate::board_state::member::{AuthorizedMember, MemberId, MembersV1};
@@ -91,7 +92,7 @@ fn merge_ownership_into(
     }
     target
         .deactivations
-        .sort_by_key(|d| (d.deactivation.member.0 .0, d.deactivation.generation));
+        .compact_sort_by_key(|d| (d.deactivation.member.0 .0, d.deactivation.generation));
 
     let next_generation = target.transfers.len() as u64 + 1;
     for vote in &incoming.succession_votes {
@@ -124,12 +125,12 @@ fn merge_ownership_into(
     if target.succession_votes.len() > MAX_SUCCESSION_VOTES {
         target
             .succession_votes
-            .sort_by_key(|v| (Reverse(v.vote.generation), v.vote.voter.0 .0));
+            .compact_sort_by_key(|v| (Reverse(v.vote.generation), v.vote.voter.0 .0));
         target.succession_votes.truncate(MAX_SUCCESSION_VOTES);
     }
     target
         .succession_votes
-        .sort_by_key(|v| (v.vote.generation, v.vote.voter.0 .0));
+        .compact_sort_by_key(|v| (v.vote.generation, v.vote.voter.0 .0));
 
     Ok(*target != before)
 }
@@ -202,8 +203,8 @@ fn merge_admins_into(
             AdminEntry::Revoked(r) => target.revoked.push(r),
         }
     }
-    target.admins.sort_by_key(|a| a.admin.id().0 .0);
-    target.revoked.sort_by_key(|r| r.id().0 .0);
+    target.admins.compact_sort_by_key(|a| a.admin.id().0 .0);
+    target.revoked.compact_sort_by_key(|r| r.id().0 .0);
     *target != before
 }
 
@@ -454,7 +455,7 @@ pub fn entries_digest(entries: &[AuthorizedTopicEntryV1]) -> Result<[u8; 32], St
 }
 
 fn sort_entries(entries: &mut [AuthorizedTopicEntryV1]) {
-    entries.sort_by_key(|entry| (entry.entry.topic_id.0 .0, entry.entry.generation));
+    entries.compact_sort_by_key(|entry| (entry.entry.topic_id.0 .0, entry.entry.generation));
 }
 
 fn header_wins(
@@ -506,7 +507,7 @@ fn flag_wins(incoming: &AuthorizedTopicFlagV1, existing: &AuthorizedTopicFlagV1)
 }
 
 fn sort_flags(flags: &mut [AuthorizedTopicFlagV1]) {
-    flags.sort_by_key(|f| (f.flag.topic_id.0 .0, f.flag.kind, f.flag.generation));
+    flags.compact_sort_by_key(|f| (f.flag.topic_id.0 .0, f.flag.kind, f.flag.generation));
 }
 
 fn owner_at_from_founding(
@@ -588,7 +589,7 @@ fn enforce_part_flag_caps(
         }
     }
     for mut list in by_member.into_values() {
-        list.sort_by_key(|f| (f.flag.created_at, f.flag.topic_id, f.flag.kind));
+        list.compact_sort_by_key(|f| (f.flag.created_at, f.flag.topic_id, f.flag.kind));
         let mut window_kept = Vec::with_capacity(list.len());
         let mut accepted_times: Vec<i64> = Vec::new();
         for flag in list {
@@ -603,7 +604,7 @@ fn enforce_part_flag_caps(
             }
         }
         if window_kept.len() > MAX_NON_MODERATOR_PART_FLAGS {
-            window_kept.sort_by(|a, b| {
+            window_kept.compact_sort_by(|a, b| {
                 (b.flag.created_at, b.flag.topic_id, b.flag.kind)
                     .cmp(&(a.flag.created_at, a.flag.topic_id, a.flag.kind))
             });
@@ -624,7 +625,7 @@ fn cap_flags(
     role_assignments: &[AuthorizedRoleAssignment],
 ) {
     if flags.len() > MAX_SECTION_FLAGS {
-        flags.sort_by_cached_key(|f| {
+        flags.compact_sort_by_cached_key(|f| {
             let priv_flag = is_privileged_flag_parts(
                 f,
                 founding_owner,
@@ -1145,12 +1146,12 @@ impl SectionPageStateV1 {
         sort_entries(&mut self.entries);
         sort_entries(&mut self.entry_edits);
         sort_flags(&mut self.flags);
-        self.authors.sort_by_key(|m| m.member.id().0 .0);
-        self.invites.sort_by_key(|t| t.token.id);
-        self.admin.admins.sort_by_key(|a| a.admin.id().0 .0);
-        self.admin.revoked.sort_by_key(|r| r.id().0 .0);
-        self.roles.sort_by_key(|r| (r.role.id, r.role.generation));
-        self.role_assignments.sort_by_key(|a| {
+        self.authors.compact_sort_by_key(|m| m.member.id().0 .0);
+        self.invites.compact_sort_by_key(|t| t.token.id);
+        self.admin.admins.compact_sort_by_key(|a| a.admin.id().0 .0);
+        self.admin.revoked.compact_sort_by_key(|r| r.id().0 .0);
+        self.roles.compact_sort_by_key(|r| (r.role.id, r.role.generation));
+        self.role_assignments.compact_sort_by_key(|a| {
             (
                 a.assignment.role_id,
                 a.assignment.member_id.0 .0,
@@ -2362,7 +2363,7 @@ impl SectionPageStateV1 {
                 }
             }
             for mut list in by_author.into_values() {
-                list.sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
+                list.compact_sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
                 let mut accepted_times: Vec<i64> = Vec::new();
                 for entry in list {
                     let t = entry.entry.created_at;
@@ -2380,7 +2381,7 @@ impl SectionPageStateV1 {
         }
         if next.entries.len() > max_entries {
             next.entries
-                .sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
+                .compact_sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
             next.entries.truncate(max_entries);
         }
         let live_topics: HashSet<TopicId> =
@@ -2737,7 +2738,7 @@ impl SectionPageStateV1 {
             }
             for (author, mut times) in by_author {
                 if times.len() >= MAX_TOPICS_PER_WINDOW {
-                    times.sort_unstable();
+                    times.compact_sort();
                     entry_author_timestamps.insert(author, times);
                 }
             }
@@ -2792,7 +2793,7 @@ impl SectionPageStateV1 {
             }
             if list.len() >= MAX_TOPICS_PER_WINDOW {
                 let mut times: Vec<i64> = list.iter().map(|f| f.flag.created_at).collect();
-                times.sort_unstable();
+                times.compact_sort();
                 part_flag_member_timestamps.insert(member, times);
             }
         }

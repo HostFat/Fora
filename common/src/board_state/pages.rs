@@ -5,6 +5,7 @@
 //! parameters `{ owner, section, page }`; new topics go to the active page and
 //! an update touches one page instead of the whole section index.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::rate_limit::system_time_from_ms;
 use crate::board_state::roles::{resolve_signer_key, verify_admin_authority, AuthorityProof};
@@ -76,7 +77,7 @@ impl AuthorizedTopicPageListV1 {
         updated_at: i64,
     ) -> Self {
         pages.retain(|page| *page > 0);
-        pages.sort_unstable();
+        pages.compact_sort();
         pages.dedup();
         let data = TopicPageListDataV1 {
             section,

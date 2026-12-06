@@ -7,6 +7,7 @@
 //! any `window_ms` span. A burst that would break that property is rejected,
 //! so every peer agrees on the result and the state stays verifiable.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 
 pub const DEFAULT_RATE_WINDOW_MS: u64 = 60_000;
@@ -55,7 +56,7 @@ pub fn exceeds_window(times: &[i64], window_ms: i64, limit: usize) -> bool {
         return false;
     }
     let mut sorted = times.to_vec();
-    sorted.sort_unstable();
+    sorted.compact_sort();
     let mut start = 0;
     for end in 0..sorted.len() {
         while start < end && sorted[end].saturating_sub(sorted[start]) >= window_ms {

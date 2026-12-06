@@ -519,6 +519,7 @@ pub async fn load_section_pages(owner: KeySetId, section: SectionId) -> Result<(
 /// Drop every extra page from memory and from the delegate blob. Test hook:
 /// lets a reload exercise the on-demand page path instead of the persisted
 /// cache. Page 0 and the boards themselves are kept.
+#[cfg(any(debug_assertions, feature = "example-data"))]
 pub async fn clear_extra_pages() {
     SECTION_BOARDS.with_mut(|boards| {
         boards.retain(|_, board| board.params.page == 0);

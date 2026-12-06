@@ -209,7 +209,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if state.as_ref().is_empty() {
                 return Ok(());
             }
-            let incoming: SecretShardStateV1 = ciborium::de::from_reader(state.as_ref())
+            let incoming: SecretShardStateV1 = fora_core::cbor_de::decode_slice(state.as_ref())
                 .map_err(|error| format!("decode secret shard state: {error}"))?;
             incoming
                 .verify(&params)
@@ -277,7 +277,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 let params = board.params.clone();
                 let mut applied = false;
                 let apply_state_bytes = |board: &mut SecretShardBoard, bytes: &[u8]| -> bool {
-                    if let Ok(incoming) = ciborium::de::from_reader::<SecretShardStateV1, _>(bytes)
+                    if let Ok(incoming) = fora_core::cbor_de::decode_slice::<SecretShardStateV1>(bytes)
                     {
                         let delta = SecretShardDeltaV1 {
                             owner_keys: incoming.owner_keys,
@@ -301,7 +301,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                     UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
                         if let Ok(delta) =
-                            ciborium::de::from_reader::<SecretShardDeltaV1, _>(bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<SecretShardDeltaV1>(bytes.as_ref())
                         {
                             if board.state.apply_delta(&params, &delta).is_ok() {
                                 board.synced = true;
@@ -315,7 +315,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         }
                         if !delta.as_ref().is_empty() {
                             if let Ok(d) =
-                                ciborium::de::from_reader::<SecretShardDeltaV1, _>(delta.as_ref())
+                                fora_core::cbor_de::decode_slice::<SecretShardDeltaV1>(delta.as_ref())
                             {
                                 if board.state.apply_delta(&params, &d).is_ok() {
                                     board.synced = true;

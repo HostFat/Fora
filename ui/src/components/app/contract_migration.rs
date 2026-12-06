@@ -874,65 +874,65 @@ pub fn verify_carry_forward_state(
     }
     match kind {
         ContractKind::Board => {
-            let params: ChatBoardParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: ChatBoardParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode board params: {e}"))?;
-            let state: ChatBoardStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: ChatBoardStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode board state: {e}"))?;
             state.verify_slim_root()?;
             state.verify_with_section(&params, None)
         }
         ContractKind::Section => {
-            let params: SectionParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: SectionParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode section params: {e}"))?;
-            let state: SectionPageStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: SectionPageStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode section state: {e}"))?;
             state.verify(&params)
         }
         ContractKind::Topic => {
-            let params: TopicParamsV1 = ciborium::de::from_reader(params_bytes)
+            let params: TopicParamsV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode topic params: {e}"))?;
             if params.part == 0 {
-                let state: TopicStateV1 = ciborium::de::from_reader(state_bytes)
+                let state: TopicStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                     .map_err(|e| format!("decode topic head state: {e}"))?;
                 state.verify(&params)
             } else {
-                let state: TopicPageStateV1 = ciborium::de::from_reader(state_bytes)
+                let state: TopicPageStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                     .map_err(|e| format!("decode topic page state: {e}"))?;
                 state.verify(&params)
             }
         }
         ContractKind::Member => {
-            let params: MemberShardParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: MemberShardParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode member shard params: {e}"))?;
-            let state: MemberShardStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: MemberShardStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode member shard state: {e}"))?;
             state.verify(&params)
         }
         ContractKind::Profile => {
-            let params: ProfileShardParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: ProfileShardParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode profile shard params: {e}"))?;
-            let state: ProfileStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: ProfileStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode profile shard state: {e}"))?;
             state.verify(&params)
         }
         ContractKind::Secret => {
-            let params: SecretShardParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: SecretShardParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode secret shard params: {e}"))?;
-            let state: SecretShardStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: SecretShardStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode secret shard state: {e}"))?;
             state.verify(&params)
         }
         ContractKind::Moderation => {
-            let params: ModerationParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: ModerationParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode moderation params: {e}"))?;
-            let state: ReportFeedStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: ReportFeedStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode moderation state: {e}"))?;
             state.verify(&params)
         }
         ContractKind::Activity => {
-            let params: ActivityParametersV1 = ciborium::de::from_reader(params_bytes)
+            let params: ActivityParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode activity params: {e}"))?;
-            let state: ActivityStateV1 = ciborium::de::from_reader(state_bytes)
+            let state: ActivityStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode activity state: {e}"))?;
             state.verify(&params)
         }

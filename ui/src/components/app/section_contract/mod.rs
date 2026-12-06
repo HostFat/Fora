@@ -11,14 +11,17 @@
 //!   (`page >= 0`) can be sealed by the owner or an active admin, dropping all
 //!   duplicated author/invite/role records.
 
+use fora_core::sort::CompactSort;
 mod authority;
 mod pages;
 
 use authority::{build_compact_page_delta, build_initial_section_page};
+#[cfg(any(debug_assertions, feature = "example-data"))]
+pub use pages::clear_extra_pages;
 pub use pages::{
-    active_page, clear_extra_pages, ensure_section_loaded, ensure_section_page_loaded,
-    has_more_pages, load_all_section_pages, load_all_section_pages_for_board, load_next_pages,
-    load_section_board, load_section_pages,
+    active_page, ensure_section_loaded, ensure_section_page_loaded, has_more_pages,
+    load_all_section_pages, load_all_section_pages_for_board, load_next_pages, load_section_board,
+    load_section_pages,
 };
 use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
@@ -200,7 +203,7 @@ async fn save_section_boards_now() -> Result<(), String> {
         }
         (manifests, pages)
     };
-    pages.sort_by(|left, right| right.last_used.cmp(&left.last_used));
+    pages.compact_sort_by(|left, right| right.last_used.cmp(&left.last_used));
     let mut entries = manifests;
     let mut bytes: usize = entries.iter().map(|entry| cbor_len(&entry.state)).sum();
     let mut kept_pages = 0;
@@ -248,7 +251,7 @@ pub async fn load_persisted_section_boards() {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
         }) => {
-            match ciborium::de::from_reader::<Vec<PersistedSectionBoard>, _>(bytes.as_slice()) {
+            match fora_core::cbor_de::decode_slice::<Vec<PersistedSectionBoard>>(bytes.as_slice()) {
                 Ok(entries) => {
                     let mut inserted_extra = false;
                     SECTION_BOARDS.with_mut(|boards| {
@@ -715,7 +718,7 @@ pub async fn create_section_board(
         sections.sections.push(section.clone());
         sections
             .sections
-            .sort_by_key(|entry| (*entry.section.id.as_bytes(), entry.section.generation));
+            .compact_sort_by_key(|entry| (*entry.section.id.as_bytes(), entry.section.generation));
     }
     let section_chain = sections.chain(&section_id);
     let page_size = topic_pages
@@ -804,7 +807,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 return Ok(());
             }
 
-            let network = ciborium::de::from_reader::<SectionPageStateV1, _>(state.as_ref())
+            let network = fora_core::cbor_de::decode_slice::<SectionPageStateV1>(state.as_ref())
                 .map_err(|error| format!("decode compact section page: {error}"))?;
             network
                 .verify(&section_params)
@@ -894,7 +897,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::State(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let network: SectionPageStateV1 =
-                            ciborium::de::from_reader(bytes.as_ref()).map_err(|error| {
+                            fora_core::cbor_de::decode_slice(bytes.as_ref()).map_err(|error| {
                                 format!("decode compact section page update: {error}")
                             })?;
                         network.verify(&section_params).map_err(|error| {
@@ -912,7 +915,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::Delta(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let delta: SectionPageDeltaV1 =
-                            ciborium::de::from_reader(bytes.as_ref()).map_err(|error| {
+                            fora_core::cbor_de::decode_slice(bytes.as_ref()).map_err(|error| {
                                 format!("decode compact section page delta: {error}")
                             })?;
                         page_state
@@ -925,7 +928,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::StateAndDelta { state, delta } => {
                     if !state.as_ref().is_empty() {
                         let network: SectionPageStateV1 =
-                            ciborium::de::from_reader(state.as_ref()).map_err(|error| {
+                            fora_core::cbor_de::decode_slice(state.as_ref()).map_err(|error| {
                                 format!("decode compact section page state: {error}")
                             })?;
                         network.verify(&section_params).map_err(|error| {
@@ -937,7 +940,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                     if !delta.as_ref().is_empty() {
                         let delta: SectionPageDeltaV1 =
-                            ciborium::de::from_reader(delta.as_ref()).map_err(|error| {
+                            fora_core::cbor_de::decode_slice(delta.as_ref()).map_err(|error| {
                                 format!("decode compact section page delta: {error}")
                             })?;
                         page_state

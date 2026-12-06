@@ -1,5 +1,6 @@
 //! Roles and invite links, shown as separate tabs in the admin view.
 
+use fora_core::sort::CompactSort;
 use crate::board_data::BoardData;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
@@ -140,7 +141,7 @@ pub fn RolesSection() -> Element {
         .iter()
         .filter(|entry| !entry.section.deleted)
         .collect();
-    scope_entries.sort_by_key(|entry| entry.section.display_order_key());
+    scope_entries.compact_sort_by_key(|entry| entry.section.display_order_key());
     let scope_options: Vec<(fora_core::board_state::message::MessageId, String)> = scope_entries
         .into_iter()
         .map(|entry| {

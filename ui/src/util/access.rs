@@ -126,7 +126,7 @@ impl JoinLink {
                 debug!("Invite link is not base58: {e}");
                 damaged_link_message()
             })?;
-        let wire: JoinLinkWire = ciborium::de::from_reader(&bytes[..]).map_err(|e| {
+        let wire: JoinLinkWire = fora_core::cbor_de::decode_slice(&bytes[..]).map_err(|e| {
             debug!("Invite link is not a valid JoinLink: {e}");
             damaged_link_message()
         })?;

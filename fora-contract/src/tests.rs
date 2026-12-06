@@ -103,8 +103,10 @@ fn validate_state_rejects_a_state_cleanup_would_change() {
     );
 
     // Inline members must be rejected by the slim root contract.
-    let mut with_inline_member = normalized;
-    with_inline_member.members.members.push(AuthorizedMember::new(
+    let mut encoded = Vec::new();
+    into_writer(&normalized, &mut encoded).unwrap();
+    let mut val: ciborium::Value = ciborium::de::from_reader(encoded.as_slice()).unwrap();
+    let member = AuthorizedMember::new(
         Member {
             owner_member_id: owner_params.owner_id(),
             invited_by: owner_params.owner_id(),
@@ -113,11 +115,24 @@ fn validate_state_rejects_a_state_cleanup_would_change() {
             open_join: None,
         },
         &owner,
-    ));
+    );
+    let member_val = ciborium::Value::serialized(&member).unwrap();
+    if let ciborium::Value::Map(entries) = &mut val {
+        for (k, v) in entries.iter_mut() {
+            if k.as_text() == Some("members") {
+                *v = ciborium::Value::Map(vec![(
+                    ciborium::Value::Text("members".to_string()),
+                    ciborium::Value::Array(vec![member_val.clone()]),
+                )]);
+            }
+        }
+    }
+    let mut with_inline_member_bytes = Vec::new();
+    into_writer(&val, &mut with_inline_member_bytes).unwrap();
     assert!(
         <Contract as ContractInterface>::validate_state(
             params,
-            state_bytes(&with_inline_member),
+            State::from(with_inline_member_bytes),
             RelatedContracts::default(),
         )
         .is_err(),

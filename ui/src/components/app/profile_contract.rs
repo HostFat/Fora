@@ -278,7 +278,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             let network = if state.as_ref().is_empty() {
                 ProfileStateV1::default()
             } else {
-                ciborium::de::from_reader::<ProfileStateV1, _>(state.as_ref())
+                fora_core::cbor_de::decode_slice::<ProfileStateV1>(state.as_ref())
                     .map_err(|error| format!("decode profile shard state: {error}"))?
             };
             network
@@ -409,7 +409,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::State(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let network =
-                            ciborium::de::from_reader::<ProfileStateV1, _>(bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ProfileStateV1>(bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
                         let delta = ProfileDeltaV1 {
                             owner_keys: network.owner_keys,
@@ -424,7 +424,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::Delta(bytes) => {
                     if !bytes.as_ref().is_empty() {
                         let delta =
-                            ciborium::de::from_reader::<ProfileDeltaV1, _>(bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ProfileDeltaV1>(bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard delta: {error}"))?;
                         state
                             .apply_delta(&params, &delta)
@@ -437,7 +437,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 } => {
                     if !state_bytes.as_ref().is_empty() {
                         let network =
-                            ciborium::de::from_reader::<ProfileStateV1, _>(state_bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ProfileStateV1>(state_bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
                         let delta = ProfileDeltaV1 {
                             owner_keys: network.owner_keys,
@@ -450,7 +450,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                     if !delta_bytes.as_ref().is_empty() {
                         let delta =
-                            ciborium::de::from_reader::<ProfileDeltaV1, _>(delta_bytes.as_ref())
+                            fora_core::cbor_de::decode_slice::<ProfileDeltaV1>(delta_bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard delta: {error}"))?;
                         state
                             .apply_delta(&params, &delta)

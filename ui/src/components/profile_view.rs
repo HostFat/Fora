@@ -1,6 +1,7 @@
 //! Public member profile: nickname, roles, topic count and recent topics.
 //! No avatar for now.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
 use crate::util::format_utc_as_local_time;
@@ -58,7 +59,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                         (id, title, entry.entry.created_at)
                     })
                     .collect();
-                authored.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+                authored.compact_sort_by_key(|entry| std::cmp::Reverse(entry.2));
                 authored
             })
             .unwrap_or_default();

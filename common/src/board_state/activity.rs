@@ -6,6 +6,7 @@
 //! ordering. A topic that falls out of this window falls back to its index
 //! `created_at`.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::member_shards::{
     merge_owner_keys, verify_member_proof, verify_owner_keys_binding, MemberProofV1,
@@ -343,7 +344,7 @@ impl ActivityStateV1 {
     }
 
     fn normalize(&mut self, params: &ActivityParametersV1) {
-        self.entries.sort_by(|left, right| {
+        self.entries.compact_sort_by(|left, right| {
             right
                 .activity
                 .activity

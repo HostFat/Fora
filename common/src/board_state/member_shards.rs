@@ -10,6 +10,7 @@
 //! - each shard entry is self-verifying (carrying its invite chain or invite
 //!   token) so the contract validates deltas without fetching the other shards.
 
+use crate::sort::CompactSort;
 use crate::board_state::configuration::AuthorizedConfigurationV1;
 use crate::board_state::invites::{join_message, AuthorizedInviteToken};
 use crate::board_state::member::{AuthorizedMember, MemberId, MembersV1};
@@ -265,7 +266,7 @@ pub fn merge_ownership_transfers(
         .chain(incoming.iter())
         .cloned()
         .collect();
-    candidates.sort_by_cached_key(|entry| {
+    candidates.compact_sort_by_cached_key(|entry| {
         (
             entry.transfer.generation,
             entry.transfer.digest(),
@@ -1383,7 +1384,7 @@ pub fn merge_into_members<'a>(
     // Sort incoming entries deterministically by MemberId so cross-shard
     // external credential deduplication is independent of shard iteration order.
     let mut sorted_entries: Vec<&'a MemberShardEntryV1> = entries.into_iter().collect();
-    sorted_entries.sort_by_key(|entry| entry.member_id());
+    sorted_entries.compact_sort_by_key(|entry| entry.member_id());
 
     for entry in sorted_entries {
         let id = entry.member_id();
@@ -1490,7 +1491,7 @@ pub fn merge_into_members<'a>(
         target.members.push(entry.member.clone());
     }
 
-    target.members.sort_by_key(|member| member.member.id());
+    target.members.compact_sort_by_key(|member| member.member.id());
 }
 
 #[cfg(test)]

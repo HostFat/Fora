@@ -19,6 +19,7 @@
 //! - Post-seal author edits/deletes and owner/admin moderation continue to work
 //!   through `post_seal_actions` without mutating the sealed digest.
 
+use fora_core::sort::CompactSort;
 use crate::{
     actions_would_compact, active_roles_of_at, approval_tie_hash, approval_tie_u64,
     build_board_view, decode_move_snapshot, default_true, encode, enforce_actions_cap,
@@ -416,9 +417,9 @@ fn canonical_page_content_digest(
         .iter()
         .map(canonical_action_commitment)
         .collect();
-    action_commitments.sort_unstable();
+    action_commitments.compact_sort();
     let mut sorted_approvals: Vec<&AuthorizedTopicApprovalV1> = approvals.iter().collect();
-    sorted_approvals.sort_by_cached_key(|a| {
+    sorted_approvals.compact_sort_by_cached_key(|a| {
         (
             a.approval.target.0 .0,
             a.approval.generation,
@@ -1222,7 +1223,7 @@ impl TopicPageStateV1 {
             let SealedBytes::Public { value } = &pow_act.action.payload else {
                 return Err("head_proof post_pow_action payload must be public".to_string());
             };
-            let update: TopicPowUpdateV1 = ciborium::de::from_reader(value.as_slice())
+            let update: TopicPowUpdateV1 = fora_core::cbor_de::decode_slice(value.as_slice())
                 .map_err(|error| format!("decode head_proof post_pow_action: {error}"))?;
             if update.pow_bits > MAX_POST_POW_BITS {
                 return Err("head_proof post_pow_action exceeds maximum PoW".to_string());
@@ -2610,7 +2611,7 @@ impl TopicPageStateV1 {
         normalize_participants(&mut self.participants);
         normalize_trust(&mut self.trust);
         let sort_actions = |actions: &mut Vec<AuthorizedTopicActionV1>, allow_same_id: bool| {
-            actions.sort_by_cached_key(|a| {
+            actions.compact_sort_by_cached_key(|a| {
                 (
                     a.action.target.0 .0,
                     a.action.kind,

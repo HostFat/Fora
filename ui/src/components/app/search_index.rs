@@ -7,6 +7,7 @@
 //! lets `SearchView` query older pages instantaneously across reloads without
 //! re-fetching the entire archive every time.
 
+use fora_core::sort::CompactSort;
 use crate::board_data::BoardData;
 use crate::components::app::chat_delegate::{send_delegate_request, SEARCH_INDEX_STORAGE_KEY};
 use crate::components::app::topic_contract;
@@ -67,7 +68,7 @@ fn prune_search_index_ram(
             keys.push((*owner, *topic_id, summary.last_activity));
         }
     }
-    keys.sort_by_key(|(_, _, last_activity)| *last_activity);
+    keys.compact_sort_by_key(|(_, _, last_activity)| *last_activity);
     let to_drop = total.saturating_sub(MAX_INDEXED_TOPICS_TOTAL);
     for (owner, topic_id, _) in keys.into_iter().take(to_drop) {
         if let Some(map) = index.get_mut(&owner) {
@@ -137,7 +138,7 @@ async fn save_search_index_now() -> Result<(), String> {
         return Ok(());
     }
     // Keep the most recently active topics within both count and byte budgets.
-    flat.sort_by_key(|(_, item)| std::cmp::Reverse(item.last_activity));
+    flat.compact_sort_by_key(|(_, item)| std::cmp::Reverse(item.last_activity));
     flat.truncate(MAX_INDEXED_TOPICS_TOTAL);
 
     let mut grouped: HashMap<KeySetId, Vec<IndexedTopicSummary>> = HashMap::new();
@@ -182,7 +183,7 @@ pub async fn load_persisted_search_index() {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
         }) => {
-            match ciborium::de::from_reader::<Vec<PersistedBoardSearchIndex>, _>(bytes.as_slice()) {
+            match fora_core::cbor_de::decode_slice::<Vec<PersistedBoardSearchIndex>>(bytes.as_slice()) {
                 Ok(persisted) => {
                     SEARCH_INDEX.with_mut(|index| {
                         for board in persisted {

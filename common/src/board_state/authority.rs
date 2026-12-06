@@ -6,6 +6,7 @@
 //! member it references. A role or ban change moves one leaf, and the topic
 //! only needs that member's new proof.
 
+use crate::sort::CompactSort;
 use crate::board_state::ban::{AuthorizedBanRevocation, AuthorizedUserBan};
 use crate::board_state::member::{AuthorizedMember, MemberId};
 use crate::board_state::member_info::AuthorizedMemberInfo;
@@ -328,7 +329,7 @@ pub struct AuthorityTreeV1 {
 
 impl AuthorityTreeV1 {
     pub fn new(mut statuses: Vec<MemberStatusV1>) -> Self {
-        statuses.sort_by_key(|status| *status.member_id().as_bytes());
+        statuses.compact_sort_by_key(|status| *status.member_id().as_bytes());
         let padded = statuses.len().max(1).next_power_of_two();
         let mut leaves: Vec<[u8; 32]> = statuses
             .iter()
@@ -436,7 +437,7 @@ impl AuthorityTreeV1 {
                     matched_role_indices.extend_from_slice(indices);
                 }
             }
-            matched_role_indices.sort_unstable();
+            matched_role_indices.compact_sort();
             matched_role_indices.dedup();
             let roles: Vec<AuthorizedRole> = matched_role_indices
                 .into_iter()
@@ -519,7 +520,7 @@ impl AuthorityTreeV1 {
                 proofs.push(proof);
             }
         }
-        proofs.sort_by_key(|proof| *proof.status.member_id().as_bytes());
+        proofs.compact_sort_by_key(|proof| *proof.status.member_id().as_bytes());
         proofs
     }
 }

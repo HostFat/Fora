@@ -8,6 +8,7 @@
 //! The recipient's client automatically fetches, decrypts, joins the 1:1 DM
 //! contract, subscribes to it, and dismisses the inbox entry.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{dm_contract, dm_delegate, send_client_request, BOARDS, CURRENT_BOARD};
 use crate::components::messages_view::DM_SELECTED;
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
@@ -679,7 +680,7 @@ pub fn unblock_member(member_id_str: &str) {
 pub fn list_blocked_members() -> Vec<BlockedMemberRecord> {
     let mut list: Vec<BlockedMemberRecord> =
         DM_BLOCKED_MEMBERS.read().values().cloned().collect();
-    list.sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
+    list.compact_sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
     list
 }
 
@@ -1405,7 +1406,7 @@ pub fn collect_own_private_board_tags(recipient_id: &KeySetId) -> Vec<KeySetId> 
         let same_vk = board.self_sk.key_set_id() == *recipient_id;
         let mut versions: Vec<(u32, [u8; 32])> =
             board.secrets.iter().map(|(&v, &s)| (v, s)).collect();
-        versions.sort_by(|a, b| b.0.cmp(&a.0));
+        versions.compact_sort_by(|a, b| b.0.cmp(&a.0));
 
         // Prefer `current_secret()` as latest if available; otherwise highest version.
         let latest = board
@@ -1788,7 +1789,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             let network = if state.as_ref().is_empty() {
                 DmInboxStateV1::default()
             } else {
-                ciborium::de::from_reader::<DmInboxStateV1, _>(state.as_ref())
+                fora_core::cbor_de::decode_slice::<DmInboxStateV1>(state.as_ref())
                     .map_err(|e| format!("decode dm inbox state: {e}"))?
             };
             network
@@ -1884,7 +1885,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             match update {
                 UpdateData::State(bytes) if !bytes.as_ref().is_empty() => {
                     if let Ok(incoming) =
-                        ciborium::de::from_reader::<DmInboxStateV1, _>(bytes.as_ref())
+                        fora_core::cbor_de::decode_slice::<DmInboxStateV1>(bytes.as_ref())
                     {
                         let delta = DmInboxDeltaV1 {
                             recipient_keys: incoming.recipient_keys,
@@ -1899,7 +1900,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
                 UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
                     if let Ok(delta) =
-                        ciborium::de::from_reader::<DmInboxDeltaV1, _>(bytes.as_ref())
+                        fora_core::cbor_de::decode_slice::<DmInboxDeltaV1>(bytes.as_ref())
                     {
                         if next_state.apply_delta(&record.params, &delta).is_ok() {
                             changed = true;
@@ -1909,7 +1910,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 UpdateData::StateAndDelta { state, delta } => {
                     if !state.as_ref().is_empty() {
                         if let Ok(incoming) =
-                            ciborium::de::from_reader::<DmInboxStateV1, _>(state.as_ref())
+                            fora_core::cbor_de::decode_slice::<DmInboxStateV1>(state.as_ref())
                         {
                             let d = DmInboxDeltaV1 {
                                 recipient_keys: incoming.recipient_keys,
@@ -1924,7 +1925,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                     if !delta.as_ref().is_empty() {
                         if let Ok(d) =
-                            ciborium::de::from_reader::<DmInboxDeltaV1, _>(delta.as_ref())
+                            fora_core::cbor_de::decode_slice::<DmInboxDeltaV1>(delta.as_ref())
                         {
                             if next_state.apply_delta(&record.params, &d).is_ok() {
                                 changed = true;
@@ -1985,7 +1986,7 @@ async fn process_incoming_entries(
                 continue;
             }
         };
-        let payload: DmInboxPayloadV1 = match ciborium::de::from_reader(plaintext.as_slice()) {
+        let payload: DmInboxPayloadV1 = match fora_core::cbor_de::decode_slice(plaintext.as_slice()) {
             Ok(p) => p,
             Err(e) => {
                 warn!("DM inbox payload decode failed: {e}");

@@ -4,6 +4,7 @@
 //! member can clear the address from the current state with a tombstone. The
 //! contract keeps one record per member and rejects older versions.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::privacy::SealedBytes;
 use crate::board_state::ChatBoardParametersV1;
@@ -241,7 +242,7 @@ impl ComposableState for MailAddressesV1 {
             id == owner_id || id == current_owner || members.contains_key(&id)
         });
         self.records
-            .sort_by_key(|authorized| authorized.record.member_id);
+            .compact_sort_by_key(|authorized| authorized.record.member_id);
         Ok(())
     }
 }

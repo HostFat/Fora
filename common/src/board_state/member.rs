@@ -1,3 +1,4 @@
+use crate::sort::CompactSort;
 use crate::board_state::ban::BansV1;
 use crate::board_state::id::BoardId;
 use crate::board_state::ChatBoardParametersV1;
@@ -266,7 +267,7 @@ impl ComposableState for MembersV1 {
         self.remove_banned_members(&parent_state.bans, parameters);
 
         // Sort for deterministic ordering (CRDT convergence requirement)
-        self.members.sort_by_key(|m| m.member.id());
+        self.members.compact_sort_by_key(|m| m.member.id());
 
         // Deterministically resolve concurrent duplicate GhostKey / Viso
         // credentials by keeping the member with the smallest MemberId so

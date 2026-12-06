@@ -11,6 +11,7 @@
 //! future, not the past: records dated before the deactivation stay valid,
 //! and a deactivated key can never sign again on this board.
 
+use crate::sort::CompactSort;
 use crate::board_state::member::MemberId;
 use crate::board_state::rate_limit::system_time_ms;
 use crate::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
@@ -167,7 +168,7 @@ impl AuthorizedOwnerTransfer {
         mut approvals: Vec<AuthorizedSuccessionVoteV1>,
         finalizer_sk: &ForaSigningKey,
     ) -> Self {
-        approvals.sort_by_key(|entry| (entry.vote.voter.0 .0, entry.vote.digest()));
+        approvals.compact_sort_by_key(|entry| (entry.vote.voter.0 .0, entry.vote.digest()));
         Self {
             signature: finalizer_sk.sign_governance_cbor(SIGNING_DOMAIN_GOVERNANCE, &transfer),
             transfer,
@@ -494,7 +495,7 @@ impl OwnershipV1 {
             .map(|admin| admin.admin.id())
             .filter(|id| *id != owner && !self.is_deactivated_now(id))
             .collect();
-        admins.sort_by_key(|id| id.0 .0);
+        admins.compact_sort_by_key(|id| id.0 .0);
         admins.dedup();
         admins
     }
@@ -842,7 +843,7 @@ impl OwnershipV1 {
         let mut pending_deactivations = std::mem::take(&mut self.deactivations);
         let mut candidate_transfers = std::mem::take(&mut self.transfers);
 
-        candidate_transfers.sort_by_cached_key(|entry| {
+        candidate_transfers.compact_sort_by_cached_key(|entry| {
             (
                 entry.transfer.generation,
                 entry.transfer.digest(),
@@ -867,7 +868,7 @@ impl OwnershipV1 {
             }
         }
 
-        pending_deactivations.sort_by_cached_key(|entry| {
+        pending_deactivations.compact_sort_by_cached_key(|entry| {
             (
                 entry.deactivation.member.0 .0,
                 std::cmp::Reverse(entry.deactivation.generation),
@@ -924,7 +925,7 @@ impl OwnershipV1 {
                     && self.verify_pending_vote(vote, state, parameters).is_ok()
             })
             .collect();
-        votes.sort_by_cached_key(|entry| {
+        votes.compact_sort_by_cached_key(|entry| {
             (
                 entry.vote.voter.0 .0,
                 std::cmp::Reverse(system_time_ms(entry.vote.signed_at)),

@@ -337,7 +337,8 @@ impl TopicStateV1 {
             });
         if let Some(entry) = best {
             if let SealedBytes::Public { value } = &entry.action.payload {
-                if let Ok(update) = ciborium::de::from_reader::<TopicPowUpdateV1, _>(value.as_slice())
+                if let Ok(update) =
+                    fora_core::cbor_de::decode_slice::<TopicPowUpdateV1>(value.as_slice())
                 {
                     return update.pow_bits.min(MAX_POST_POW_BITS);
                 }
@@ -1020,7 +1021,7 @@ impl TopicStateV1 {
             let SealedBytes::Public { value } = &action.payload else {
                 return Err("SetPostPow payload must be public".to_string());
             };
-            let update: TopicPowUpdateV1 = ciborium::de::from_reader(value.as_slice())
+            let update: TopicPowUpdateV1 = fora_core::cbor_de::decode_slice(value.as_slice())
                 .map_err(|error| format!("decode SetPostPow payload: {error}"))?;
             if update.pow_bits > MAX_POST_POW_BITS {
                 return Err(format!(

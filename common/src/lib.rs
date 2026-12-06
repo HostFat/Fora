@@ -1,8 +1,11 @@
 pub mod board_state;
+pub mod cbor_de;
 pub mod chat_delegate;
 pub mod crypto;
 pub mod crypto_values;
+#[cfg(not(feature = "slim-root"))]
 pub mod dm_inbox;
+pub mod sort;
 pub mod util;
 
 /// Contract revision marker. Bump it when the board contract changes: the

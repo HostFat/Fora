@@ -1,6 +1,7 @@
 //! Forum-wide top news / announcement banner (`BoardNewsBar`) and its editor
 //! (`BoardNewsField`) for the board owner and owner-authorized admins.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{
     dismiss_board_notice, is_board_notice_dismissed, topic_contract, BOARDS, CURRENT_BOARD,
 };
@@ -139,7 +140,7 @@ pub fn BoardNewsField(
                 (last_activity, id_b58, title)
             })
             .collect();
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.compact_sort_by(|a, b| b.0.cmp(&a.0));
         items.truncate(50);
         items
             .into_iter()

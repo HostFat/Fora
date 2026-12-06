@@ -1,6 +1,7 @@
 //! Classic forum board home & section view (`TopicIndexView`) backed by
 //! `SectionedTopicIndex` contracts.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::topic_contract;
 use crate::components::app::{
@@ -306,7 +307,7 @@ pub fn TopicIndexView(
         .filter(|entry| !entry.section.deleted)
         .cloned()
         .collect();
-    sections.sort_by_key(|entry| entry.section.display_order_key());
+    sections.compact_sort_by_key(|entry| entry.section.display_order_key());
 
     let active_filter = (*active_section_filter.read()).filter(|id| {
         sections
@@ -487,7 +488,7 @@ pub fn TopicIndexView(
         .collect();
 
     let current_sort = *sort_mode.read();
-    topics.sort_by(|left, right| {
+    topics.compact_sort_by(|left, right| {
         let left_pinned = board_data.board_state.topics.is_pinned(&left.entry.topic_id);
         let right_pinned = board_data.board_state.topics.is_pinned(&right.entry.topic_id);
         right_pinned

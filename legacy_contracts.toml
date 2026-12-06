@@ -157,3 +157,59 @@ version = "v843"
 description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
 date = "2026-12-06"
 code_hash = "eff00b15cf08221df1f8e6bc9967949b2a2e7f7ccebfabec4db107970c250bf1"
+
+[[entry]]
+kind = "board"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "0ef0f702a0be8c03cc93dd1005845281e356a4ca25fe602c9e415aa9a1930fee"
+
+[[entry]]
+kind = "section"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "54a5ef6eaf6abd06cce9cd89aa7a27a188a822a0e126cccdeae6ec55fe98dfad"
+
+[[entry]]
+kind = "topic"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "242391394df266c0e705e150e00319d8c78ba1574022ac4a487a0c7e4f805d14"
+
+[[entry]]
+kind = "member"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "19e76fac6aa836f39cfb8b7b06fdd4f23e6052d67c771f705c7e9ef2da1db9fc"
+
+[[entry]]
+kind = "profile"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "0f81a5df2a803801289e22cd367f9f5984d48c4c76cc3ef2c0571398a0258224"
+
+[[entry]]
+kind = "secret"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "dc4f6126619688419f4992367c44eb5a0af94fe05363a81fe2de7a96e50449d7"
+
+[[entry]]
+kind = "moderation"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "2318d2814bf94218b0c2c0124bbdba8cead2f9133318d969cb81e3561352c32f"
+
+[[entry]]
+kind = "activity"
+version = "v852"
+description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
+date = "2026-12-06"
+code_hash = "dffa1f765b3581f03b09dfc88fe3f7d643779e827406fd13a0d2917f77f2b7b7"

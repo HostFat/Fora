@@ -9,6 +9,7 @@
 //!   to the parent board,
 //! - `summarize`/`delta` sync only new or bumped versions instead of full state.
 
+use crate::sort::CompactSort;
 use crate::board_state::mail_addresses::{
     AuthorizedMailAddress, MailAddressRecord, MailAddressesV1, MAX_MAIL_ADDRESS_BYTES,
 };
@@ -500,13 +501,13 @@ impl ProfileStateV1 {
 
     /// Deterministic order so independent merges produce the same bytes.
     fn normalize(&mut self) {
-        self.entries.sort_by_key(|entry| {
+        self.entries.compact_sort_by_key(|entry| {
             (
                 *entry.info.member_id.as_bytes(),
                 entry.info.version,
             )
         });
-        self.mail_addresses.sort_by_key(|entry| {
+        self.mail_addresses.compact_sort_by_key(|entry| {
             (
                 *entry.record.member_id.as_bytes(),
                 entry.record.version,
@@ -541,7 +542,7 @@ pub fn merge_into_mail_addresses(
     }
     target
         .records
-        .sort_by_key(|entry| *entry.record.member_id.as_bytes());
+        .compact_sort_by_key(|entry| *entry.record.member_id.as_bytes());
 }
 
 /// Merge profile records onto a board's legacy member-info list for display.

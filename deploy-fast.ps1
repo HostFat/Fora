@@ -382,10 +382,20 @@ Set-Content -Path (Join-Path $publicDir.FullName 'version.txt') -Value "$chosenV
 $items = Get-ChildItem $publicDir.FullName -Force | Select-Object -ExpandProperty Name
 if (-not $items) { throw "The public directory is empty." }
 if (Test-Path $archive) { Remove-Item $archive -Force }
+$tarVersion = (& tar --version 2>$null) -join ' '
 if ($Production) {
-    & tar -cJf $archive -C $publicDir.FullName @items
+    if ($tarVersion -match 'bsdtar') {
+        & tar -cJf $archive --options "xz:compression-level=9,xz:threads=0" -C $publicDir.FullName @items
+    } else {
+        $prevXzOpt = $env:XZ_OPT
+        $env:XZ_OPT = '-9 -T0'
+        try {
+            & tar -cJf $archive -C $publicDir.FullName @items
+        } finally {
+            $env:XZ_OPT = $prevXzOpt
+        }
+    }
 } else {
-    $tarVersion = (& tar --version 2>$null) -join ' '
     if ($tarVersion -match 'bsdtar') {
         & tar -cJf $archive --options "xz:compression-level=1,xz:threads=0" -C $publicDir.FullName @items
     } else {

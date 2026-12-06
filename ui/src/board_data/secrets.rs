@@ -1,5 +1,6 @@
 //! Board, restricted-category, and post-quantum secret management for `BoardData`.
 
+use fora_core::sort::CompactSort;
 use super::*;
 
 impl BoardData {
@@ -130,7 +131,7 @@ impl BoardData {
             .flat_map(|role| self.board_state.roles.members_of_role(role))
             .collect();
         readers.push(self.current_owner_id());
-        readers.sort_by_key(|m| m.0 .0);
+        readers.compact_sort_by_key(|m| m.0 .0);
         readers.dedup();
         readers
     }
@@ -887,7 +888,7 @@ impl BoardData {
             .map(|member| member.member.id())
             .collect();
         live.push(current_owner_id);
-        live.sort_by_key(|member| member.0 .0);
+        live.compact_sort_by_key(|member| member.0 .0);
         live.dedup();
 
         let mut recipients = Vec::new();

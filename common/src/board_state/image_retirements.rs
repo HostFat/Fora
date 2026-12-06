@@ -10,6 +10,7 @@
 //! Retiring here does not delete bytes from nodes that never see this board;
 //! it stops the forum from distributing the image.
 
+use crate::sort::CompactSort;
 use crate::board_state::message::MessageId;
 use crate::board_state::roles::{
     resolve_signer_key, verify_image_retire_authority, AuthorityProof,
@@ -165,7 +166,7 @@ impl ImageRetirementsV1 {
         self.retirements
             .retain(|entry| verify_retirement(state, parameters, entry).is_ok());
         self.retirements
-            .sort_by_cached_key(|entry| (entry.id().0 .0, sig_tie_hash(&entry.signature)));
+            .compact_sort_by_cached_key(|entry| (entry.id().0 .0, sig_tie_hash(&entry.signature)));
         self.retirements.dedup_by_key(|entry| entry.id());
     }
 }
@@ -256,7 +257,7 @@ impl ComposableState for ImageRetirementsV1 {
                 None => next.retirements.push(entry.clone()),
             }
         }
-        next.retirements.sort_by_cached_key(|entry| entry.id().0 .0);
+        next.retirements.compact_sort_by_cached_key(|entry| entry.id().0 .0);
         *self = next;
         Ok(())
     }

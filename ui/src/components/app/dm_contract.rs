@@ -4,6 +4,7 @@
 //! local map of conversation states, sends deltas and routes contract
 //! responses. The Messages UI is built on top of this module.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::dm_delegate;
 use crate::constants::{load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
@@ -122,7 +123,7 @@ impl DmConversation {
                 }
             }
         }
-        out.sort_by_key(|m| (m.message.created_at, m.message.id));
+        out.compact_sort_by_key(|m| (m.message.created_at, m.message.id));
         out
     }
 
@@ -823,7 +824,7 @@ pub fn conversations() -> Vec<(ContractInstanceId, DmConversation)> {
         .iter()
         .map(|(id, conversation)| (*id, conversation.clone()))
         .collect();
-    values.sort_by_key(|(_, conversation)| {
+    values.compact_sort_by_key(|(_, conversation)| {
         std::cmp::Reverse(
             crate::components::app::dm_inbox_contract::latest_activity_for_conversation(
                 conversation,

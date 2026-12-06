@@ -88,7 +88,6 @@ chrono.workspace = true
 data-encoding.workspace = true
 serde_bytes = "0.11"
 markdown = "1.0.0-alpha.21"
-identicon-rs = "7.1"
 base64.workspace = true
 ciborium.workspace = true
 js-sys = "0.3.64"

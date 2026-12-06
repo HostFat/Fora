@@ -1,5 +1,6 @@
 //! Reusable reaction bar and poll widgets rendered inside `TopicView`.
 
+use fora_core::sort::CompactSort;
 use super::*;
 use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::i18n::{t, tf};
@@ -590,7 +591,7 @@ pub(super) fn PollBlock(
                                     next.remove(pos);
                                 } else {
                                     next.push(idx);
-                                    next.sort_unstable();
+                                    next.compact_sort();
                                 }
                                 next
                             } else {

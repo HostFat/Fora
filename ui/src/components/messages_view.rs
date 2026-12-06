@@ -3,6 +3,7 @@
 //! chat with reply quotes & message actions on the right) and single-pane
 //! navigation on mobile.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::{dm_contract, dm_delegate, dm_inbox_contract, BOARDS, CURRENT_BOARD};
 use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::components::icons::{BackHomeIcons, Ld};
@@ -221,7 +222,7 @@ fn aggregate_dm_reactions(
             true
         })
         .collect();
-    events.sort_by(|a, b| {
+    events.compact_sort_by(|a, b| {
         a.message
             .created_at
             .cmp(&b.message.created_at)
@@ -274,7 +275,7 @@ fn aggregate_dm_reactions(
                 (stamp, emoji, reactors)
             })
             .collect();
-        ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        ordered.compact_sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         if ordered.len() > MAX_DM_REACTIONS_PER_MESSAGE {
             let excess = ordered.len() - MAX_DM_REACTIONS_PER_MESSAGE;
             ordered.drain(..excess);
@@ -506,7 +507,7 @@ pub fn MessagesView() -> Element {
                 short_id: short,
             });
         }
-        out.sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
+        out.compact_sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
         out
     });
 
@@ -549,7 +550,7 @@ pub fn MessagesView() -> Element {
             .filter(|(id, _)| dm_inbox_contract::is_conversation_archived(*id) == in_archive_mode)
             .cloned()
             .collect();
-    visible_conversations.sort_by(|(id_a, conv_a), (id_b, conv_b)| {
+    visible_conversations.compact_sort_by(|(id_a, conv_a), (id_b, conv_b)| {
         let ts_a = dm_inbox_contract::latest_visible_activity_for_conversation(*id_a, conv_a);
         let ts_b = dm_inbox_contract::latest_visible_activity_for_conversation(*id_b, conv_b);
         ts_b.cmp(&ts_a).then_with(|| id_a.cmp(id_b))
@@ -610,7 +611,7 @@ pub fn MessagesView() -> Element {
                 }
             }
         }
-        hits.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        hits.compact_sort_by(|a, b| b.created_at.cmp(&a.created_at));
         hits.truncate(30);
         hits
     };

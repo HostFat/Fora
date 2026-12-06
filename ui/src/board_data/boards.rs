@@ -1,5 +1,6 @@
 //! Multi-board collection, identity profiles, and board lifecycle helpers.
 
+use fora_core::sort::CompactSort;
 use super::*;
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
@@ -65,7 +66,7 @@ impl SigningKeyVault {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut vault = ciborium::de::from_reader::<Self, _>(bytes).ok()?;
+        let mut vault = fora_core::cbor_de::decode_slice::<Self>(bytes).ok()?;
         if vault.version == 0 {
             vault.version = SIGNING_KEY_VAULT_VERSION;
         }
@@ -545,7 +546,7 @@ impl Boards {
             .copied()
             .filter(|key| !keys.contains(key))
             .collect();
-        extra.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        extra.compact_sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         keys.extend(extra);
         keys
     }
@@ -644,7 +645,7 @@ impl Boards {
     pub fn decode(bytes: &[u8]) -> Option<Boards> {
         use dioxus::logger::tracing::warn;
 
-        if let Ok(mut boards) = ciborium::de::from_reader::<Boards, _>(bytes) {
+        if let Ok(mut boards) = fora_core::cbor_de::decode_slice::<Boards>(bytes) {
             boards.clear_removed_for_present();
             boards.refresh_contract_keys();
             return Some(boards);
@@ -653,7 +654,7 @@ impl Boards {
             Ok(v) => v,
             Err(_) => {
                 // Fallback: try direct LegacyBoardsV1 profile rescue.
-                let legacy = ciborium::de::from_reader::<LegacyBoardsV1, _>(bytes).ok()?;
+                let legacy = fora_core::cbor_de::decode_slice::<LegacyBoardsV1>(bytes).ok()?;
                 return Some(Boards {
                     map: HashMap::new(),
                     current_board_key: None,
@@ -1078,9 +1079,9 @@ impl Boards {
                 linkability.derived_boards.push(*owner);
             }
         }
-        linkability.public_boards.sort_by_key(|vk| vk.to_bytes());
-        linkability.private_boards.sort_by_key(|vk| vk.to_bytes());
-        linkability.derived_boards.sort_by_key(|vk| vk.to_bytes());
+        linkability.public_boards.compact_sort_by_key(|vk| vk.to_bytes());
+        linkability.private_boards.compact_sort_by_key(|vk| vk.to_bytes());
+        linkability.derived_boards.compact_sort_by_key(|vk| vk.to_bytes());
         linkability.linked_across =
             !linkability.public_boards.is_empty() && !linkability.private_boards.is_empty();
         linkability

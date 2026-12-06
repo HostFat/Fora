@@ -1,5 +1,6 @@
 //! Local notifications: unread topics and per-board notification settings.
 
+use fora_core::sort::CompactSort;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
@@ -211,7 +212,7 @@ fn TopicNotificationsView() -> Element {
             })
             .collect()
     };
-    unread.sort_by_key(|entry| std::cmp::Reverse(entry.3));
+    unread.compact_sort_by_key(|entry| std::cmp::Reverse(entry.3));
 
     let has_more_pages = crate::components::app::section_contract::has_more_pages(owner);
     let board_id = bs58::encode(board_data.owner_vk.as_bytes()).into_string();
