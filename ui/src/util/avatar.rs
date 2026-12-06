@@ -21,7 +21,8 @@ pub fn get_avatar(member_id: &MemberId) -> String {
 
     let hash = *blake3::hash(member_id.as_bytes()).as_bytes();
     // Derive a vivid, legible foreground hue and soft tinted background.
-    let hue = ((hash[0] as u16) * 360) / 256;
+    // Use u32 so `255 * 360 = 91_800` never overflows in debug or release builds.
+    let hue = ((hash[0] as u32) * 360) / 256;
     let sat = 58 + (hash[1] % 22);
     let light = 42 + (hash[2] % 16);
 
@@ -67,4 +68,34 @@ pub fn get_avatar(member_id: &MemberId) -> String {
         cache.insert(*member_id, data_url.clone());
     }
     data_url
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_valid_svg_across_full_hash_byte_range() {
+        let mut saw_high_hue_byte = false;
+        for i in 0u16..600 {
+            let mut bytes = [0u8; 32];
+            bytes[0..2].copy_from_slice(&i.to_le_bytes());
+            let id = MemberId::from_bytes(bytes);
+            let h = *blake3::hash(id.as_bytes()).as_bytes();
+            if h[0] >= 183 {
+                saw_high_hue_byte = true;
+            }
+            let url = get_avatar(&id);
+            let encoded = url
+                .strip_prefix("data:image/svg+xml;base64,")
+                .expect("avatar data URL prefix");
+            let svg = String::from_utf8(STANDARD.decode(encoded).expect("valid base64"))
+                .expect("valid UTF-8 SVG");
+            assert!(svg.starts_with("<svg ") && svg.ends_with("</g></svg>"));
+            assert!(svg.contains("<rect x="));
+            // Deterministic on repeat lookup (including across cache eviction).
+            assert_eq!(url, get_avatar(&id));
+        }
+        assert!(saw_high_hue_byte);
+    }
 }
