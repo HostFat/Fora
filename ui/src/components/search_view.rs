@@ -294,6 +294,7 @@ fn TopicSearchView() -> Element {
                     r#type: "button",
                     class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                     title: t("Back to forum"),
+                    aria_label: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
@@ -301,7 +302,7 @@ fn TopicSearchView() -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", {t("Forum")} }
+                    span { {t("Forum")} }
                 }
                 h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 inline-flex items-center gap-2",
                     crate::components::icons::Ld {

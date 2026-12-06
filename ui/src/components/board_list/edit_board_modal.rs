@@ -359,17 +359,20 @@ pub fn BoardSettingsContent(
                         BoardNameField {
                             board_vk,
                             config: config.clone(),
-                            is_owner: true
+                            is_owner: true,
+                            is_modal,
                         }
                         super::contact_mail_field::ContactMailField {
                             board_vk,
                             config: config.clone(),
-                            is_owner: true
+                            is_owner: true,
+                            is_modal,
                         }
                         super::read_only_field::ReadOnlyField {
                             board_vk,
                             config: config.clone(),
-                            is_owner: true
+                            is_owner: true,
+                            is_modal,
                         }
                     }
                 }
@@ -396,7 +399,8 @@ pub fn BoardSettingsContent(
                         BoardEntryPolicyField {
                             board_vk,
                             config: config.clone(),
-                            is_owner: true
+                            is_owner: true,
+                            is_modal,
                         }
                     }
                 }
@@ -410,12 +414,14 @@ pub fn BoardSettingsContent(
                         BoardFeatureSwitchesField {
                             board_vk,
                             config: config.clone(),
-                            is_owner: true
+                            is_owner: true,
+                            is_modal,
                         }
                         super::image_limits_field::ImageLimitsField {
                             board_vk,
                             config: config.clone(),
-                            is_owner: true
+                            is_owner: true,
+                            is_modal,
                         }
                     }
                 }
@@ -608,10 +614,24 @@ pub fn BoardSettingsContent(
                                     }
                                 }
 
+                                if !editing_board
+                                    .read()
+                                    .as_ref()
+                                    .is_some_and(|b| b.founding_owner_key().is_some())
+                                {
+                                    p { class: "text-[11px] text-amber-400",
+                                        {t("Public Directory listings must be signed with the forum's founding owner key. This device does not hold the founding key after ownership transfer.")}
+                                    }
+                                }
+
                                 div { class: "flex items-center gap-2 flex-wrap pt-1",
                                     button {
                                         r#type: "button",
-                                        disabled: *dir_busy.read(),
+                                        disabled: *dir_busy.read()
+                                            || !editing_board
+                                                .read()
+                                                .as_ref()
+                                                .is_some_and(|b| b.founding_owner_key().is_some()),
                                         class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium transition-colors",
                                         onclick: move |_| {
                                             let desc = dir_desc.read().trim().to_string();
@@ -630,7 +650,8 @@ pub fn BoardSettingsContent(
                                                 ));
                                                 return;
                                             }
-                                            let board_info = BOARDS.peek().map.get(&board_vk).map(|b| {
+                                            let board_info = BOARDS.peek().map.get(&board_vk).and_then(|b| {
+                                                let founding_sk = b.founding_owner_key()?.clone();
                                                 let name = b
                                                     .board_state
                                                     .configuration
@@ -640,15 +661,18 @@ pub fn BoardSettingsContent(
                                                     .as_public_bytes()
                                                     .and_then(|raw| String::from_utf8(raw.to_vec()).ok())
                                                     .unwrap_or_else(|| t("Public Forum"));
-                                                (b.owner_key().clone(), name)
+                                                Some((founding_sk, name))
                                             });
                                             let Some((owner_sk, board_name)) = board_info else {
+                                                crate::components::app::toasts::show_error(t(
+                                                    "Only the forum's founding owner key can publish to the Public Directory.",
+                                                ));
                                                 return;
                                             };
                                             let chosen_pow = *dir_pow_bits.read();
                                             let want_gk = *dir_attach_gk.read();
                                             let force_new_gk = *dir_replace_gk.read();
-                                            let reusable_gk = crate::components::app::directory_contract::listing_for_board(&board_vk)
+                                            let reusable_gk = crate::components::app::directory_contract::listing_for_board_peek(&board_vk)
                                                 .and_then(|l| {
                                                     let params = crate::components::app::directory_contract::directory_params();
                                                     if l.verified_ghostkey(&params).is_some() {
@@ -671,7 +695,7 @@ pub fn BoardSettingsContent(
                                                             }
                                                         });
                                                         let params = crate::components::app::directory_contract::directory_params();
-                                                        let owner_bytes = owner_sk.key_set_id().to_bytes();
+                                                        let owner_bytes = board_vk.to_bytes();
                                                         match crate::components::app::ghostkey::sign_directory_listing_ghostkey_with_picker(
                                                             &params.namespace,
                                                             &owner_bytes,
@@ -762,7 +786,11 @@ pub fn BoardSettingsContent(
                                     if existing_listing.is_some() {
                                         button {
                                             r#type: "button",
-                                            disabled: *dir_busy.read(),
+                                            disabled: *dir_busy.read()
+                                                || !editing_board
+                                                    .read()
+                                                    .as_ref()
+                                                    .is_some_and(|b| b.founding_owner_key().is_some()),
                                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-red-500/10 border border-border text-icon-danger text-xs font-medium transition-colors disabled:opacity-50",
                                             onclick: move |_| {
                                                 crate::components::confirm_modal::ask_confirm(
@@ -774,8 +802,11 @@ pub fn BoardSettingsContent(
                                                             .peek()
                                                             .map
                                                             .get(&board_vk)
-                                                            .map(|b| b.owner_key().clone());
+                                                            .and_then(|b| b.founding_owner_key().cloned());
                                                         let Some(owner_sk) = owner_sk else {
+                                                            crate::components::app::toasts::show_error(t(
+                                                                "Only the forum's founding owner key can remove a Public Directory listing.",
+                                                            ));
                                                             return;
                                                         };
                                                         if let Ok(mut w) = dir_busy.try_write() {
@@ -875,6 +906,7 @@ pub fn BoardSettingsContent(
                     crate::components::board_list::board_features_field::PublicForumLinkCard {
                         board_vk,
                         open_join_enabled: config.open_join_enabled,
+                        is_modal,
                     }
                     div { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                         BoardDirectoryActivityControls { board_vk, is_modal }
@@ -1140,6 +1172,7 @@ pub fn EditBoardModal() -> Element {
             },
             onkeydown: move |evt| {
                 if evt.key() == Key::Escape {
+                    evt.prevent_default();
                     EDIT_BOARD_MODAL.write().board = None;
                 }
             },

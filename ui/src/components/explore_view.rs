@@ -546,6 +546,25 @@ pub fn ExploreView() -> Element {
         )
     });
 
+    let ranked_lists = use_memo(move || {
+        let snapshot_guard = evaluated_snapshot.read();
+        let evaluated_entries = &snapshot_guard.3;
+        let query = search_query.read().trim().to_string();
+        let cur_tag = selected_tag.read().clone();
+        let prefs = DIRECTORY_FILTER_PREFS.read();
+
+        let matching_query: Vec<EvaluatedEntry> = evaluated_entries
+            .iter()
+            .filter(|e| matches_filters(&e.entry, &query, &cur_tag))
+            .cloned()
+            .collect();
+
+        let active_now = rank_active_now(&matching_query, &prefs);
+        let top_30d = rank_top_30d(&matching_query, &prefs);
+        let newest_boards = rank_newest(&matching_query, &prefs);
+        (active_now, top_30d, newest_boards)
+    });
+
     let hidden_boards = DIRECTORY_HIDDEN_BOARDS.read().clone();
     let hidden_count = hidden_boards.len();
     let filter_prefs = DIRECTORY_FILTER_PREFS.read().clone();
@@ -571,18 +590,10 @@ pub fn ExploreView() -> Element {
     ) = *snapshot_guard;
     let total_listed = evaluated_entries.len();
 
-    let query = search_query.read().trim().to_string();
     let cur_tag = selected_tag.read().clone();
 
-    let matching_query: Vec<EvaluatedEntry> = evaluated_entries
-        .iter()
-        .filter(|e| matches_filters(&e.entry, &query, &cur_tag))
-        .cloned()
-        .collect();
-
-    let active_now = rank_active_now(&matching_query, &filter_prefs);
-    let top_30d = rank_top_30d(&matching_query, &filter_prefs);
-    let newest_boards = rank_newest(&matching_query, &filter_prefs);
+    let ranked_guard = ranked_lists.read();
+    let (ref active_now, ref top_30d, ref newest_boards) = *ranked_guard;
 
     // Build compact human-readable active filter pills when non-default view filters are set.
     let mut active_filter_pills: Vec<String> = Vec::new();
@@ -685,6 +696,7 @@ pub fn ExploreView() -> Element {
                         r#type: "button",
                         class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                         title: t("Back"),
+                        aria_label: t("Back"),
                         onclick: move |_| {
                             if let Some(win) = window() {
                                 let _ = win.location().set_hash(&back_target);
@@ -748,6 +760,7 @@ pub fn ExploreView() -> Element {
                         r#type: "button",
                         class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
                         title: t("Refresh directory from Freenet"),
+                        aria_label: t("Refresh"),
                         disabled: loading,
                         onclick: move |_| {
                             spawn(async {
@@ -950,13 +963,13 @@ pub fn ExploreView() -> Element {
                                 }
                             } else {
                                 div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
-                                    for item in newest_boards.into_iter() {
+                                    for item in newest_boards.iter() {
                                         {
                                             let key = bs58::encode(item.entry.listing.board_owner).into_string();
                                             rsx! {
                                                 DirectoryBoardCard {
                                                     key: "new-{key}",
-                                                    item,
+                                                    item: item.clone(),
                                                     now,
                                                     weighted_ranking,
                                                 }
@@ -1024,13 +1037,13 @@ pub fn ExploreView() -> Element {
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
-                                        for item in active_now.into_iter() {
+                                        for item in active_now.iter() {
                                             {
                                                 let key = bs58::encode(item.entry.listing.board_owner).into_string();
                                                 rsx! {
                                                     DirectoryBoardCard {
                                                         key: "active-{key}",
-                                                        item,
+                                                        item: item.clone(),
                                                         now,
                                                         weighted_ranking,
                                                     }
@@ -1070,13 +1083,13 @@ pub fn ExploreView() -> Element {
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
-                                        for item in top_30d.into_iter() {
+                                        for item in top_30d.iter() {
                                             {
                                                 let key = bs58::encode(item.entry.listing.board_owner).into_string();
                                                 rsx! {
                                                     DirectoryBoardCard {
                                                         key: "top-{key}",
-                                                        item,
+                                                        item: item.clone(),
                                                         now,
                                                         weighted_ranking,
                                                     }

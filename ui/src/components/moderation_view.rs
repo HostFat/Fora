@@ -9,7 +9,6 @@ use crate::util::moderation_queue;
 use crate::util::{format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
-use wasm_bindgen_futures::spawn_local;
 
 #[component]
 pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Element {
@@ -134,7 +133,9 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
     let Some(board) = board.read().clone() else {
         return rsx! {};
     };
-    let is_owner = board.is_current_owner();
+    let is_owner = !crate::components::app::view_as_member()
+        && !board.spectator
+        && board.is_active_owner();
     let approval_required = board
         .board_state
         .configuration
@@ -260,6 +261,7 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                     for ban in banned_users.iter() {
                                         {
                                             let ban_id = ban.id();
+                                            let ban_key = bs58::encode(ban.ban.banned_user.as_bytes()).into_string();
                                             let banned_user = ban.ban.banned_user;
                                             let banned_nick = nick_of(banned_user);
                                             let banned_by_nick = nick_of(ban.banned_by);
@@ -274,7 +276,9 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                                 .map(|until| until <= chrono::Utc::now().timestamp_millis())
                                                 .unwrap_or(false);
                                             rsx! {
-                                                div { class: "bg-surface rounded-lg p-3 flex items-center gap-3",
+                                                div {
+                                                    key: "{ban_key}",
+                                                    class: "bg-surface rounded-lg p-3 flex items-center gap-3",
                                                     div { class: "w-8 h-8 bg-red-500/20 rounded-full flex items-center justify-center text-red-400 text-sm flex-shrink-0",
                                                         "{initial}"
                                                     }
@@ -402,15 +406,21 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                 let body = crate::components::app::topic_contract::report_body(
                                     &board, &report,
                                 );
-                                let reason = format!("{:?}", report.reason);
+                                let reason = t(report.reason.label());
                                 let topic = bs58::encode(report.topic_id.as_bytes()).into_string();
+                                let report_key = format!(
+                                    "{}-{:?}-{}",
+                                    topic, report.post_id, report.reporter
+                                );
                                 let board_key = bs58::encode(board.owner_vk.as_bytes()).into_string();
                                 let link = format!("#/forum/{board_key}/topic/{topic}");
                                 rsx! {
-                                    div { class: "bg-panel border border-border rounded-lg px-3 py-2",
+                                    div {
+                                        key: "{report_key}",
+                                        class: "bg-panel border border-border rounded-lg px-3 py-2",
                                         div { class: "flex flex-wrap items-center gap-3",
                                             div { class: "flex-1 min-w-48",
-                                                p { class: "text-text font-medium", "{title}" }
+                                                p { class: "text-text font-medium break-words", "{title}" }
                                                 p { class: "text-xs text-text-muted",
                                                     {tf("by {reporter} · {reason}", &[("reporter", &reporter), ("reason", &reason)])}
                                                     if let Some(post) = report.post_id {
@@ -451,7 +461,7 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                             }
                                         }
                                         if !body.trim().is_empty() {
-                                            p { class: "mt-2 text-sm text-text-muted", "{body}" }
+                                            p { class: "mt-2 text-sm text-text-muted break-words", "{body}" }
                                         }
                                     }
                                 }
@@ -478,9 +488,11 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                 let title = title.clone();
                                 let count = *count;
                                 rsx! {
-                                    div { class: "flex flex-wrap items-center gap-3 bg-panel border border-border rounded-lg px-3 py-2",
+                                    div {
+                                        key: "{topic}",
+                                        class: "flex flex-wrap items-center gap-3 bg-panel border border-border rounded-lg px-3 py-2",
                                         div { class: "flex-1 min-w-48",
-                                            p { class: "text-text font-medium", "{title}" }
+                                            p { class: "text-text font-medium break-words", "{title}" }
                                             p { class: "text-xs text-text-muted", {tf("{count} pending reply(ies)", &[("count", &count.to_string())])} }
                                         }
                                         button {
@@ -511,6 +523,7 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                     for (category_id, category) in restricted.iter() {
                         {
                             let category_id = *category_id;
+                            let cat_key = bs58::encode(category_id.as_bytes()).into_string();
                             let version = board
                                 .board_state
                                 .category_secrets
@@ -522,7 +535,9 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                             .unwrap_or_else(|| category.name.clone());
                             let section_label_for_confirm = section_label.clone();
                             rsx! {
-                                div { class: "flex flex-wrap items-center gap-3 text-sm",
+                                div {
+                                    key: "{cat_key}",
+                                    class: "flex flex-wrap items-center gap-3 text-sm",
                                     span { class: "text-text flex-1 min-w-32", "{section_label}" }
                                     span { class: "text-xs text-text-muted",
                                         "v{version.unwrap_or(0)}"
@@ -557,7 +572,7 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                                     if changed {
                                                         error.set(None);
                                                         crate::components::app::mark_needs_sync(board_key);
-                                                        spawn_local(async move {
+                                                        crate::util::safe_spawn_local(async move {
                                                             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
                                                         });
                                                     }

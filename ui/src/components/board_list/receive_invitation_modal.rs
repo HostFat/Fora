@@ -181,14 +181,15 @@ fn render_invitation_options(inv: Invitation) -> Element {
 /// Checks the membership status of the user in the board
 fn check_membership_status(inv: &Invitation, current_boards: &Boards) -> (bool, bool) {
     if let Some(board_data) = current_boards.map.get(&inv.board) {
-        let user_id = inv.invitee_signing_key.member_id();
-        let current_key_is_member = inv.invitee_signing_key.key_set_id() == board_data.owner_vk
+        let local_key_id = board_data.self_sk.member_id();
+        let current_key_is_member = board_data.is_active_owner()
+            || board_data.self_sk.key_set_id() == board_data.owner_vk
             || board_data
                 .board_state
                 .members
                 .members
                 .iter()
-                .any(|m| m.member.id() == user_id);
+                .any(|m| m.member.id() == local_key_id);
         let invited_member_exists = inv.invitee.as_ref().is_some_and(|invitee| {
             let invitee_id = invitee.member.id();
             board_data
@@ -212,7 +213,7 @@ fn render_already_member() -> Element {
             class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white font-medium rounded-lg transition-colors",
             onmounted: move |cx| {
                 let element = cx.data();
-                wasm_bindgen_futures::spawn_local(async move {
+                crate::util::safe_spawn_local(async move {
                     let _ = element.set_focus(true).await;
                 });
             },
@@ -233,6 +234,7 @@ fn render_restore_access_option(inv: Invitation) -> Element {
         .map(|invitee| invitee.member.id())
         .unwrap_or_else(|| inv.invitee_signing_key.member_id());
     let invitee = inv.invitee.clone();
+    let restore_sk = inv.invitee_signing_key.clone();
 
     rsx! {
         p { class: "text-text mb-2", {t("This invitation is for a member that already exists in the forum.")} }
@@ -243,17 +245,20 @@ fn render_restore_access_option(inv: Invitation) -> Element {
                 class: "px-4 py-2 bg-yellow-500 hover:bg-yellow-600 text-white font-medium rounded-lg transition-colors",
                 onmounted: move |cx| {
                     let element = cx.data();
-                    wasm_bindgen_futures::spawn_local(async move {
+                    crate::util::safe_spawn_local(async move {
                         let _ = element.set_focus(true).await;
                     });
                 },
                 onclick: {
                     let invitee = invitee.clone();
+                    let restore_sk = restore_sk.clone();
                     move |_| {
                         if let Some(invitee) = invitee.clone() {
-                            // Use with_mut for atomic update
+                            // Use with_mut for atomic update: restore both the
+                            // signed member entry and the local signing key.
                             BOARDS.with_mut(|boards| {
                                 if let Some(board_data) = boards.map.get_mut(&board) {
+                                    board_data.self_sk = restore_sk.clone();
                                     if let Some(member) = board_data
                                         .board_state
                                         .members
@@ -264,6 +269,9 @@ fn render_restore_access_option(inv: Invitation) -> Element {
                                         *member = invitee;
                                     }
                                 }
+                            });
+                            crate::util::safe_spawn_local(async {
+                                let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
                             });
                             // Mark board as needing sync after restoring member access (deferred)
                             mark_needs_sync(board);
@@ -400,7 +408,7 @@ fn accept_invitation(inv: Invitation, nickname: String) {
     // Trigger board processing so the synchronizer subscribes to the board
     // for the pending invite we just inserted.
     let result = SYNCHRONIZER
-        .write()
+        .peek()
         .get_message_sender()
         .unbounded_send(SynchronizerMessage::ProcessBoards)
         .map_err(|e| tf("Failed to send message: {error}", &[("error", &e.to_string())]));

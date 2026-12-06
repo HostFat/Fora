@@ -1935,6 +1935,16 @@ pub fn App() -> Element {
         apply_theme_to_dom(*APP_THEME.read());
     });
 
+    use_effect(move || {
+        let intercepted = INTERCEPTED_JOIN_TOKEN.read().clone();
+        if let Some(token) = intercepted {
+            *INTERCEPTED_JOIN_TOKEN.write() = None;
+            if let Some(win) = window() {
+                let _ = win.location().set_hash(&format!("/join/{token}"));
+            }
+        }
+    });
+
     let active_theme = *APP_THEME.read();
     let is_sidebar_mode = *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
@@ -2812,7 +2822,6 @@ fn Invite(invite_code: ReadSignal<String>) -> Element {
 /// Guard for board routes - returns Some(Element) if board not found, None if OK
 #[component]
 fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
-    let nav = navigator();
     // Resolve the route id (which may be the current owner or the visible
     // profile) to the BOARDS map key after render.
     use_effect(move || {
@@ -2858,14 +2867,6 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
             .map
             .get(&key)
             .is_some_and(|board| board.is_private() && board.get_secret().is_none())
-    });
-
-    use_effect(move || {
-        let intercepted = INTERCEPTED_JOIN_TOKEN.read().clone();
-        if let Some(token) = intercepted {
-            *INTERCEPTED_JOIN_TOKEN.write() = None;
-            nav.push(Route::JoinBoard { token });
-        }
     });
 
     if exists() {

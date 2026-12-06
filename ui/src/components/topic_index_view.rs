@@ -348,52 +348,79 @@ pub fn TopicIndexView(
         .filter(|id| topic_sections.iter().any(|(section_id, _)| section_id == id))
         .or_else(|| topic_sections.first().map(|(id, _)| *id));
 
-    // Helper closures for section stats (topic count, unread count, last activity, child boards)
-    let section_stats = |sec_id: MessageId| -> (usize, usize, Option<(String, String)>, Vec<(MessageId, String)>) {
-        let mut count = 0usize;
-        let mut unread = 0usize;
-        let mut newest_ts = 0i64;
-        let mut newest_author = String::new();
-        for entry in &all_topics {
-            let (sec, chain) = board_data
-                .board_state
-                .topics
-                .section_of(&entry.entry.topic_id);
-            if sec == Some(sec_id) || chain.contains(&sec_id) {
-                count += 1;
-                let last_at = board_data
-                    .board_state
-                    .topics
-                    .activity_for(&entry.entry.topic_id)
-                    .map(|a| a.activity.last_activity)
-                    .unwrap_or(entry.entry.created_at);
-                if last_at > board_data.topic_last_read(&entry.entry.topic_id) {
-                    unread += 1;
-                }
-                if last_at > newest_ts {
-                    newest_ts = last_at;
-                    newest_author = board_data
-                        .display_nickname(entry.entry.author)
-                        .unwrap_or_else(|| short_id(entry.entry.author));
-                }
+    // Precompute section stats in one pass over topics and sections (O(T + S) instead of O(S * T)).
+    let mut section_agg: std::collections::HashMap<
+        MessageId,
+        (usize, usize, i64, Option<fora_core::board_state::member::MemberId>),
+    > = std::collections::HashMap::new();
+    for entry in &all_topics {
+        let (sec, chain) = board_data
+            .board_state
+            .topics
+            .section_of(&entry.entry.topic_id);
+        let last_at = board_data
+            .board_state
+            .topics
+            .activity_for(&entry.entry.topic_id)
+            .map(|a| a.activity.last_activity)
+            .unwrap_or(entry.entry.created_at);
+        let is_unread = last_at > board_data.topic_last_read(&entry.entry.topic_id);
+        let mut targets: Vec<MessageId> = Vec::with_capacity(chain.len() + 1);
+        if let Some(s) = sec {
+            targets.push(s);
+        }
+        for ancestor in chain {
+            if !targets.contains(&ancestor) {
+                targets.push(ancestor);
             }
         }
-        let last_activity = if newest_ts > 0 {
-            Some((newest_author, format_time(newest_ts)))
-        } else {
-            None
-        };
-        let children: Vec<(MessageId, String)> = sections
-            .iter()
-            .filter(|e| !e.section.is_group && e.section.parent == Some(sec_id))
-            .map(|e| {
+        for target_id in targets {
+            let agg = section_agg.entry(target_id).or_insert((0, 0, 0, None));
+            agg.0 += 1;
+            if is_unread {
+                agg.1 += 1;
+            }
+            if last_at > agg.2 {
+                agg.2 = last_at;
+                agg.3 = Some(entry.entry.author);
+            }
+        }
+    }
+    let mut section_children: std::collections::HashMap<MessageId, Vec<(MessageId, String)>> =
+        std::collections::HashMap::new();
+    for e in &sections {
+        if !e.section.is_group {
+            if let Some(parent_id) = e.section.parent {
                 let name = topic_contract::section_name(&board_data, &e.section.id)
                     .unwrap_or_else(|| e.section.name.clone());
-                (e.section.id, name)
-            })
-            .collect();
-        (count, unread, last_activity, children)
-    };
+                section_children
+                    .entry(parent_id)
+                    .or_default()
+                    .push((e.section.id, name));
+            }
+        }
+    }
+    let section_stats =
+        |sec_id: MessageId| -> (usize, usize, Option<(String, String)>, Vec<(MessageId, String)>) {
+            let (count, unread, newest_ts, newest_author) = section_agg
+                .get(&sec_id)
+                .copied()
+                .unwrap_or((0, 0, 0, None));
+            let last_activity = if newest_ts > 0 {
+                let author_name = newest_author
+                    .map(|author| {
+                        board_data
+                            .display_nickname(author)
+                            .unwrap_or_else(|| short_id(author))
+                    })
+                    .unwrap_or_default();
+                Some((author_name, format_time(newest_ts)))
+            } else {
+                None
+            };
+            let children = section_children.get(&sec_id).cloned().unwrap_or_default();
+            (count, unread, last_activity, children)
+        };
 
     // Build breadcrumbs for active section
     let breadcrumbs: Vec<BreadcrumbItem> = {
@@ -1776,6 +1803,7 @@ pub fn TopicIndexView(
                                                             "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-text hover:bg-surface"
                                                         },
                                                         title: t("Quote this topic"),
+                                                        aria_label: t("Quote this topic"),
                                                         onclick: {
                                                             let author_quote = author_quote.clone();
                                                             let body_quote = body_quote.clone();
@@ -1800,6 +1828,7 @@ pub fn TopicIndexView(
                                                     r#type: "button",
                                                     class: "p-1.5 text-xs rounded text-text-muted hover:text-accent hover:bg-surface inline-flex items-center justify-center",
                                                     title: t("Copy link"),
+                                                    aria_label: t("Copy link"),
                                                     onclick: move |_| {
                                                         let url = crate::util::freenet_open_url(&format!(
                                                             "/forum/{bid_link}/topic/{tid_link}"
@@ -1814,6 +1843,7 @@ pub fn TopicIndexView(
                                                         r#type: "button",
                                                         class: "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-icon-danger hover:bg-surface items-center justify-center",
                                                         title: t("Report topic"),
+                                                        aria_label: t("Report topic"),
                                                         onclick: move |_| {
                                                             crate::components::confirm_modal::ask_confirm_with_input(
                                                                 t("Report topic"),

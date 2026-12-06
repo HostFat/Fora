@@ -37,7 +37,8 @@ pub fn BoardSidebar() -> Element {
     let hold_seq = use_signal(|| 0u64);
     let mut hold_start_y = use_signal(|| 0.0f64);
 
-    let entries = collect_board_entries();
+    let entries_memo = use_memo(collect_board_entries);
+    let entries = entries_memo.read();
     let query = search_query.read().trim().to_string();
     let FilteredBoardEntries {
         active_all,
@@ -166,13 +167,20 @@ pub fn BoardSidebar() -> Element {
                 }
             },
             onpointerup: move |_| {
-                finish_board_drag(hold_seq, dragging_key, drag_over_index, drag_origin_index);
+                finish_board_drag(
+                    hold_seq,
+                    dragging_key,
+                    drag_over_index,
+                    drag_origin_index,
+                    suppress_next_click,
+                );
             },
             onpointercancel: move |_| {
                 bump_signal_u64(hold_seq);
                 dragging_key.set(None);
                 drag_over_index.set(None);
                 drag_origin_index.set(None);
+                suppress_next_click.set(false);
             },
 
             // Sidebar header: logo + title + mode switch + collapse

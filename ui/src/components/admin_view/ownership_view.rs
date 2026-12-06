@@ -60,7 +60,6 @@ fn resolve_member_verifying_key(
 #[allow(clippy::too_many_arguments)]
 fn start_transfer(
     target: MemberId,
-    _ctx: ActionContext,
     owner_id: MemberId,
     parameters: ChatBoardParametersV1,
     outgoing: OutgoingOwnerAction,
@@ -883,11 +882,10 @@ pub fn OwnershipView() -> Element {
                                 {
                                     let member = *id;
                                     let member_id_str = member.to_string();
-                                    let click_ctx = ctx.clone();
                                     let click_parameters = parameters.clone();
                                     let is_revealed = *revealed_candidate_id.read() == Some(member);
                                     rsx! {
-                                        div { class: "flex flex-col gap-1.5",
+                                        div { key: "{member}", class: "flex flex-col gap-1.5",
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 button {
                                                     r#type: "button",
@@ -895,7 +893,6 @@ pub fn OwnershipView() -> Element {
                                                     disabled: *busy.read(),
                                                     onclick: move |_| start_transfer(
                                                         member,
-                                                        click_ctx.clone(),
                                                         owner_id,
                                                         click_parameters.clone(),
                                                         *outcome.peek(),

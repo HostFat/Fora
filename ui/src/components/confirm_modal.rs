@@ -17,7 +17,6 @@ pub struct ConfirmDialogState {
     pub message: String,
     pub confirm_label: String,
     pub cancel_label: String,
-    pub danger: bool,
     pub input_label: Option<String>,
     pub input_placeholder: Option<String>,
 }
@@ -88,7 +87,6 @@ pub fn ask_confirm(
         message: message.into(),
         confirm_label: confirm_label.into(),
         cancel_label: crate::i18n::t("Cancel"),
-        danger: true,
         input_label: None,
         input_placeholder: None,
     });
@@ -117,7 +115,6 @@ pub fn ask_confirm_with_input(
         message: message.into(),
         confirm_label: confirm_label.into(),
         cancel_label: crate::i18n::t("Cancel"),
-        danger: true,
         input_label: Some(input_label.into()),
         input_placeholder: Some(input_placeholder.into()),
     });
@@ -170,11 +167,7 @@ pub fn ConfirmModal() -> Element {
     };
 
     let has_input = state.input_label.is_some();
-    let confirm_btn_class = if state.danger {
-        "px-4 py-2 text-sm font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors"
-    } else {
-        "px-4 py-2 text-sm font-medium rounded-lg bg-accent hover:bg-accent/80 text-white transition-colors"
-    };
+    let confirm_btn_class = "px-4 py-2 text-sm font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors";
 
     rsx! {
         div {

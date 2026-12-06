@@ -363,6 +363,20 @@ pub(super) fn ReactionBar(
             if let Some(reactors) = reactions.get(&emoji) {
                 div {
                     class: "fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4",
+                    role: "dialog",
+                    aria_modal: "true",
+                    tabindex: "-1",
+                    onmounted: move |evt| {
+                        spawn(async move {
+                            let _ = evt.set_focus(true).await;
+                        });
+                    },
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if evt.key() == Key::Escape {
+                            evt.prevent_default();
+                            open_owners.set(None);
+                        }
+                    },
                     onclick: move |_| open_owners.set(None),
                     div {
                         class: "reaction-owners-popover w-full max-w-xs rounded-xl border border-border bg-panel p-4 shadow-xl",
@@ -370,7 +384,7 @@ pub(super) fn ReactionBar(
                         div { class: "mb-2 text-lg font-semibold text-text", {tf("{emoji} reactions", &[("emoji", &emoji)])} }
                         div { class: "space-y-1",
                             for reactor in reactors {
-                                div { class: "text-sm text-text",
+                                div { key: "{reactor}", class: "text-sm text-text",
                                     if *reactor == self_id {
                                         {t("You")}
                                     } else {
@@ -459,6 +473,8 @@ pub(super) fn PollBlock(
                             if edit_options.read().len() > 2 {
                                 button {
                                     r#type: "button",
+                                    title: t("Remove option"),
+                                    aria_label: t("Remove option"),
                                     class: "px-2 py-1 text-xs text-text-muted hover:text-red-400",
                                     onclick: move |_| {
                                         edit_options.with_mut(|list| {

@@ -17,7 +17,7 @@ use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use fora_core::board_state::identity::IdentityExport;
 use fora_core::board_state::member::MembersV1;
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::ChatBoardParametersV1;
 use fora_core::crypto::{ForaSigningKey, KeySetId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -55,7 +55,6 @@ impl Invitation {
 
 struct MemberDisplay {
     nickname: String,
-    _member_id: MemberId,
     is_owner: bool,
     is_admin: bool,
     is_self: bool,
@@ -63,42 +62,6 @@ struct MemberDisplay {
     sponsored_you: bool,
     invited_by_you: bool,
     in_your_network: bool,
-}
-
-fn is_member_sponsor(
-    member_id: MemberId,
-    members: &MembersV1,
-    self_id: MemberId,
-    parent_state: &ChatBoardStateV1,
-    params: &ChatBoardParametersV1,
-) -> bool {
-    // Check if member is in invite chain but not direct inviter
-    if let Some(self_member) = members.members.iter().find(|m| m.member.id() == self_id) {
-        if let Ok(chain) = members.get_invite_chain(self_member, parent_state, params) {
-            return chain.iter().any(|m| m.member.id() == member_id);
-        }
-    }
-    false
-}
-
-fn is_in_your_network(member_id: MemberId, members: &MembersV1, self_id: MemberId) -> bool {
-    // Check if this member was invited by someone you invited
-    members.members.iter().any(|m| {
-        m.member.id() == member_id
-            && members.members.iter().any(|inviter| {
-                inviter.member.id() == m.member.invited_by
-                    && did_you_invite_member(inviter.member.id(), members, self_id)
-            })
-    })
-}
-
-fn did_you_invite_member(member_id: MemberId, members: &MembersV1, self_id: MemberId) -> bool {
-    members
-        .members
-        .iter()
-        .find(|m| m.member.id() == member_id)
-        .map(|m| m.member.invited_by == self_id)
-        .unwrap_or(false)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -411,13 +374,83 @@ pub fn MembersView() -> Element {
 
         let ordered_ids = invite_tree_order(owner_id, members);
 
-        // Build set of admin IDs for quick lookup
-        let admin_ids: std::collections::HashSet<MemberId> = board_state
+        // Build sets/maps once (O(N)) instead of rescanning the member list per row.
+        let admin_ids: HashSet<MemberId> = board_state
             .admin
             .admins
             .iter()
             .map(|a| a.admin.id())
             .collect();
+        let member_info_ids: HashSet<MemberId> = member_info
+            .member_info
+            .iter()
+            .map(|mi| mi.member_info.member_id)
+            .collect();
+        let member_ids_set: HashSet<MemberId> = members
+            .members
+            .iter()
+            .map(|m| m.member.id())
+            .collect();
+        let banned_ids: HashSet<MemberId> = board_state
+            .bans
+            .0
+            .iter()
+            .map(|b| b.ban.banned_user)
+            .collect();
+
+        let sponsor_ids: HashSet<MemberId> = members
+            .members
+            .iter()
+            .find(|m| m.member.id() == self_member_id)
+            .and_then(|self_member| members.get_invite_chain(self_member, &board_state, &params).ok())
+            .map(|chain| chain.into_iter().map(|m| m.member.id()).collect())
+            .unwrap_or_default();
+
+        let mut direct_invitees: HashSet<MemberId> = HashSet::new();
+        let mut children_by_inviter: HashMap<MemberId, Vec<MemberId>> = HashMap::new();
+        for m in &members.members {
+            let mid = m.member.id();
+            let inviter = m.member.invited_by;
+            if inviter == self_member_id && mid != self_member_id {
+                direct_invitees.insert(mid);
+            }
+            if inviter != mid {
+                children_by_inviter.entry(inviter).or_default().push(mid);
+            }
+        }
+        let mut network_ids: HashSet<MemberId> = HashSet::new();
+        for &inviter in &direct_invitees {
+            if let Some(children) = children_by_inviter.get(&inviter) {
+                network_ids.extend(children.iter().copied());
+            }
+        }
+        let mut downstream_ids: HashSet<MemberId> = HashSet::new();
+        let mut stack: Vec<MemberId> = vec![self_member_id];
+        let mut visited: HashSet<MemberId> = HashSet::from([self_member_id]);
+        while let Some(node) = stack.pop() {
+            if let Some(children) = children_by_inviter.get(&node) {
+                for &child in children {
+                    if visited.insert(child) {
+                        downstream_ids.insert(child);
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+
+        let mut roles_by_member: HashMap<MemberId, Vec<fora_core::board_state::roles::RoleId>> =
+            HashMap::new();
+        for role in board_state.roles.roles.iter().filter(|r| !r.role.deleted) {
+            let rid = role.role.id;
+            for mid in board_state.roles.members_of_role(&rid) {
+                roles_by_member.entry(mid).or_default().push(rid);
+            }
+        }
+
+        let viewer_is_owner =
+            !viewing_as_member && !board_data.spectator && board_data.is_active_owner();
+        let viewer_is_admin =
+            !viewing_as_member && !board_data.spectator && admin_ids.contains(&self_member_id);
 
         // Build display list in tree order
         let mut all_members = Vec::new();
@@ -426,19 +459,14 @@ pub fn MembersView() -> Element {
             let is_admin = admin_ids.contains(&member_id);
             let is_deactivated = board_state.ownership.is_deactivated_now(&member_id);
 
-            let info_entry = member_info
-                .member_info
-                .iter()
-                .find(|mi| mi.member_info.member_id == member_id);
-
             // On boards created with a separate profile key, the founding
             // owner key is an administrative root key (not a human profile in
             // `members` or `member_info`). Keep it as the invite-tree root for
             // traversal, but do not render a phantom "Unknown" row for it.
             if is_owner
                 && member_id != self_member_id
-                && info_entry.is_none()
-                && !members.members.iter().any(|m| m.member.id() == member_id)
+                && !member_info_ids.contains(&member_id)
+                && !member_ids_set.contains(&member_id)
             {
                 continue;
             }
@@ -452,55 +480,25 @@ pub fn MembersView() -> Element {
 
             let member_display = MemberDisplay {
                 nickname,
-                _member_id: member_id,
                 is_owner: effective_is_owner,
                 is_admin,
                 is_self: member_id == self_member_id,
                 invited_you: members.is_inviter_of(member_id, self_member_id, &params),
-                sponsored_you: if effective_is_owner {
-                    false
-                } else {
-                    is_member_sponsor(member_id, members, self_member_id, &board_state, &params)
-                },
-                invited_by_you: if effective_is_owner {
-                    false
-                } else {
-                    did_you_invite_member(member_id, members, self_member_id)
-                },
-                in_your_network: if effective_is_owner {
-                    false
-                } else {
-                    is_in_your_network(member_id, members, self_member_id)
-                },
+                sponsored_you: !effective_is_owner && sponsor_ids.contains(&member_id),
+                invited_by_you: !effective_is_owner && direct_invitees.contains(&member_id),
+                in_your_network: !effective_is_owner && network_ids.contains(&member_id),
             };
 
-            let viewer_is_owner = !viewing_as_member && board_data.is_active_owner();
-            let viewer_is_admin = !viewing_as_member && admin_ids.contains(&self_member_id);
             let target_is_downstream = !effective_is_owner
                 && member_id != self_member_id
-                && members
-                    .members
-                    .iter()
-                    .find(|m| m.member.id() == member_id)
-                    .and_then(|m| members.get_invite_chain(m, &board_state, &params).ok())
-                    .is_some_and(|chain| chain.iter().any(|e| e.member.id() == self_member_id));
-            let already_banned = board_state
-                .bans
-                .0
-                .iter()
-                .any(|b| b.ban.banned_user == member_id);
-            let can_ban = !effective_is_owner
+                && downstream_ids.contains(&member_id);
+            let already_banned = banned_ids.contains(&member_id);
+            let can_ban = !board_data.spectator
+                && !effective_is_owner
                 && member_id != self_member_id
                 && !already_banned
                 && (viewer_is_owner || viewer_is_admin || target_is_downstream);
-            let assigned_roles: Vec<fora_core::board_state::roles::RoleId> = board_state
-                .roles
-                .roles
-                .iter()
-                .filter(|r| !r.role.deleted)
-                .filter(|r| board_state.roles.members_of_role(&r.role.id).contains(&member_id))
-                .map(|r| r.role.id)
-                .collect();
+            let assigned_roles = roles_by_member.remove(&member_id).unwrap_or_default();
 
             let tags = member_display_tags(&member_display);
             all_members.push(MemberRow {
@@ -576,15 +574,20 @@ pub fn MembersView() -> Element {
             .and_then(|key| {
                 BOARDS.read().map.get(&key).map(|board_data| {
                     let self_id = MemberId::from(&board_data.self_sk.verifying_key());
-                    let is_owner = !viewing_as_member && board_data.is_active_owner();
+                    let is_owner = !viewing_as_member
+                        && !board_data.spectator
+                        && board_data.is_active_owner();
                     let can_assign = !viewing_as_member
+                        && !board_data.spectator
                         && (is_owner
                             || crate::board_data::can_manage_access(&board_data.board_state, self_id));
-                    let personal_invites = board_data
-                        .board_state
-                        .configuration
-                        .configuration
-                        .personal_invites_enabled;
+                    let personal_invites = !board_data.spectator
+                        && board_data.can_participate().is_ok()
+                        && board_data
+                            .board_state
+                            .configuration
+                            .configuration
+                            .personal_invites_enabled;
                     let roles: Vec<(fora_core::board_state::roles::RoleId, String)> = board_data
                         .board_state
                         .roles
@@ -764,6 +767,15 @@ pub fn MembersView() -> Element {
         .collect();
     let role_selected_ids: Vec<MemberId> = selected_rows.iter().map(|r| r.member_id).collect();
     let all_members_for_apply = members.clone();
+    let visible_selectable_ids: Vec<MemberId> = filtered_members
+        .iter()
+        .filter(|(r, _)| !r.is_owner && !r.is_self)
+        .map(|(r, _)| r.member_id)
+        .collect();
+    let all_visible_selected = !visible_selectable_ids.is_empty()
+        && visible_selectable_ids
+            .iter()
+            .all(|id| current_selected_set.contains(id));
 
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden",
@@ -774,6 +786,7 @@ pub fn MembersView() -> Element {
                         r#type: "button",
                         class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                         title: t("Back to forum"),
+                        aria_label: t("Back to forum"),
                         onclick: move |_| {
                             let target = format!("/forum/{back_board_id}");
                             if let Some(window) = web_sys::window() {
@@ -781,6 +794,7 @@ pub fn MembersView() -> Element {
                             }
                         },
                         BackHomeIcons { size: 14 }
+                        span { {t("Forum")} }
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-1.5",
                         Ld { icon: LdUsers, size: 18, class: "text-accent" }
@@ -804,21 +818,41 @@ pub fn MembersView() -> Element {
             div { class: "px-4 py-2.5 border-b border-border/60 bg-panel/40 flex-shrink-0",
                 div { class: "flex items-center gap-1.5 sm:gap-2 max-w-xl",
                     if show_master_checkbox {
-                        label {
-                            class: "inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border cursor-pointer flex-shrink-0",
-                            title: t("Clear selection"),
-                            input {
-                                id: "members-clear-selection",
-                                name: "members_clear_selection",
-                                r#type: "checkbox",
-                                onchange: move |_| {
-                                    selected_members.write().clear();
-                                    browse_selection_mode.set(false);
-                                    top_menu_open.set(false);
-                                },
-                            }
-                            if selected_count > 0 {
-                                span { class: "text-xs font-medium text-accent", "{selected_count}" }
+                        {
+                            let master_label = if all_visible_selected {
+                                t("Clear selection")
+                            } else {
+                                t("Select all visible members")
+                            };
+                            let visible_ids = visible_selectable_ids.clone();
+                            rsx! {
+                                label {
+                                    class: "inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border cursor-pointer flex-shrink-0",
+                                    title: "{master_label}",
+                                    input {
+                                        id: "members-clear-selection",
+                                        name: "members_clear_selection",
+                                        r#type: "checkbox",
+                                        checked: all_visible_selected,
+                                        aria_label: "{master_label}",
+                                        onchange: move |_| {
+                                            if all_visible_selected {
+                                                selected_members.write().clear();
+                                                browse_selection_mode.set(false);
+                                                top_menu_open.set(false);
+                                            } else {
+                                                selected_members.with_mut(|set| {
+                                                    for id in &visible_ids {
+                                                        set.insert(*id);
+                                                    }
+                                                });
+                                            }
+                                        },
+                                    }
+                                    if selected_count > 0 {
+                                        span { class: "text-xs font-medium text-accent", "{selected_count}" }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1028,7 +1062,7 @@ pub fn MembersView() -> Element {
                                                     top_menu_open.set(false);
                                                     if dm_targets.len() == 1 {
                                                         let (mid, nick) = dm_targets[0].clone();
-                                                        wasm_bindgen_futures::spawn_local(async move {
+                                                        crate::util::safe_spawn_local(async move {
                                                             crate::components::app::dm_inbox_contract::open_dm_with_member(mid, nick).await;
                                                         });
                                                     } else {
@@ -1124,7 +1158,10 @@ pub fn MembersView() -> Element {
                                         {
                                             let targets = bannable_selected_ids.clone();
                                             let single_name = if targets.len() == 1 {
-                                                single_selected.as_ref().map(|r| r.nickname.clone())
+                                                selected_rows
+                                                    .iter()
+                                                    .find(|r| r.member_id == targets[0])
+                                                    .map(|r| r.nickname.clone())
                                             } else {
                                                 None
                                             };
@@ -1252,9 +1289,17 @@ pub fn MembersView() -> Element {
                                         },
                                         onpointerup: move |_| {
                                             bump_hold_seq(hold_seq);
+                                            if *suppress_next_click.peek() {
+                                                crate::util::defer(move || {
+                                                    if let Ok(mut w) = suppress_next_click.try_write() {
+                                                        *w = false;
+                                                    }
+                                                });
+                                            }
                                         },
                                         onpointercancel: move |_| {
                                             bump_hold_seq(hold_seq);
+                                            suppress_next_click.set(false);
                                         },
                                         onclick: move |_| {
                                             bump_hold_seq(hold_seq);
@@ -1354,7 +1399,7 @@ pub fn MembersView() -> Element {
                                                             onclick: move |_| {
                                                                 open_row_menu.set(None);
                                                                 let nick = dm_nick.clone();
-                                                                wasm_bindgen_futures::spawn_local(async move {
+                                                                crate::util::safe_spawn_local(async move {
                                                                     crate::components::app::dm_inbox_contract::open_dm_with_member(member_id, nick).await;
                                                                 });
                                                             },
@@ -1494,6 +1539,8 @@ pub fn MembersView() -> Element {
                         button {
                             r#type: "button",
                             class: "p-1 text-text-muted hover:text-text",
+                            title: t("Close"),
+                            aria_label: t("Close"),
                             onclick: move |_| roles_modal_targets.set(Vec::new()),
                             Ld { icon: LdX, size: 16 }
                         }
@@ -1654,6 +1701,8 @@ pub fn MembersView() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "p-1 text-text-muted hover:text-text",
+                                    title: t("Close"),
+                                    aria_label: t("Close"),
                                     onclick: move |_| {
                                         if !*ban_busy.peek() {
                                             ban_modal_targets.set(Vec::new());
@@ -1687,6 +1736,7 @@ pub fn MembersView() -> Element {
                                         (t("30 days"), 30),
                                     ] {
                                         button {
+                                            key: "{days}",
                                             r#type: "button",
                                             class: if *ban_duration_days.read() == days {
                                                 "px-2.5 py-1 rounded bg-accent text-white text-xs font-medium"
@@ -1808,6 +1858,8 @@ pub fn MembersView() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "p-1 text-text-muted hover:text-text",
+                                    title: t("Close"),
+                                    aria_label: t("Close"),
                                     onclick: move |_| {
                                         if !*dm_sending.peek() {
                                             dm_modal_targets.set(Vec::new());

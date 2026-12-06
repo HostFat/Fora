@@ -15,7 +15,9 @@ pub fn ContactMailField(
     board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
+    #[props(default = false)] is_modal: bool,
 ) -> Element {
+    let id_prefix = if is_modal { "modal-" } else { "" };
     let initial = {
         let boards = BOARDS.read();
         let secrets = boards
@@ -88,6 +90,7 @@ pub fn ContactMailField(
         let mut new_config = config.clone();
         new_config.contact_mail = sealed;
         new_config.configuration_version += 1;
+        new_config.updated_at = crate::util::get_current_system_time();
         let authorized = AuthorizedConfigurationV1::new(new_config, &owner_sk);
         let delta = ChatBoardStateV1Delta {
             configuration: Some(authorized),
@@ -119,12 +122,12 @@ pub fn ContactMailField(
     rsx! {
         div { class: "mb-4",
             label {
-                r#for: "board-contact-mail",
+                r#for: "{id_prefix}board-contact-mail",
                 class: "block text-sm font-medium text-text-muted mb-2",
                 {t("Freenet Mail contact")}
             }
             input {
-                id: "board-contact-mail",
+                id: "{id_prefix}board-contact-mail",
                 name: "board_contact_mail",
                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm disabled:opacity-50",
                 dir: "auto",

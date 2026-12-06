@@ -390,9 +390,24 @@ pub fn ComposeTopicModal(
 
     // Cancel any in-flight PoW mining immediately if the composer unmounts.
     use_drop(move || {
-        if let Some(flag) = pow_cancel.peek().as_ref() {
-            flag.set(true);
+        if let Ok(slot) = pow_cancel.try_peek() {
+            if let Some(flag) = slot.as_ref() {
+                flag.set(true);
+            }
         }
+    });
+
+    let mention_dir = use_memo(move || {
+        if !*open.read() {
+            return MentionDirectory::default();
+        }
+        let cur_owner = *owner.read();
+        BOARDS
+            .read()
+            .map
+            .get(&cur_owner)
+            .map(MentionDirectory::from_board)
+            .unwrap_or_default()
     });
 
     if !*open.read() {
@@ -417,11 +432,10 @@ pub fn ComposeTopicModal(
         .as_ref()
         .map(|b| MemberId::from(&b.self_sk.verifying_key()));
 
-    let mention_dir = board.as_ref().map(MentionDirectory::from_board);
     let mention_context = mention_autocomplete.read().clone();
-    let mention_items = mention_dir
+    let mention_items = mention_context
         .as_ref()
-        .and_then(|dir| mention_context.as_ref().map(|ctx| dir.search(&ctx.query)))
+        .map(|ctx| mention_dir.read().search(&ctx.query))
         .unwrap_or_default();
 
     let selected_section = decode_id(&section_value.read());
@@ -467,18 +481,16 @@ pub fn ComposeTopicModal(
     let required_creation_pow =
         topic_contract::required_topic_creation_pow(owner, selected_section);
 
-    let preview_images: Vec<ImageRef> = attachments
-        .read()
-        .iter()
-        .filter_map(ComposerAttachment::ready_image)
-        .collect();
-    let preview_html = if *show_preview.read() {
-        mention_dir
-            .as_ref()
-            .map(|dir| dir.render_html(&body.read(), self_id))
-            .unwrap_or_else(|| crate::util::markdown::text_to_html(&body.read()))
+    let (preview_html, preview_images) = if *show_preview.read() {
+        let imgs: Vec<ImageRef> = attachments
+            .read()
+            .iter()
+            .filter_map(ComposerAttachment::ready_image)
+            .collect();
+        let html = mention_dir.read().render_html(&body.read(), self_id);
+        (html, imgs)
     } else {
-        String::new()
+        (String::new(), Vec::new())
     };
 
     // A2 + B1: Dedicated full-width in-page "Start new topic" view.
@@ -877,11 +889,21 @@ pub fn ComposeTopicModal(
                             {if show_extra { t("− Additional Options...") } else { t("+ Additional Options...") }}
                             if !show_extra {
                                 span { class: "font-normal text-text-muted",
-                                    {if auto_allowed {
-                                        tf("(Images, Poll, Drafts ({count}), Moderate replies)", &[("count", &saved_drafts.len().to_string())])
-                                    } else {
-                                        tf("(Images, Poll, Drafts ({count}))", &[("count", &saved_drafts.len().to_string())])
-                                    }}
+                                    {
+                                        let mut parts: Vec<String> = Vec::new();
+                                        if images_allowed {
+                                            parts.push(t("Images"));
+                                        }
+                                        parts.push(t("Poll"));
+                                        parts.push(tf(
+                                            "Drafts ({count})",
+                                            &[("count", &saved_drafts.len().to_string())],
+                                        ));
+                                        if auto_allowed {
+                                            parts.push(t("Moderate replies"));
+                                        }
+                                        format!("({})", parts.join(", "))
+                                    }
                                 }
                             }
                         }
@@ -1039,6 +1061,7 @@ pub fn ComposeTopicModal(
                                                             r#type: "button",
                                                             class: "text-text-muted hover:text-red-400 px-1",
                                                             title: t("Delete draft"),
+                                                            aria_label: t("Delete draft"),
                                                             onclick: move |_| {
                                                                 let name = draft_label.clone();
                                                                 crate::components::confirm_modal::ask_confirm(
@@ -1233,6 +1256,8 @@ pub(crate) fn PollBuilderSection(
                     if options.read().len() > 2 {
                         button {
                             r#type: "button",
+                            title: t("Remove option"),
+                            aria_label: t("Remove option"),
                             class: "px-2 py-1 text-xs text-text-muted hover:text-red-400 flex-shrink-0",
                             onclick: move |_| {
                                 options.with_mut(|list| {

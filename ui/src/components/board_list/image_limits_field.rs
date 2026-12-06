@@ -15,16 +15,17 @@ pub fn ImageLimitsField(
     board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
+    #[props(default = false)] is_modal: bool,
 ) -> Element {
+    let id_prefix = if is_modal { "modal-" } else { "" };
     let mut images = use_signal(|| config.images_per_message());
     let mut static_mib = use_signal(|| (config.image_byte_limit() / (1024 * 1024)).max(1));
     let mut animated_mib =
         use_signal(|| (config.animated_image_byte_limit() / (1024 * 1024)).max(1));
-    let mut busy = use_signal(|| false);
     let mut error_message = use_signal(|| None::<String>);
 
     let save = move |_| {
-        if !is_owner || *busy.read() {
+        if !is_owner {
             return;
         }
         let owner_key = board_vk;
@@ -45,7 +46,6 @@ pub fn ImageLimitsField(
         new_config.max_animated_image_bytes = *animated_mib.read() * 1024 * 1024;
         new_config.configuration_version += 1;
         new_config.updated_at = crate::util::get_current_system_time();
-        busy.set(true);
         error_message.set(None);
 
         // Sign locally with the owner key; the delegate may hold a profile.
@@ -82,7 +82,6 @@ pub fn ImageLimitsField(
                 error_message.set(Some(error));
             }
         }
-        busy.set(false);
     };
 
     rsx! {
@@ -95,14 +94,14 @@ pub fn ImageLimitsField(
                 label { class: "text-xs text-text-muted",
                     {t("Per post")}
                     input {
-                        id: "board-image-limit-per-post",
+                        id: "{id_prefix}board-image-limit-per-post",
                         name: "max_images_per_post",
                         r#type: "number",
                         min: "1",
                         max: "8",
                         class: "mt-1 w-full px-2 py-1 bg-surface border border-border rounded-lg text-text",
                         value: "{images}",
-                        disabled: !is_owner || busy(),
+                        disabled: !is_owner,
                         oninput: move |event| {
                             if let Ok(value) = event.value().parse::<u32>() {
                                 images.set(value.clamp(1, 8));
@@ -113,14 +112,14 @@ pub fn ImageLimitsField(
                 label { class: "text-xs text-text-muted",
                     {t("Static MiB")}
                     input {
-                        id: "board-image-limit-static-mib",
+                        id: "{id_prefix}board-image-limit-static-mib",
                         name: "max_static_image_mib",
                         r#type: "number",
                         min: "1",
                         max: "8",
                         class: "mt-1 w-full px-2 py-1 bg-surface border border-border rounded-lg text-text",
                         value: "{static_mib}",
-                        disabled: !is_owner || busy(),
+                        disabled: !is_owner,
                         oninput: move |event| {
                             if let Ok(value) = event.value().parse::<u32>() {
                                 static_mib.set(value.clamp(1, 8));
@@ -131,14 +130,14 @@ pub fn ImageLimitsField(
                 label { class: "text-xs text-text-muted",
                     {t("Animated MiB")}
                     input {
-                        id: "board-image-limit-animated-mib",
+                        id: "{id_prefix}board-image-limit-animated-mib",
                         name: "max_animated_image_mib",
                         r#type: "number",
                         min: "1",
                         max: "20",
                         class: "mt-1 w-full px-2 py-1 bg-surface border border-border rounded-lg text-text",
                         value: "{animated_mib}",
-                        disabled: !is_owner || busy(),
+                        disabled: !is_owner,
                         oninput: move |event| {
                             if let Ok(value) = event.value().parse::<u32>() {
                                 animated_mib.set(value.clamp(1, 20));
@@ -153,9 +152,9 @@ pub fn ImageLimitsField(
             button {
                 r#type: "button",
                 class: "mt-2 px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs text-text disabled:opacity-50",
-                disabled: !is_owner || busy(),
+                disabled: !is_owner,
                 onclick: save,
-                {if busy() { t("Saving...") } else { t("Save limits") }}
+                {t("Save limits")}
             }
         }
     }

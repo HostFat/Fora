@@ -623,6 +623,7 @@ pub fn MessagesView() -> Element {
                         r#type: "button",
                         class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                         title: t("Back to forum"),
+                        aria_label: t("Back to forum"),
                         onclick: move |_| {
                             let target = if back_board_id.is_empty() {
                                 "/".to_string()
@@ -634,7 +635,7 @@ pub fn MessagesView() -> Element {
                             }
                         },
                         BackHomeIcons { size: 14 }
-                        span { class: "hidden md:inline", {t("Forum")} }
+                        span { {t("Forum")} }
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-2",
                         Ld { icon: LdMessageSquare, size: 18, class: "text-accent" }
@@ -1261,6 +1262,8 @@ pub fn MessagesView() -> Element {
                         }
                         button {
                             r#type: "button",
+                            title: t("Close"),
+                            aria_label: t("Close"),
                             class: "p-1 text-text-muted hover:text-text transition-colors",
                             onclick: move |_| blocked_modal_open.set(false),
                             Ld { icon: LdX, size: 16 }
@@ -1710,6 +1713,13 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
             if visible_messages.is_empty() {
                 p { class: "text-sm text-text-muted", {t("No messages yet. Say hello.")} }
             }
+            {
+                let messages_by_id: std::collections::HashMap<[u8; 32], &_> = all_messages
+                    .iter()
+                    .map(|m| (m.message.id, m))
+                    .collect();
+                let plaintext_cache = dm_contract::DM_PLAINTEXT_CACHE.read();
+                rsx! {
             for (idx, message) in visible_messages.iter().enumerate() {
                 {
                     let msg_id = message.message.id;
@@ -1735,7 +1745,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     let time_label = format_dm_message_time(message.message.created_at);
                     let msg_key = bs58::encode(msg_id).into_string();
                     let dom_id = format!("dm-msg-{msg_key}");
-                    let decrypted = dm_contract::DM_PLAINTEXT_CACHE.read().get(&msg_id).cloned();
+                    let decrypted = plaintext_cache.get(&msg_id).cloned();
                     let decrypt_failed = decrypted.is_none() && dm_contract::is_decrypt_failed(&msg_id);
                     let is_highlighted = *highlighted_msg.read() == Some(msg_id);
                     let menu_open = *active_msg_menu.read() == Some(msg_id);
@@ -1762,7 +1772,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     // local deletion, `cleared_before`, and `blocked_at`.
                     let reply_quote = message.message.reply_to.map(|target_id| {
                         let target_deleted = dm_inbox_contract::is_message_deleted(&target_id);
-                        let target_msg = all_messages.iter().find(|m| m.message.id == target_id);
+                        let target_msg = messages_by_id.get(&target_id).copied();
                         let target_visible = target_msg.is_some_and(|m| {
                             dm_inbox_contract::is_message_visible(contract_id, m, my_dm_id)
                         });
@@ -1780,9 +1790,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     }
                                 })
                                 .unwrap_or_else(|| t("Message"));
-                            let text = if let Some(txt) =
-                                dm_contract::DM_PLAINTEXT_CACHE.read().get(&target_id)
-                            {
+                            let text = if let Some(txt) = plaintext_cache.get(&target_id) {
                                 truncate_preview(txt, 80)
                             } else if dm_contract::is_decrypt_failed(&target_id) {
                                 t("Unable to decrypt")
@@ -2183,6 +2191,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     }
                 }
             }
+                }
+            }
         }
 
         if let Some(message) = error.read().as_ref() {
@@ -2224,6 +2234,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             r#type: "button",
                             class: "p-1 text-text-muted hover:text-text flex-shrink-0",
                             title: t("Cancel reply"),
+                            aria_label: t("Cancel reply"),
                             onclick: move |_| reply_target.set(None),
                             Ld { icon: LdX, size: 14 }
                         }

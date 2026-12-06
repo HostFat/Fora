@@ -484,6 +484,21 @@ impl BoardData {
         self.owner_key().key_set_id() == self.current_owner_key()
     }
 
+    /// Return the signing key matching the board's founding `owner_vk` when this
+    /// device holds it. Operations cryptographically keyed to the founding board
+    /// contract (such as Public Directory publish/delist) must sign with this key.
+    pub fn founding_owner_key(&self) -> Option<&ForaSigningKey> {
+        if let Some(owner) = &self.owner_sk {
+            if owner.key_set_id() == self.owner_vk {
+                return Some(owner);
+            }
+        }
+        if self.self_sk.key_set_id() == self.owner_vk {
+            return Some(&self.self_sk);
+        }
+        None
+    }
+
     /// Recompute and sign the board authority root when the member, role, ban
     /// or suspension records changed. Members cannot sign it; they receive the
     /// owner's root through the board state.

@@ -58,12 +58,16 @@ pub fn BackupNudgeModal() -> Element {
         return rsx! {};
     };
 
-    let hd_words: Option<[String; 24]> = HD_STORE
-        .read()
-        .as_ref()
-        .map(|s| encode_seed_24_word_list(&s.master_seed));
-
     let is_hd_mode = matches!(mode, BackupNudgeMode::HdMasterSeed { .. });
+
+    let hd_words: Option<[String; 24]> = if is_hd_mode {
+        HD_STORE
+            .read()
+            .as_ref()
+            .map(|s| encode_seed_24_word_list(&s.master_seed))
+    } else {
+        None
+    };
 
     rsx! {
         div {

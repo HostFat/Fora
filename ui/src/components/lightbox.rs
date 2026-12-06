@@ -95,9 +95,10 @@ pub fn Lightbox() -> Element {
         }
     });
     use_drop(move || {
-        let created = url.peek().clone();
-        if let Some(created) = created {
-            let _ = web_sys::Url::revoke_object_url(&created);
+        if let Ok(slot) = url.try_peek() {
+            if let Some(created) = slot.as_ref() {
+                let _ = web_sys::Url::revoke_object_url(created);
+            }
         }
     });
 
@@ -128,10 +129,13 @@ pub fn Lightbox() -> Element {
     rsx! {
         div {
             class: "fixed inset-0 z-[120] bg-black/95 flex items-center justify-center p-4 overflow-auto",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: t("Image viewer"),
             tabindex: "0",
             onmounted: move |evt| {
                 let el = evt.data();
-                wasm_bindgen_futures::spawn_local(async move {
+                crate::util::safe_spawn_local(async move {
                     let _ = el.set_focus(true).await;
                 });
             },
@@ -184,6 +188,8 @@ pub fn Lightbox() -> Element {
             if images_len > 1 {
                 button {
                     r#type: "button",
+                    aria_label: t("Previous image"),
+                    title: t("Previous image"),
                     class: "absolute left-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-white text-2xl",
                     onclick: move |event: MouseEvent| {
                         event.stop_propagation();
@@ -197,6 +203,8 @@ pub fn Lightbox() -> Element {
                 }
                 button {
                     r#type: "button",
+                    aria_label: t("Next image"),
+                    title: t("Next image"),
                     class: "absolute right-4 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-white text-2xl",
                     onclick: move |event: MouseEvent| {
                         event.stop_propagation();
@@ -208,8 +216,13 @@ pub fn Lightbox() -> Element {
             }
             button {
                 r#type: "button",
+                aria_label: t("Close"),
+                title: t("Close"),
                 class: "absolute top-4 right-4 px-3 py-1.5 rounded-lg bg-white/10 text-white hover:bg-white/20 text-sm inline-flex items-center justify-center",
-                onclick: move |_| close(),
+                onclick: move |event: MouseEvent| {
+                    event.stop_propagation();
+                    close();
+                },
                 crate::components::icons::Ld {
                     icon: dioxus_free_icons::icons::ld_icons::LdX,
                     size: 16,

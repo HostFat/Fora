@@ -19,6 +19,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
     let mut joining = use_signal(|| false);
     let mut joined = use_signal(|| false);
     let mut timed_out = use_signal(|| false);
+    let mut join_gen = use_signal(|| 0u64);
     let mut pasted_link = use_signal(String::new);
     let mut last_token = use_signal(|| token.peek().clone());
     let profiles = use_memo(move || BOARDS.read().profiles.clone());
@@ -27,6 +28,8 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
         let current_token = token.read().clone();
         if *last_token.peek() != current_token {
             last_token.set(current_token);
+            let next_gen = join_gen.peek().wrapping_add(1);
+            join_gen.set(next_gen);
             joining.set(false);
             joined.set(false);
             timed_out.set(false);
@@ -68,7 +71,9 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                     div { class: "bg-panel border border-border rounded-xl p-6 max-w-md w-full",
                         h1 { class: "text-xl font-semibold text-text mb-1", {t("This invite link did not work")} }
                         p { class: "text-sm text-text-muted mb-4", "{e}" }
-                        label { class: "block text-sm font-medium text-text mb-1",
+                        label {
+                            r#for: "invite-recovery-input",
+                            class: "block text-sm font-medium text-text mb-1",
                             {t("Paste the invite link again")}
                         }
                         textarea {
@@ -134,8 +139,13 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                             }
                         }
                         if !profiles.read().is_empty() {
-                            label { class: "block text-sm font-medium text-text mb-1", {t("Identity")} }
+                            label {
+                                r#for: "join-screen-identity",
+                                class: "block text-sm font-medium text-text mb-1",
+                                {t("Identity")}
+                            }
                             select {
+                                id: "join-screen-identity",
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text text-sm mb-1",
                                 value: "{selected_profile}",
                                 onchange: move |evt| {
@@ -147,9 +157,9 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                         }
                                     }
                                 },
-                                option { value: "0", {t("New identity (unlinkable)")} }
+                                option { key: "__new__", value: "0", {t("New identity (unlinkable)")} }
                                 for (index, profile) in profiles.read().iter().enumerate() {
-                                    option { value: "{index + 1}", "{profile.name}" }
+                                    option { key: "{profile.id}", value: "{index + 1}", "{profile.name}" }
                                 }
                             }
                             if *selected_profile.read() > 0 {
@@ -175,6 +185,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                             }
                         }
                         input {
+                            aria_label: t("Your nickname"),
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted mb-3",
                             dir: "auto",
                             placeholder: t("Your nickname"),
@@ -201,19 +212,31 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     *separate_identity.read(),
                                 ) {
                                     Ok(()) => {
+                                        let gen = join_gen.peek().wrapping_add(1);
+                                        join_gen.set(gen);
                                         joining.set(true);
                                         joined.set(true);
                                         timed_out.set(false);
                                         error.set(None);
                                         let key = link.board;
                                         spawn(async move {
-                                            futures_timer::Delay::new(std::time::Duration::from_secs(25)).await;
+                                            crate::util::sleep(std::time::Duration::from_secs(25)).await;
+                                            let still_current = join_gen
+                                                .try_peek()
+                                                .ok()
+                                                .is_some_and(|g| *g == gen);
+                                            if !still_current {
+                                                return;
+                                            }
                                             if BOARDS
-                                                .read()
+                                                .peek()
                                                 .map
-                                                .get(&key).is_none_or(|b| b.spectator)
+                                                .get(&key)
+                                                .is_none_or(|b| b.spectator)
                                             {
-                                                timed_out.set(true);
+                                                if let Ok(mut w) = timed_out.try_write() {
+                                                    *w = true;
+                                                }
                                             }
                                         });
                                     }
@@ -245,6 +268,8 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     r#type: "button",
                                     class: "px-3 py-2 text-sm rounded-md bg-surface hover:bg-surface-hover text-text",
                                     onclick: move |_| {
+                                        let next_gen = join_gen.peek().wrapping_add(1);
+                                        join_gen.set(next_gen);
                                         joining.set(false);
                                         joined.set(false);
                                         timed_out.set(false);

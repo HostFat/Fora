@@ -70,7 +70,17 @@ pub fn MemberInfoModal() -> Element {
             // the message inside a real dialog instead of dumping a bare div
             // into the page flow.
             return rsx! {
-                div { class: "fixed inset-0 z-50 flex items-center justify-center",
+                div {
+                    class: "fixed inset-0 z-50 flex items-center justify-center",
+                    role: "dialog",
+                    aria_modal: "true",
+                    tabindex: "-1",
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if evt.key() == Key::Escape {
+                            evt.prevent_default();
+                            MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
+                        }
+                    },
                     div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                     div { class: "relative bg-surface border border-border rounded-lg p-4 text-text-muted",
                         {t("Forum state not available")}
@@ -94,7 +104,17 @@ pub fn MemberInfoModal() -> Element {
             None => {
                 error!("Member info not found for member {member_id}");
                 return rsx! {
-                    div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                    div {
+                        class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                        role: "dialog",
+                        aria_modal: "true",
+                        tabindex: "-1",
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::Escape {
+                                evt.prevent_default();
+                                MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
+                            }
+                        },
                         div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                         div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
                             p { class: "text-sm text-icon-danger", {t("Member information is missing or unavailable.")} }
@@ -134,7 +154,17 @@ pub fn MemberInfoModal() -> Element {
         if member.is_none() && !is_owner {
             error!("Member {member_id} not found in members list and is not owner");
             return rsx! {
-                div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                div {
+                    class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                    role: "dialog",
+                    aria_modal: "true",
+                    tabindex: "-1",
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if evt.key() == Key::Escape {
+                            evt.prevent_default();
+                            MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
+                        }
+                    },
                     div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                     div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
                         p { class: "text-sm text-icon-danger", {t("Member not found in forum members list.")} }
@@ -154,14 +184,10 @@ pub fn MemberInfoModal() -> Element {
         // self-invite leaves no chain back to the viewer.
         let viewer_id = MemberId::from(&board_state.self_sk.verifying_key());
         let viewing_as_member = crate::components::app::view_as_member();
-        let viewer_is_owner = !viewing_as_member && board_state.is_active_owner();
-        let viewer_is_admin = !viewing_as_member
-            && board_state
-                .board_state
-                .admin
-                .admins
-                .iter()
-                .any(|admin| admin.admin.id() == viewer_id);
+        let viewer_is_owner =
+            !viewing_as_member && !board_state.spectator && board_state.is_active_owner();
+        let viewer_is_admin =
+            !viewing_as_member && !board_state.spectator && board_state.is_active_admin();
         let is_downstream = member
             .and_then(|m| {
                 owner_key_signal.as_ref().map(|owner| {
@@ -176,8 +202,10 @@ pub fn MemberInfoModal() -> Element {
                 })
             })
             .unwrap_or(false);
-        let viewer_can_ban = viewer_is_owner || viewer_is_admin || is_downstream;
+        let viewer_can_ban =
+            !board_state.spectator && (viewer_is_owner || viewer_is_admin || is_downstream);
         let viewer_can_assign_roles = !viewing_as_member
+            && !board_state.spectator
             && (viewer_is_owner
                 || crate::board_data::can_manage_access(&board_state.board_state, viewer_id));
         let viewer_can_see_invite_tree =
@@ -328,10 +356,12 @@ pub fn MemberInfoModal() -> Element {
             // Modal backdrop
             div {
                 class: "fixed inset-0 z-50 flex items-center justify-center",
+                role: "dialog",
+                aria_modal: "true",
                 tabindex: "0",
                 onmounted: move |cx| {
                     let element = cx.data();
-                    wasm_bindgen_futures::spawn_local(async move {
+                    crate::util::safe_spawn_local(async move {
                         let _ = element.set_focus(true).await;
                     });
                 },
@@ -651,6 +681,9 @@ pub fn MemberInfoModal() -> Element {
                     }
                     // Close button
                     button {
+                        r#type: "button",
+                        aria_label: t("Close"),
+                        title: t("Close"),
                         class: "absolute top-3 right-3 p-1 text-text-muted hover:text-text transition-colors",
                         onclick: handle_close_modal,
                         Ld { icon: LdX, size: 16 }
@@ -700,6 +733,7 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
         return rsx! {};
     }
     let can_moderate = !crate::components::app::view_as_member()
+        && !board.spectator
         && (board.is_active_owner() || board.is_active_admin());
     if !can_moderate {
         return rsx! {};

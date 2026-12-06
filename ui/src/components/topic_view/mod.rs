@@ -86,6 +86,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             .cloned()
             .map(|board| board.with_merged_topics())
     });
+    let mention_dir_memo = use_memo(move || {
+        board
+            .read()
+            .as_ref()
+            .map(MentionDirectory::from_board)
+            .unwrap_or_default()
+    });
 
     let mut error = use_signal(|| None::<String>);
     let mut reply = use_signal(String::new);
@@ -96,7 +103,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut synced_authority = use_signal(|| None::<(u32, i64)>);
     let mut marked_read = use_signal(|| 0i64);
     let mut draft_loaded = use_signal(|| false);
-    let mut draft_save_seq = use_signal(|| 0u64);
+    let draft_save_seq = use_signal(|| 0u64);
     let mut earlier_parts = use_signal(Vec::<u32>::new);
     let mut editing_topic = use_signal(|| false);
     let mut edit_title = use_signal(String::new);
@@ -126,8 +133,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut mod_panel_open = use_signal(|| false);
     let mut additional_open = use_signal(|| false);
     let mut mobile_post_menu = use_signal(|| None::<MessageId>);
-    let mut quick_preview = use_signal(|| false);
-    let mut quick_reply_info_open = use_signal(|| false);
     let mut images_info_pinned = use_signal(|| false);
     let mut images_info_hovered = use_signal(|| false);
     let mut images_info_style = use_signal(String::new);
@@ -405,14 +410,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     });
 
     use_effect(move || {
-        if *draft_loaded.read() {
+        if *draft_loaded.peek() {
             return;
         }
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
         let draft = BOARDS
-            .read()
+            .peek()
             .map
             .get(&owner)
             .map(|board| board.topic_draft(&topic_id_value))
@@ -424,23 +429,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     });
 
     use_effect(move || {
-        let _ = BOARDS.read().map.len();
         let _ = *load_retry.read();
-        let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
+        let Some((owner, part_now)) = board
+            .read()
+            .as_ref()
+            .map(|b| (b.owner_vk, b.board_state.topics.part_of(&topic_id_value)))
+        else {
             return;
         };
-        let index = BOARDS
-            .read()
-            .map
-            .get(&owner)
-            .map(|board| {
-                crate::components::app::section_contract::merged_index(
-                    owner,
-                    &board.board_state.topics,
-                )
-            })
-            .unwrap_or_default();
-        let part_now = index.part_of(&topic_id_value);
         if *loaded_part.peek() == Some(part_now) {
             return;
         }
@@ -601,11 +597,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     };
 
     let owner = board_data.owner_vk;
-    let part = crate::components::app::section_contract::merged_index(
-        owner,
-        &board_data.board_state.topics,
-    )
-    .part_of(&topic_id_value);
+    let part = board_data.board_state.topics.part_of(&topic_id_value);
 
     let load_err = error.read().clone();
     let is_loading = *loading_topic.read();
@@ -733,7 +725,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let reactions_enabled = state.authority().policy().reactions_enabled;
     let head_reactions_enabled = head_part_state.authority().policy().reactions_enabled;
 
-    let mention_dir = MentionDirectory::from_board(&board_data);
+    let mention_dir = mention_dir_memo.read();
 
     let body_html = if body.trim().is_empty() {
         String::new()
@@ -1869,6 +1861,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     .filter(|post| {
                                         !previous_state.is_deleted(post.id())
                                             && !previous_state.is_split(post.id())
+                                            && (previous_state.post_is_visible(
+                                                post,
+                                                head.is_trusted(post.post.author),
+                                            ) || post.post.author == self_id
+                                                || is_owner
+                                                || can_moderate)
                                     })
                                     .cloned()
                                     .collect();
@@ -2716,173 +2714,234 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            // Compact Quick Reply (textarea + Full editor, (i), Post, Preview)
+            // Compact Quick Reply (isolated child component so typing never re-renders the thread)
             if can_reply_here {
-                div { class: "mt-1 flex flex-col gap-2",
-                    if *quick_preview.read() {
-                        {
-                            let qr_html = mention_dir.render_html(&reply.read(), Some(self_id));
-                            rsx! {
-                                div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 text-sm",
-                                    div { class: "text-[11px] font-semibold text-text-muted mb-1", {t("Preview")} }
-                                    if qr_html.is_empty() {
-                                        p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
-                                    } else {
-                                        RichMessageBody {
-                                            html: qr_html,
-                                            images: Vec::new(),
-                                            auto_load: true,
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                QuickReplyBox {
+                    owner,
+                    topic_id_value,
+                    self_id,
+                    reply,
+                    attachments,
+                    busy,
+                    compose_open,
+                    draft_save_seq,
+                    pow_progress,
+                    pow_cancel,
+                    mention_dir_memo,
+                    required_reply_pow_bits,
+                    on_send: move |_| trigger_send_reply(),
+                }
+            }
+            }
+            crate::components::app::AppFooter {}
+        }
+    }
+}
+
+#[component]
+fn QuickReplyBox(
+    owner: fora_core::crypto::KeySetId,
+    topic_id_value: MessageId,
+    self_id: MemberId,
+    mut reply: Signal<String>,
+    attachments: Signal<Vec<ComposerAttachment>>,
+    busy: Signal<bool>,
+    mut compose_open: Signal<bool>,
+    mut draft_save_seq: Signal<u64>,
+    pow_progress: Signal<Option<crate::util::pow_miner::PowProgress>>,
+    pow_cancel: Signal<Option<std::rc::Rc<std::cell::Cell<bool>>>>,
+    mention_dir_memo: Memo<MentionDirectory>,
+    required_reply_pow_bits: u8,
+    on_send: EventHandler<()>,
+) -> Element {
+    let mut quick_preview = use_signal(|| false);
+    let mut quick_reply_info_open = use_signal(|| false);
+
+    use_drop(move || {
+        if let Ok(text) = reply.try_peek() {
+            let needs_update = BOARDS
+                .peek()
+                .map
+                .get(&owner)
+                .is_some_and(|board| board.topic_draft(&topic_id_value) != text.as_str());
+            if needs_update {
+                let text = text.clone();
+                BOARDS.with_mut(|boards| {
+                    if let Some(board) = boards.map.get_mut(&owner) {
+                        board.set_topic_draft(topic_id_value, &text);
                     }
-                    textarea {
-                        id: "topic-quick-reply",
-                        name: "quick_reply",
-                        aria_label: t("Write a quick reply…"),
-                        class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
-                        dir: "auto",
-                        placeholder: t("Write a quick reply…"),
-                        rows: "4",
-                        value: "{reply}",
-                        oninput: move |event| {
-                            let value = event.value();
-                            reply.set(value.clone());
-                            BOARDS.with_mut(|boards| {
-                                if let Some(board) = boards.map.get_mut(&owner) {
-                                    board.set_topic_draft(topic_id_value, &value);
+                });
+            }
+        }
+    });
+
+    rsx! {
+        div { class: "mt-1 flex flex-col gap-2",
+            if *quick_preview.read() {
+                {
+                    let qr_html = mention_dir_memo.read().render_html(&reply.read(), Some(self_id));
+                    rsx! {
+                        div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 text-sm",
+                            div { class: "text-[11px] font-semibold text-text-muted mb-1", {t("Preview")} }
+                            if qr_html.is_empty() {
+                                p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
+                            } else {
+                                RichMessageBody {
+                                    html: qr_html,
+                                    images: Vec::new(),
+                                    auto_load: true,
                                 }
-                            });
-                            let seq = draft_save_seq.peek().wrapping_add(1);
-                            draft_save_seq.set(seq);
-                            spawn(async move {
-                                crate::util::sleep(std::time::Duration::from_millis(600)).await;
-                                if *draft_save_seq.peek() == seq {
-                                    let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
-                                }
-                            });
-                        },
-                        onkeydown: move |event: KeyboardEvent| {
-                            if event.key() == Key::Enter
-                                && (event.modifiers().ctrl() || event.modifiers().meta())
-                            {
-                                event.prevent_default();
-                                quick_preview.set(false);
-                                trigger_send_reply();
-                            }
-                        },
-                    }
-                    if *quick_reply_info_open.read() {
-                        div { class: "rounded-xl border border-border/70 bg-panel px-3 py-2 text-xs text-text-muted space-y-1.5",
-                            p {
-                                {t("With")}
-                                " "
-                                em { class: "text-text not-italic font-medium", {t("Quick Reply")} }
-                                " "
-                                {t("you can use Markdown and @mentions. Press")}
-                                " "
-                                kbd { class: "px-1 py-0.5 rounded bg-surface border border-border text-[11px] font-mono text-text", "Ctrl+Enter" }
-                                " "
-                                {t("to post.")}
-                            }
-                            button {
-                                r#type: "button",
-                                class: "text-xs text-accent hover:underline font-medium",
-                                onclick: move |_| {
-                                    quick_reply_info_open.set(false);
-                                    compose_open.set(true);
-                                },
-                                {t("Need images or a poll? Open full Reply →")}
-                            }
-                        }
-                    }
-                    if let Some(prog) = *pow_progress.read() {
-                        div { class: "rounded-xl border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
-                            div { class: "flex items-center justify-between gap-2 text-xs",
-                                span { class: "text-text font-medium",
-                                    {tf("Computing {bits}-bit reply PoW… ({hashes} hashes)", &[("bits", &prog.target_bits.to_string()), ("hashes", &prog.hashes_done.to_string())])}
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-xs text-text",
-                                    onclick: move |_| {
-                                        if let Some(flag) = pow_cancel.peek().as_ref() {
-                                            flag.set(true);
-                                        }
-                                    },
-                                    {t("Cancel")}
-                                }
-                            }
-                            div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
-                                div {
-                                    class: "h-full bg-accent transition-all",
-                                    style: "width: {prog.approx_percent()}%",
-                                }
-                            }
-                        }
-                    }
-                    div { class: "flex items-center justify-between gap-2 flex-wrap",
-                        div { class: "flex items-center gap-2 flex-wrap",
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors",
-                                title: t("Open full reply editor (images, poll, formatting)"),
-                                onclick: move |_| compose_open.set(true),
-                                Ld { icon: LdReply, size: 13 }
-                                span { {t("Full editor")} }
-                            }
-                            if required_reply_pow_bits > 0 {
-                                span {
-                                    class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
-                                    title: t("This discussion requires client-side Proof-of-Work to post a reply."),
-                                    {tf("Requires {bits}b PoW", &[("bits", &required_reply_pow_bits.to_string())])}
-                                }
-                            }
-                        }
-                        div { class: "flex items-center gap-2 ml-auto",
-                            button {
-                                r#type: "button",
-                                class: if *quick_reply_info_open.read() {
-                                    "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
-                                } else {
-                                    "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
-                                },
-                                title: t("Quick Reply info"),
-                                aria_label: t("Quick Reply info"),
-                                aria_expanded: "{quick_reply_info_open}",
-                                onclick: move |_| {
-                                    let next = !*quick_reply_info_open.peek();
-                                    quick_reply_info_open.set(next);
-                                },
-                                Ld { icon: LdInfo, size: 15 }
-                            }
-                            button {
-                                r#type: "button",
-                                disabled: *busy.read() || reply.read().trim().is_empty(),
-                                class: "inline-flex items-center justify-center h-8 sm:h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium transition-colors",
-                                onclick: move |_| {
-                                    quick_preview.set(false);
-                                    trigger_send_reply();
-                                },
-                                {if *busy.read() { t("Posting…") } else { t("Post") }}
-                            }
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center justify-center h-8 sm:h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
-                                onclick: move |_| {
-                                    let next = !*quick_preview.peek();
-                                    quick_preview.set(next);
-                                },
-                                {if *quick_preview.read() { t("Hide Preview") } else { t("Preview") }}
                             }
                         }
                     }
                 }
             }
+            textarea {
+                id: "topic-quick-reply",
+                name: "quick_reply",
+                aria_label: t("Write a quick reply…"),
+                class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
+                dir: "auto",
+                placeholder: t("Write a quick reply…"),
+                rows: "4",
+                value: "{reply}",
+                oninput: move |event| {
+                    let value = event.value();
+                    reply.set(value);
+                    let seq = draft_save_seq.peek().wrapping_add(1);
+                    draft_save_seq.set(seq);
+                    spawn(async move {
+                        crate::util::sleep(std::time::Duration::from_millis(600)).await;
+                        if *draft_save_seq.peek() == seq {
+                            let latest = reply.peek().clone();
+                            BOARDS.with_mut(|boards| {
+                                if let Some(board) = boards.map.get_mut(&owner) {
+                                    board.set_topic_draft(topic_id_value, &latest);
+                                }
+                            });
+                            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+                        }
+                    });
+                },
+                onkeydown: move |event: KeyboardEvent| {
+                    if event.key() == Key::Enter
+                        && (event.modifiers().ctrl() || event.modifiers().meta())
+                    {
+                        event.prevent_default();
+                        quick_preview.set(false);
+                        on_send.call(());
+                    }
+                },
             }
-            crate::components::app::AppFooter {}
+            if *quick_reply_info_open.read() {
+                div { class: "rounded-xl border border-border/70 bg-panel px-3 py-2 text-xs text-text-muted space-y-1.5",
+                    p {
+                        {t("With")}
+                        " "
+                        em { class: "text-text not-italic font-medium", {t("Quick Reply")} }
+                        " "
+                        {t("you can use Markdown and @mentions. Press")}
+                        " "
+                        kbd { class: "px-1 py-0.5 rounded bg-surface border border-border text-[11px] font-mono text-text", "Ctrl+Enter" }
+                        " "
+                        {t("to post.")}
+                    }
+                    button {
+                        r#type: "button",
+                        class: "text-xs text-accent hover:underline font-medium",
+                        onclick: move |_| {
+                            quick_reply_info_open.set(false);
+                            compose_open.set(true);
+                        },
+                        {t("Need images or a poll? Open full Reply →")}
+                    }
+                }
+            }
+            if let Some(prog) = *pow_progress.read() {
+                div { class: "rounded-xl border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
+                    div { class: "flex items-center justify-between gap-2 text-xs",
+                        span { class: "text-text font-medium",
+                            {tf("Computing {bits}-bit reply PoW… ({hashes} hashes)", &[("bits", &prog.target_bits.to_string()), ("hashes", &prog.hashes_done.to_string())])}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                            onclick: move |_| {
+                                if let Some(flag) = pow_cancel.peek().as_ref() {
+                                    flag.set(true);
+                                }
+                            },
+                            {t("Cancel")}
+                        }
+                    }
+                    div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
+                        div {
+                            class: "h-full bg-accent transition-all",
+                            style: "width: {prog.approx_percent()}%",
+                        }
+                    }
+                }
+            }
+            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                div { class: "flex items-center gap-2 flex-wrap",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors",
+                        title: t("Open full reply editor (images, poll, formatting)"),
+                        onclick: move |_| compose_open.set(true),
+                        Ld { icon: LdReply, size: 13 }
+                        span { {t("Full editor")} }
+                    }
+                    if required_reply_pow_bits > 0 {
+                        span {
+                            class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
+                            title: t("This discussion requires client-side Proof-of-Work to post a reply."),
+                            {tf("Requires {bits}b PoW", &[("bits", &required_reply_pow_bits.to_string())])}
+                        }
+                    }
+                }
+                div { class: "flex items-center gap-2 ml-auto",
+                    button {
+                        r#type: "button",
+                        class: if *quick_reply_info_open.read() {
+                            "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
+                        } else {
+                            "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
+                        },
+                        title: t("Quick Reply info"),
+                        aria_label: t("Quick Reply info"),
+                        aria_expanded: "{quick_reply_info_open}",
+                        onclick: move |_| {
+                            let next = !*quick_reply_info_open.peek();
+                            quick_reply_info_open.set(next);
+                        },
+                        Ld { icon: LdInfo, size: 15 }
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: *busy.read()
+                            || (reply.read().trim().is_empty()
+                                && !attachments.read().iter().any(|att| {
+                                    matches!(att.state, ComposerAttachmentState::Ready(_))
+                                })),
+                        class: "inline-flex items-center justify-center h-8 sm:h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium transition-colors",
+                        onclick: move |_| {
+                            quick_preview.set(false);
+                            on_send.call(());
+                        },
+                        {if *busy.read() { t("Posting…") } else { t("Post") }}
+                    }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center h-8 sm:h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
+                        onclick: move |_| {
+                            let next = !*quick_preview.peek();
+                            quick_preview.set(next);
+                        },
+                        {if *quick_preview.read() { t("Hide Preview") } else { t("Preview") }}
+                    }
+                }
+            }
         }
     }
 }

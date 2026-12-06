@@ -51,8 +51,10 @@ pub fn install_invite_click_interceptor() {
                     return;
                 };
                 // Foreign gateway links are left alone: joining them on this
-                // node is not what the link means.
-                if !href.starts_with(&origin) {
+                // node is not what the link means. Compare exact origins so
+                // prefix lookalikes (e.g. https://origin.evil.com) never match.
+                let parsed_origin = web_sys::Url::new(&href).ok().map(|u| u.origin());
+                if parsed_origin.as_deref() != Some(origin.as_str()) {
                     return;
                 }
                 if !href.contains("/join/") {

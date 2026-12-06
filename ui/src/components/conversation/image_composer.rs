@@ -28,12 +28,21 @@ pub enum ComposerAttachmentState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentSource {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub animated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComposerAttachment {
     pub id: String,
     pub name: String,
     pub alt: String,
     pub nsfw: bool,
-    pub source_bytes: Option<(Vec<u8>, String)>,
+    pub source_bytes: Option<std::rc::Rc<AttachmentSource>>,
     pub state: ComposerAttachmentState,
 }
 
@@ -56,6 +65,7 @@ impl ComposerAttachment {
 pub fn TopicThumb(image: ImageRef) -> Element {
     let thumb = image.thumb.clone();
     let instance = image.instance;
+    let image_sha256 = image.sha256;
     let nsfw = image.nsfw;
     let suppressed = use_memo({
         let thumb = thumb.clone();
@@ -66,6 +76,11 @@ pub fn TopicThumb(image: ImageRef) -> Element {
             let Some(thumb) = thumb.as_ref() else {
                 return true;
             };
+            if crate::util::images::is_hash_blocked(&image_sha256)
+                || crate::util::images::is_hash_blocked(&thumb.sha256)
+            {
+                return true;
+            }
             let Some(key) = CURRENT_BOARD.read().owner_key else {
                 return false;
             };
@@ -78,44 +93,62 @@ pub fn TopicThumb(image: ImageRef) -> Element {
                         || board
                             .board_state
                             .image_retirements
+                            .is_hash_denied(&image_sha256)
+                        || board
+                            .board_state
+                            .image_retirements
                             .is_hash_denied(&thumb.sha256)
                 })
                 .unwrap_or(false)
         }
     });
-    let src = use_memo({
-        let thumb = thumb.clone();
-        move || {
-            use base64::Engine;
-            let thumb = thumb.as_ref()?;
-            match IMAGES.read().get(&thumb.instance) {
-                Some(entry) => match &entry.status {
-                    ImageStatus::Ready(bytes) => Some(format!(
-                        "data:image/webp;base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(bytes)
-                    )),
-                    _ => None,
-                },
-                None => None,
+    let thumb_key = thumb.as_ref().map(|t| (t.instance, t.sha256));
+    let mut cached_url = use_signal(|| None::<([u8; 32], String)>);
+    use_drop(move || {
+        if let Ok(guard) = cached_url.try_peek() {
+            if let Some((_, url)) = guard.as_ref() {
+                let _ = web_sys::Url::revoke_object_url(url);
             }
         }
     });
-    use_effect({
-        let thumb = thumb.clone();
-        move || {
-            if *suppressed.read() {
-                return;
+    use_effect(move || {
+        if *suppressed.read() {
+            return;
+        }
+        let Some((thumb_instance, thumb_sha256)) = thumb_key else {
+            return;
+        };
+        if cached_url
+            .peek()
+            .as_ref()
+            .is_some_and(|(inst, _)| *inst == thumb_instance)
+        {
+            return;
+        }
+        let maybe_url = IMAGES.read().get(&thumb_instance).and_then(|entry| {
+            if let ImageStatus::Ready(bytes) = &entry.status {
+                crate::util::images::image_object_url(bytes, "image/webp")
+            } else {
+                None
             }
-            if let Some(thumb) = thumb.as_ref() {
-                request_image(thumb.instance, thumb.sha256);
+        });
+        if let Some(new_url) = maybe_url {
+            if let Some((_, old_url)) = cached_url.write().replace((thumb_instance, new_url)) {
+                let _ = web_sys::Url::revoke_object_url(&old_url);
             }
+        } else {
+            request_image(thumb_instance, thumb_sha256);
         }
     });
 
     if *suppressed.read() {
         return rsx! {};
     }
-    let source = src.read().clone();
+    let source = cached_url.read().as_ref().and_then(|(inst, url)| {
+        thumb_key
+            .filter(|(expected, _)| expected == inst)
+            .map(|_| url.clone())
+    });
     match source.as_ref() {
         Some(src) => rsx! {
             img {
@@ -450,7 +483,13 @@ pub fn run_upload_record(
         return;
     };
     let id = record.id.clone();
-    let src_copy = (record.bytes.clone(), record.mime.clone());
+    let src_copy = std::rc::Rc::new(AttachmentSource {
+        bytes: record.bytes.clone(),
+        mime: record.mime.clone(),
+        width: record.width,
+        height: record.height,
+        animated: record.animated,
+    });
     spawn(async move {
         let progress_id = id.clone();
         let progress = move |done: usize, total: usize| {
@@ -510,7 +549,13 @@ pub fn restore_pending_uploads(
         let src = if record.bytes.is_empty() {
             None
         } else {
-            Some((record.bytes.clone(), record.mime.clone()))
+            Some(std::rc::Rc::new(AttachmentSource {
+                bytes: record.bytes.clone(),
+                mime: record.mime.clone(),
+                width: record.width,
+                height: record.height,
+                animated: record.animated,
+            }))
         };
         if let Some(image) = record.image.clone() {
             restored.push(ComposerAttachment {
@@ -664,6 +709,23 @@ pub fn install_paste_listener(
             if !is_active {
                 return;
             }
+            let owner = crate::components::app::CURRENT_BOARD
+                .peek()
+                .owner_key
+                .unwrap_or(fallback_owner);
+            let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
+            let images_allowed = BOARDS.peek().map.get(&owner).is_some_and(|b| {
+                !b.spectator
+                    && b.may_write_content()
+                    && b.board_state.configuration.configuration.images_per_message() > 0
+                    && sec
+                        .and_then(|id| b.board_state.sections.section(&id))
+                        .map(|s| s.images_allowed)
+                        .unwrap_or(true)
+            });
+            if !images_allowed {
+                return;
+            }
             let Some(data) = evt.clipboard_data() else {
                 return;
             };
@@ -680,11 +742,6 @@ pub fn install_paste_listener(
             }
             if !files.is_empty() {
                 evt.prevent_default();
-                let owner = crate::components::app::CURRENT_BOARD
-                    .read()
-                    .owner_key
-                    .unwrap_or(fallback_owner);
-                let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
                 let mode = image_mode
                     .try_peek()
                     .map(|v| *v)
@@ -701,8 +758,7 @@ pub fn install_paste_listener(
 struct CropSource {
     id: String,
     name: String,
-    bytes: Vec<u8>,
-    mime: String,
+    source: std::rc::Rc<AttachmentSource>,
     width: u32,
     height: u32,
 }
@@ -784,6 +840,7 @@ pub fn ImageComposerPanel(
                     select {
                         class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
                         title: t("Image processing mode"),
+                        aria_label: t("Image processing mode"),
                         value: "{image_mode.read().label()}",
                         onchange: move |evt| {
                             let label = evt.value();
@@ -806,6 +863,7 @@ pub fn ImageComposerPanel(
                             ImageMode::KeepOriginal,
                         ] {
                             option {
+                                key: "{candidate.label()}",
                                 value: "{candidate.label()}",
                                 {match candidate {
                                     ImageMode::StripMetadata => t("Original, metadata removed"),
@@ -899,7 +957,16 @@ pub fn ImageComposerPanel(
                                                     let counter = *next_id.peek();
                                                     let mut next_id = next_id;
                                                     next_id.set(counter + 1);
-                                                    let src = crate::util::owned_images::plaintext_for(&instance);
+                                                    let src = crate::util::owned_images::plaintext_for(&instance)
+                                                        .map(|(bytes, mime)| {
+                                                            std::rc::Rc::new(AttachmentSource {
+                                                                bytes,
+                                                                mime,
+                                                                width: img.width,
+                                                                height: img.height,
+                                                                animated: img.animated,
+                                                            })
+                                                        });
                                                     attachments.with_mut(|list| {
                                                         list.push(ComposerAttachment {
                                                             id: format!("owned-{counter}"),
@@ -945,13 +1012,24 @@ pub fn ImageComposerPanel(
                     let att_id_classic = att_id.clone();
                     let att_id_crop = att_id.clone();
                     let tag_num = idx + 1;
-                    let resolved_source = attachment.source_bytes.clone().or_else(|| {
-                        if let ComposerAttachmentState::Ready(ref img) = attachment.state {
-                            crate::util::owned_images::plaintext_for(&img.instance)
-                        } else {
-                            None
-                        }
-                    });
+                    let resolved_source: Option<std::rc::Rc<AttachmentSource>> =
+                        attachment.source_bytes.clone().or_else(|| {
+                            if let ComposerAttachmentState::Ready(ref img) = attachment.state {
+                                crate::util::owned_images::plaintext_for(&img.instance).map(
+                                    |(bytes, mime)| {
+                                        std::rc::Rc::new(AttachmentSource {
+                                            bytes,
+                                            mime,
+                                            width: img.width,
+                                            height: img.height,
+                                            animated: img.animated,
+                                        })
+                                    },
+                                )
+                            } else {
+                                None
+                            }
+                        });
                     let can_edit_pixels = resolved_source.is_some();
                     let source_for_l = resolved_source.clone();
                     let source_for_r = resolved_source.clone();
@@ -1017,9 +1095,9 @@ pub fn ImageComposerPanel(
                                                             .into_iter()
                                                             .find(|p| p.id == att_id_retry)
                                                             .or_else(|| {
-                                                                let (bytes, mime) = source_for_retry.clone()?;
+                                                                let src = source_for_retry.as_ref()?;
                                                                 let secret = BOARDS
-                                                                    .read()
+                                                                    .peek()
                                                                     .map
                                                                     .get(&owner)
                                                                     .and_then(|b| b.image_upload_secret(section_id.as_ref(), None));
@@ -1028,11 +1106,11 @@ pub fn ImageComposerPanel(
                                                                     name: name_for_retry.clone(),
                                                                     alt: alt_for_retry.clone(),
                                                                     nsfw: nsfw_for_retry,
-                                                                    mime,
-                                                                    width: 0,
-                                                                    height: 0,
-                                                                    animated: false,
-                                                                    bytes,
+                                                                    mime: src.mime.clone(),
+                                                                    width: src.width,
+                                                                    height: src.height,
+                                                                    animated: src.animated,
+                                                                    bytes: src.bytes.clone(),
                                                                     secret,
                                                                     image: None,
                                                                 };
@@ -1058,6 +1136,7 @@ pub fn ImageComposerPanel(
                                         r#type: "button",
                                         class: "px-1.5 py-0.5 text-text-muted hover:text-red-400",
                                         title: t("Remove image"),
+                                        aria_label: t("Remove image"),
                                         onclick: move |_| {
                                             crate::util::pending_uploads::remove(owner, &att_id_rm);
                                             attachments.with_mut(|list| {
@@ -1086,6 +1165,7 @@ pub fn ImageComposerPanel(
                                             select {
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
                                                 title: t("Width in post"),
+                                                aria_label: t("Width in post"),
                                                 value: "{display_val}",
                                                 onchange: move |evt| {
                                                     let v = evt.value().parse::<u16>().unwrap_or(0);
@@ -1107,6 +1187,7 @@ pub fn ImageComposerPanel(
                                             select {
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
                                                 title: t("Placement"),
+                                                aria_label: t("Placement"),
                                                 value: "{place_val}",
                                                 onchange: move |evt| {
                                                     let p = if evt.value() == "before" {
@@ -1128,6 +1209,7 @@ pub fn ImageComposerPanel(
                                             select {
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
                                                 title: t("Alignment"),
+                                                aria_label: t("Alignment"),
                                                 value: "{align_val}",
                                                 onchange: move |evt| {
                                                     let a = match evt.value().as_str() {
@@ -1152,13 +1234,13 @@ pub fn ImageComposerPanel(
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
                                                     title: t("Rotate left 90°"),
+                                                    aria_label: t("Rotate left 90°"),
                                                     onclick: move |_| {
-                                                        if let Some((bytes, mime)) = source_for_l.clone() {
+                                                        if let Some(src) = source_for_l.clone() {
                                                             transform_attachment(
                                                                 att_id_rotl.clone(),
                                                                 name_for_l.clone(),
-                                                                bytes,
-                                                                mime,
+                                                                src,
                                                                 Transform::RotateLeft,
                                                                 owner,
                                                                 section_id,
@@ -1172,13 +1254,13 @@ pub fn ImageComposerPanel(
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
                                                     title: t("Rotate right 90°"),
+                                                    aria_label: t("Rotate right 90°"),
                                                     onclick: move |_| {
-                                                        if let Some((bytes, mime)) = source_for_r.clone() {
+                                                        if let Some(src) = source_for_r.clone() {
                                                             transform_attachment(
                                                                 att_id_rotr.clone(),
                                                                 name_for_r.clone(),
-                                                                bytes,
-                                                                mime,
+                                                                src,
                                                                 Transform::RotateRight,
                                                                 owner,
                                                                 section_id,
@@ -1192,13 +1274,13 @@ pub fn ImageComposerPanel(
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
                                                     title: t("Crop to a square (1:1)"),
+                                                    aria_label: t("Crop to a square (1:1)"),
                                                     onclick: move |_| {
-                                                        if let Some((bytes, mime)) = source_for_sq.clone() {
+                                                        if let Some(src) = source_for_sq.clone() {
                                                             transform_attachment(
                                                                 att_id_sq.clone(),
                                                                 name_for_sq.clone(),
-                                                                bytes,
-                                                                mime,
+                                                                src,
                                                                 Transform::CropSquare,
                                                                 owner,
                                                                 section_id,
@@ -1212,13 +1294,13 @@ pub fn ImageComposerPanel(
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-[11px] text-text hover:bg-surface-hover",
                                                     title: t("Crop to 16:9"),
+                                                    aria_label: t("Crop to 16:9"),
                                                     onclick: move |_| {
-                                                        if let Some((bytes, mime)) = source_for_wide.clone() {
+                                                        if let Some(src) = source_for_wide.clone() {
                                                             transform_attachment(
                                                                 att_id_wide.clone(),
                                                                 name_for_wide.clone(),
-                                                                bytes,
-                                                                mime,
+                                                                src,
                                                                 Transform::CropWide,
                                                                 owner,
                                                                 section_id,
@@ -1232,13 +1314,13 @@ pub fn ImageComposerPanel(
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-[11px] text-text hover:bg-surface-hover",
                                                     title: t("Crop to 4:3"),
+                                                    aria_label: t("Crop to 4:3"),
                                                     onclick: move |_| {
-                                                        if let Some((bytes, mime)) = source_for_classic.clone() {
+                                                        if let Some(src) = source_for_classic.clone() {
                                                             transform_attachment(
                                                                 att_id_classic.clone(),
                                                                 name_for_classic.clone(),
-                                                                bytes,
-                                                                mime,
+                                                                src,
                                                                 Transform::CropClassic,
                                                                 owner,
                                                                 section_id,
@@ -1252,21 +1334,21 @@ pub fn ImageComposerPanel(
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
                                                     title: t("Free crop: select region on the image"),
+                                                    aria_label: t("Free crop: select region on the image"),
                                                     onclick: {
                                                         let img_w = image.width;
                                                         let img_h = image.height;
                                                         move |_| {
-                                                            if let Some((bytes, mime)) = source_for_crop.clone() {
-                                                                if let Some(url) = crate::util::images::image_object_url(&bytes, &mime) {
-                                                                    if let Some(old) = crop_url.read().clone() {
+                                                            if let Some(src) = source_for_crop.clone() {
+                                                                if let Some(url) = crate::util::images::image_object_url(&src.bytes, &src.mime) {
+                                                                    if let Some(old) = crop_url.peek().clone() {
                                                                         let _ = web_sys::Url::revoke_object_url(&old);
                                                                     }
                                                                     crop_url.set(Some(url));
                                                                     crop_source.set(Some(CropSource {
                                                                         id: att_id_crop.clone(),
                                                                         name: name_for_crop.clone(),
-                                                                        bytes,
-                                                                        mime,
+                                                                        source: src,
                                                                         width: img_w,
                                                                         height: img_h,
                                                                     }));
@@ -1323,6 +1405,7 @@ pub fn ImageComposerPanel(
                                         input {
                                             class: "w-full px-2 py-1 bg-panel border border-border rounded text-xs text-text placeholder-text-muted",
                                             placeholder: t("Alt text (description)"),
+                                            aria_label: t("Alt text (description)"),
                                             value: "{attachment.alt}",
                                             oninput: move |evt| {
                                                 let v = evt.value();
@@ -1344,12 +1427,32 @@ pub fn ImageComposerPanel(
             if let Some(source) = crop_source.read().clone() {
                 div {
                     class: "fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4",
+                    role: "dialog",
+                    aria_modal: "true",
+                    tabindex: "-1",
+                    onmounted: move |evt| {
+                        spawn(async move {
+                            let _ = evt.set_focus(true).await;
+                        });
+                    },
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if evt.key() == Key::Escape {
+                            evt.prevent_default();
+                            evt.stop_propagation();
+                            if let Some(url) = crop_url.write().take() {
+                                let _ = web_sys::Url::revoke_object_url(&url);
+                            }
+                            crop_source.set(None);
+                            crop_selecting.set(false);
+                        }
+                    },
                     onclick: move |evt| {
                         evt.stop_propagation();
                         if let Some(url) = crop_url.write().take() {
                             let _ = web_sys::Url::revoke_object_url(&url);
                         }
                         crop_source.set(None);
+                        crop_selecting.set(false);
                     },
                     div {
                         class: "bg-panel border border-border rounded-xl p-4 w-full max-w-3xl",
@@ -1461,89 +1564,28 @@ pub fn ImageComposerPanel(
                                 onclick: move |_| crop_ratio.set(0.0),
                                 {t("Free")}
                             }
-                            button {
-                                r#type: "button",
-                                class: if (*crop_ratio.read() - 1.0).abs() < 0.01 {
-                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
-                                } else {
-                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
-                                },
-                                onclick: move |_| {
-                                    let ratio = 1.0;
-                                    crop_ratio.set(ratio);
-                                    let (nw, nh) = *crop_natural.read();
-                                    if nw > 0 && nh > 0 {
-                                        let x = *crop_x.read();
-                                        let y = *crop_y.read();
-                                        let max_w = (100.0 - x).max(1.0);
-                                        let max_h = (100.0 - y).max(1.0);
-                                        let mut width = (*crop_w.read()).min(max_w);
-                                        let mut height = width * nw as f64 / (ratio * nh as f64);
-                                        if height > max_h {
-                                            height = max_h;
-                                            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
-                                        }
-                                        crop_w.set(width.max(1.0));
-                                        crop_h.set(height.max(1.0));
-                                    }
-                                },
-                                "1:1"
-                            }
-                            button {
-                                r#type: "button",
-                                class: if (*crop_ratio.read() - 16.0 / 9.0).abs() < 0.01 {
-                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
-                                } else {
-                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
-                                },
-                                onclick: move |_| {
-                                    let ratio = 16.0 / 9.0;
-                                    crop_ratio.set(ratio);
-                                    let (nw, nh) = *crop_natural.read();
-                                    if nw > 0 && nh > 0 {
-                                        let x = *crop_x.read();
-                                        let y = *crop_y.read();
-                                        let max_w = (100.0 - x).max(1.0);
-                                        let max_h = (100.0 - y).max(1.0);
-                                        let mut width = (*crop_w.read()).min(max_w);
-                                        let mut height = width * nw as f64 / (ratio * nh as f64);
-                                        if height > max_h {
-                                            height = max_h;
-                                            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
-                                        }
-                                        crop_w.set(width.max(1.0));
-                                        crop_h.set(height.max(1.0));
-                                    }
-                                },
-                                "16:9"
-                            }
-                            button {
-                                r#type: "button",
-                                class: if (*crop_ratio.read() - 4.0 / 3.0).abs() < 0.01 {
-                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
-                                } else {
-                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
-                                },
-                                onclick: move |_| {
-                                    let ratio = 4.0 / 3.0;
-                                    crop_ratio.set(ratio);
-                                    let (nw, nh) = *crop_natural.read();
-                                    if nw > 0 && nh > 0 {
-                                        let x = *crop_x.read();
-                                        let y = *crop_y.read();
-                                        let max_w = (100.0 - x).max(1.0);
-                                        let max_h = (100.0 - y).max(1.0);
-                                        let mut width = (*crop_w.read()).min(max_w);
-                                        let mut height = width * nw as f64 / (ratio * nh as f64);
-                                        if height > max_h {
-                                            height = max_h;
-                                            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
-                                        }
-                                        crop_w.set(width.max(1.0));
-                                        crop_h.set(height.max(1.0));
-                                    }
-                                },
-                                "4:3"
+                            for (label, ratio) in [("1:1", 1.0_f64), ("16:9", 16.0 / 9.0), ("4:3", 4.0 / 3.0)] {
+                                button {
+                                    key: "{label}",
+                                    r#type: "button",
+                                    class: if (*crop_ratio.read() - ratio).abs() < 0.01 {
+                                        "px-2.5 py-1 text-xs rounded bg-accent text-white"
+                                    } else {
+                                        "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
+                                    },
+                                    onclick: move |_| {
+                                        apply_crop_ratio(
+                                            ratio,
+                                            crop_ratio,
+                                            crop_natural,
+                                            crop_x,
+                                            crop_y,
+                                            crop_w,
+                                            crop_h,
+                                        );
+                                    },
+                                    "{label}"
+                                }
                             }
                             span { class: "ml-auto text-xs text-text-muted",
                                 "{*crop_w.read() as u16}% × {*crop_h.read() as u16}%"
@@ -1554,11 +1596,10 @@ pub fn ImageComposerPanel(
                                 r#type: "button",
                                 class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-sm text-text",
                                 onclick: move |_| {
-                                    if let Some(url) = crop_url.read().clone() {
+                                    if let Some(url) = crop_url.write().take() {
                                         let _ = web_sys::Url::revoke_object_url(&url);
                                     }
                                     crop_source.set(None);
-                                    crop_url.set(None);
                                     crop_selecting.set(false);
                                 },
                                 {t("Cancel")}
@@ -1576,18 +1617,16 @@ pub fn ImageComposerPanel(
                                     transform_attachment(
                                         source.id.clone(),
                                         source.name.clone(),
-                                        source.bytes.clone(),
-                                        source.mime.clone(),
+                                        source.source.clone(),
                                         edit,
                                         owner,
                                         section_id,
                                         attachments,
                                     );
-                                    if let Some(url) = crop_url.read().clone() {
+                                    if let Some(url) = crop_url.write().take() {
                                         let _ = web_sys::Url::revoke_object_url(&url);
                                     }
                                     crop_source.set(None);
-                                    crop_url.set(None);
                                     crop_selecting.set(false);
                                 },
                                 {t("Apply crop")}
@@ -1600,23 +1639,53 @@ pub fn ImageComposerPanel(
     }
 }
 
+fn apply_crop_ratio(
+    ratio: f64,
+    mut crop_ratio: Signal<f64>,
+    crop_natural: Signal<(u32, u32)>,
+    crop_x: Signal<f64>,
+    crop_y: Signal<f64>,
+    mut crop_w: Signal<f64>,
+    mut crop_h: Signal<f64>,
+) {
+    crop_ratio.set(ratio);
+    let (nw, nh) = *crop_natural.peek();
+    if nw > 0 && nh > 0 {
+        let x = *crop_x.peek();
+        let y = *crop_y.peek();
+        let max_w = (100.0 - x).max(1.0);
+        let max_h = (100.0 - y).max(1.0);
+        let mut width = (*crop_w.peek()).min(max_w);
+        let mut height = width * nw as f64 / (ratio * nh as f64);
+        if height > max_h {
+            height = max_h;
+            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
+        }
+        crop_w.set(width.max(1.0));
+        crop_h.set(height.max(1.0));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn transform_attachment(
     id: String,
     name: String,
-    bytes: Vec<u8>,
-    mime: String,
+    source: std::rc::Rc<AttachmentSource>,
     edit: Transform,
     owner: KeySetId,
     section_id: Option<MessageId>,
     mut attachments: Signal<Vec<ComposerAttachment>>,
 ) {
-    let Some(board_data) = BOARDS.read().map.get(&owner).cloned() else {
+    let secret = BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .and_then(|b| b.image_upload_secret(section_id.as_ref(), None));
+    if !BOARDS.peek().map.contains_key(&owner) {
         return;
-    };
-    let secret = board_data.image_upload_secret(section_id.as_ref(), None);
+    }
     let (prev_meta, prev_alt, prev_nsfw) = attachments
-        .read()
+        .peek()
         .iter()
         .find(|a| a.id == id)
         .map(|a| {
@@ -1633,7 +1702,7 @@ fn transform_attachment(
         }
     });
     spawn(async move {
-        match transform(&bytes, &mime, edit).await {
+        match transform(&source.bytes, &source.mime, edit).await {
             Ok(prepared) => {
                 let record = PendingUpload {
                     id: id.clone(),
