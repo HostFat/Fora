@@ -514,7 +514,6 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "fora-directory-core",
- "freenet-crypto",
  "freenet-stdlib",
  "serde",
 ]

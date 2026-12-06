@@ -47,7 +47,7 @@ pub fn confirm_and_reset(skip_legacy: bool) {
         ),
         crate::i18n::t("Reset local data"),
         move || {
-            wasm_bindgen_futures::spawn_local(async move {
+            crate::util::safe_spawn_local(async move {
                 // Clear the chat delegate and write the skip-legacy marker first so a
                 // slow or unreachable DM delegate cannot prevent the board reset.
                 match reset_local_data(skip_legacy).await {

@@ -95,7 +95,7 @@ fn switch_state(profile: &crate::board_data::IdentityProfile) -> (bool, bool) {
     };
     let member_id = profile.signing_key.member_id();
     let is_current = board.self_sk.member_id() == member_id;
-    let is_owner = board.owner_vk == profile.signing_key.key_set_id();
+    let is_owner = board.current_owner_key() == profile.signing_key.key_set_id();
     let not_deactivated = !board.board_state.ownership.is_deactivated_now(&member_id);
     let is_member = not_deactivated
         && (board
@@ -299,7 +299,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut import_single_error = use_signal(|| None::<String>);
 
     use_drop(move || {
-        pow_cancel.peek().set(true);
+        if let Ok(flag) = pow_cancel.try_peek() {
+            flag.set(true);
+        }
     });
 
     use_effect(move || {

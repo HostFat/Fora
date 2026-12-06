@@ -11,6 +11,7 @@ mod example_data;
 pub mod i18n;
 #[cfg(all(feature = "example-data", target_arch = "wasm32"))]
 mod test_hooks;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 mod invites;
 pub mod signing;
 mod util;

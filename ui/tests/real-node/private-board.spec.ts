@@ -301,6 +301,12 @@ async function openDmWithMember(
 }
 
 test.beforeAll(async ({ browser }) => {
+  if (!BASE) {
+    throw new Error(
+      "FORA_REAL_NODE_URL must be set (e.g. http://127.0.0.1:7509/v1/contract/web/<id>/index.html)",
+    );
+  }
+  new URL(BASE);
   const page = await browser.newPage();
   const app = page.frameLocator("iframe");
 
@@ -810,6 +816,15 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   const restore = drawer.getByRole("button", { name: "Restore now" });
   await expect(restore).toBeEnabled({ timeout: 30_000 });
   await restore.click();
+  const confirmRestore = app
+    .locator(".confirm-modal")
+    .getByRole("button", { name: "Restore now", exact: true });
+  try {
+    await confirmRestore.waitFor({ state: "visible", timeout: 5_000 });
+    await confirmRestore.click();
+  } catch {
+    // If no existing local boards or master seed differed, restore runs directly.
+  }
   await page.waitForTimeout(3_000);
   try {
     await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 15_000 });

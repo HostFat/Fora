@@ -5,7 +5,7 @@
 //! (`Ed25519 + ML-DSA-65`), BLAKE3 PoW, daily salted author-tag deduplication,
 //! and deterministic CRDT compaction.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -26,6 +26,19 @@ fn check_size(bytes: &[u8], limit: usize, label: &str) -> Result<(), ContractErr
     Ok(())
 }
 
+fn decode_cbor_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ContractError> {
+    let mut cursor = bytes;
+    let value: T = ciborium::de::from_reader(&mut cursor)
+        .map_err(|error| ContractError::Deser(error.to_string()))?;
+    if !cursor.is_empty() {
+        return Err(ContractError::Deser(format!(
+            "trailing {} bytes after CBOR value",
+            cursor.len()
+        )));
+    }
+    Ok(value)
+}
+
 #[allow(dead_code)]
 struct DirectoryContract;
 
@@ -37,8 +50,7 @@ impl ContractInterface for DirectoryContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DirectoryParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DirectoryParametersV1 = decode_cbor_exact(parameters.as_ref())?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
@@ -46,12 +58,15 @@ impl ContractInterface for DirectoryContract {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_DIRECTORY_STATE_BYTES, "state")?;
-        let dir = from_reader::<DirectoryStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let dir: DirectoryStateV1 = decode_cbor_exact(state.as_ref())?;
         dir.verify(&params)
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("directory state does not verify: {error}"),
             })?;
+        let mut encoded = Vec::new();
+        into_writer(&dir, &mut encoded)
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&encoded, MAX_DIRECTORY_STATE_BYTES, "state")?;
         Ok(ValidateResult::Valid)
     }
 
@@ -61,8 +76,7 @@ impl ContractInterface for DirectoryContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DirectoryParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DirectoryParametersV1 = decode_cbor_exact(parameters.as_ref())?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
@@ -71,8 +85,7 @@ impl ContractInterface for DirectoryContract {
             DirectoryStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_DIRECTORY_STATE_BYTES, "state")?;
-            from_reader::<DirectoryStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_cbor_exact::<DirectoryStateV1>(state.as_ref())?
         };
         let apply_state =
             |dir: &mut DirectoryStateV1, bytes: &[u8]| -> Result<bool, ContractError> {
@@ -80,8 +93,10 @@ impl ContractInterface for DirectoryContract {
                     return Ok(false);
                 }
                 check_size(bytes, MAX_DIRECTORY_STATE_BYTES, "incoming state")?;
-                let next = from_reader::<DirectoryStateV1, &[u8]>(bytes)
-                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                let next: DirectoryStateV1 = decode_cbor_exact(bytes)?;
+                if next.entries.is_empty() && next.delisted.is_empty() {
+                    return Ok(false);
+                }
                 dir.merge_state(&params, &next).map_err(|error| {
                     ContractError::InvalidUpdateWithInfo {
                         reason: format!("directory state does not verify: {error}"),
@@ -95,8 +110,10 @@ impl ContractInterface for DirectoryContract {
                     return Ok(false);
                 }
                 check_size(bytes, MAX_DIRECTORY_STATE_BYTES, "delta")?;
-                let delta = from_reader::<DirectoryDeltaV1, &[u8]>(bytes)
-                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                let delta: DirectoryDeltaV1 = decode_cbor_exact(bytes)?;
+                if delta.is_empty() {
+                    return Ok(false);
+                }
                 dir.apply_delta(&params, &delta).map_err(|error| {
                     ContractError::InvalidUpdateWithInfo {
                         reason: format!("directory delta does not verify: {error}"),
@@ -123,9 +140,9 @@ impl ContractInterface for DirectoryContract {
                 _ => {}
             }
         }
-        // Incremental deltas/merges already verify every incoming record and run
-        // canonical compaction; reserve full re-verification over the entire
-        // existing state for `validate_state()` and no-op/unverified updates.
+        // Incremental non-empty deltas/merges already verify every incoming record
+        // and run canonical compaction; reserve full re-verification over the entire
+        // existing state for `validate_state()` and no-op/empty updates.
         if !applied && !is_initial {
             dir.verify(&params)
                 .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -144,8 +161,7 @@ impl ContractInterface for DirectoryContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DirectoryParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DirectoryParametersV1 = decode_cbor_exact(parameters.as_ref())?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
@@ -153,10 +169,9 @@ impl ContractInterface for DirectoryContract {
             DirectoryStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_DIRECTORY_STATE_BYTES, "state")?;
-            from_reader::<DirectoryStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_cbor_exact::<DirectoryStateV1>(state.as_ref())?
         };
-        let summary = dir.summarize();
+        let summary = dir.summarize_with_params(&params);
         let mut bytes = Vec::new();
         into_writer(&summary, &mut bytes)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
@@ -170,25 +185,22 @@ impl ContractInterface for DirectoryContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DirectoryParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DirectoryParametersV1 = decode_cbor_exact(parameters.as_ref())?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
+        check_size(summary.as_ref(), MAX_DIRECTORY_STATE_BYTES, "summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
         check_size(state.as_ref(), MAX_DIRECTORY_STATE_BYTES, "state")?;
-        let dir = from_reader::<DirectoryStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let dir: DirectoryStateV1 = decode_cbor_exact(state.as_ref())?;
         let old_summary = if summary.as_ref().is_empty() {
             DirectorySummaryV1::default()
         } else {
-            check_size(summary.as_ref(), MAX_DIRECTORY_STATE_BYTES, "summary")?;
-            from_reader::<DirectorySummaryV1, &[u8]>(summary.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_cbor_exact::<DirectorySummaryV1>(summary.as_ref())?
         };
-        match dir.delta(&old_summary) {
+        match dir.delta_with_params(&params, &old_summary) {
             Some(delta) => {
                 let mut bytes = Vec::new();
                 into_writer(&delta, &mut bytes)
@@ -299,12 +311,41 @@ mod tests {
         .expect("get_state_delta");
         assert!(empty_delta.as_ref().is_empty());
 
-        // Reject oversized incoming state (> 1 MiB).
+        // Reject oversized incoming state (> 2 MiB).
         let oversized = vec![0u8; MAX_DIRECTORY_STATE_BYTES + 1];
         assert!(DirectoryContract::validate_state(
-            Parameters::from(params_bytes),
+            Parameters::from(params_bytes.clone()),
             State::from(oversized),
             RelatedContracts::default(),
+        )
+        .is_err());
+
+        // Reject oversized summary even when state is empty.
+        assert!(DirectoryContract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            State::from(Vec::new()),
+            StateSummary::from(vec![0u8; MAX_DIRECTORY_STATE_BYTES + 1]),
+        )
+        .is_err());
+
+        // Reject trailing bytes after CBOR state.
+        let mut trailing_state = new_state.as_ref().to_vec();
+        trailing_state.push(0x00);
+        assert!(DirectoryContract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(trailing_state),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        // Empty CBOR map `{}` (`0xa0`) delta must NOT bypass verifying corrupted base state (#42).
+        let mut corrupted: DirectoryStateV1 =
+            decode_cbor_exact(new_state.as_ref()).expect("decode valid state");
+        corrupted.entries[0].listing.name = "Tampered Name".to_string();
+        assert!(DirectoryContract::update_state(
+            Parameters::from(params_bytes),
+            State::from(encode(&corrupted)),
+            vec![UpdateData::Delta(StateDelta::from(vec![0xa0]))],
         )
         .is_err());
     }

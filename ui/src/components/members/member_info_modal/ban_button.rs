@@ -335,6 +335,7 @@ pub fn BanButton(
         rsx! {
             div { class: "mt-4",
                 button {
+                    r#type: "button",
                     class: "px-4 py-2 bg-red-500 hover:bg-red-600 text-white font-medium rounded-lg transition-colors",
                     onclick: move |_| show_confirmation.set(true),
                     {t("Ban User")}
@@ -344,6 +345,21 @@ pub fn BanButton(
                     // Confirmation modal
                     div {
                         class: "fixed inset-0 z-50 flex items-center justify-center",
+                        role: "dialog",
+                        aria_modal: "true",
+                        tabindex: "-1",
+                        onmounted: move |evt| {
+                            spawn(async move {
+                                let _ = evt.set_focus(true).await;
+                            });
+                        },
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::Escape {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                show_confirmation.set(false);
+                            }
+                        },
                         // Overlay
                         div {
                             class: "absolute inset-0 bg-black/50",
@@ -357,6 +373,9 @@ pub fn BanButton(
                                 class: "px-6 py-4 border-b border-border flex items-center justify-between",
                                 h2 { class: "text-lg font-semibold text-text", {t("Confirm Ban")} }
                                 button {
+                                    r#type: "button",
+                                    title: t("Close"),
+                                    aria_label: t("Close"),
                                     class: "p-1 text-text-muted hover:text-text transition-colors",
                                     onclick: move |_| show_confirmation.set(false),
                                     crate::components::icons::Ld {
@@ -388,6 +407,7 @@ pub fn BanButton(
                                         (t("30 days"), 30),
                                     ] {
                                         button {
+                                            key: "{days}",
                                             r#type: "button",
                                             class: if *duration_days.read() == days {
                                                 "px-2 py-1 rounded bg-accent text-white"

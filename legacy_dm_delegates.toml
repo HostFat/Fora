@@ -34,3 +34,10 @@ description = "Pre-Pass-2 DM delegate before conversation_id/part binding and ke
 date = "2026-12-05"
 delegate_key = "b35f8f0af01c08b6339fcce7f10791b2d400be081471ed5769c879817cccafed"
 code_hash = "b3e74434177aeeda2c1745c1859ed0840fe40cba9ea9d59902050e07e1328e7d"
+
+[[entry]]
+version = "V5"
+description = "Pre-audit-fix DM delegate (CBOR cap, conversation_id binding, backup limits)"
+date = "2026-12-06"
+delegate_key = "6265f8466286fa251008cfed4f95cd98fcb908724f294582f1ca07ced634ae04"
+code_hash = "e4d0d9d043a6c88ff5468538249a89606ba85279f6e2b7ed69cbfac5b6d26547"

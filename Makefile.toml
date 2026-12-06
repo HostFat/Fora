@@ -75,7 +75,7 @@ args = ["test", "--locked", "--manifest-path", "fora-contract/Cargo.toml", "--li
 [tasks.test-common]
 description = "Run tests for fora-core"
 command = "cargo"
-args = ["test", "--package", "fora-core"]
+args = ["test", "--locked", "--package", "fora-core"]
 
 [tasks.test-chat-delegate]
 description = "Run tests for fora-delegate"
@@ -177,9 +177,14 @@ description = "Run unit tests for fora-ui"
 command = "cargo"
 args = ["test", "--locked", "--package", "fora-ui", "--bin", "fora-ui"]
 
+[tasks.test-ui-example-data]
+description = "Run unit tests for fora-ui with example-data feature"
+command = "cargo"
+args = ["test", "--locked", "--package", "fora-ui", "--features", "example-data"]
+
 [tasks.test]
-description = "Run workspace and all isolated contract tests"
-dependencies = ["test-workspace", "test-contracts"]
+description = "Run workspace, UI example-data, and all isolated contract tests"
+dependencies = ["test-workspace", "test-ui-example-data", "test-contracts"]
 
 # ─── Developer Setup ───────────────────────────────────────────────────────────
 #
@@ -206,9 +211,24 @@ echo "See .claude/rules/wasm-safety.md for details."
 '''
 
 [tasks.clippy]
-description = "Run clippy on all packages"
+description = "Run clippy on all workspace packages"
 command = "cargo"
-args = ["clippy", "--manifest-path", "./Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"]
+args = ["clippy", "--locked", "--manifest-path", "./Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"]
+
+[tasks.clippy-contracts]
+description = "Run clippy on tools/wasm-tool and all 15 isolated contract/delegate crates"
+script = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo clippy --locked --manifest-path tools/wasm-tool/Cargo.toml --all-targets -- -D warnings
+for dir in fora-contract fora-delegate fora-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract secret-contract directory-contract vault-contract; do
+  CARGO_TARGET_DIR="$PWD/target/isolated-tests/$dir" cargo clippy --locked --manifest-path "$dir/Cargo.toml" --lib -- -D warnings
+done
+'''
+
+[tasks.clippy-all]
+description = "Run clippy across the workspace, wasm-tool, and all 15 isolated contract/delegate crates"
+dependencies = ["clippy", "clippy-contracts"]
 
 [tasks.build]
 description = "Build the UI in release mode (optimized)"
@@ -225,7 +245,7 @@ dependencies = ["build-ui"]
 
 [tasks.dev-example]
 description = "Development build with example data"
-env = { UI_FEATURES = "example-data", BUILD_PROFILE = "dev" }
+env = { UI_FEATURES = "example-data" }
 dependencies = ["build-tailwind"]
 command = "dx"
 args = ["serve", "--features", "${UI_FEATURES}"]
@@ -233,7 +253,6 @@ cwd = "./ui"
 
 [tasks.dev]
 description = "Development build"
-env = { UI_FEATURES = "" }
 dependencies = ["build-tailwind"]
 command = "dx"
 args = ["serve"]

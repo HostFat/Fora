@@ -792,14 +792,9 @@ pub fn join_with_token(
     });
 
     SYNCHRONIZER
-        .write()
+        .peek()
         .get_message_sender()
-        .unbounded_send(SynchronizerMessage::AcceptInvitation {
-            owner_vk: link.board,
-            authorized_member: Box::new(authorized),
-            invitee_signing_key: Box::new(member_sk),
-            nickname,
-        })
+        .unbounded_send(SynchronizerMessage::AcceptInvitation)
         .map_err(|e| format!("Failed to join: {e}"))?;
 
     info!("Join request sent for board {}", MemberId::from(link.board));

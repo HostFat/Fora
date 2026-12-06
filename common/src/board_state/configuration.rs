@@ -22,6 +22,11 @@ pub struct ConfigurationSummaryV1 {
     pub configuration_version: u32,
     pub owner_epoch: u32,
     pub signature_hash: [u8; 8],
+    /// Count of required signature algorithms (e.g. 2 for default Ed25519+ML-DSA-65,
+    /// 3 after PQ SLH-DSA upgrade), ensuring equal-(epoch, version) PQ upgrades
+    /// take strict precedence in both `delta()` and `apply_delta()`.
+    #[serde(default)]
+    pub sig_algs_rank: u8,
 }
 
 fn config_signature_hash(signature: &SignatureSet) -> [u8; 8] {
@@ -29,6 +34,13 @@ fn config_signature_hash(signature: &SignatureSet) -> [u8; 8] {
     let mut out = [0u8; 8];
     out.copy_from_slice(&digest[..8]);
     out
+}
+
+fn config_sig_algs_rank(config: &Configuration) -> u8 {
+    config
+        .required_sig_algs()
+        .map(|algs| algs.len().min(u8::MAX as usize) as u8)
+        .unwrap_or(0)
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -78,6 +90,7 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 .ownership
                 .epoch_at(self.configuration.updated_at) as u32,
             signature_hash: config_signature_hash(&self.signature),
+            sig_algs_rank: config_sig_algs_rank(&self.configuration),
         }
     }
 
@@ -99,10 +112,14 @@ impl ComposableState for AuthorizedConfigurationV1 {
         if self.configuration.configuration_version > old_summary.configuration_version {
             return Some(self.clone());
         }
-        if self.configuration.configuration_version == old_summary.configuration_version
-            && config_signature_hash(&self.signature) != old_summary.signature_hash
-        {
-            return Some(self.clone());
+        if self.configuration.configuration_version == old_summary.configuration_version {
+            let my_rank = config_sig_algs_rank(&self.configuration);
+            let my_hash = config_signature_hash(&self.signature);
+            if my_rank > old_summary.sig_algs_rank
+                || (my_rank == old_summary.sig_algs_rank && my_hash != old_summary.signature_hash)
+            {
+                return Some(self.clone());
+            }
         }
         None
     }
@@ -149,16 +166,44 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 return Ok(());
             }
 
+            let equal_epoch_and_version = incoming_epoch == current_epoch
+                && delta.configuration.configuration_version
+                    == self.configuration.configuration_version;
+
             // Changing `required_sig_algs` is an irreversible governance action:
             // it must satisfy monotonic PQ rules (never drop a PQ family) AND
             // carry an SLH-DSA-backed governance signature under the current set.
+            // At equal `(epoch, version)`, a validly-signed pre-upgrade config
+            // arriving after a concurrent PQ upgrade is a superseded no-op, while
+            // a validly-signed governance PQ upgrade unconditionally wins.
             let changing_algs =
                 delta.configuration.required_sig_algs != self.configuration.required_sig_algs
                     && self.configuration.owner_member_id != MemberId::from_bytes([0u8; 32]);
+            let mut equal_version_alg_upgrade = false;
             if changing_algs {
-                validate_required_alg_transition(&current_algs, &next_algs)?;
+                let forward_ok = validate_required_alg_transition(&current_algs, &next_algs);
+                let reverse_ok = validate_required_alg_transition(&next_algs, &current_algs);
+                if equal_epoch_and_version && forward_ok.is_err() && reverse_ok.is_ok() {
+                    // Concurrent pre-upgrade config at the same (epoch, version):
+                    // verify it under its own declared algorithms and keep the
+                    // stronger current PQ configuration (commutative no-op).
+                    delta.verify_signature_with_required(&owner_key, &next_algs)?;
+                    if delta.configuration.owner_member_id != self.configuration.owner_member_id {
+                        return Err("Cannot change the owner_member_id".to_string());
+                    }
+                    let enforce_encrypted_name = delta.configuration.configuration_version > 1
+                        || delta.configuration.updated_at != SystemTime::UNIX_EPOCH;
+                    delta
+                        .configuration
+                        .validate_with_mode(enforce_encrypted_name)?;
+                    return Ok(());
+                }
+                forward_ok?;
                 let gov_algs = governance_required_algs(&current_algs);
                 delta.verify_governance_signature(&owner_key, &gov_algs)?;
+                if equal_epoch_and_version && reverse_ok.is_err() {
+                    equal_version_alg_upgrade = true;
+                }
             } else {
                 delta.verify_signature_with_required(&owner_key, &current_algs)?;
             }
@@ -191,8 +236,11 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 if delta.configuration.configuration_version
                     == self.configuration.configuration_version
                 {
-                    // Deterministic commutative tie-break for concurrent equal-version updates.
-                    if sig_tie_hash(&delta.signature) < sig_tie_hash(&self.signature) {
+                    // A valid PQ algorithm upgrade at equal (epoch, version) always
+                    // wins unconditionally; otherwise break ties deterministically.
+                    if equal_version_alg_upgrade
+                        || sig_tie_hash(&delta.signature) < sig_tie_hash(&self.signature)
+                    {
                         self.configuration = delta.configuration.clone();
                         self.signature = delta.signature.clone();
                     }
@@ -813,6 +861,7 @@ mod tests {
                 configuration_version: configuration.configuration_version,
                 owner_epoch: 0,
                 signature_hash: config_signature_hash(&authorized_configuration.signature),
+                sig_algs_rank: 2,
             }
         );
     }
@@ -873,6 +922,7 @@ mod tests {
             configuration_version: 2,
             owner_epoch: 0,
             signature_hash: [0u8; 8],
+            sig_algs_rank: 2,
         };
         assert_eq!(
             old_authorized_configuration.delta(&parent_state, &parameters, &newer_summary),

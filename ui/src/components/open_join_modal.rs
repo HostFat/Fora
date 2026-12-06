@@ -71,11 +71,12 @@ pub fn OpenJoinModal() -> Element {
     });
 
     let target_board = *OPEN_JOIN_MODAL.read();
-    let profiles = BOARDS.read().profiles.clone();
 
     let Some(owner_vk) = target_board else {
         return rsx! {};
     };
+
+    let profiles = BOARDS.read().profiles.clone();
 
     let board_info = {
         let boards = BOARDS.read();
@@ -409,7 +410,11 @@ pub fn OpenJoinModal() -> Element {
                                             span { {tf("Raise PoW to {bits}b", &[("bits", &min_pow.to_string())])} }
                                         }
                                     }
-                                    if ghostkey_only || (gk_min_usd.is_some() && prof.ghostkey_proof.is_none()) {
+                                    if ghostkey_only
+                                        || gk_min_usd.is_some_and(|req| {
+                                            available_gk_usd.is_none_or(|have| have < req)
+                                        })
+                                    {
                                         button {
                                             r#type: "button",
                                             class: if ghostkey_only {

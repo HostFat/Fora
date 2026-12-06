@@ -16,19 +16,10 @@ const COMMIT_DATE: &str = env!("GIT_COMMIT_DATE");
 const WEB_CONTAINER_VERSION: &str = env!("WEB_CONTAINER_VERSION");
 
 /// `id` of the web-container contract when the app is served by a Freenet node,
-/// i.e. from `/v1/contract/web/<id>/...`; `None` for a local dev build.
+/// i.e. from `/v1/contract/web/<id>/...` or `/v2/contract/web/<id>/...`; `None` for a local dev build.
 fn site_contract_id() -> Option<String> {
     let path = window()?.location().pathname().ok()?;
-    let rest = path.split("/v1/contract/web/").nth(1)?;
-    let id: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id)
-    }
+    crate::util::extract_site_contract_id_from_path(&path)
 }
 
 #[component]
@@ -46,6 +37,8 @@ pub fn AboutModal() -> Element {
     rsx! {
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+            role: "dialog",
+            aria_modal: "true",
             tabindex: "0",
             onmounted: move |evt| {
                 spawn(async move {

@@ -18,9 +18,9 @@ use crate::board_state::rate_limit::system_time_ms;
 use crate::board_state::roles::AuthorityProof;
 use crate::board_state::ChatBoardParametersV1;
 use crate::crypto::{
-    identity_key_set_id, sig_tie_hash, AlgId, KeySetId, VerifyingKeySet,
+    identity_key_set_id, sig_tie_hash, AlgId, KeySetId, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
 };
-use crate::util::verify_struct;
+use crate::util::{verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -152,13 +152,14 @@ pub struct OwnerEpoch {
 }
 
 /// Resolve the owner verifying key set valid at `at_ms` along a verified epoch list.
-pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> VerifyingKeySet {
+/// Returns `None` if `epochs` is empty.
+pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> Option<&VerifyingKeySet> {
     epochs
         .iter()
         .rev()
         .find(|epoch| epoch.valid_from <= at_ms)
-        .map(|epoch| epoch.key.clone())
-        .unwrap_or_else(|| epochs[0].key.clone())
+        .or_else(|| epochs.first())
+        .map(|epoch| &epoch.key)
 }
 
 /// Verify an owner-signed ownership transfer chain starting at `founding_owner`
@@ -264,7 +265,7 @@ pub fn merge_ownership_transfers(
         .chain(incoming.iter())
         .cloned()
         .collect();
-    candidates.sort_by_key(|entry| {
+    candidates.sort_by_cached_key(|entry| {
         (
             entry.transfer.generation,
             entry.transfer.digest(),
@@ -570,7 +571,9 @@ fn verify_role_proof_standalone_at(
     }
     let owner_epochs = verify_ownership_epochs(board_owner, ownership_transfers)?;
     let valid_owner_key = match at_ms {
-        Some(ms) => owner_key_at_epochs(&owner_epochs, ms),
+        Some(ms) => owner_key_at_epochs(&owner_epochs, ms)
+            .ok_or_else(|| "ownership epochs are empty".to_string())?
+            .clone(),
         None => owner_epochs
             .last()
             .map(|e| e.key.clone())
@@ -596,6 +599,16 @@ fn verify_role_proof_standalone_at(
     let grant = proof.grant.as_ref().ok_or_else(|| {
         format!("{action_label} authority proof has neither admin nor role grant")
     })?;
+    if grant.role.role.generation == 0 || grant.role.role.generation == u64::MAX {
+        return Err(format!("{action_label} proof role generation is out of range"));
+    }
+    if grant.assignment.assignment.generation == 0
+        || grant.assignment.assignment.generation == u64::MAX
+    {
+        return Err(format!(
+            "{action_label} proof role assignment generation is out of range"
+        ));
+    }
     if grant.role.role.deleted || !role_allows(&grant.role.role) {
         return Err(format!("{action_label} proof role does not grant {action_label}"));
     }
@@ -607,7 +620,22 @@ fn verify_role_proof_standalone_at(
     }
 
     let role_ms = system_time_ms(grant.role.role.signed_at);
-    let role_owner_key = owner_key_at_epochs(&owner_epochs, role_ms);
+    let assign_ms = system_time_ms(grant.assignment.assignment.signed_at);
+    if let Some(ms) = at_ms {
+        if grant.role.role.signed_at != std::time::SystemTime::UNIX_EPOCH && role_ms > ms {
+            return Err(format!("{action_label} proof role was signed after the action"));
+        }
+        if grant.assignment.assignment.signed_at != std::time::SystemTime::UNIX_EPOCH
+            && assign_ms > ms
+        {
+            return Err(format!(
+                "{action_label} proof role assignment was signed after the action"
+            ));
+        }
+    }
+    let role_owner_key = owner_key_at_epochs(&owner_epochs, role_ms)
+        .ok_or_else(|| "ownership epochs are empty".to_string())?
+        .clone();
     let role_owner_id = MemberId::from(&role_owner_key);
     let role_signer = grant.role.signer.unwrap_or(role_owner_id);
     let role_key = if role_signer == role_owner_id {
@@ -634,8 +662,9 @@ fn verify_role_proof_standalone_at(
         Some(role_ms),
     )?;
 
-    let assign_ms = system_time_ms(grant.assignment.assignment.signed_at);
-    let assign_owner_key = owner_key_at_epochs(&owner_epochs, assign_ms);
+    let assign_owner_key = owner_key_at_epochs(&owner_epochs, assign_ms)
+        .ok_or_else(|| "ownership epochs are empty".to_string())?
+        .clone();
     let assign_owner_id = MemberId::from(&assign_owner_key);
     let assign_signer = grant.assignment.signer.unwrap_or(assign_owner_id);
     if assign_signer == *signer {
@@ -829,13 +858,14 @@ impl MemberShardEntryV1 {
         at_ms: Option<i64>,
     ) -> Result<(), String> {
         let valid_owner = match at_ms {
-            Some(ms) => owner_key_at_epochs(owner_epochs, ms),
+            Some(ms) => owner_key_at_epochs(owner_epochs, ms)
+                .ok_or_else(|| "ownership epochs are empty".to_string())?,
             None => owner_epochs
                 .last()
-                .map(|e| e.key.clone())
-                .unwrap_or_else(|| owner_epochs[0].key.clone()),
+                .map(|e| &e.key)
+                .ok_or_else(|| "ownership epochs are empty".to_string())?,
         };
-        if MemberId::from(&valid_owner) == *signer {
+        if MemberId::from(valid_owner) == *signer {
             return Ok(());
         }
         if depth == 0 {
@@ -845,7 +875,8 @@ impl MemberShardEntryV1 {
             .ok_or_else(|| "non-owner invite token in member shard requires an authority proof".to_string())?;
         if let Some(admin) = &proof.admin {
             let admin_ms = system_time_ms(admin.admin.signed_at);
-            let owner_at_appointment = owner_key_at_epochs(owner_epochs, admin_ms);
+            let owner_at_appointment = owner_key_at_epochs(owner_epochs, admin_ms)
+                .ok_or_else(|| "ownership epochs are empty".to_string())?;
             let time_ok = match at_ms {
                 Some(ms) => {
                     admin.admin.signed_at == std::time::SystemTime::UNIX_EPOCH || admin_ms <= ms
@@ -854,7 +885,7 @@ impl MemberShardEntryV1 {
             };
             if admin.admin.id() == *signer
                 && time_ok
-                && admin.verify_signature(&owner_at_appointment).is_ok()
+                && admin.verify_signature(owner_at_appointment).is_ok()
             {
                 return Ok(());
             }
@@ -870,13 +901,14 @@ impl MemberShardEntryV1 {
         at_ms: Option<i64>,
     ) -> Result<(), String> {
         let valid_owner = match at_ms {
-            Some(ms) => owner_key_at_epochs(owner_epochs, ms),
+            Some(ms) => owner_key_at_epochs(owner_epochs, ms)
+                .ok_or_else(|| "ownership epochs are empty".to_string())?,
             None => owner_epochs
                 .last()
-                .map(|e| e.key.clone())
-                .unwrap_or_else(|| owner_epochs[0].key.clone()),
+                .map(|e| &e.key)
+                .ok_or_else(|| "ownership epochs are empty".to_string())?,
         };
-        if MemberId::from(&valid_owner) == *signer {
+        if MemberId::from(valid_owner) == *signer {
             return Ok(());
         }
         if Self::verify_standalone_admin_authority(owner_epochs, signer, proof, depth, at_ms)
@@ -893,6 +925,14 @@ impl MemberShardEntryV1 {
             .grant
             .as_ref()
             .ok_or_else(|| "member shard authority proof has neither valid admin nor role grant".to_string())?;
+        if grant.role.role.generation == 0 || grant.role.role.generation == u64::MAX {
+            return Err("member shard proof role generation is out of range".to_string());
+        }
+        if grant.assignment.assignment.generation == 0
+            || grant.assignment.assignment.generation == u64::MAX
+        {
+            return Err("member shard proof role assignment generation is out of range".to_string());
+        }
         if grant.role.role.deleted || !grant.role.role.can_manage_access {
             return Err("member shard proof role does not grant access management".to_string());
         }
@@ -904,7 +944,22 @@ impl MemberShardEntryV1 {
         }
 
         let role_ms = system_time_ms(grant.role.role.signed_at);
-        let role_owner_key = owner_key_at_epochs(owner_epochs, role_ms);
+        let assign_ms = system_time_ms(grant.assignment.assignment.signed_at);
+        if let Some(ms) = at_ms {
+            if grant.role.role.signed_at != std::time::SystemTime::UNIX_EPOCH && role_ms > ms {
+                return Err("member shard proof role was signed after the action".to_string());
+            }
+            if grant.assignment.assignment.signed_at != std::time::SystemTime::UNIX_EPOCH
+                && assign_ms > ms
+            {
+                return Err(
+                    "member shard proof role assignment was signed after the action".to_string(),
+                );
+            }
+        }
+        let role_owner_key = owner_key_at_epochs(owner_epochs, role_ms)
+            .ok_or_else(|| "ownership epochs are empty".to_string())?
+            .clone();
         let role_owner_id = MemberId::from(&role_owner_key);
         let role_signer = grant.role.signer.unwrap_or(role_owner_id);
         let role_key = if role_signer == role_owner_id {
@@ -931,8 +986,9 @@ impl MemberShardEntryV1 {
             Some(role_ms),
         )?;
 
-        let assign_ms = system_time_ms(grant.assignment.assignment.signed_at);
-        let assign_owner_key = owner_key_at_epochs(owner_epochs, assign_ms);
+        let assign_owner_key = owner_key_at_epochs(owner_epochs, assign_ms)
+            .ok_or_else(|| "ownership epochs are empty".to_string())?
+            .clone();
         let assign_owner_id = MemberId::from(&assign_owner_key);
         let assign_signer = grant.assignment.signer.unwrap_or(assign_owner_id);
         if assign_signer == *signer {
@@ -993,7 +1049,9 @@ impl MemberShardEntryV1 {
             return Err("invite token is deleted".to_string());
         }
         let token_ms = token.token.created_at.map(system_time_ms);
-        let owner_at_token = owner_key_at_epochs(owner_epochs, token_ms.unwrap_or(0));
+        let owner_at_token = owner_key_at_epochs(owner_epochs, token_ms.unwrap_or(0))
+            .ok_or_else(|| "ownership epochs are empty".to_string())?
+            .clone();
         let owner_at_token_id = MemberId::from(&owner_at_token);
         let (signer_id, signer_key) = match (token.signer, token.signer_key.as_ref()) {
             (None, _) => (owner_at_token_id, owner_at_token),
@@ -1032,9 +1090,14 @@ impl MemberShardEntryV1 {
         if member.member.invited_by != member.member.id() {
             return Err("an open-joined member must be self-signed".to_string());
         }
-        member
-            .verify_signature(&member.member.member_vk)
-            .map_err(|error| format!("invalid open-joined member signature: {error}"))?;
+        if member.member.member_vk.get(AlgId::ED25519).is_none()
+            || member.member.member_vk.get(AlgId::ML_DSA_65).is_none()
+        {
+            return Err(
+                "open-joined member key must include Ed25519 and ML-DSA-65 verifying keys"
+                    .to_string(),
+            );
+        }
 
         let auth_cfg = board_config.ok_or_else(|| {
             "open-joined member shard entry requires an owner-signed board configuration"
@@ -1044,12 +1107,23 @@ impl MemberShardEntryV1 {
         if cfg.owner_member_id != MemberId::from(founding_owner) {
             return Err("open-join board configuration belongs to another board".to_string());
         }
-        let cfg_ms = system_time_ms(cfg.updated_at);
-        let owner_at_cfg = owner_key_at_epochs(owner_epochs, cfg_ms);
-        auth_cfg
-            .verify_signature(&owner_at_cfg)
-            .map_err(|error| format!("invalid open-join board configuration signature: {error}"))?;
         cfg.validate()?;
+        let required_algs = cfg.required_sig_algs()?;
+        let cfg_ms = system_time_ms(cfg.updated_at);
+        let owner_at_cfg = owner_key_at_epochs(owner_epochs, cfg_ms)
+            .ok_or_else(|| "ownership epochs are empty".to_string())?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &auth_cfg.configuration,
+            &auth_cfg.signature,
+            owner_at_cfg,
+            &required_algs,
+        )
+        .map_err(|error| format!("invalid open-join board configuration signature: {error}"))?;
+
+        member
+            .verify_signature_with_algs(&member.member.member_vk, &required_algs)
+            .map_err(|error| format!("invalid open-joined member signature: {error}"))?;
 
         if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
             return Err("open join is only allowed on public boards".to_string());
@@ -1132,6 +1206,7 @@ impl MemberShardStateV1 {
             }
             entry.verify(params, owner_keys)?;
         }
+        MembersV1::verify_unique_external_credentials(self.entries.iter().map(|e| &e.member))?;
         if self
             .entries
             .windows(2)
@@ -1143,9 +1218,10 @@ impl MemberShardStateV1 {
     }
 
     /// Apply a delta verifying only the incoming entries. Existing entries are
-    /// already verified; duplicate member ids are resolved deterministically
-    /// and union exceeding `MAX_MEMBERS_PER_SHARD` is capped deterministically
-    /// (lowest `MemberId` bytes) for total, convergent merges.
+    /// already verified; duplicate member ids and duplicate external credentials
+    /// (GhostKey / Viso) are resolved deterministically and union exceeding
+    /// `MAX_MEMBERS_PER_SHARD` is capped deterministically (lowest `MemberId`
+    /// bytes) for total, convergent merges.
     pub fn apply_delta(
         &mut self,
         params: &MemberShardParametersV1,
@@ -1183,8 +1259,35 @@ impl MemberShardStateV1 {
             }
         }
 
+        // Enforce GhostKey & Viso uniqueness deterministically across the shard
+        // in canonical MemberId order (lowest MemberId wins on concurrent collision).
+        let mut seen_ghostkeys: HashSet<[u8; 8]> = HashSet::new();
+        let mut seen_visos: HashSet<[u8; 32]> = HashSet::new();
+        let mut deduped = Vec::with_capacity(by_id.len().min(MAX_MEMBERS_PER_SHARD));
+        for entry in by_id.into_values() {
+            if let Some(oj) = &entry.member.member.open_join {
+                let gk = oj.ghostkey_fingerprint_if_valid();
+                let vp = oj.viso_pk().map(|k| k.to_bytes());
+                if gk.is_some_and(|fp| seen_ghostkeys.contains(&fp))
+                    || vp.is_some_and(|pk| seen_visos.contains(&pk))
+                {
+                    continue;
+                }
+                if let Some(fp) = gk {
+                    seen_ghostkeys.insert(fp);
+                }
+                if let Some(pk) = vp {
+                    seen_visos.insert(pk);
+                }
+            }
+            deduped.push(entry);
+            if deduped.len() >= MAX_MEMBERS_PER_SHARD {
+                break;
+            }
+        }
+
         self.owner_keys = next_owner_keys;
-        self.entries = by_id.into_values().take(MAX_MEMBERS_PER_SHARD).collect();
+        self.entries = deduped;
         Ok(())
     }
 
@@ -1243,7 +1346,8 @@ impl MemberShardStateV1 {
 /// Overlay verified member shard entries onto a board's `MembersV1` for display
 /// and client-side operations. Filters out banned members (and descendants of
 /// banned members), validates token-joined entries against active board invite
-/// tokens, and verifies former-owner self-registrations against `ownership`.
+/// tokens, enforces cross-shard GhostKey/Viso uniqueness, and verifies
+/// former-owner self-registrations against `ownership`.
 pub fn merge_into_members<'a>(
     entries: impl IntoIterator<Item = &'a MemberShardEntryV1>,
     board: &ChatBoardStateV1,
@@ -1263,8 +1367,25 @@ pub fn merge_into_members<'a>(
         .iter()
         .map(|member| member.member.id())
         .collect();
+    let mut seen_ghostkeys: HashSet<[u8; 8]> = HashSet::new();
+    let mut seen_visos: HashSet<[u8; 32]> = HashSet::new();
+    for existing in &target.members {
+        if let Some(oj) = &existing.member.open_join {
+            if let Some(fp) = oj.ghostkey_fingerprint_if_valid() {
+                seen_ghostkeys.insert(fp);
+            }
+            if let Some(vpk) = oj.viso_pk() {
+                seen_visos.insert(vpk.to_bytes());
+            }
+        }
+    }
 
-    for entry in entries {
+    // Sort incoming entries deterministically by MemberId so cross-shard
+    // external credential deduplication is independent of shard iteration order.
+    let mut sorted_entries: Vec<&'a MemberShardEntryV1> = entries.into_iter().collect();
+    sorted_entries.sort_by_key(|entry| entry.member_id());
+
+    for entry in sorted_entries {
         let id = entry.member_id();
         if id == current_owner || known.contains(&id) || banned_ids.contains(&id) {
             continue;
@@ -1288,13 +1409,18 @@ pub fn merge_into_members<'a>(
         {
             continue;
         }
+        let mut entry_gk: Option<[u8; 8]> = None;
+        let mut entry_viso: Option<[u8; 32]> = None;
         if let Some(oj) = &entry.member.member.open_join {
-            if oj
-                .ghostkey_fingerprint_if_valid()
-                .is_some_and(|fp| board.bans.is_ghostkey_banned(&fp))
+            entry_gk = oj.ghostkey_fingerprint_if_valid();
+            entry_viso = oj.viso_pk().map(|k| k.to_bytes());
+            if entry_gk
+                .is_some_and(|fp| board.bans.is_ghostkey_banned(&fp) || seen_ghostkeys.contains(&fp))
                 || oj
                     .viso_pk()
-                    .is_some_and(|vpk| board.bans.is_viso_pk_banned(&vpk))
+                    .is_some_and(|vpk| {
+                        board.bans.is_viso_pk_banned(&vpk) || seen_visos.contains(&vpk.to_bytes())
+                    })
             {
                 continue;
             }
@@ -1354,6 +1480,12 @@ pub fn merge_into_members<'a>(
             }
         }
 
+        if let Some(fp) = entry_gk {
+            seen_ghostkeys.insert(fp);
+        }
+        if let Some(pk) = entry_viso {
+            seen_visos.insert(pk);
+        }
         known.insert(id);
         target.members.push(entry.member.clone());
     }
@@ -1824,6 +1956,7 @@ mod tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -2100,6 +2233,7 @@ mod tests {
                 member_id: admin2_id,
                 generation: 1,
                 signed_at: t2,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &founding,
@@ -2447,7 +2581,7 @@ mod tests {
         );
 
         let mut chain_ab = vec![loser.clone(), t2_on_loser.clone()];
-        merge_ownership_transfers(&founder_vk, &mut chain_ab, &[winner.clone()])
+        merge_ownership_transfers(&founder_vk, &mut chain_ab, std::slice::from_ref(&winner))
             .expect("gen-1 fork merge must succeed and truncate broken suffix");
         assert_eq!(chain_ab, vec![winner.clone()]);
         verify_ownership_epochs(&founder_vk, &chain_ab).unwrap();

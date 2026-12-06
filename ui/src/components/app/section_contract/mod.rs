@@ -74,7 +74,7 @@ pub static TOPIC_PAGE_SIZE: GlobalSignal<usize> =
 /// The client default, clamped to the bound the contract accepts.
 pub(crate) fn current_topic_page_size() -> u32 {
     let size = if dioxus::core::Runtime::try_current().is_some() {
-        *TOPIC_PAGE_SIZE.read() as u32
+        *TOPIC_PAGE_SIZE.peek() as u32
     } else {
         DEFAULT_TOPIC_PAGE_SIZE
     };
@@ -88,12 +88,16 @@ fn now_ms() -> i64 {
 static SECTION_SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
 static SECTION_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
 static SECTION_LOAD_STARTED: AtomicBool = AtomicBool::new(false);
+static SECTION_LOAD_COMPLETE: AtomicBool = AtomicBool::new(cfg!(feature = "no-sync"));
 
 fn schedule_section_save() {
     if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
         return;
     }
     SECTION_SAVE_DIRTY.store(true, Ordering::SeqCst);
+    if !SECTION_LOAD_COMPLETE.load(Ordering::SeqCst) {
+        return;
+    }
     if SECTION_SAVE_SCHEDULED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -107,6 +111,9 @@ fn schedule_section_save() {
         let mut _guard = Some(SaveGuard);
         loop {
             crate::util::sleep(std::time::Duration::from_secs(1)).await;
+            if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
+                return;
+            }
             SECTION_SAVE_DIRTY.store(false, Ordering::SeqCst);
             drop(_guard.take());
             if let Err(error) = save_section_boards_now().await {
@@ -165,8 +172,11 @@ fn cbor_len<T: serde::Serialize>(value: &T) -> usize {
 }
 
 async fn save_section_boards_now() -> Result<(), String> {
+    if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let (manifests, mut pages) = {
-        let boards = SECTION_BOARDS.read();
+        let boards = SECTION_BOARDS.peek();
         let mut manifests = Vec::new();
         let mut pages = Vec::new();
         for board in boards.values() {
@@ -234,47 +244,68 @@ pub async fn load_persisted_section_boards() {
         key: ChatDelegateKey::new(SECTION_BOARDS_STORAGE_KEY.to_vec()),
     })
     .await;
-    let bytes = match response {
+    match response {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
-        }) => bytes,
-        _ => return,
-    };
-    let entries: Vec<PersistedSectionBoard> = match ciborium::de::from_reader(bytes.as_slice()) {
-        Ok(entries) => entries,
-        Err(error) => {
-            dioxus::logger::tracing::warn!("could not decode section boards: {error}");
-            return;
-        }
-    };
-    SECTION_BOARDS.with_mut(|boards| {
-        for entry in entries {
-            if entry.state.header.is_none() {
-                continue;
+        }) => {
+            match ciborium::de::from_reader::<Vec<PersistedSectionBoard>, _>(bytes.as_slice()) {
+                Ok(entries) => {
+                    let mut inserted_extra = false;
+                    SECTION_BOARDS.with_mut(|boards| {
+                        for entry in entries {
+                            if entry.state.header.is_none() {
+                                continue;
+                            }
+                            let key = section_page_key(entry.owner, entry.section, entry.page);
+                            let contract_id = *key.id();
+                            if boards.contains_key(&contract_id) {
+                                continue;
+                            }
+                            if entry.page > 0 {
+                                inserted_extra = true;
+                            }
+                            let last_used = if entry.last_used > 0 {
+                                entry.last_used
+                            } else {
+                                now_ms()
+                            };
+                            let mut board = SectionBoard::new(
+                                SectionParametersV1 {
+                                    owner: entry.owner,
+                                    section: entry.section,
+                                    page: entry.page,
+                                },
+                                entry.state,
+                                false,
+                            );
+                            board.last_used = last_used;
+                            boards.insert(contract_id, board);
+                        }
+                    });
+                    if inserted_extra {
+                        evict_extra_section_pages(ContractInstanceId::new([0u8; 32]));
+                    }
+                }
+                Err(error) => {
+                    dioxus::logger::tracing::warn!("could not decode section boards: {error}");
+                }
             }
-            let key = section_page_key(entry.owner, entry.section, entry.page);
-            let contract_id = *key.id();
-            if boards.contains_key(&contract_id) {
-                continue;
+            SECTION_LOAD_COMPLETE.store(true, Ordering::SeqCst);
+            if SECTION_SAVE_DIRTY.load(Ordering::SeqCst) {
+                schedule_section_save();
             }
-            let last_used = if entry.last_used > 0 {
-                entry.last_used
-            } else {
-                now_ms()
-            };
-            let mut board = SectionBoard::new(
-                SectionParametersV1 {
-                    owner: entry.owner,
-                    section: entry.section,
-                    page: entry.page,
-                },
-                entry.state,
-                false,
-            );
-            board.last_used = last_used;
-            boards.insert(contract_id, board);
         }
-    });
+        Ok(ChatDelegateResponseMsg::GetResponse { value: None, .. }) => {
+            SECTION_LOAD_COMPLETE.store(true, Ordering::SeqCst);
+            if SECTION_SAVE_DIRTY.load(Ordering::SeqCst) {
+                schedule_section_save();
+            }
+        }
+        _ => {
+            // Allow retry on reconnect without clobbering persisted pages.
+            SECTION_LOAD_STARTED.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 pub struct SectionBoard {
@@ -394,18 +425,18 @@ pub fn section_page_key(owner: KeySetId, section: SectionId, page: u32) -> Contr
 }
 
 pub fn is_known_section_board(key: &ContractInstanceId) -> bool {
-    SECTION_BOARDS.read().contains_key(key)
+    SECTION_BOARDS.peek().contains_key(key)
 }
 
-/// Topic index slice held by a loaded section page (`page == 0` includes flags).
-pub fn section_page_index(
+/// Topic index slice held by a loaded section page (`page == 0` includes flags, non-reactive).
+pub(crate) fn section_page_index_peek(
     owner: KeySetId,
     section: SectionId,
     page: u32,
 ) -> Option<TopicIndexV1> {
     let key = section_page_key(owner, section, page);
     SECTION_BOARDS
-        .read()
+        .peek()
         .get(key.id())
         .map(|board| board.topic_index())
 }
@@ -420,11 +451,21 @@ pub fn pages_for(owner: KeySetId, section: SectionId) -> Vec<u32> {
         .unwrap_or_else(|| vec![0])
 }
 
-/// Page size signed in the section manifest (page 0).
-pub fn page_size_for(owner: KeySetId, section: SectionId) -> Option<u32> {
+/// Non-reactive variant of `pages_for` for async callers.
+pub(crate) fn pages_for_peek(owner: KeySetId, section: SectionId) -> Vec<u32> {
     let key = section_page_key(owner, section, 0);
     SECTION_BOARDS
-        .read()
+        .peek()
+        .get(key.id())
+        .map(|board| board.state.topic_pages.pages())
+        .unwrap_or_else(|| vec![0])
+}
+
+/// Page size signed in the section manifest (page 0, non-reactive).
+pub(crate) fn page_size_for_peek(owner: KeySetId, section: SectionId) -> Option<u32> {
+    let key = section_page_key(owner, section, 0);
+    SECTION_BOARDS
+        .peek()
         .get(key.id())
         .and_then(|board| {
             board
@@ -441,6 +482,20 @@ pub fn page_size_for(owner: KeySetId, section: SectionId) -> Option<u32> {
 pub fn merged_index(owner: KeySetId, parent: &TopicIndexV1) -> TopicIndexV1 {
     let mut merged = parent.clone();
     let boards = SECTION_BOARDS.read();
+    for board in boards.values().filter(|board| board.params.owner == owner) {
+        let effective = board.state.effective_entries();
+        merge_entries(&mut merged.entries, &effective);
+        if !board.state.flags.is_empty() {
+            merge_flags(&mut merged.flags, &board.state.flags);
+        }
+    }
+    merged
+}
+
+/// Non-reactive variant of `merged_index` for async callers.
+pub(crate) fn merged_index_peek(owner: KeySetId, parent: &TopicIndexV1) -> TopicIndexV1 {
+    let mut merged = parent.clone();
+    let boards = SECTION_BOARDS.peek();
     for board in boards.values().filter(|board| board.params.owner == owner) {
         let effective = board.state.effective_entries();
         merge_entries(&mut merged.entries, &effective);
@@ -525,7 +580,7 @@ pub async fn apply_section_delta(
     let key = section_page_key(owner, section, page);
     let contract_id = *key.id();
     if !SECTION_BOARDS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|board| board.synced)
         .unwrap_or(false)
@@ -538,7 +593,7 @@ pub async fn apply_section_delta(
     }
 
     let page_state = SECTION_BOARDS
-        .read()
+        .peek()
         .get(&contract_id)
         .filter(|board| board.is_initialized())
         .map(|board| board.state.clone())
@@ -569,7 +624,7 @@ pub async fn apply_section_delta(
     }
 
     let parent_state = {
-        let boards = crate::components::app::BOARDS.read();
+        let boards = crate::components::app::BOARDS.peek();
         boards.map.get(&owner).map(|board| board.board_state.clone())
     };
     let page_delta = build_compact_page_delta(
@@ -608,7 +663,7 @@ pub async fn apply_section_delta(
     #[cfg(feature = "no-sync")]
     {
         let _ = (key, page_delta);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -712,20 +767,25 @@ pub async fn create_section_board(
     #[cfg(feature = "no-sync")]
     {
         let _ = state;
-        return Ok(key);
+        Ok(key)
     }
     #[cfg(not(feature = "no-sync"))]
     {
-        schedule_section_save();
-        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+        if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
             contract,
             state,
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         }))
         .await
-        .map_err(|error| format!("put section board: {error}"))?;
+        {
+            SECTION_BOARDS.with_mut(|boards| {
+                boards.remove(&child_id);
+            });
+            return Err(format!("put section board: {error}"));
+        }
+        schedule_section_save();
         Ok(key)
     }
 }
@@ -734,12 +794,15 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             let Some((section_params, cached, dirty)) =
-                SECTION_BOARDS.read().get(key.id()).map(|board| {
+                SECTION_BOARDS.peek().get(key.id()).map(|board| {
                     (board.params.clone(), board.state.clone(), board.dirty)
                 })
             else {
                 return Err("unknown section board".to_string());
             };
+            if state.as_ref().is_empty() {
+                return Ok(());
+            }
 
             let network = ciborium::de::from_reader::<SectionPageStateV1, _>(state.as_ref())
                 .map_err(|error| format!("decode compact section page: {error}"))?;
@@ -772,8 +835,33 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             });
             schedule_section_save();
         }
-        ContractResponse::PutResponse { key }
-        | ContractResponse::UpdateResponse { key, .. } => {
+        ContractResponse::PutResponse { key } => {
+            SECTION_BOARDS.with_mut(|boards| {
+                if let Some(board) = boards.get_mut(key.id()) {
+                    board.synced = true;
+                    board.dirty = false;
+                    if board.is_initialized() {
+                        board.ready = true;
+                    }
+                    board.last_used = now_ms();
+                    board.last_fetch = 0;
+                }
+            });
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: *key.id(),
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to section page {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
+        }
+        ContractResponse::UpdateResponse { key, .. } => {
             SECTION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.synced = true;
@@ -795,7 +883,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::UpdateNotification { key, update } => {
             let Some((section_params, mut page_state, dirty)) =
-                SECTION_BOARDS.read().get(key.id()).map(|board| {
+                SECTION_BOARDS.peek().get(key.id()).map(|board| {
                     (board.params.clone(), board.state.clone(), board.dirty)
                 })
             else {

@@ -160,11 +160,6 @@ export function textarea_replace_range(id, start, end, text) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return value;
 }
-export function scroll_container_near_bottom(id, threshold) {
-    const el = document.getElementById(id);
-    if (!el) return true;
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
-}
 export function scroll_container_to_bottom(id) {
     const el = document.getElementById(id);
     if (!el) return;
@@ -357,7 +352,6 @@ extern "C" {
     fn textarea_mention_query(id: &str) -> String;
     fn textarea_mention_end(id: &str) -> u32;
     fn textarea_replace_range(id: &str, start: u32, end: u32, text: &str) -> String;
-    fn scroll_container_near_bottom(id: &str, threshold: i32) -> bool;
     fn scroll_container_to_bottom(id: &str);
     fn scroll_container_to_bottom_raf(id: &str);
     fn set_container_sticky_bottom(id: &str, pinned: bool);
@@ -369,8 +363,25 @@ extern "C" {
 }
 
 /// Default live web-container contract id for Fora, used as fallback
-/// when the current URL does not carry `/v1/contract/web/<id>/`.
+/// when the current URL does not carry `/v1/contract/web/<id>/` or `/v2/contract/web/<id>/`.
 pub const DEFAULT_SITE_CONTRACT_ID: &str = "BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW";
+
+/// Extract the web-container contract id from a `/v1/contract/web/<id>` or
+/// `/v2/contract/web/<id>` URL or pathname.
+pub fn extract_site_contract_id_from_path(path: &str) -> Option<String> {
+    for prefix in ["/v1/contract/web/", "/v2/contract/web/"] {
+        if let Some(rest) = path.split(prefix).nth(1) {
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
 
 /// Extract the web-container contract id from the current window/shell path,
 /// falling back to `DEFAULT_SITE_CONTRACT_ID`.
@@ -391,14 +402,8 @@ pub fn current_site_contract_id() -> String {
                     .filter(|r| !r.is_empty()),
             ];
             for path in candidates.into_iter().flatten() {
-                if let Some(rest) = path.split("/v1/contract/web/").nth(1) {
-                    let id: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric())
-                        .collect();
-                    if !id.is_empty() {
-                        return id;
-                    }
+                if let Some(id) = extract_site_contract_id_from_path(&path) {
+                    return id;
                 }
             }
         }
@@ -617,25 +622,6 @@ pub fn install_shell_hash_bridge_once() {
     }
 }
 
-/// Load an in-contract URL in this app's frame through the Freenet shell.
-///
-/// The app is sandboxed, so reloading the frame itself can lose the node's
-/// auth-token bootstrap. The shell owns the frame and reloads it with the
-/// sandbox flag intact. Returns false when there is no parent frame to ask.
-/// Whether the conversation scroll container is close enough to the bottom
-/// that new messages should keep it pinned there.
-pub fn conversation_near_bottom(id: &str) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        scroll_container_near_bottom(id, 96)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = id;
-        true
-    }
-}
-
 pub fn scroll_conversation_to_bottom(id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -793,18 +779,17 @@ pub fn reload_app(target_hash: Option<&str>) {
 }
 
 /// Compute viewport-clamped `(left, top)` coordinates for a `position: fixed`
-/// popover anchored to a button's bounding box, flipping vertically whenever
-/// there is not enough space on the preferred side.
+/// popover anchored to a button's bounding box `(rect_left, rect_top, rect_bottom)`,
+/// flipping vertically whenever there is not enough space on the preferred side.
 pub fn compute_anchored_popover_coords(
-    rect_left: f64,
-    rect_top: f64,
-    rect_bottom: f64,
-    viewport_width: f64,
-    viewport_height: f64,
-    popover_width: f64,
-    popover_height: f64,
+    anchor_rect: (f64, f64, f64),
+    viewport: (f64, f64),
+    popover: (f64, f64),
     prefer_above: bool,
 ) -> (f64, f64) {
+    let (rect_left, rect_top, rect_bottom) = anchor_rect;
+    let (viewport_width, viewport_height) = viewport;
+    let (popover_width, popover_height) = popover;
     let margin = 8.0;
     let gap = 6.0;
     let max_left = (viewport_width - popover_width - margin).max(margin);
@@ -872,13 +857,9 @@ pub fn anchored_popover_style_ex(
                     rect.left()
                 };
                 let (left, top) = compute_anchored_popover_coords(
-                    anchor_left,
-                    rect.top(),
-                    rect.bottom(),
-                    vw,
-                    vh,
-                    popover_width,
-                    popover_height,
+                    (anchor_left, rect.top(), rect.bottom()),
+                    (vw, vh),
+                    (popover_width, popover_height),
                     prefer_above,
                 );
                 return format!(
@@ -992,7 +973,9 @@ pub fn format_utc_as_local_time(timestamp_ms: i64) -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use chrono::{Local, TimeZone, Utc};
-        let utc_time = Utc.timestamp_millis_opt(timestamp_ms).unwrap();
+        let Some(utc_time) = Utc.timestamp_millis_opt(timestamp_ms).single() else {
+            return String::new();
+        };
         utc_time.with_timezone(&Local).format("%H:%M").to_string()
     }
 }
@@ -1065,7 +1048,9 @@ pub fn format_utc_as_full_datetime(timestamp_ms: i64) -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use chrono::{Local, TimeZone, Utc};
-        let utc_time = Utc.timestamp_millis_opt(timestamp_ms).unwrap();
+        let Some(utc_time) = Utc.timestamp_millis_opt(timestamp_ms).single() else {
+            return String::new();
+        };
         utc_time
             .with_timezone(&Local)
             .format("%a, %b %d, %Y %H:%M:%S")
@@ -1073,28 +1058,75 @@ pub fn format_utc_as_full_datetime(timestamp_ms: i64) -> String {
     }
 }
 
-// Helper function to create a Duration from seconds
-pub fn seconds(s: u64) -> Duration {
-    Duration::from_secs(s)
+#[cfg(target_arch = "wasm32")]
+struct WasmSleepFuture {
+    rx: futures::channel::oneshot::Receiver<()>,
+    timeout_id: Option<i32>,
+    _cb: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
 }
 
-// Helper function to create a Duration from milliseconds
-pub fn millis(ms: u64) -> Duration {
-    Duration::from_millis(ms)
+#[cfg(target_arch = "wasm32")]
+impl std::future::Future for WasmSleepFuture {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        match std::pin::Pin::new(&mut self.rx).poll(cx) {
+            std::task::Poll::Ready(_) => {
+                self.timeout_id = None;
+                self._cb = None;
+                std::task::Poll::Ready(())
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
 }
 
-/// A WASM-compatible sleep function that works in both browser and native environments
+#[cfg(target_arch = "wasm32")]
+impl Drop for WasmSleepFuture {
+    fn drop(&mut self) {
+        if let Some(id) = self.timeout_id.take() {
+            if let Some(window) = web_sys::window() {
+                window.clear_timeout_with_handle(id);
+            }
+        }
+        self._cb = None;
+    }
+}
+
+/// A WASM-compatible sleep function that works in both browser and native environments.
+/// Dropping the returned future early cancels the underlying `setTimeout` handle.
 pub async fn sleep(duration: Duration) {
     #[cfg(target_arch = "wasm32")]
     {
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            let window = web_sys::window().unwrap();
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                &resolve,
-                duration.as_millis() as i32,
-            );
+        use wasm_bindgen::JsCast;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let mut tx_opt = Some(tx);
+        let cb = Closure::wrap(Box::new(move || {
+            if let Some(tx) = tx_opt.take() {
+                let _ = tx.send(());
+            }
+        }) as Box<dyn FnMut()>);
+        let millis = duration.as_millis().min(i32::MAX as u128) as i32;
+        let timeout_id = web_sys::window().and_then(|window| {
+            window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    cb.as_ref().unchecked_ref(),
+                    millis,
+                )
+                .ok()
         });
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        if timeout_id.is_none() {
+            return;
+        }
+        WasmSleepFuture {
+            rx,
+            timeout_id,
+            _cb: Some(cb),
+        }
+        .await;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1165,10 +1197,9 @@ where
             f();
         }
     });
-    web_sys::window()
-        .expect("no window")
-        .set_timeout_with_callback(&cb.into())
-        .ok();
+    if let Some(window) = web_sys::window() {
+        let _ = window.set_timeout_with_callback(&cb.into());
+    }
 }
 
 /// Non-WASM fallback: just run the closure directly
@@ -1216,6 +1247,23 @@ pub fn with_runtime<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+#[cfg(target_arch = "wasm32")]
+struct RuntimeFuture<F> {
+    inner: std::pin::Pin<Box<F>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<F: std::future::Future<Output = ()>> std::future::Future for RuntimeFuture<F> {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        with_runtime(|| self.inner.as_mut().poll(cx))
+    }
+}
+
 /// Spawn a future via setTimeout(0), breaking out of the current WASM call stack.
 ///
 /// IMPORTANT: spawn_local runs within wasm-bindgen-futures' task scheduler,
@@ -1224,7 +1272,8 @@ pub fn with_runtime<R>(f: impl FnOnce() -> R) -> R {
 /// (especially on Firefox mobile).
 ///
 /// This helper uses setTimeout(0) to schedule the spawn in a completely clean
-/// execution context, preventing such panics.
+/// execution context and polls the future inside `with_runtime(...)` so
+/// `GlobalSignal` access works reliably across every `.await` resumption point.
 #[cfg(target_arch = "wasm32")]
 pub fn safe_spawn_local<F>(f: F)
 where
@@ -1233,14 +1282,13 @@ where
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::spawn_local;
 
-    let boxed: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(f);
+    let wrapped = RuntimeFuture { inner: Box::pin(f) };
     let cb = Closure::once_into_js(move || {
-        spawn_local(boxed);
+        spawn_local(wrapped);
     });
-    web_sys::window()
-        .expect("no window")
-        .set_timeout_with_callback(&cb.into())
-        .ok();
+    if let Some(window) = web_sys::window() {
+        let _ = window.set_timeout_with_callback(&cb.into());
+    }
 }
 
 /// Non-WASM fallback: just run the future with spawn_local directly
@@ -1264,6 +1312,9 @@ pub fn format_short_member_id(id: &str) -> String {
     format!("{prefix}...{suffix}")
 }
 
+pub type InvitedMemberSummary = (MemberId, String, bool, bool);
+pub type InviteProvenanceSummary = (Option<String>, Vec<InvitedMemberSummary>);
+
 /// Invite provenance and accountability summary for one member on a board:
 /// - `how_joined`: human-readable description of who invited them (personal invite or invite link + creator)
 /// - `invited_members`: `(member_id, nickname, is_banned, is_suspended)` for members they personally invited
@@ -1271,7 +1322,7 @@ pub fn format_short_member_id(id: &str) -> String {
 pub fn invite_provenance_summary(
     board: &crate::board_data::BoardData,
     target: MemberId,
-) -> (Option<String>, Vec<(MemberId, String, bool, bool)>) {
+) -> InviteProvenanceSummary {
     let params = fora_core::board_state::ChatBoardParametersV1 {
         owner: board.owner_vk,
     };
@@ -1493,14 +1544,20 @@ mod share_url_tests {
     fn anchored_popover_flips_below_when_near_top_and_clamps_horizontally() {
         // Button near top-right of a 360x640 mobile viewport: should flip below and clamp left.
         let (left, top) = compute_anchored_popover_coords(
-            300.0, 90.0, 118.0, 360.0, 640.0, 164.0, 168.0, true,
+            (300.0, 90.0, 118.0),
+            (360.0, 640.0),
+            (164.0, 168.0),
+            true,
         );
         assert_eq!(left, 360.0 - 164.0 - 8.0);
         assert_eq!(top, 118.0 + 6.0);
 
         // Button near bottom of viewport: should open above.
         let (left2, top2) = compute_anchored_popover_coords(
-            40.0, 560.0, 588.0, 360.0, 640.0, 164.0, 168.0, true,
+            (40.0, 560.0, 588.0),
+            (360.0, 640.0),
+            (164.0, 168.0),
+            true,
         );
         assert_eq!(left2, 40.0);
         assert_eq!(top2, 560.0 - 168.0 - 6.0);
@@ -1530,5 +1587,24 @@ mod share_url_tests {
             ten_days_ago.format("%d/%m/%Y %H:%M").to_string(),
             "7+ days ago should show DD/MM/YYYY HH:MM"
         );
+    }
+
+    #[test]
+    fn extract_site_contract_id_supports_v1_and_v2() {
+        assert_eq!(
+            extract_site_contract_id_from_path("/v1/contract/web/AbCd1234/"),
+            Some("AbCd1234".to_string())
+        );
+        assert_eq!(
+            extract_site_contract_id_from_path("https://web.freenet.org/v2/contract/web/XyZ987/#/forum/1"),
+            Some("XyZ987".to_string())
+        );
+        assert_eq!(extract_site_contract_id_from_path("/"), None);
+    }
+
+    #[test]
+    fn format_utc_helpers_do_not_panic_on_out_of_range_millis() {
+        assert_eq!(format_utc_as_local_time(i64::MAX), "");
+        assert_eq!(format_utc_as_full_datetime(i64::MIN), "");
     }
 }

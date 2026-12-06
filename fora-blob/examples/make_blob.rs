@@ -59,7 +59,8 @@ fn main() {
         1,
         IMAGE.to_vec(),
     )
-    .sign_live(&parameters, &uploader);
+    .sign_live(&parameters, &uploader)
+    .expect("sign_live");
     let retired = state
         .retire(&parameters, uploader_vks, &uploader)
         .expect("uploader can retire");

@@ -9,10 +9,15 @@ use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configura
 use fora_core::board_state::privacy::{BoardDisplayMetadata, SealedBytes};
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_core::crypto::KeySetId;
-use wasm_bindgen_futures::spawn_local;
 
 #[component]
-pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool) -> Element {
+pub fn BoardNameField(
+    board_vk: KeySetId,
+    config: Configuration,
+    is_owner: bool,
+    #[props(default = false)] is_modal: bool,
+) -> Element {
+    let id_prefix = if is_modal { "modal-" } else { "" };
     // Extract and decrypt the board name using version-aware decryption
     let initial_name = {
         let boards = BOARDS.read();
@@ -35,7 +40,7 @@ pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool)
         }
 
         info!("Updating board name");
-        let new_name = evt.value().to_string();
+        let new_name = evt.value().trim().to_string();
         if new_name.len() > max_board_name {
             crate::components::app::toasts::show_error(tf(
                 "The forum name is too long: {used}/{max} bytes",
@@ -90,8 +95,9 @@ pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool)
                 description: new_config.display.description.clone(),
             };
             new_config.configuration_version += 1;
+            new_config.updated_at = crate::util::get_current_system_time();
 
-            spawn_local(async move {
+            crate::util::safe_spawn_local(async move {
                 // Sign locally with the owner key; the delegate may hold a
                 // profile key, which the contract rejects.
                 let new_authorized_config =
@@ -140,7 +146,7 @@ pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool)
         div { class: "mb-4",
             div { class: "flex items-center justify-between mb-2",
                 label {
-                    r#for: "board-settings-name",
+                    r#for: "{id_prefix}board-settings-name",
                     class: "block text-sm font-medium text-text-muted",
                     {t("Forum Name")}
                 }
@@ -150,7 +156,7 @@ pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool)
                 }
             }
             input {
-                id: "board-settings-name",
+                id: "{id_prefix}board-settings-name",
                 name: "board_name",
                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed",
                 dir: "auto",

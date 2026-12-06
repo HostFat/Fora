@@ -9,12 +9,17 @@ use fora_core::crypto::KeySetId;
 
 /// Owner switch for a demo board: everyone reads, only owner and admins write.
 #[component]
-pub fn ReadOnlyField(board_vk: KeySetId, config: Configuration, is_owner: bool) -> Element {
-    let mut busy = use_signal(|| false);
+pub fn ReadOnlyField(
+    board_vk: KeySetId,
+    config: Configuration,
+    is_owner: bool,
+    #[props(default = false)] is_modal: bool,
+) -> Element {
+    let id_prefix = if is_modal { "modal-" } else { "" };
     let read_only = config.read_only;
 
     let toggle = move |_| {
-        if !is_owner || *busy.read() {
+        if !is_owner {
             return;
         }
         let owner_key = board_vk;
@@ -32,7 +37,7 @@ pub fn ReadOnlyField(board_vk: KeySetId, config: Configuration, is_owner: bool) 
         let mut new_config = config.clone();
         new_config.read_only = !new_config.read_only;
         new_config.configuration_version += 1;
-        busy.set(true);
+        new_config.updated_at = crate::util::get_current_system_time();
 
         // Sign locally with the owner key; the delegate may hold a profile.
         let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
@@ -67,18 +72,17 @@ pub fn ReadOnlyField(board_vk: KeySetId, config: Configuration, is_owner: bool) 
                 ));
             }
         }
-        busy.set(false);
     };
 
     rsx! {
         div { class: "mt-4",
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
-                    id: "board-read-only-mode",
+                    id: "{id_prefix}board-read-only-mode",
                     name: "read_only_mode",
                     r#type: "checkbox",
                     checked: read_only,
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     class: "mt-1",
                     onchange: toggle,
                 }

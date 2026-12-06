@@ -9,9 +9,17 @@ pub(crate) fn handle_application_message<S: SecretStore>(
     app_msg: ApplicationMessage,
     origin: &Origin,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
+    let payload = WipeOnDrop(app_msg.payload);
+    if payload.0.len() > MAX_APP_MSG_PAYLOAD_BYTES {
+        return Err(DelegateError::Deser(format!(
+            "Request payload too large ({} bytes > {MAX_APP_MSG_PAYLOAD_BYTES} byte limit)",
+            payload.0.len()
+        )));
+    }
     // Deserialize the request message
-    let request: ChatDelegateRequestMsg = ciborium::from_reader(app_msg.payload.as_slice())
+    let request: ChatDelegateRequestMsg = ciborium::from_reader(payload.0.as_slice())
         .map_err(|e| DelegateError::Deser(format!("Failed to deserialize request: {e}")))?;
+    drop(payload);
 
     match request {
         // Key-value storage operations
@@ -150,6 +158,7 @@ pub(crate) fn handle_application_message<S: SecretStore>(
 
 const MAX_KEY_BYTES: usize = 1024;
 const MAX_VALUE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_APP_MSG_PAYLOAD_BYTES: usize = MAX_VALUE_BYTES + 64 * 1024;
 const MAX_INDEX_KEYS: usize = 4_096;
 pub(crate) const HOST_ENUMERATION_CAP: usize = 4_096;
 const MAX_SIGN_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
@@ -194,6 +203,7 @@ fn handle_store_request<S: SecretStore>(
     key: ChatDelegateKey,
     value: Vec<u8>,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
+    let value = WipeOnDrop(value);
     if key.as_bytes().is_empty() || key.as_bytes().len() > MAX_KEY_BYTES {
         let response = ChatDelegateResponseMsg::StoreResponse {
             key,
@@ -212,7 +222,7 @@ fn handle_store_request<S: SecretStore>(
         };
         return Ok(vec![create_app_response(&response)?]);
     }
-    if value.len() > MAX_VALUE_BYTES {
+    if value.0.len() > MAX_VALUE_BYTES {
         let response = ChatDelegateResponseMsg::StoreResponse {
             key,
             result: Err(format!(
@@ -239,13 +249,15 @@ fn handle_store_request<S: SecretStore>(
         return Ok(vec![create_app_response(&response)?]);
     }
 
+    let value_len = value.0.len();
     // Store the value directly via host function
     write_secret(
         ctx,
         &secret_key,
-        &value,
+        &value.0,
         "Failed to store secret via host function",
     )?;
+    drop(value);
 
     logging::info(&format!(
         "Stored secret with key length {}",
@@ -266,7 +278,7 @@ fn handle_store_request<S: SecretStore>(
     let response = ChatDelegateResponseMsg::StoreResponse {
         key,
         result: Ok(()),
-        value_size: value.len(),
+        value_size: value_len,
     };
 
     Ok(vec![create_app_response(&response)?])
@@ -293,10 +305,18 @@ fn handle_get_request<S: SecretStore>(
         value.is_some()
     ));
 
-    // Create response for the client
-    let response = ChatDelegateResponseMsg::GetResponse { key, value };
+    // Create response for the client and wipe local copy of retrieved secret bytes.
+    let mut response = ChatDelegateResponseMsg::GetResponse { key, value };
+    let encoded = create_app_response(&response);
+    if let ChatDelegateResponseMsg::GetResponse {
+        value: Some(ref mut v),
+        ..
+    } = response
+    {
+        wipe_bytes(v);
+    }
 
-    Ok(vec![create_app_response(&response)?])
+    Ok(vec![encoded?])
 }
 
 /// Handle a delete request - removes value and updates the index
@@ -471,11 +491,20 @@ fn handle_export_all_request<S: SecretStore>(
         entries.len()
     ));
 
-    let response = ChatDelegateResponseMsg::ExportAllResponse {
+    let mut response = ChatDelegateResponseMsg::ExportAllResponse {
         entries,
         truncated: false,
     };
-    Ok(vec![create_app_response(&response)?])
+    let encoded = create_app_response(&response);
+    if let ChatDelegateResponseMsg::ExportAllResponse {
+        ref mut entries, ..
+    } = response
+    {
+        for (_, value) in entries.iter_mut() {
+            wipe_bytes(value);
+        }
+    }
+    Ok(vec![encoded?])
 }
 
 // ============================================================================
@@ -1466,15 +1495,13 @@ mod tests {
 
     #[test]
     fn test_wipe_on_drop_zeroizes_on_early_error_return() {
-        let mut backing = vec![0xABu8; 32];
-        let ptr = backing.as_ptr();
-        {
-            let _guard = WipeOnDrop(&mut backing[..]);
-            let early = (|| -> Result<(), ()> { Err(()) })();
-            assert!(early.is_err());
+        fn early_err(buf: &mut [u8]) -> Result<(), ()> {
+            let _guard = WipeOnDrop(buf);
+            Err(())
         }
+        let mut backing = vec![0xABu8; 32];
+        assert!(early_err(&mut backing).is_err());
         assert_eq!(backing, vec![0u8; 32]);
-        let _ = ptr;
 
         // Also verify StoreSigningKey returns an error cleanly when signing key index is corrupt.
         let mut store = MockSecretStore::default();

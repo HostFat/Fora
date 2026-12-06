@@ -68,12 +68,11 @@ pub async fn prepare_image(file: &web_sys::File, mode: ImageMode) -> Result<Prep
     let animated = animated_gif || is_apng(&bytes) || is_animated_webp(&bytes);
 
     if animated || mode == ImageMode::KeepOriginal || mode == ImageMode::StripMetadata {
+        let guessed = guess_mime(&bytes);
+        let safe_mime = crate::util::images::safe_raster_mime(&declared)
+            .or_else(|| crate::util::images::safe_raster_mime(guessed))
+            .ok_or_else(|| "Unsupported image type. Use PNG, JPEG, WebP, or GIF.".to_string())?;
         let (width, height) = image_dimensions(file).await?;
-        let mime = if declared.is_empty() {
-            guess_mime(&bytes).to_string()
-        } else {
-            declared
-        };
         let bytes = if mode != ImageMode::KeepOriginal {
             crate::util::image_meta::strip_metadata(&bytes).unwrap_or(bytes)
         } else {
@@ -81,7 +80,7 @@ pub async fn prepare_image(file: &web_sys::File, mode: ImageMode) -> Result<Prep
         };
         return Ok(PreparedImage {
             bytes,
-            mime,
+            mime: safe_mime.to_string(),
             width,
             height,
             animated,
@@ -98,11 +97,12 @@ pub async fn prepare_image(file: &web_sys::File, mode: ImageMode) -> Result<Prep
 
 /// Small WebP preview for topic lists, longest side 320 px.
 pub async fn thumbnail(bytes: &[u8], mime: &str) -> Option<PreparedImage> {
+    let safe_mime = crate::util::images::safe_raster_mime(mime)?;
     let array = js_sys::Uint8Array::from(bytes);
     let parts = js_sys::Array::new();
     parts.push(&array.buffer());
     let options = web_sys::BlobPropertyBag::new();
-    options.set_type(mime);
+    options.set_type(safe_mime);
     let blob =
         web_sys::Blob::new_with_buffer_source_sequence_and_options(&parts, &options).ok()?;
     reencode_webp(&blob, 320).await.ok()
@@ -142,11 +142,13 @@ pub async fn transform(
     mime: &str,
     edit: Transform,
 ) -> Result<PreparedImage, String> {
+    let safe_mime = crate::util::images::safe_raster_mime(mime)
+        .ok_or_else(|| "Unsupported image type.".to_string())?;
     let array = js_sys::Uint8Array::from(bytes);
     let parts = js_sys::Array::new();
     parts.push(&array.buffer());
     let options = web_sys::BlobPropertyBag::new();
-    options.set_type(mime);
+    options.set_type(safe_mime);
     let blob =
         web_sys::Blob::new_with_buffer_source_sequence_and_options(&parts, &options)
             .map_err(|e| format!("blob: {e:?}"))?;
@@ -155,6 +157,28 @@ pub async fn transform(
     let result = transform_from_url(&url, edit).await;
     let _ = web_sys::Url::revoke_object_url(&url);
     result
+}
+
+/// Parse a `data:<mime>;base64,<payload>` URL returned by `HTMLCanvasElement::toDataURL`,
+/// preserving the actual encoded raster MIME type (browsers without WebP encode support
+/// fall back to `image/png`) and validating it against `safe_raster_mime`.
+fn decode_canvas_data_url(data_url: &str) -> Result<(Vec<u8>, String), String> {
+    let (header, encoded) = data_url
+        .split_once(',')
+        .ok_or_else(|| "encode: unexpected data url".to_string())?;
+    let raw_mime = header
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split(';').next())
+        .ok_or_else(|| "encode: missing MIME type in data url".to_string())?;
+    let safe_mime = crate::util::images::safe_raster_mime(raw_mime)
+        .ok_or_else(|| format!("encode: disallowed MIME type {raw_mime}"))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| format!("encode: {e}"))?;
+    if bytes.is_empty() {
+        return Err("The encoded image is empty".to_string());
+    }
+    Ok((bytes, safe_mime.to_string()))
 }
 
 async fn transform_from_url(url: &str, edit: Transform) -> Result<PreparedImage, String> {
@@ -283,19 +307,10 @@ async fn transform_from_url(url: &str, edit: Transform) -> Result<PreparedImage,
     let data_url: String = canvas
         .to_data_url_with_type("image/webp")
         .map_err(|e| format!("encode: {e:?}"))?;
-    let encoded = data_url
-        .split_once(',')
-        .map(|(_, payload)| payload)
-        .ok_or_else(|| "encode: unexpected data url".to_string())?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|e| format!("encode: {e}"))?;
-    if bytes.is_empty() {
-        return Err("The encoded image is empty".to_string());
-    }
+    let (bytes, mime) = decode_canvas_data_url(&data_url)?;
     Ok(PreparedImage {
         bytes,
-        mime: "image/webp".to_string(),
+        mime,
         width,
         height,
         animated: false,
@@ -360,20 +375,11 @@ async fn reencode_from_url(url: &str, max_side: u32) -> Result<PreparedImage, St
     let data_url: String = canvas
         .to_data_url_with_type("image/webp")
         .map_err(|e| format!("encode: {e:?}"))?;
-    let encoded = data_url
-        .split_once(',')
-        .map(|(_, payload)| payload)
-        .ok_or_else(|| "encode: unexpected data url".to_string())?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|e| format!("encode: {e}"))?;
-    if bytes.is_empty() {
-        return Err("The encoded image is empty".to_string());
-    }
+    let (bytes, mime) = decode_canvas_data_url(&data_url)?;
 
     Ok(PreparedImage {
         bytes,
-        mime: "image/webp".to_string(),
+        mime,
         width,
         height,
         animated: false,
@@ -408,8 +414,32 @@ pub async fn image_dimensions(file: &web_sys::File) -> Result<(u32, u32), String
     result
 }
 
+/// Detect APNG by walking real PNG chunks after the 8-byte signature and
+/// checking for an 8-byte `acTL` chunk appearing strictly before `IDAT`.
 fn is_apng(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0x89, b'P', b'N', b'G']) && bytes.windows(4).any(|window| window == b"acTL")
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if !bytes.starts_with(&PNG_SIG) {
+        return false;
+    }
+    let mut i = PNG_SIG.len();
+    while i.checked_add(12).is_some_and(|end| end <= bytes.len()) {
+        let len = u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
+        let kind = &bytes[i + 4..i + 8];
+        let Some(next) = i.checked_add(12).and_then(|v| v.checked_add(len)) else {
+            return false;
+        };
+        if next > bytes.len() {
+            return false;
+        }
+        if kind == b"acTL" && len == 8 {
+            return true;
+        }
+        if kind == b"IDAT" || kind == b"IEND" {
+            return false;
+        }
+        i = next;
+    }
+    false
 }
 
 /// WebP animation: an ANIM chunk, or the animation flag in a VP8X header.
@@ -451,5 +481,51 @@ fn guess_mime(bytes: &[u8]) -> &'static str {
         "image/gif"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + data.len());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0u8; 4]); // placeholder CRC
+        out
+    }
+
+    #[test]
+    fn is_apng_checks_real_png_chunks_before_idat() {
+        let sig = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+        // Static PNG whose compressed IDAT payload happens to contain "acTL".
+        let mut static_png = sig.to_vec();
+        static_png.extend_from_slice(&png_chunk(b"IHDR", &[0u8; 13]));
+        static_png.extend_from_slice(&png_chunk(b"IDAT", b"xxxxacTLyyyy"));
+        static_png.extend_from_slice(&png_chunk(b"IEND", &[]));
+        assert!(!is_apng(&static_png));
+
+        // Real APNG with 8-byte acTL chunk before IDAT.
+        let mut apng = sig.to_vec();
+        apng.extend_from_slice(&png_chunk(b"IHDR", &[0u8; 13]));
+        apng.extend_from_slice(&png_chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
+        apng.extend_from_slice(&png_chunk(b"IDAT", b"pixels"));
+        apng.extend_from_slice(&png_chunk(b"IEND", &[]));
+        assert!(is_apng(&apng));
+    }
+
+    #[test]
+    fn decode_canvas_data_url_extracts_actual_mime_and_rejects_svg() {
+        let (bytes, mime) = decode_canvas_data_url("data:image/png;base64,AQID").expect("png");
+        assert_eq!(bytes, vec![1, 2, 3]);
+        assert_eq!(mime, "image/png");
+
+        let (_, mime_webp) = decode_canvas_data_url("data:image/webp;base64,AQID").expect("webp");
+        assert_eq!(mime_webp, "image/webp");
+
+        assert!(decode_canvas_data_url("data:image/svg+xml;base64,PHN2Zz4=").is_err());
     }
 }

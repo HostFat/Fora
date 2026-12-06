@@ -117,7 +117,11 @@ fn join(
         version: 0,
         role: DmRole::Member,
         joined_at: now,
-        devices: vec![AuthorizedDmDevice::new(device, invitee_identity)],
+        devices: vec![AuthorizedDmDevice::new(
+            fixture.state.meta.conversation_id,
+            device,
+            invitee_identity,
+        )],
         left_at: None,
         conversation_id: fixture.state.meta.conversation_id,
         join_proof: None,
@@ -481,7 +485,8 @@ fn a_revoked_device_cannot_send_new_messages() {
     member.version = 1;
     let mut device = member.devices[0].device.clone();
     device.revoked_at = Some(2_000);
-    member.devices[0] = AuthorizedDmDevice::new(device, &creator_id);
+    member.devices[0] =
+        AuthorizedDmDevice::new(fixture.state.meta.conversation_id, device, &creator_id);
     fixture
         .state
         .apply_delta(
@@ -1013,7 +1018,11 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
             version: 0,
             role: DmRole::Member,
             joined_at: 1_200,
-            devices: vec![AuthorizedDmDevice::new(peer_dev_rec, &peer_identity)],
+            devices: vec![AuthorizedDmDevice::new(
+                f.state.meta.conversation_id,
+                peer_dev_rec,
+                &peer_identity,
+            )],
             left_at: None,
             conversation_id: f.state.meta.conversation_id,
             join_proof: Some(sign_dm_join_proof(
@@ -1130,6 +1139,7 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
     // Continuation part rejects read cursors.
     let read_entry = AuthorizedDmRead::new(
         DmReadEntry {
+            conversation_id: f.state.meta.conversation_id,
             member: identity_id(&creator_id),
             device: device_id(&creator_dev),
             last_message: m_creator.message.id,
@@ -1193,9 +1203,9 @@ fn verify_exact_rejects_extra_unrequested_signatures_and_invalid_kem_pk() {
         created_at: 1_000,
         revoked_at: None,
     };
-    let auth_bad = AuthorizedDmDevice::new(bad_device, &creator_id);
+    let auth_bad = AuthorizedDmDevice::new(f.state.meta.conversation_id, bad_device, &creator_id);
     assert!(auth_bad
-        .verify_with_identity(&creator_id.verifying_keys())
+        .verify_with_identity(&f.state.meta.conversation_id, &creator_id.verifying_keys())
         .is_err());
 }
 
@@ -1252,7 +1262,11 @@ fn invite_join_proof_binds_member_and_conversation_without_exposing_token() {
             version: 0,
             role: DmRole::Member,
             joined_at: 1_200,
-            devices: vec![AuthorizedDmDevice::new(charlie_dev, &charlie_id_sk)],
+            devices: vec![AuthorizedDmDevice::new(
+                f.state.meta.conversation_id,
+                charlie_dev,
+                &charlie_id_sk,
+            )],
             left_at: None,
             conversation_id: f.state.meta.conversation_id,
             join_proof: Some(bob_proof),
@@ -1288,7 +1302,11 @@ fn invite_join_proof_binds_member_and_conversation_without_exposing_token() {
             version: 0,
             role: DmRole::Member,
             joined_at: 1_200,
-            devices: vec![AuthorizedDmDevice::new(bob_dev.clone(), &bob_id_sk)],
+            devices: vec![AuthorizedDmDevice::new(
+                f.state.meta.conversation_id,
+                bob_dev.clone(),
+                &bob_id_sk,
+            )],
             left_at: None,
             conversation_id: f.state.meta.conversation_id,
             join_proof: Some(wrong_conv_proof),
@@ -1314,7 +1332,11 @@ fn invite_join_proof_binds_member_and_conversation_without_exposing_token() {
             version: 0,
             role: DmRole::Member,
             joined_at: 1_200,
-            devices: vec![AuthorizedDmDevice::new(bob_dev, &bob_id_sk)],
+            devices: vec![AuthorizedDmDevice::new(
+                f.state.meta.conversation_id,
+                bob_dev,
+                &bob_id_sk,
+            )],
             left_at: None,
             conversation_id: f.state.meta.conversation_id,
             join_proof: Some(bob_proof),
@@ -1365,7 +1387,11 @@ fn merge_invites_evicts_excess_unused_oldest_while_preserving_member_invite() {
             version: 0,
             role: DmRole::Member,
             joined_at: 1_200,
-            devices: vec![AuthorizedDmDevice::new(bob_dev, &bob_id_sk)],
+            devices: vec![AuthorizedDmDevice::new(
+                f.state.meta.conversation_id,
+                bob_dev,
+                &bob_id_sk,
+            )],
             left_at: None,
             conversation_id: f.state.meta.conversation_id,
             join_proof: Some(sign_dm_join_proof(
@@ -1432,6 +1458,7 @@ fn merge_members_is_symmetric_across_concurrent_different_version_device_updates
 
     let d2_sk = gen_signing_keys();
     let d2 = AuthorizedDmDevice::new(
+        base.state.meta.conversation_id,
         DmDevice {
             device_id: device_id(&d2_sk),
             verifying_keys: d2_sk.verifying_keys(),
@@ -1443,6 +1470,7 @@ fn merge_members_is_symmetric_across_concurrent_different_version_device_updates
     );
     let d3_sk = gen_signing_keys();
     let d3 = AuthorizedDmDevice::new(
+        base.state.meta.conversation_id,
         DmDevice {
             device_id: device_id(&d3_sk),
             verifying_keys: d3_sk.verifying_keys(),
@@ -1454,7 +1482,8 @@ fn merge_members_is_symmetric_across_concurrent_different_version_device_updates
     );
     let mut d1_revoked_rec = d1_orig.device.clone();
     d1_revoked_rec.revoked_at = Some(1_800);
-    let d1_revoked = AuthorizedDmDevice::new(d1_revoked_rec, &creator_id);
+    let d1_revoked =
+        AuthorizedDmDevice::new(base.state.meta.conversation_id, d1_revoked_rec, &creator_id);
 
     // Peer A: version 1 with [D1 (active), D2]
     let mut peer_a = base.clone();
@@ -1760,4 +1789,155 @@ fn cross_conversation_and_cross_part_replay_is_rejected_for_keys_messages_and_ge
             },
         )
         .is_err());
+}
+
+#[test]
+fn audit_5a_cross_conv_device_read_open_gen_and_concurrent_revocation_convergence() {
+    let creator_id = signing_key_set_from_seed(&[0x41u8; 32]);
+    let creator_dev = signing_key_set_from_seed(&[0x42u8; 32]);
+    let creator_identity = identity_id(&creator_id);
+    let creator_device = device_id(&creator_dev);
+    let kem_pk = gen_kem_pk();
+
+    let conv1_id = [0x51u8; 32];
+    let conv2_id = [0x52u8; 32];
+    let params1 = DmParamsV1::root([0xC1u8; 32]);
+    let params2 = DmParamsV1::root([0xC2u8; 32]);
+    let mut conv1 = DmStateV1::new(conv1_id, &creator_id, &creator_dev, kem_pk.clone(), 1_000);
+    let mut conv2 = DmStateV1::new(conv2_id, &creator_id, &creator_dev, kem_pk, 1_000);
+
+    // 1. Read entry bound to Conv 1 cannot replay into Conv 2.
+    let read_conv1 = AuthorizedDmRead::new(
+        DmReadEntry {
+            conversation_id: conv1_id,
+            member: creator_identity,
+            device: creator_device,
+            last_message: [0xABu8; 32],
+            version: 1,
+            updated_at: 1_500,
+        },
+        &creator_dev,
+    );
+    conv1
+        .apply_delta(
+            &params1,
+            &DmStateDeltaV1 {
+                read: Some(vec![read_conv1.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect("conv1 read applies to conv1");
+    assert!(conv2
+        .apply_delta(
+            &params2,
+            &DmStateDeltaV1 {
+                read: Some(vec![read_conv1]),
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+    // 2. AuthorizedDmDevice signed for Conv 1 cannot replay into Conv 2.
+    let mut conv1_dev_revoked = conv1.members.members[0].member.devices[0].device.clone();
+    conv1_dev_revoked.revoked_at = Some(2_000);
+    let auth_revoked_conv1 = AuthorizedDmDevice::new(conv1_id, conv1_dev_revoked, &creator_id);
+    let mut mem_conv2 = conv2.members.members[0].member.clone();
+    mem_conv2.version = 1;
+    mem_conv2.devices = vec![auth_revoked_conv1];
+    assert!(conv2
+        .apply_delta(
+            &params2,
+            &DmStateDeltaV1 {
+                members: Some(vec![AuthorizedDmMember::new(mem_conv2, &creator_id)]),
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+    // 3. Monotonic timestamps: revoked_at < created_at and left_at < joined_at are rejected.
+    let mut bad_rev = conv1.members.members[0].member.devices[0].device.clone();
+    bad_rev.revoked_at = Some(999);
+    let auth_bad_rev = AuthorizedDmDevice::new(conv1_id, bad_rev, &creator_id);
+    assert!(auth_bad_rev
+        .verify_with_identity(&conv1_id, &creator_id.verifying_keys())
+        .is_err());
+
+    let mut bad_left = conv1.members.members[0].member.clone();
+    bad_left.version = 1;
+    bad_left.left_at = Some(999);
+    assert!(AuthorizedDmMember::new(bad_left, &creator_id)
+        .verify()
+        .is_err());
+
+    // 4. Open generation (closed_at: None) cannot be signed by a revoked device,
+    //    and concurrent message + revocation merge is strictly symmetric.
+    let mut peer_a = conv1.clone();
+    let msg_after = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            conversation_id: conv1_id,
+            part: 0,
+            author: creator_identity,
+            device: creator_device,
+            key_version: 0,
+            created_at: 2_500,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: b"concurrent-after-revoke".to_vec(),
+            nonce: [7u8; 24],
+            reply_to: None,
+            declared_len: 23,
+        },
+        &creator_dev,
+    );
+    peer_a
+        .apply_delta(
+            &params1,
+            &DmStateDeltaV1 {
+                messages: Some(vec![msg_after]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut peer_b = conv1.clone();
+    let mut mem_b = peer_b.members.members[0].member.clone();
+    mem_b.version = 1;
+    let mut dev_b = mem_b.devices[0].device.clone();
+    dev_b.revoked_at = Some(2_000);
+    mem_b.devices[0] = AuthorizedDmDevice::new(conv1_id, dev_b, &creator_id);
+    peer_b
+        .apply_delta(
+            &params1,
+            &DmStateDeltaV1 {
+                members: Some(vec![AuthorizedDmMember::new(mem_b, &creator_id)]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Open generation with closed_at: None from revoked device must fail.
+    let open_gen = DmGenerationV1::new(conv1_id, 1, None, Some([0x77u8; 32]), None, &creator_dev);
+    assert!(peer_b
+        .apply_delta(
+            &params1,
+            &DmStateDeltaV1 {
+                generation: Some(open_gen),
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+    // Merge peer_a and peer_b in BOTH directions -> symmetric convergence!
+    let mut ab = peer_a.clone();
+    ab.merge(&params1, &peer_b).expect("merge(A, B)");
+    let mut ba = peer_b.clone();
+    ba.merge(&params1, &peer_a).expect("merge(B, A)");
+    assert_eq!(ab, ba);
+    assert!(ab.messages.messages.is_empty());
+    ab.verify(&params1).unwrap();
+
+    // 5. Trailing CBOR bytes rejected by decode_state.
+    let mut wire = encode(&ab).unwrap();
+    wire.push(0x00);
+    assert!(decode_state(&wire).is_err());
 }

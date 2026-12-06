@@ -120,7 +120,8 @@ impl MentionDirectory {
     /// Markdown plus mention chips. Plain `@Nickname` and explicit tokens both
     /// become a `fora-mention` span with a data-member-id.
     pub fn render_html(&self, text: &str, self_id: Option<MemberId>) -> String {
-        let (masked, mut chips) = self.mask_mentions(text);
+        let (open_delim, close_delim) = choose_placeholder_delimiters(text);
+        let (masked, mut chips) = self.mask_mentions(text, &open_delim, &close_delim);
         // Never trust the name written in a token: resolve it from the ID so
         // `@[OwnerP](mention:<attacker>)` cannot render as the real owner.
         // If the ID is unknown, also ensure the untrusted label cannot mimic a
@@ -142,53 +143,117 @@ impl MentionDirectory {
             }
         }
         let html = crate::util::markdown::text_to_html(&masked);
-        restore_chips(&html, &chips, self_id)
+        restore_chips(&html, &chips, self_id, &open_delim, &close_delim)
     }
 
-    fn mask_mentions(&self, text: &str) -> (String, Vec<(MemberId, String)>) {
+    fn mask_mentions(
+        &self,
+        text: &str,
+        open_delim: &str,
+        close_delim: &str,
+    ) -> (String, Vec<(MemberId, String)>) {
         let chars: Vec<char> = text.chars().collect();
         let mut out = String::with_capacity(text.len());
         let mut chips: Vec<(MemberId, String)> = Vec::new();
-        let mut in_fence = false;
-        let mut in_inline = false;
+        let mut fence: Option<(char, usize)> = None;
         let mut line_start = true;
         let mut i = 0;
         while i < chars.len() {
-            let ch = chars[i];
-            // Fenced code blocks never contain mentions.
-            if line_start && (ch == '`' || ch == '~') {
-                let mut run = 1;
-                while i + run < chars.len() && chars[i + run] == ch {
-                    run += 1;
+            // Check fenced code block open/close at the start of a line
+            // (CommonMark allows 0..=3 leading spaces before 3+ '`' or '~').
+            if line_start {
+                let mut indent = 0;
+                while indent < 3 && i + indent < chars.len() && chars[i + indent] == ' ' {
+                    indent += 1;
                 }
-                if run >= 3 {
-                    in_fence = !in_fence;
-                    for _ in 0..run {
-                        out.push(ch);
+                if let Some(&fch) = chars.get(i + indent) {
+                    if fch == '`' || fch == '~' {
+                        let mut run = 1;
+                        while i + indent + run < chars.len() && chars[i + indent + run] == fch {
+                            run += 1;
+                        }
+                        if run >= 3 {
+                            // Find end of this line.
+                            let mut line_end = i + indent + run;
+                            while line_end < chars.len() && chars[line_end] != '\n' {
+                                line_end += 1;
+                            }
+                            let rest_of_line = &chars[i + indent + run..line_end];
+                            match fence {
+                                None => {
+                                    // Info string on a backtick fence cannot contain backticks.
+                                    let valid_open = fch == '~' || !rest_of_line.contains(&'`');
+                                    if valid_open {
+                                        fence = Some((fch, run));
+                                        for &c in &chars[i..line_end] {
+                                            out.push(c);
+                                        }
+                                        i = line_end;
+                                        line_start = false;
+                                        continue;
+                                    }
+                                }
+                                Some((open_ch, open_len)) => {
+                                    // Closing fence must use same char, >= length, and only whitespace after.
+                                    let valid_close = fch == open_ch
+                                        && run >= open_len
+                                        && rest_of_line.iter().all(|&c| c == ' ' || c == '\t');
+                                    if valid_close {
+                                        fence = None;
+                                        for &c in &chars[i..line_end] {
+                                            out.push(c);
+                                        }
+                                        i = line_end;
+                                        line_start = false;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    i += run;
-                    line_start = false;
-                    continue;
                 }
             }
+
+            let ch = chars[i];
             if ch == '\n' {
                 out.push(ch);
                 i += 1;
                 line_start = true;
                 continue;
             }
-            if !in_fence && ch == '`' {
-                in_inline = !in_inline;
-                out.push(ch);
-                i += 1;
-                line_start = false;
-                continue;
+
+            // CommonMark inline code spans: a run of N backticks opens a code
+            // span only if a matching run of EXACTLY N backticks follows before
+            // a blank line (paragraph break) or EOF.
+            if fence.is_none() && ch == '`' {
+                let mut run = 1;
+                while i + run < chars.len() && chars[i + run] == '`' {
+                    run += 1;
+                }
+                if let Some(close_pos) = find_matching_backtick_run(&chars, i + run, run) {
+                    let end = close_pos + run;
+                    for &c in &chars[i..end] {
+                        out.push(c);
+                    }
+                    i = end;
+                    line_start = false;
+                    continue;
+                } else {
+                    // Unmatched backticks are literal text, not an inline code span.
+                    for _ in 0..run {
+                        out.push('`');
+                    }
+                    i += run;
+                    line_start = false;
+                    continue;
+                }
             }
-            if !in_fence && !in_inline && ch == '@' {
+
+            if fence.is_none() && ch == '@' {
                 if let Some((end, id, name)) = parse_explicit(&chars, i) {
-                    out.push(OPEN);
+                    out.push_str(open_delim);
                     out.push_str(&chips.len().to_string());
-                    out.push(CLOSE);
+                    out.push_str(close_delim);
                     chips.push((id, name));
                     i = end;
                     line_start = false;
@@ -210,9 +275,9 @@ impl MentionDirectory {
                         boundary_ok.then_some((member, consumed))
                     });
                     if let Some((member, consumed)) = matched {
-                        out.push(OPEN);
+                        out.push_str(open_delim);
                         out.push_str(&chips.len().to_string());
-                        out.push(CLOSE);
+                        out.push_str(close_delim);
                         chips.push((member.id, member.name.clone()));
                         i += 1 + consumed;
                         line_start = false;
@@ -226,6 +291,54 @@ impl MentionDirectory {
         }
         (out, chips)
     }
+}
+
+/// Choose placeholder delimiters guaranteed not to appear anywhere in `text`,
+/// preventing user-supplied PUA characters (`\u{E000}` / `\u{E001}`) from
+/// colliding with mention chip placeholders.
+fn choose_placeholder_delimiters(text: &str) -> (String, String) {
+    let mut nonce = 0u32;
+    loop {
+        let open = format!("{OPEN}FM{nonce}X");
+        let close = format!("X{nonce}MF{CLOSE}");
+        if !text.contains(&open) && !text.contains(&close) {
+            return (open, close);
+        }
+        nonce = nonce.wrapping_add(1);
+    }
+}
+
+/// Find the start index of the next run of EXACTLY `target_run` backticks in
+/// `chars[start..]`, stopping at a blank line (paragraph boundary).
+fn find_matching_backtick_run(chars: &[char], start: usize, target_run: usize) -> Option<usize> {
+    let mut j = start;
+    while j < chars.len() {
+        if chars[j] == '\n' {
+            // Stop at blank line (optional spaces/tabs between two newlines).
+            let mut k = j + 1;
+            while k < chars.len() && (chars[k] == ' ' || chars[k] == '\t') {
+                k += 1;
+            }
+            if k < chars.len() && chars[k] == '\n' {
+                return None;
+            }
+            j += 1;
+            continue;
+        }
+        if chars[j] == '`' {
+            let mut run = 1;
+            while j + run < chars.len() && chars[j + run] == '`' {
+                run += 1;
+            }
+            if run == target_run {
+                return Some(j);
+            }
+            j += run;
+            continue;
+        }
+        j += 1;
+    }
+    None
 }
 
 /// Match `lower_target` against a prefix of `rest` case-insensitively without
@@ -247,20 +360,37 @@ fn match_case_insensitive_prefix(rest: &[char], lower_target: &[char]) -> Option
 }
 
 /// Parse `@[Name](mention:<id>)` starting at `start` (the `@`).
+/// Handles backslash-escaped brackets (`\]`, `\[`, `\\`) and `@` inside `Name`,
+/// returning the unescaped display name.
 fn parse_explicit(chars: &[char], start: usize) -> Option<(usize, MemberId, String)> {
+    const MAX_EXPLICIT_NAME_CHARS: usize = 256;
     if start + 2 >= chars.len() || chars[start + 1] != '[' {
         return None;
     }
-    // Find `]` and the exact `(mention:` opener.
+    // Find unescaped `]` while unescaping `\\`, `\[`, `\]` into `name`.
     let mut close = start + 2;
+    let mut name = String::new();
     while close < chars.len() && chars[close] != ']' {
-        // A newline or another @ means this is not a token.
-        if chars[close] == '\n' || chars[close] == '@' {
+        if name.len() >= MAX_EXPLICIT_NAME_CHARS * 4 {
             return None;
         }
+        let c = chars[close];
+        if c == '\n' {
+            return None;
+        }
+        if c == '\\' {
+            let next = *chars.get(close + 1)?;
+            if next == '\n' {
+                return None;
+            }
+            name.push(next);
+            close += 2;
+            continue;
+        }
+        name.push(c);
         close += 1;
     }
-    if close + 9 >= chars.len() {
+    if close >= chars.len() || chars[close] != ']' || close + 9 >= chars.len() {
         return None;
     }
     let opener: String = chars[close + 1..close + 10].iter().collect();
@@ -279,7 +409,6 @@ fn parse_explicit(chars: &[char], start: usize) -> Option<(usize, MemberId, Stri
     }
     let id_text: String = chars[close + 10..end].iter().collect();
     let id = MemberId::from_str(&id_text).ok()?;
-    let name: String = chars[start + 2..close].iter().collect();
     Some((end + 1, id, name))
 }
 
@@ -287,11 +416,13 @@ fn restore_chips(
     html: &str,
     chips: &[(MemberId, String)],
     self_id: Option<MemberId>,
+    open_delim: &str,
+    close_delim: &str,
 ) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     let mut in_tag = false;
-    while let Some(open_at) = rest.find(OPEN) {
+    while let Some(open_at) = rest.find(open_delim) {
         let prefix = &rest[..open_at];
         for ch in prefix.chars() {
             match ch {
@@ -301,13 +432,13 @@ fn restore_chips(
             }
         }
         out.push_str(prefix);
-        let after = &rest[open_at + OPEN.len_utf8()..];
-        let Some(close_at) = after.find(CLOSE) else {
+        let after = &rest[open_at + open_delim.len()..];
+        let Some(close_at) = after.find(close_delim) else {
             out.push_str(&rest[open_at..]);
             return out;
         };
         let index = &after[..close_at];
-        let consumed = open_at + OPEN.len_utf8() + index.len() + CLOSE.len_utf8();
+        let consumed = open_at + open_delim.len() + index.len() + close_delim.len();
         match index.parse::<usize>().ok().and_then(|index| chips.get(index)) {
             Some((id, name)) => {
                 if in_tag {
@@ -646,5 +777,47 @@ mod tests {
             html.contains(r#"title="hi @Alice""#),
             "mention inside attribute should stay plain text: {html}"
         );
+    }
+
+    #[test]
+    fn escaped_brackets_and_at_in_explicit_mention_round_trip() {
+        let id = MemberId::from_bytes([11; 32]);
+        let name = r#"A[B]\@C"#;
+        let tok = mention_token_for(&id, name);
+        assert_eq!(readable_mentions(&tok), format!("@{name}"));
+        let dir = MentionDirectory::from_names(vec![(id, name.to_string())]);
+        let html = dir.render_html(&format!("hello {tok}!"), None);
+        assert!(html.contains(&format!(r#"data-member-id="{id}""#)), "{html}");
+        assert!(html.contains(">@A[B]\\@C</span>"), "{html}");
+    }
+
+    #[test]
+    fn multi_backtick_inline_code_and_unmatched_backticks_behave_per_commonmark() {
+        // Double-backtick span protects @Alice even with inner single backtick.
+        let html = directory().render_html("``use `@Alice` here`` and @Bob", None);
+        assert!(!html.contains(">@Alice</span>"), "{html}");
+        assert!(html.contains(">@Bob</span>"), "{html}");
+
+        // Unmatched single backtick does NOT swallow subsequent mentions.
+        let html2 = directory().render_html("typo ` hello @Alice", None);
+        assert!(html2.contains(">@Alice</span>"), "{html2}");
+    }
+
+    #[test]
+    fn fenced_code_blocks_respect_char_length_and_indent() {
+        // 4-backtick fence is not closed by 3 backticks; ~~~~ is not closed by ```.
+        let text = "   ````\n```\n@Alice\n````\n@Bob\n~~~\n```\n@Alice\n~~~\n";
+        let html = directory().render_html(text, None);
+        assert!(!html.contains(">@Alice</span>"), "{html}");
+        assert!(html.contains(">@Bob</span>"), "{html}");
+    }
+
+    #[test]
+    fn literal_pua_characters_do_not_collide_with_mention_placeholders() {
+        let text = "raw \u{E000}0\u{E001} and \u{E000}FM0X0X0MF\u{E001} ping @Alice";
+        let html = directory().render_html(text, None);
+        assert!(html.contains("\u{E000}0\u{E001}"), "{html}");
+        assert!(html.contains("\u{E000}FM0X0X0MF\u{E001}"), "{html}");
+        assert!(html.contains(">@Alice</span>"), "{html}");
     }
 }

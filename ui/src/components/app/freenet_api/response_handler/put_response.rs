@@ -69,18 +69,15 @@ pub async fn handle_put_response(
                 MemberId::from(owner_vk)
             );
 
-            // Register the board only the first time it is seen. Re-registering
-            // on every PutResponse resets the status to AwaitingSubscription,
-            // which makes the synchronizer send another PUT in a loop.
+            // Register the board synchronously before sending Subscribe so a fast
+            // SubscribeResponse always finds the contract-ID -> owner_vk mapping.
             if !already_tracked {
-                crate::util::defer(move || {
-                    SYNC_INFO.with_mut(|sync_info| {
-                        sync_info.register_new_board(owner_vk);
-                    });
+                SYNC_INFO.with_mut(|sync_info| {
+                    sync_info.register_new_board(owner_vk);
                 });
             }
 
-            let current_status = SYNC_INFO.read().sync_status_of(&owner_vk);
+            let current_status = SYNC_INFO.peek().sync_status_of(&owner_vk);
 
             // The node accepted the published state: every revision it carried
             // is confirmed, and the posts waiting for a badge can clear.

@@ -78,14 +78,14 @@ struct LegacyBackupV2 {
 }
 
 enum DecodedBackup {
-    Current(BackupV1),
+    Current(Box<BackupV1>),
     Legacy(LegacyBackupV2),
 }
 
 fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
     if let Ok(backup) = ciborium::from_reader::<BackupV1, _>(plain) {
         if backup.format == CURRENT_BACKUP_FORMAT {
-            return Ok(DecodedBackup::Current(backup));
+            return Ok(DecodedBackup::Current(Box::new(backup)));
         }
         if backup.format == 0 || backup.format > CURRENT_BACKUP_FORMAT {
             return Err(format!("Unsupported backup format {}", backup.format));
@@ -100,7 +100,7 @@ fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
     } else if legacy.format == CURRENT_BACKUP_FORMAT {
         // Re-run BackupV1 decode to surface the exact deserialization error.
         ciborium::from_reader::<BackupV1, _>(plain)
-            .map(DecodedBackup::Current)
+            .map(|backup| DecodedBackup::Current(Box::new(backup)))
             .map_err(|error| format!("This is not a Fora backup: {error}"))
     } else {
         Err(format!("Unsupported backup format {}", legacy.format))
@@ -149,7 +149,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
         }
     }
 
-    let boards = BOARDS.read();
+    let boards = BOARDS.peek();
     let mut secrets = HashMap::new();
     let mut current_secret_versions = HashMap::new();
     for (key, board) in &boards.map {
@@ -175,7 +175,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
-async fn import_dm_backup(dm_bytes: Vec<u8>) -> Result<(), String> {
+async fn import_dm_backup_to_delegate(dm_bytes: Vec<u8>) -> Result<(), String> {
     if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
         dm_bytes.as_slice(),
     ) {
@@ -194,20 +194,12 @@ async fn import_dm_backup(dm_bytes: Vec<u8>) -> Result<(), String> {
     )
     .await?
     {
-        fora_dm_core::delegate::DmDelegateResponseMsg::Ok => {}
+        fora_dm_core::delegate::DmDelegateResponseMsg::Ok => Ok(()),
         fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
-            return Err(format!(
-                "Forums restored, but the DM backup failed: {message}"
-            ));
+            Err(format!("DM backup import failed: {message}"))
         }
-        other => {
-            return Err(format!(
-                "Forums restored, but the DM import returned: {other:?}"
-            ));
-        }
+        other => Err(format!("DM backup import returned unexpected response: {other:?}")),
     }
-    let _ = crate::components::app::dm_contract::load_conversations().await;
-    Ok(())
 }
 
 /// Summary of what restoring a backup will replace on this device, computed
@@ -239,7 +231,7 @@ pub fn inspect_bytes_impact(bytes: &[u8], passphrase: &str) -> Result<BackupRest
                 current_seed.is_some_and(|cur| cur != incoming.master_seed)
             });
             let replaced_forums = {
-                let boards = BOARDS.read();
+                let boards = BOARDS.peek();
                 backup
                     .boards
                     .map
@@ -281,7 +273,7 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
     // The initial delegate load replaces BOARDS when it finishes. Importing
     // before that point would be wiped by the load; wait briefly for it.
     let deadline = crate::util::get_current_system_time() + std::time::Duration::from_secs(3);
-    while !*crate::components::app::BOARDS_LOADED.read()
+    while !*crate::components::app::BOARDS_LOADED.peek()
         && crate::util::get_current_system_time() < deadline
     {
         crate::util::sleep(std::time::Duration::from_millis(50)).await;
@@ -289,23 +281,60 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
 
     match decoded {
         DecodedBackup::Current(backup) => {
+            let backup = *backup;
             dioxus::logger::tracing::info!(
                 "Backup (v{}) decoded: {} forums, boards_loaded={}",
                 backup.format,
                 backup.boards.map.len(),
-                *crate::components::app::BOARDS_LOADED.read()
+                *crate::components::app::BOARDS_LOADED.peek()
             );
 
-            let imported_keys: Vec<KeySetId> = backup.boards.map.keys().copied().collect();
-            let current_seed = crate::util::hd_wallet::HD_STORE
-                .peek()
-                .as_ref()
-                .map(|s| s.master_seed);
+            // Step 1: Import DM backup first BEFORE detaching foreign HD links or
+            // mutating BOARDS/HD_STORE so a DM delegate failure leaves local state untouched.
+            let had_dm_backup = backup.dm.is_some();
+            if let Some(dm_bytes) = backup.dm {
+                import_dm_backup_to_delegate(dm_bytes).await?;
+            }
+
+            // Step 2: Persist incoming HD master seed to the delegate BEFORE detaching
+            // foreign boards so a delegate error never detaches boards without switching seeds.
+            let prev_hd_store = crate::util::hd_wallet::HD_STORE.peek().clone();
+            let current_seed = prev_hd_store.as_ref().map(|s| s.master_seed);
             let incoming_different_seed = backup
                 .master_seed
                 .as_ref()
                 .filter(|ms| current_seed.is_some_and(|cur| cur != ms.master_seed))
                 .map(|ms| ms.master_seed);
+
+            if let Some(ref ms) = backup.master_seed {
+                let merged_ms = match &prev_hd_store {
+                    Some(cur) if cur.master_seed == ms.master_seed => {
+                        let mut merged = cur.clone();
+                        merged.next_profile_index =
+                            merged.next_profile_index.max(ms.next_profile_index);
+                        merged.next_board_owner_index = merged
+                            .next_board_owner_index
+                            .max(ms.next_board_owner_index);
+                        merged.last_vault_revision =
+                            merged.last_vault_revision.max(ms.last_vault_revision);
+                        merged.backup_confirmed_at =
+                            merged.backup_confirmed_at.or(ms.backup_confirmed_at);
+                        merged.backup_nudge_dismissed_at = merged
+                            .backup_nudge_dismissed_at
+                            .or(ms.backup_nudge_dismissed_at);
+                        merged.vault_sync_enabled = ms.vault_sync_enabled;
+                        merged
+                    }
+                    _ => ms.clone(),
+                };
+                crate::components::app::chat_delegate::store_master_seed_to_delegate(&merged_ms)
+                    .await?;
+            }
+
+            // Step 3: Apply boards snapshot with rollback on delegate write failure.
+            let prev_boards = BOARDS.peek().clone();
+            let prev_delegate_had_boards = *crate::components::app::DELEGATE_HAD_BOARDS.peek();
+            let imported_keys: Vec<KeySetId> = backup.boards.map.keys().copied().collect();
             let mut imported = 0usize;
             BOARDS.with_mut(|boards| {
                 if let Some(ref new_seed) = incoming_different_seed {
@@ -361,34 +390,46 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
                 *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
             }
             dioxus::logger::tracing::info!("Backup imported {imported} boards; saving");
-            crate::components::app::chat_delegate::save_boards_direct().await?;
-            let persisted =
-                crate::components::app::chat_delegate::stored_boards_contain(&imported_keys)
-                    .await?;
-            if !persisted {
-                return Err(
-                    "The backup was written but the delegate does not contain every forum"
-                        .to_string(),
-                );
+            let save_result: Result<(), String> = async {
+                crate::components::app::chat_delegate::save_boards_direct().await?;
+                let persisted =
+                    crate::components::app::chat_delegate::stored_boards_contain(&imported_keys)
+                        .await?;
+                if !persisted {
+                    return Err(
+                        "The backup was written but the delegate does not contain every forum"
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }
+            .await;
+
+            if let Err(err) = save_result {
+                // Roll back in-memory BOARDS and restore previous master seed in delegate if needed.
+                *BOARDS.write() = prev_boards;
+                *crate::components::app::DELEGATE_HAD_BOARDS.write() = prev_delegate_had_boards;
+                if backup.master_seed.is_some() {
+                    if let Some(ref prev_ms) = prev_hd_store {
+                        let _ = crate::components::app::chat_delegate::store_master_seed_to_delegate(
+                            prev_ms,
+                        )
+                        .await;
+                    }
+                }
+                return Err(err);
+            }
+
+            if let Some(ms) = backup.master_seed {
+                crate::util::hd_wallet::apply_loaded_hd_store(Some(ms));
+            }
+            if had_dm_backup {
+                let _ = crate::components::app::dm_contract::load_conversations().await;
             }
             dioxus::logger::tracing::info!(
                 "Backup saved; FORUMS has {} forums",
-                BOARDS.read().map.len()
+                BOARDS.peek().map.len()
             );
-
-            if let Some(dm_bytes) = backup.dm {
-                import_dm_backup(dm_bytes).await?;
-            }
-            if let Some(ms) = backup.master_seed {
-                crate::util::hd_wallet::apply_loaded_hd_store(Some(ms.clone()));
-                let merged_ms = crate::util::hd_wallet::HD_STORE
-                    .peek()
-                    .clone()
-                    .unwrap_or(ms);
-                let _ =
-                    crate::components::app::chat_delegate::store_master_seed_to_delegate(&merged_ms)
-                        .await;
-            }
 
             Ok(imported)
         }
@@ -426,7 +467,8 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             crate::components::app::chat_delegate::save_boards_direct().await?;
             if let Some(dm_bytes) = legacy.dm {
                 // dm-delegate auto-migrates legacy v2 DM backups into v3 PQ format.
-                import_dm_backup(dm_bytes).await?;
+                import_dm_backup_to_delegate(dm_bytes).await?;
+                let _ = crate::components::app::dm_contract::load_conversations().await;
             }
             Ok(rescued_profiles)
         }

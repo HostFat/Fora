@@ -1,25 +1,45 @@
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod chat_delegate;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod contract_migration;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod directory_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod dm_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod dm_delegate;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod dm_inbox_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod ghostkey;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod viso_client;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod activity_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod moderation_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod profile_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod member_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod secret_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod section_contract;
 pub mod search_index;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod topic_contract;
 pub mod document_title;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod freenet_api;
+#[cfg(all(target_arch = "wasm32", any(debug_assertions, feature = "example-data")))]
 pub mod notifications;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod sync_info;
 pub mod toasts;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod web_update;
 
 use super::{admin_view::AdminView, board_list::BoardList, members::MembersView, top_bar::TopBar};
@@ -48,6 +68,7 @@ use fora_core::board_state::member::MemberId;
 use fora_core::board_state::message::MessageId;
 use fora_core::crypto::KeySetId;
 use std::rc::Rc;
+#[cfg(not(feature = "no-sync"))]
 use wasm_bindgen_futures::spawn_local;
 use web_sys::window;
 
@@ -815,6 +836,7 @@ pub fn share_directory_activity_for_board(owner: &KeySetId) -> bool {
     }
 }
 
+#[cfg(not(feature = "no-sync"))]
 pub fn share_directory_activity_for_board_peek(owner: &KeySetId) -> bool {
     let key = owner.to_base58();
     if let Some(&override_val) = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().get(&key) {
@@ -986,6 +1008,7 @@ struct UiPrefsSnapshot {
 }
 
 impl UiPrefsSnapshot {
+    #[cfg_attr(feature = "no-sync", allow(dead_code))]
     fn is_all_default(&self) -> bool {
         self.theme == AppTheme::D1
             && self.reading_width == ReadingWidth::Full
@@ -1027,6 +1050,7 @@ impl UiPrefsSnapshot {
     }
 }
 
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 fn merge_ui_prefs(
     current: UiPrefsSnapshot,
     loaded: Option<PersistedUiPrefs>,
@@ -1073,7 +1097,7 @@ fn merge_ui_prefs(
         if dirty_mask & UI_PREF_DIRTY_VISO_SITE_ID == 0 {
             if let Some(id) = prefs.viso_site_contract_id {
                 let trimmed = id.trim();
-                if !trimmed.is_empty() {
+                if is_valid_viso_site_contract_id(trimmed) {
                     merged.viso_site_contract_id = trimmed.to_string();
                 }
             }
@@ -1112,6 +1136,13 @@ pub fn is_ui_prefs_loaded() -> bool {
     UI_PREFS_LOADED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Validate a Viso web-container contract ID before embedding it in a URL path:
+/// must be non-empty, bounded length, and ASCII alphanumeric only (no `/`, `?`,
+/// `#`, `.`, or whitespace that could alter the redirect target).
+pub fn is_valid_viso_site_contract_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 fn load_viso_site_contract_id() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -1120,7 +1151,7 @@ fn load_viso_site_contract_id() -> String {
             .and_then(|s| s.get_item("fora-viso-site-id").ok().flatten())
         {
             let trimmed = val.trim();
-            if !trimmed.is_empty() {
+            if is_valid_viso_site_contract_id(trimmed) {
                 return trimmed.to_string();
             }
         }
@@ -1145,8 +1176,13 @@ pub fn set_viso_site_contract_id(id: String) {
     let trimmed = id.trim();
     let effective = if trimmed.is_empty() {
         crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string()
-    } else {
+    } else if is_valid_viso_site_contract_id(trimmed) {
         trimmed.to_string()
+    } else {
+        toasts::show_error(
+            "Invalid Viso site contract ID (only alphanumeric base58 characters are allowed).",
+        );
+        return;
     };
     *VISO_SITE_CONTRACT_ID.write() = effective.clone();
     save_viso_site_contract_id_to_local_storage(&effective);
@@ -1178,7 +1214,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
     }
 }
 
-fn persist_ui_prefs_snapshot(snapshot: UiPrefsSnapshot) {
+fn persist_ui_prefs_snapshot(snapshot: UiPrefsSnapshot, persisted_bits: u16) {
     if let Ok(bytes) = freenet_stdlib::prelude::serde_json::to_vec(&snapshot.to_persisted()) {
         crate::util::safe_spawn_local(async move {
             crate::components::app::chat_delegate::store_auxiliary_key(
@@ -1186,6 +1222,9 @@ fn persist_ui_prefs_snapshot(snapshot: UiPrefsSnapshot) {
                 bytes,
             )
             .await;
+            if persisted_bits != 0 {
+                UI_PREFS_DIRTY_MASK.fetch_and(!persisted_bits, std::sync::atomic::Ordering::SeqCst);
+            }
         });
     }
 }
@@ -1195,11 +1234,13 @@ fn mark_ui_pref_dirty_and_persist(bit: u16) {
     if !is_ui_prefs_loaded() {
         return;
     }
-    persist_ui_prefs_snapshot(current_ui_prefs_snapshot());
+    let persisted_bits = UI_PREFS_DIRTY_MASK.load(std::sync::atomic::Ordering::SeqCst);
+    persist_ui_prefs_snapshot(current_ui_prefs_snapshot(), persisted_bits);
 }
 
 /// Apply persisted UI preferences restored from the chat delegate (survives
 /// reloads inside Freenet's sandboxed iframe where localStorage is unavailable).
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     let was_loaded = UI_PREFS_LOADED.swap(true, std::sync::atomic::Ordering::SeqCst);
     if was_loaded && raw.is_none() {
@@ -1271,7 +1312,7 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     }
 
     if should_persist {
-        persist_ui_prefs_snapshot(merged);
+        persist_ui_prefs_snapshot(merged, dirty_mask);
     }
 }
 
@@ -1358,6 +1399,7 @@ pub static KEK_DEGRADED_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 
 /// Inspect a node/delegate error string and surface the persistent KEK-degraded
 /// warning banner if it indicates `SecretStoreError::KekMismatch`.
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub fn report_if_kek_degraded(err: &str) -> bool {
     if !crate::util::is_kek_degraded_error(err) {
         return false;
@@ -1596,6 +1638,7 @@ pub fn App() -> Element {
     // Get auth token from window global and start the Freenet synchronizer once on mount.
     use_hook(|| {
         get_auth_token_from_window();
+        #[cfg(not(feature = "no-sync"))]
         spawn_local(async {
             debug!("Starting FreenetSynchronizer from App component");
             // Note: The synchronizer will set up the chat delegate after connection is established.
@@ -1811,7 +1854,8 @@ pub fn App() -> Element {
                         || hash.starts_with("#/invite/")
                         || hash.starts_with("#/explore")
                         || hash.starts_with("#/dm/join/")
-                        || hash.starts_with("#/test-reset");
+                        || (cfg!(any(debug_assertions, feature = "example-data"))
+                            && hash.starts_with("#/test-reset"));
                     guest_route || hash.contains(&format!("/forum/{}", board_id))
                 } else {
                     false
@@ -1913,6 +1957,16 @@ pub fn App() -> Element {
 
     use_effect(move || {
         apply_theme_to_dom(*APP_THEME.read());
+    });
+
+    use_effect(move || {
+        let intercepted = INTERCEPTED_JOIN_TOKEN.read().clone();
+        if let Some(token) = intercepted {
+            *INTERCEPTED_JOIN_TOKEN.write() = None;
+            if let Some(win) = window() {
+                let _ = win.location().set_hash(&format!("/join/{token}"));
+            }
+        }
     });
 
     let active_theme = *APP_THEME.read();
@@ -2382,6 +2436,15 @@ fn Explore() -> Element {
 /// and offers the same reset as the board-not-found page.
 #[component]
 fn TestReset() -> Element {
+    #[cfg(not(any(debug_assertions, feature = "example-data")))]
+    {
+        let nav = navigator();
+        use_effect(move || {
+            nav.replace(Route::Home);
+        });
+        return rsx! {};
+    }
+    #[cfg(any(debug_assertions, feature = "example-data"))]
     rsx! {
         div { class: "min-h-screen flex items-center justify-center p-6",
             button {
@@ -2408,26 +2471,37 @@ fn TestReset() -> Element {
 /// them from the node on demand.
 #[component]
 fn TestClearSectionPages() -> Element {
-    let mut done = use_signal(|| false);
-    use_effect(move || {
-        if *done.read() {
-            return;
-        }
-        done.set(true);
-        spawn(async move {
-            crate::components::app::section_contract::clear_extra_pages().await;
-            #[cfg(target_arch = "wasm32")]
-            if let Some(root) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.document_element())
-            {
-                let _ = root.set_attribute("data-section-pages-cleared", "1");
-            }
+    #[cfg(not(any(debug_assertions, feature = "example-data")))]
+    {
+        let nav = navigator();
+        use_effect(move || {
+            nav.replace(Route::Home);
         });
-    });
-    rsx! {
-        div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
-            "Cleared cached section pages."
+        return rsx! {};
+    }
+    #[cfg(any(debug_assertions, feature = "example-data"))]
+    {
+        let mut done = use_signal(|| false);
+        use_effect(move || {
+            if *done.read() {
+                return;
+            }
+            done.set(true);
+            spawn(async move {
+                crate::components::app::section_contract::clear_extra_pages().await;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(root) = web_sys::window()
+                    .and_then(|window| window.document())
+                    .and_then(|document| document.document_element())
+                {
+                    let _ = root.set_attribute("data-section-pages-cleared", "1");
+                }
+            });
+        });
+        rsx! {
+            div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
+                "Cleared cached section pages."
+            }
         }
     }
 }
@@ -2456,34 +2530,46 @@ fn EnableSections() -> Element {
 
 #[component]
 fn EnableSectionsPage(page_size: u32) -> Element {
-    let navigator = navigator();
-    let mut done = use_signal(|| false);
-    use_effect(move || {
-        if *done.read() || !*BOARDS_LOADED.read() {
-            return;
-        }
-        done.set(true);
-        BOARDS.with_mut(|boards| {
-            boards.client_features.topic_boards = true;
+    #[cfg(not(any(debug_assertions, feature = "example-data")))]
+    {
+        let _ = page_size;
+        let nav = navigator();
+        use_effect(move || {
+            nav.replace(Route::Home);
         });
-        let size = page_size.max(1);
-        crate::components::app::section_contract::TOPIC_PAGE_SIZE
-            .with_mut(|value| *value = size as usize);
-        // Test hook: the shell does not forward the outer query to the app
-        // iframe, so tests confirm the route ran through this attribute.
-        #[cfg(target_arch = "wasm32")]
-        if let Some(root) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.document_element())
-        {
-            let _ = root.set_attribute("data-topic-page-size", &size.to_string());
-        }
-        info!("Section-sharded topic boards enabled with page size {size}");
-        navigator.push(Route::Home);
-    });
-    rsx! {
-        div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
-            "Enabling section forums."
+        return rsx! {};
+    }
+    #[cfg(any(debug_assertions, feature = "example-data"))]
+    {
+        let navigator = navigator();
+        let mut done = use_signal(|| false);
+        use_effect(move || {
+            if *done.read() || !*BOARDS_LOADED.read() {
+                return;
+            }
+            done.set(true);
+            BOARDS.with_mut(|boards| {
+                boards.client_features.topic_boards = true;
+            });
+            let size = page_size.max(1);
+            crate::components::app::section_contract::TOPIC_PAGE_SIZE
+                .with_mut(|value| *value = size as usize);
+            // Test hook: the shell does not forward the outer query to the app
+            // iframe, so tests confirm the route ran through this attribute.
+            #[cfg(target_arch = "wasm32")]
+            if let Some(root) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.document_element())
+            {
+                let _ = root.set_attribute("data-topic-page-size", &size.to_string());
+            }
+            info!("Section-sharded topic boards enabled with page size {size}");
+            navigator.push(Route::Home);
+        });
+        rsx! {
+            div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
+                "Enabling section forums."
+            }
         }
     }
 }
@@ -2550,7 +2636,7 @@ fn DmJoin(
         match dm_contract::parse_join_link(&href) {
             Ok(parsed) => {
                 let expected_key = current_key;
-                wasm_bindgen_futures::spawn_local(async move {
+                spawn(async move {
                     match dm_contract::join_from_link(
                         parsed.contract_id,
                         parsed.token,
@@ -2760,7 +2846,6 @@ fn Invite(invite_code: ReadSignal<String>) -> Element {
 /// Guard for board routes - returns Some(Element) if board not found, None if OK
 #[component]
 fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
-    let nav = navigator();
     // Resolve the route id (which may be the current owner or the visible
     // profile) to the BOARDS map key after render.
     use_effect(move || {
@@ -2806,14 +2891,6 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
             .map
             .get(&key)
             .is_some_and(|board| board.is_private() && board.get_secret().is_none())
-    });
-
-    use_effect(move || {
-        let intercepted = INTERCEPTED_JOIN_TOKEN.read().clone();
-        if let Some(token) = intercepted {
-            *INTERCEPTED_JOIN_TOKEN.write() = None;
-            nav.push(Route::JoinBoard { token });
-        }
     });
 
     if exists() {

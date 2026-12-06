@@ -6,7 +6,7 @@
 //! `ProfileShardParametersV1 { owner, bucket }`, matching `member-contract`,
 //! with incremental `summarize_state` / `get_state_delta`.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -14,6 +14,7 @@ use freenet_stdlib::prelude::{
 use fora_core::board_state::profiles::{
     ProfileDeltaV1, ProfileShardParametersV1, ProfileStateV1, ProfileSummaryV1,
 };
+use fora_core::util::decode_cbor_exact;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
@@ -28,6 +29,12 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
     Ok(())
 }
 
+macro_rules! decode_exact {
+    ($ty:ty, $bytes:expr) => {
+        decode_cbor_exact::<$ty>($bytes).map_err(ContractError::Deser)
+    };
+}
+
 #[allow(dead_code)]
 struct ProfileContract;
 
@@ -39,8 +46,7 @@ impl ContractInterface for ProfileContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<ProfileShardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params = decode_exact!(ProfileShardParametersV1, parameters.as_ref())?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -50,13 +56,16 @@ impl ContractInterface for ProfileContract {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
-        let profiles = from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let profiles = decode_exact!(ProfileStateV1, state.as_ref())?;
         profiles
             .verify(&params)
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("profile state does not verify: {error}"),
             })?;
+        let mut canonical = Vec::new();
+        into_writer(&profiles, &mut canonical)
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&canonical, MAX_STATE_BYTES, "canonical profile state")?;
         Ok(ValidateResult::Valid)
     }
 
@@ -66,20 +75,20 @@ impl ContractInterface for ProfileContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<ProfileShardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params = decode_exact!(ProfileShardParametersV1, parameters.as_ref())?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("profile shard parameters do not verify: {error}"),
             })?;
-        let mut profiles = if state.as_ref().is_empty() {
+        let has_existing = !state.as_ref().is_empty();
+        let mut profiles = if !has_existing {
             ProfileStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
-            from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ProfileStateV1, state.as_ref())?
         };
+        let mut applied = false;
         for update in data {
             match update {
                 UpdateData::State(bytes) => {
@@ -89,8 +98,7 @@ impl ContractInterface for ProfileContract {
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming profile state")?;
                     // Additive, so creating or repairing the shard never drops
                     // profiles written by another client.
-                    let next = from_reader::<ProfileStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let next = decode_exact!(ProfileStateV1, bytes.as_ref())?;
                     profiles
                         .apply_delta(
                             &params,
@@ -103,19 +111,20 @@ impl ContractInterface for ProfileContract {
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
                             reason: format!("profile state does not verify: {error}"),
                         })?;
+                    applied = true;
                 }
                 UpdateData::Delta(bytes) => {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "profile delta")?;
-                    let delta = from_reader::<ProfileDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let delta = decode_exact!(ProfileDeltaV1, bytes.as_ref())?;
                     profiles.apply_delta(&params, &delta).map_err(|error| {
                         ContractError::InvalidUpdateWithInfo {
                             reason: format!("profile delta does not verify: {error}"),
                         }
                     })?;
+                    applied = true;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
@@ -127,8 +136,7 @@ impl ContractInterface for ProfileContract {
                             MAX_STATE_BYTES,
                             "incoming profile state",
                         )?;
-                        let next = from_reader::<ProfileStateV1, &[u8]>(state_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let next = decode_exact!(ProfileStateV1, state_bytes.as_ref())?;
                         profiles
                             .apply_delta(
                                 &params,
@@ -141,20 +149,31 @@ impl ContractInterface for ProfileContract {
                             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                                 reason: format!("profile state does not verify: {error}"),
                             })?;
+                        applied = true;
                     }
                     if !delta_bytes.as_ref().is_empty() {
                         check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "profile delta")?;
-                        let delta = from_reader::<ProfileDeltaV1, &[u8]>(delta_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let delta = decode_exact!(ProfileDeltaV1, delta_bytes.as_ref())?;
                         profiles.apply_delta(&params, &delta).map_err(|error| {
                             ContractError::InvalidUpdateWithInfo {
                                 reason: format!("profile delta does not verify: {error}"),
                             }
                         })?;
+                        applied = true;
                     }
                 }
                 _ => {}
             }
+        }
+        if !applied {
+            if !has_existing {
+                return Ok(UpdateModification::valid(Vec::new().into()));
+            }
+            profiles
+                .verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("profile state does not verify: {error}"),
+                })?;
         }
         let mut updated = Vec::new();
         into_writer(&profiles, &mut updated)
@@ -168,12 +187,17 @@ impl ContractInterface for ProfileContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = decode_exact!(ProfileShardParametersV1, parameters.as_ref())?;
+        params
+            .verify()
+            .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                reason: format!("profile shard parameters do not verify: {error}"),
+            })?;
         let profiles = if state.as_ref().is_empty() {
             ProfileStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
-            from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ProfileStateV1, state.as_ref())?
         };
         let summary = profiles.summarize();
         let mut bytes = Vec::new();
@@ -188,18 +212,22 @@ impl ContractInterface for ProfileContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = decode_exact!(ProfileShardParametersV1, parameters.as_ref())?;
+        params
+            .verify()
+            .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                reason: format!("profile shard parameters do not verify: {error}"),
+            })?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "profile summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        let profiles = from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let profiles = decode_exact!(ProfileStateV1, state.as_ref())?;
         let old_summary = if summary.as_ref().is_empty() {
             ProfileSummaryV1::default()
         } else {
-            from_reader::<ProfileSummaryV1, &[u8]>(summary.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ProfileSummaryV1, summary.as_ref())?
         };
         match profiles.delta(&old_summary) {
             Some(delta) => {
@@ -221,6 +249,7 @@ pub extern "C" fn fora_profile_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ciborium::de::from_reader;
     use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::member_info::MemberInfo;
     use fora_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};

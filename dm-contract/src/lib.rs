@@ -59,6 +59,7 @@ impl ContractInterface for Contract {
     ) -> Result<ValidateResult, ContractError> {
         check_params_size(parameters.as_ref())?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
@@ -76,7 +77,9 @@ impl ContractInterface for Contract {
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_params_size(parameters.as_ref())?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         let mut initialized = !state.as_ref().is_empty();
+        let mut applied = false;
         let mut current = if initialized {
             check_size(state.as_ref(), "state")?;
             decode_state(state.as_ref()).map_err(ContractError::Deser)?
@@ -86,6 +89,7 @@ impl ContractInterface for Contract {
 
         let apply_state = |current: &mut DmStateV1,
                            initialized: &mut bool,
+                           applied: &mut bool,
                            bytes: &[u8]|
          -> Result<(), ContractError> {
             if bytes.is_empty() {
@@ -94,15 +98,18 @@ impl ContractInterface for Contract {
             check_size(bytes, "incoming state")?;
             let incoming = decode_state(bytes).map_err(ContractError::Deser)?;
             if !*initialized {
+                incoming.verify(&params).map_err(contract_error)?;
                 *current = incoming;
                 *initialized = true;
             } else {
                 current.merge(&params, &incoming).map_err(contract_error)?;
             }
+            *applied = true;
             Ok(())
         };
         let apply_delta = |current: &mut DmStateV1,
                            initialized: &mut bool,
+                           applied: &mut bool,
                            bytes: &[u8]|
          -> Result<(), ContractError> {
             if bytes.is_empty() {
@@ -110,29 +117,50 @@ impl ContractInterface for Contract {
             }
             check_size(bytes, "delta")?;
             let delta = decode_delta(bytes).map_err(ContractError::Deser)?;
+            let has_content = delta.meta.is_some()
+                || delta.meta_signature.is_some()
+                || delta.members.as_ref().is_some_and(|v| !v.is_empty())
+                || delta.invites.as_ref().is_some_and(|v| !v.is_empty())
+                || delta.keys.as_ref().is_some_and(|v| !v.is_empty())
+                || delta.messages.as_ref().is_some_and(|v| !v.is_empty())
+                || delta.read.as_ref().is_some_and(|v| !v.is_empty())
+                || delta.generation.is_some();
+            if !has_content {
+                return Ok(());
+            }
             current
                 .apply_delta(&params, &delta)
                 .map_err(contract_error)?;
             *initialized = true;
+            *applied = true;
             Ok(())
         };
 
         for update in data {
             match update {
                 UpdateData::State(new_state) => {
-                    apply_state(&mut current, &mut initialized, new_state.as_ref())?;
+                    apply_state(&mut current, &mut initialized, &mut applied, new_state.as_ref())?;
                 }
                 UpdateData::Delta(delta) => {
-                    apply_delta(&mut current, &mut initialized, delta.as_ref())?;
+                    apply_delta(&mut current, &mut initialized, &mut applied, delta.as_ref())?;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    apply_state(&mut current, &mut initialized, state_bytes.as_ref())?;
-                    apply_delta(&mut current, &mut initialized, delta_bytes.as_ref())?;
+                    apply_state(
+                        &mut current,
+                        &mut initialized,
+                        &mut applied,
+                        state_bytes.as_ref(),
+                    )?;
+                    apply_delta(
+                        &mut current,
+                        &mut initialized,
+                        &mut applied,
+                        delta_bytes.as_ref(),
+                    )?;
                 }
-                UpdateData::RelatedState { .. } => {}
                 _ => {}
             }
         }
@@ -141,7 +169,9 @@ impl ContractInterface for Contract {
             return Ok(UpdateModification::valid(Vec::new().into()));
         }
 
-        current.verify(&params).map_err(contract_error)?;
+        if !applied {
+            current.verify(&params).map_err(contract_error)?;
+        }
         let bytes = state_bytes(&current)?;
         Ok(UpdateModification::valid(bytes.into()))
     }
@@ -151,7 +181,8 @@ impl ContractInterface for Contract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_params_size(parameters.as_ref())?;
-        let _params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         if state.as_ref().is_empty() {
             return Ok(StateSummary::from(Vec::new()));
         }
@@ -171,7 +202,9 @@ impl ContractInterface for Contract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_params_size(parameters.as_ref())?;
-        let _params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
+        check_size(summary.as_ref(), "summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
@@ -180,7 +213,6 @@ impl ContractInterface for Contract {
         let summary = if summary.as_ref().is_empty() {
             DmStateSummaryV1::default()
         } else {
-            check_size(summary.as_ref(), "summary")?;
             decode_summary(summary.as_ref()).map_err(ContractError::Deser)?
         };
         let delta = state.delta(&summary);
@@ -423,6 +455,53 @@ mod tests {
             Parameters::from(encode(&wrong_params).unwrap()),
             State::from(part1_bytes),
             RelatedContracts::default(),
+        )
+        .is_err());
+
+        // Invalid parameters (wrong protocol_version) must be rejected even on empty state.
+        let bad_version_params = DmParamsV1 {
+            protocol_version: PROTOCOL_VERSION + 1,
+            contract_secret: [1u8; 32],
+            part: 0,
+        };
+        let bad_params_bytes = encode(&bad_version_params).unwrap();
+        assert!(Contract::validate_state(
+            Parameters::from(bad_params_bytes.clone()),
+            State::from(Vec::new()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(Contract::summarize_state(
+            Parameters::from(bad_params_bytes.clone()),
+            State::from(Vec::new()),
+        )
+        .is_err());
+        assert!(Contract::get_state_delta(
+            Parameters::from(bad_params_bytes),
+            State::from(Vec::new()),
+            StateSummary::from(Vec::new()),
+        )
+        .is_err());
+
+        // Oversized summary rejected even when state is empty.
+        let valid_params = DmParamsV1::root([5u8; 32]);
+        let valid_params_bytes = encode(&valid_params).unwrap();
+        assert!(Contract::get_state_delta(
+            Parameters::from(valid_params_bytes.clone()),
+            State::from(Vec::new()),
+            StateSummary::from(vec![0u8; MAX_STATE_BYTES + 1]),
+        )
+        .is_err());
+
+        // Sending an empty CBOR delta `{}` (`0xa0`) must not skip verifying corrupted base state.
+        let mut bad_state = root_state;
+        bad_state.meta.name = Some(b"forged-without-meta-sig".to_vec());
+        bad_state.meta_signature = None;
+        let bad_state_bytes = encode(&bad_state).unwrap();
+        assert!(Contract::update_state(
+            Parameters::from(valid_params_bytes),
+            State::from(bad_state_bytes),
+            vec![UpdateData::Delta(StateDelta::from(vec![0xa0]))],
         )
         .is_err());
     }

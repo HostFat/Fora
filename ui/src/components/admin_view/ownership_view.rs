@@ -60,7 +60,6 @@ fn resolve_member_verifying_key(
 #[allow(clippy::too_many_arguments)]
 fn start_transfer(
     target: MemberId,
-    _ctx: ActionContext,
     owner_id: MemberId,
     parameters: ChatBoardParametersV1,
     outgoing: OutgoingOwnerAction,
@@ -130,6 +129,7 @@ fn start_transfer(
                     member_id: target,
                     generation: ctx.board_state.admin.next_generation(&target),
                     signed_at,
+                    appointed_at: None,
                     can_edit_news: false,
                 };
                 Some(AdminsDelta::new(vec![AuthorizedAdmin::new(
@@ -244,7 +244,7 @@ fn start_transfer(
             .iter()
             .any(|member| member.member.id() == membership_id);
         let deactivating = outgoing == OutgoingOwnerAction::Deactivate;
-        if !already_member && !(split_profile && deactivating) {
+        if !(already_member || split_profile && deactivating) {
             delta.members = Some(MembersDelta::new(vec![AuthorizedMember::new(
                 Member {
                     owner_member_id: parameters.owner_id(),
@@ -274,6 +274,7 @@ fn start_transfer(
                         member_id: outgoing_id,
                         generation: next_admin_generation,
                         signed_at,
+                        appointed_at: None,
                         can_edit_news: false,
                     },
                     &ctx.owner_sk,
@@ -290,7 +291,7 @@ fn start_transfer(
                 .admins
                 .iter()
                 .find(|admin| admin.admin.id() == outgoing_id)
-                .map(|admin| admin.admin.signed_at);
+                .map(|admin| admin.admin.effective_appointed_at());
             let revocation = AdminRevocation {
                 member_id: outgoing_id,
                 generation: next_admin_generation,
@@ -883,11 +884,10 @@ pub fn OwnershipView() -> Element {
                                 {
                                     let member = *id;
                                     let member_id_str = member.to_string();
-                                    let click_ctx = ctx.clone();
                                     let click_parameters = parameters.clone();
                                     let is_revealed = *revealed_candidate_id.read() == Some(member);
                                     rsx! {
-                                        div { class: "flex flex-col gap-1.5",
+                                        div { key: "{member}", class: "flex flex-col gap-1.5",
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 button {
                                                     r#type: "button",
@@ -895,7 +895,6 @@ pub fn OwnershipView() -> Element {
                                                     disabled: *busy.read(),
                                                     onclick: move |_| start_transfer(
                                                         member,
-                                                        click_ctx.clone(),
                                                         owner_id,
                                                         click_parameters.clone(),
                                                         *outcome.peek(),

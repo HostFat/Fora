@@ -14,7 +14,7 @@ use fora_core::chat_delegate::{
 };
 use fora_core::crypto::{ForaSigningKey, KeySetId};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 // Constant for the boards storage key
@@ -156,35 +156,25 @@ pub fn generate_request_id() -> RequestId {
     REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+type PendingDelegateWaiter = (
+    u64,
+    oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
+);
+type PendingDelegateWaiterMap = HashMap<Vec<u8>, std::collections::VecDeque<PendingDelegateWaiter>>;
+type PendingLegacyDelegateWaiterMap =
+    HashMap<([u8; 32], Vec<u8>), std::collections::VecDeque<PendingDelegateWaiter>>;
+
 /// Registry for pending delegate requests.
 /// Uses a FIFO queue per (operation, key) tagged with a unique waiter ID so
 /// concurrent requests never overwrite or cancel each other on timeout/error.
-static PENDING_REQUESTS: std::sync::LazyLock<
-    Mutex<
-        HashMap<
-            Vec<u8>,
-            std::collections::VecDeque<(
-                u64,
-                oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
-            )>,
-        >,
-    >,
-> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_REQUESTS: std::sync::LazyLock<Mutex<PendingDelegateWaiterMap>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Registry for pending legacy delegate migration requests, isolated from
 /// current-delegate `PENDING_REQUESTS` and keyed by `(delegate_key, op_key)` so
 /// responses from an older delegate generation never collide with current ops.
-static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<
-    Mutex<
-        HashMap<
-            ([u8; 32], Vec<u8>),
-            std::collections::VecDeque<(
-                u64,
-                oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
-            )>,
-        >,
-    >,
-> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<Mutex<PendingLegacyDelegateWaiterMap>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Tracks `(board_key -> verifying_key)` pairs already mirrored into the current
 /// `fora-delegate`'s `signing_key:*` store so repeated saves do not spam IPC,
@@ -553,14 +543,14 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
 
                 // The first load request can race the delegate channel setup and
                 // its response is dropped. Retry once if BOARDS_LOADED is still false.
-                wasm_bindgen_futures::spawn_local(async {
+                crate::util::safe_spawn_local(async {
                     for _ in 0..8 {
-                        if *crate::components::app::BOARDS_LOADED.read() {
+                        if *crate::components::app::BOARDS_LOADED.peek() {
                             return;
                         }
                         futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
                     }
-                    if !*crate::components::app::BOARDS_LOADED.read() {
+                    if !*crate::components::app::BOARDS_LOADED.peek() {
                         info!("Boards load did not arrive, reading the store directly");
                         match load_boards_direct().await {
                             Ok(_) => {}
@@ -585,9 +575,9 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
 
             // Retry auxiliary delegate reads (including HD master seed) if the
             // initial Get raced registration, then release UI startup gates.
-            wasm_bindgen_futures::spawn_local(async {
+            crate::util::safe_spawn_local(async {
                 futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
-                if !*crate::util::hd_wallet::HD_STORE_LOADED.read() {
+                if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
                     fire_load_master_seed_request().await;
                 }
                 if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
@@ -600,7 +590,7 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                     fire_load_ui_prefs_request().await;
                 }
                 futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
-                if !*crate::util::hd_wallet::HD_STORE_LOADED.read() {
+                if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
                     fire_load_master_seed_request().await;
                 }
                 if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
@@ -611,6 +601,15 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 }
                 if !crate::components::app::is_ui_prefs_loaded() {
                     crate::components::app::apply_persisted_ui_prefs(None);
+                }
+                // Give the second HD master seed retry a final grace window,
+                // then release the HD_STORE_LOADED gate so startup never hangs.
+                if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
+                    futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
+                    if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
+                        warn!("HD master seed load timed out; releasing HD_STORE_LOADED gate");
+                        crate::util::hd_wallet::apply_loaded_hd_store(None);
+                    }
                 }
             });
 
@@ -952,6 +951,10 @@ pub async fn delete_raw_value_from_delegate(key: &[u8]) -> Result<(), String> {
 /// True while a reset deletes the local stores; saves must not rewrite them.
 pub(crate) static LOCAL_RESET: AtomicBool = AtomicBool::new(false);
 
+pub fn is_local_reset() -> bool {
+    LOCAL_RESET.load(Ordering::SeqCst)
+}
+
 /// Delete the local board list and image index. The boards stay on the
 /// network; this only clears this device.
 ///
@@ -968,7 +971,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
     }
     crate::board_data::Boards::clear_cached_key_vault();
     clear_pending_scrubbed_boards();
-    let keys_to_clear: [&[u8]; 10] = [
+    let keys_to_clear: [&[u8]; 11] = [
         BOARDS_STORAGE_KEY,
         SIGNING_KEYS_VAULT_STORAGE_KEY,
         crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
@@ -979,6 +982,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         DM_UI_STATE_STORAGE_KEY,
         MEMBER_FAVORITES_STORAGE_KEY,
         UI_PREFS_STORAGE_KEY,
+        crate::util::viso::VISO_PENDING_STORAGE_KEY,
     ];
     for key in keys_to_clear {
         let sent = fire_delegate_request(ChatDelegateRequestMsg::DeleteRequest {
@@ -1043,9 +1047,28 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
 static SAVE_RUNNING: AtomicBool = AtomicBool::new(false);
 static SAVE_AGAIN: AtomicBool = AtomicBool::new(false);
 
-/// Set while a save reads the stored map before writing. The response handler
-/// must not run the startup load path for that read.
-pub(crate) static BOARDS_READ_FOR_MERGE: AtomicBool = AtomicBool::new(false);
+/// Active reference count of in-flight save-merge `boards_data` reads.
+/// The response handler must not run the startup load path while > 0.
+static BOARDS_READ_FOR_MERGE: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn is_boards_read_for_merge() -> bool {
+    BOARDS_READ_FOR_MERGE.load(Ordering::SeqCst) > 0
+}
+
+struct AtomicCounterGuard(&'static AtomicUsize);
+
+impl AtomicCounterGuard {
+    fn acquire(counter: &'static AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for AtomicCounterGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Save boards to the delegate storage
 /// Save and wait for the write to finish, including a save already in flight.
@@ -1117,8 +1140,18 @@ pub async fn load_boards_direct() -> Result<usize, String> {
             return Ok(0);
         }
     };
-    let mut boards = crate::board_data::Boards::decode(bytes.as_slice())
-        .ok_or("The stored board map does not decode")?;
+    let mut boards = match crate::board_data::Boards::decode(bytes.as_slice()) {
+        Some(boards) => boards,
+        None => {
+            clear_pending_scrubbed_boards();
+            *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+            *crate::components::app::BOARDS_LOADED.write() = true;
+            crate::components::app::toasts::show_error(
+                "Could not decode stored forums from the delegate. Restore from your 24-word recovery phrase or backup file.",
+            );
+            return Err("The stored board map does not decode".to_string());
+        }
+    };
 
     let was_scrubbed = boards.has_any_scrubbed_keys();
     if was_scrubbed {
@@ -1128,8 +1161,19 @@ pub async fn load_boards_direct() -> Result<usize, String> {
         let hydrated = boards.hydrate_from_cached_key_vault();
         info!("Hydrated {hydrated} signing key(s) from vault during direct load");
         if boards.has_any_scrubbed_keys() {
-            error!("Direct board load still has scrubbed keys after vault hydration; refusing to apply");
-            return Err("Signing key vault missing keys required for stored boards".to_string());
+            let (dropped_boards, dropped_profiles) = boards.strip_unhydrated_scrubbed_entries();
+            error!(
+                "Direct board load missing vault keys for {dropped_boards} board(s) and {dropped_profiles} profile(s); stripping unhydrated entries and unblocking UI"
+            );
+            *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+            crate::components::app::toasts::show_error(
+                "Some signing keys are missing from local delegate storage and could not be loaded. Restore from your 24-word recovery phrase or backup file.",
+            );
+            if boards.map.is_empty() && boards.profiles.is_empty() {
+                clear_pending_scrubbed_boards();
+                *crate::components::app::BOARDS_LOADED.write() = true;
+                return Err("Signing key vault missing keys required for stored boards".to_string());
+            }
         }
     } else if !vault_had_keys && (!boards.map.is_empty() || !boards.profiles.is_empty()) {
         // Legacy un-scrubbed `boards_data`: extract and persist the vault in
@@ -1139,7 +1183,7 @@ pub async fn load_boards_direct() -> Result<usize, String> {
 
     clear_pending_scrubbed_boards();
     let count = boards.map.len();
-    if count == 0 && !crate::components::app::BOARDS.read().map.is_empty() {
+    if count == 0 && !crate::components::app::BOARDS.peek().map.is_empty() {
         info!("Ignoring an empty direct board load over a non-empty map");
         *crate::components::app::BOARDS_LOADED.write() = true;
         return Ok(0);
@@ -1199,20 +1243,19 @@ pub async fn load_boards_direct() -> Result<usize, String> {
     crate::util::pending_uploads::note_legacy(had_legacy_pending);
     *crate::components::app::BOARDS_LOADED.write() = true;
 
-    let migrations = crate::components::app::BOARDS.read().migrated_boards.len();
+    let migrations = crate::components::app::BOARDS.peek().migrated_boards.len();
     info!("Direct board load complete: {count} board(s), {migrations} migration(s)");
 
     // Load auxiliary data (images, pending uploads) in the background.
-    wasm_bindgen_futures::spawn_local(async {
+    crate::util::safe_spawn_local(async {
         fire_load_owned_images_request().await;
         fire_load_pending_uploads_request().await;
     });
 
     crate::components::app::document_title::update_document_title();
 
-    // Mark initial sync complete, register in SYNC_INFO, republish and subscribe.
+    // Register in SYNC_INFO, republish and subscribe.
     for board_key in board_keys {
-        crate::components::app::notifications::mark_initial_sync_complete(&board_key);
         crate::components::app::sync_info::SYNC_INFO.with_mut(|sync_info| {
             sync_info.register_new_board(board_key);
             sync_info.update_sync_status(
@@ -1254,7 +1297,7 @@ pub async fn load_boards_direct() -> Result<usize, String> {
         }
     }
 
-    wasm_bindgen_futures::spawn_local(async {
+    crate::util::safe_spawn_local(async {
         futures_timer::Delay::new(std::time::Duration::from_millis(1500)).await;
         let _ = crate::components::app::freenet_api::board_synchronizer::send_upgrade_pointers()
             .await;
@@ -1279,9 +1322,13 @@ pub async fn stored_boards_contain(keys: &[KeySetId]) -> Result<bool, String> {
 }
 
 pub async fn save_boards_direct() -> Result<(), String> {
+    if LOCAL_RESET.load(Ordering::SeqCst) {
+        info!("Skipping direct delegate save during reset");
+        return Ok(());
+    }
     let mut boards_clone = {
-        let mut clone = BOARDS.read().clone();
-        clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        let mut clone = BOARDS.peek().clone();
+        clone.current_board_key = CURRENT_BOARD.peek().owner_key;
         clone
     };
     spawn_mirror_signing_keys(&boards_clone);
@@ -1289,7 +1336,7 @@ pub async fn save_boards_direct() -> Result<(), String> {
     // if the vault write succeeded and `boards_clone` has real keys.
     let vault_saved = store_signing_key_vault(&boards_clone).await;
     let boards_data = {
-        let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
+        let unsynced = crate::components::app::NEEDS_SYNC.peek().clone();
         boards_clone.compact_for_delegate_storage(&unsynced);
         if vault_saved && !boards_clone.has_any_scrubbed_keys() {
             boards_clone.scrub_private_keys_for_storage();
@@ -1341,8 +1388,8 @@ async fn save_boards_once() -> Result<(), String> {
         return Ok(());
     }
     {
-        let boards = BOARDS.read();
-        let had_boards = *crate::components::app::DELEGATE_HAD_BOARDS.read();
+        let boards = BOARDS.peek();
+        let had_boards = *crate::components::app::DELEGATE_HAD_BOARDS.peek();
         if boards.map.is_empty()
             && boards.removed.is_empty()
             && (had_boards || boards.profiles.is_empty())
@@ -1363,7 +1410,7 @@ async fn save_boards_once() -> Result<(), String> {
     // Never write before the initial load has completed: at startup `BOARDS` is
     // empty and `CURRENT_BOARD` may already be set from the URL, so a save here
     // would store an empty map and wipe the boards kept in the delegate.
-    if !*crate::components::app::BOARDS_LOADED.read() {
+    if !*crate::components::app::BOARDS_LOADED.peek() {
         info!("Skipping delegate save: boards not loaded yet");
         return Ok(());
     }
@@ -1372,8 +1419,8 @@ async fn save_boards_once() -> Result<(), String> {
     // removal tombstones explain why the map is empty (e.g. deleting the last
     // board). Otherwise something rejected them and overwriting would destroy
     // the user's data for good.
-    if *crate::components::app::DELEGATE_HAD_BOARDS.read() {
-        let boards = BOARDS.read();
+    if *crate::components::app::DELEGATE_HAD_BOARDS.peek() {
+        let boards = BOARDS.peek();
         if boards.map.is_empty() && boards.removed.is_empty() {
             warn!("Skipping delegate save: stored boards would be overwritten with an empty map");
             return Ok(());
@@ -1401,9 +1448,9 @@ async fn save_boards_once() -> Result<(), String> {
 
     // Clone the current boards data to avoid holding the read lock across awaits.
     let mut boards_clone = {
-        let mut clone = BOARDS.read().clone();
+        let mut clone = BOARDS.peek().clone();
         // Include the current board selection
-        clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        clone.current_board_key = CURRENT_BOARD.peek().owner_key;
         clone
     };
     // Ensure every board and profile signing key stays mirrored in fora-delegate.
@@ -1413,7 +1460,7 @@ async fn save_boards_once() -> Result<(), String> {
     let vault_saved = store_signing_key_vault(&boards_clone).await;
 
     let boards_data = {
-        let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
+        let unsynced = crate::components::app::NEEDS_SYNC.peek().clone();
         boards_clone.compact_for_delegate_storage(&unsynced);
         if vault_saved && !boards_clone.has_any_scrubbed_keys() {
             boards_clone.scrub_private_keys_for_storage();
@@ -1448,8 +1495,7 @@ async fn merge_stored_boards() {
         return;
     }
 
-    BOARDS_READ_FOR_MERGE.store(true, Ordering::SeqCst);
-    let merge_guard = AtomicFlagGuard(&BOARDS_READ_FOR_MERGE);
+    let merge_guard = AtomicCounterGuard::acquire(&BOARDS_READ_FOR_MERGE);
     let stored = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
         key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
     })
@@ -1476,6 +1522,38 @@ async fn merge_stored_boards() {
     }
     let mut added = 0usize;
     BOARDS.with_mut(|boards| {
+        if boards.board_order.is_empty() {
+            boards.board_order = stored.board_order;
+        }
+        if boards.archived.is_empty() {
+            boards.archived = stored.archived;
+        }
+        for (key, ts) in stored.removed_at {
+            let entry = boards.removed_at.entry(key).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        for (key, ts) in stored.joined_at {
+            let entry = boards.joined_at.entry(key).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        for hash in stored.blocked_image_hashes {
+            if !boards.blocked_image_hashes.contains(&hash) {
+                boards.blocked_image_hashes.push(hash);
+            }
+        }
+        for entry in stored.migrated_boards {
+            if !boards
+                .migrated_boards
+                .iter()
+                .any(|(owner, key)| *owner == entry.0 && key.id() == entry.1.id())
+            {
+                boards.migrated_boards.push(entry);
+            }
+        }
         // Merge profile tombstones (newest timestamp wins) and profiles from
         // another tab, matching `Boards::merge` semantics.
         for (pid, ts) in stored.forgotten_profiles {
@@ -1518,10 +1596,12 @@ async fn merge_stored_boards() {
         }
 
         for key in stored.removed {
-            // A board re-added in this session (import or rejoin) must not be
-            // tombstoned again by the copy another tab stored; the next load
-            // would drop it.
-            if boards.map.contains_key(&key) || boards.removed.contains(&key) {
+            // A board re-added in this session (import or rejoin) with a strictly
+            // newer `joined_at` must not be tombstoned again by another tab's copy.
+            let rejoined_locally = boards.map.contains_key(&key)
+                && boards.joined_at.get(&key).copied().unwrap_or(0)
+                    > boards.removed_at.get(&key).copied().unwrap_or(0);
+            if rejoined_locally || boards.map.contains_key(&key) || boards.removed.contains(&key) {
                 continue;
             }
             boards.removed.push(key);
@@ -2145,7 +2225,7 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
             );
         }
     }
-    if !BOARDS.read().map.is_empty() {
+    if !BOARDS.peek().map.is_empty() {
         info!("Skipping legacy boards_data migration: current session already has boards");
         return Ok(false);
     }
@@ -2204,7 +2284,6 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
     crate::components::app::document_title::update_document_title();
 
     for board_key in board_keys {
-        crate::components::app::notifications::mark_initial_sync_complete(&board_key);
         crate::components::app::sync_info::SYNC_INFO.with_mut(|sync_info| {
             sync_info.register_new_board(board_key);
             sync_info.update_sync_status(
@@ -2765,7 +2844,7 @@ pub async fn compact_older_legacy_delegates() {
     }
 
     let scrubbed_compact_bytes = if targets_to_compact.iter().any(|(_, _, v)| *v) {
-        let mut boards_clone = BOARDS.read().clone();
+        let mut boards_clone = BOARDS.peek().clone();
         if boards_clone.map.is_empty() {
             None
         } else {

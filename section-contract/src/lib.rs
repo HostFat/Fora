@@ -11,7 +11,7 @@
 //!   records and verifying entries with 1 Ed25519 signature + 1 BLAKE3 digest.
 //!   On page 0, `topic_pages` and `flags` remain updatable after sealing.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -20,6 +20,7 @@ use fora_core::board_state::section_pages::{
     SectionPageDeltaV1, SectionPageStateV1, SectionPageSummaryV1,
 };
 use fora_core::board_state::sections::SectionParametersV1;
+use fora_core::util::decode_cbor_exact;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_COMPACT_PAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -34,13 +35,18 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
     Ok(())
 }
 
+macro_rules! decode_exact {
+    ($ty:ty, $bytes:expr) => {
+        decode_cbor_exact::<$ty>($bytes).map_err(ContractError::Deser)
+    };
+}
+
 fn validate_compact_page(
     section_params: &SectionParametersV1,
     bytes: &[u8],
 ) -> Result<ValidateResult, ContractError> {
     check_size(bytes, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
-    let page_state = from_reader::<SectionPageStateV1, &[u8]>(bytes)
-        .map_err(|e| ContractError::Deser(e.to_string()))?;
+    let page_state = decode_exact!(SectionPageStateV1, bytes)?;
     page_state
         .verify(section_params)
         .map_err(|e| ContractError::InvalidUpdateWithInfo {
@@ -53,6 +59,9 @@ fn validate_compact_page(
             reason: "Section page state is not canonically sorted".to_string(),
         });
     }
+    let mut canonical = Vec::new();
+    into_writer(&page_state, &mut canonical).map_err(|e| ContractError::Deser(e.to_string()))?;
+    check_size(&canonical, MAX_COMPACT_PAGE_BYTES, "canonical compact page state")?;
     Ok(ValidateResult::Valid)
 }
 
@@ -61,14 +70,15 @@ fn update_compact_page(
     state: State<'static>,
     data: Vec<UpdateData<'static>>,
 ) -> Result<UpdateModification<'static>, ContractError> {
-    let mut page_state = if state.as_ref().is_empty() {
+    let has_existing = !state.as_ref().is_empty();
+    let mut page_state = if !has_existing {
         SectionPageStateV1::default()
     } else {
         check_size(state.as_ref(), MAX_COMPACT_PAGE_BYTES, "compact page state")?;
-        from_reader::<SectionPageStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?
+        decode_exact!(SectionPageStateV1, state.as_ref())?
     };
 
+    let mut applied = false;
     for update in data {
         match update {
             UpdateData::State(new_state) => {
@@ -80,22 +90,22 @@ fn update_compact_page(
                     MAX_COMPACT_PAGE_BYTES,
                     "incoming compact page state",
                 )?;
-                let incoming = from_reader::<SectionPageStateV1, &[u8]>(new_state.as_ref())
-                    .map_err(|e| ContractError::Deser(e.to_string()))?;
+                let incoming = decode_exact!(SectionPageStateV1, new_state.as_ref())?;
                 page_state
                     .merge(section_params, &incoming)
                     .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+                applied = true;
             }
             UpdateData::Delta(d) => {
                 if d.as_ref().is_empty() {
                     continue;
                 }
                 check_size(d.as_ref(), MAX_COMPACT_PAGE_BYTES, "compact page delta")?;
-                let delta = from_reader::<SectionPageDeltaV1, &[u8]>(d.as_ref())
-                    .map_err(|e| ContractError::Deser(e.to_string()))?;
+                let delta = decode_exact!(SectionPageDeltaV1, d.as_ref())?;
                 page_state
                     .apply_delta(section_params, &delta)
                     .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+                applied = true;
             }
             UpdateData::StateAndDelta { state, delta } => {
                 if !state.as_ref().is_empty() {
@@ -104,23 +114,34 @@ fn update_compact_page(
                         MAX_COMPACT_PAGE_BYTES,
                         "incoming compact page state",
                     )?;
-                    let incoming = from_reader::<SectionPageStateV1, &[u8]>(state.as_ref())
-                        .map_err(|e| ContractError::Deser(e.to_string()))?;
+                    let incoming = decode_exact!(SectionPageStateV1, state.as_ref())?;
                     page_state
                         .merge(section_params, &incoming)
                         .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+                    applied = true;
                 }
                 if !delta.as_ref().is_empty() {
                     check_size(delta.as_ref(), MAX_COMPACT_PAGE_BYTES, "compact page delta")?;
-                    let delta = from_reader::<SectionPageDeltaV1, &[u8]>(delta.as_ref())
-                        .map_err(|e| ContractError::Deser(e.to_string()))?;
+                    let delta = decode_exact!(SectionPageDeltaV1, delta.as_ref())?;
                     page_state
                         .apply_delta(section_params, &delta)
                         .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+                    applied = true;
                 }
             }
             _ => {}
         }
+    }
+
+    if !applied {
+        if !has_existing {
+            return Ok(UpdateModification::valid(Vec::new().into()));
+        }
+        page_state
+            .verify(section_params)
+            .map_err(|e| ContractError::InvalidUpdateWithInfo {
+                reason: format!("Section page verification failed: {e}"),
+            })?;
     }
 
     let mut updated_state = vec![];
@@ -135,8 +156,7 @@ fn summarize_compact_page(state: &[u8]) -> Result<StateSummary<'static>, Contrac
         return Ok(StateSummary::from(vec![]));
     }
     check_size(state, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
-    let page_state = from_reader::<SectionPageStateV1, &[u8]>(state)
-        .map_err(|e| ContractError::Deser(e.to_string()))?;
+    let page_state = decode_exact!(SectionPageStateV1, state)?;
     let summary = page_state.summarize();
     let mut bytes = vec![];
     into_writer(&summary, &mut bytes).map_err(|e| ContractError::Deser(e.to_string()))?;
@@ -147,18 +167,16 @@ fn delta_compact_page(
     state: &[u8],
     summary: &[u8],
 ) -> Result<StateDelta<'static>, ContractError> {
+    check_size(state, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
+    check_size(summary, MAX_COMPACT_PAGE_BYTES, "compact page summary")?;
     if state.is_empty() {
         return Ok(StateDelta::from(vec![]));
     }
-    check_size(state, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
-    check_size(summary, MAX_COMPACT_PAGE_BYTES, "compact page summary")?;
-    let page_state = from_reader::<SectionPageStateV1, &[u8]>(state)
-        .map_err(|e| ContractError::Deser(e.to_string()))?;
+    let page_state = decode_exact!(SectionPageStateV1, state)?;
     let peer_summary = if summary.is_empty() {
         SectionPageSummaryV1::default()
     } else {
-        from_reader::<SectionPageSummaryV1, &[u8]>(summary)
-            .map_err(|e| ContractError::Deser(e.to_string()))?
+        decode_exact!(SectionPageSummaryV1, summary)?
     };
     match page_state.delta(&peer_summary) {
         Some(delta) => {
@@ -181,8 +199,7 @@ impl ContractInterface for SectionContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let section_params = decode_exact!(SectionParametersV1, parameters.as_ref())?;
         let bytes = state.as_ref();
         if bytes.is_empty() {
             return Ok(ValidateResult::Valid);
@@ -196,8 +213,7 @@ impl ContractInterface for SectionContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let section_params = decode_exact!(SectionParametersV1, parameters.as_ref())?;
         update_compact_page(&section_params, state, data)
     }
 
@@ -206,8 +222,7 @@ impl ContractInterface for SectionContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let _section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let _section_params = decode_exact!(SectionParametersV1, parameters.as_ref())?;
         let state = state.as_ref();
         if state.is_empty() {
             return Ok(StateSummary::from(vec![]));
@@ -221,8 +236,7 @@ impl ContractInterface for SectionContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let _section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let _section_params = decode_exact!(SectionParametersV1, parameters.as_ref())?;
         delta_compact_page(state.as_ref(), summary.as_ref())
     }
 }
@@ -235,6 +249,7 @@ pub extern "C" fn fora_section_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ciborium::de::from_reader;
     use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::message::MessageId;
     use fora_core::board_state::pages::{AuthorizedTopicPageListV1, TopicPageListV1};

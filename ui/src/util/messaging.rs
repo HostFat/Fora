@@ -106,7 +106,7 @@ pub fn revoke_admin(member_id: MemberId) -> Result<(), String> {
             .admins
             .iter()
             .find(|a| a.admin.id() == member_id)
-            .map(|a| a.admin.signed_at);
+            .map(|a| a.admin.effective_appointed_at());
 
         (
             current_board,
@@ -158,7 +158,7 @@ pub fn set_admin_can_edit_news(member_id: MemberId, can_edit_news: bool) -> Resu
     use crate::components::app::CURRENT_BOARD;
     use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
 
-    let (current_board, owner_sk, board_state_clone, generation) = {
+    let (current_board, owner_sk, board_state_clone, generation, appointed_at) = {
         let current_board_read = CURRENT_BOARD.read();
         let boards_read = BOARDS.read();
 
@@ -171,21 +171,20 @@ pub fn set_admin_can_edit_news(member_id: MemberId, can_edit_news: bool) -> Resu
         if !board_data.is_current_owner() {
             return Err("Only the forum owner can update admin permissions".to_string());
         }
-        if !board_data
+        let existing_admin = board_data
             .board_state
             .admin
             .admins
             .iter()
-            .any(|a| a.admin.id() == member_id)
-        {
-            return Err("Member is not currently an admin".to_string());
-        }
+            .find(|a| a.admin.id() == member_id)
+            .ok_or_else(|| "Member is not currently an admin".to_string())?;
 
         (
             current_board,
             board_data.owner_key().clone(),
             board_data.board_state.clone(),
             board_data.board_state.admin.next_generation(&member_id),
+            Some(existing_admin.admin.effective_appointed_at()),
         )
     };
 
@@ -193,6 +192,7 @@ pub fn set_admin_can_edit_news(member_id: MemberId, can_edit_news: bool) -> Resu
         member_id,
         generation,
         signed_at: crate::util::get_current_system_time(),
+        appointed_at,
         can_edit_news,
     };
     let authorized_admin = AuthorizedAdmin::new(admin, &owner_sk);

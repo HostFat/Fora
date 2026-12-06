@@ -9,8 +9,10 @@ use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-    UpdateData, WrappedContract, WrappedState,
+    UpdateData, WrappedContract,
 };
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::prelude::WrappedState;
 use fora_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use fora_core::board_state::member_shards::{
     member_shard_bucket, merge_into_members, MemberProofV1, MemberShardDeltaV1, MemberShardEntryV1,
@@ -162,66 +164,80 @@ async fn load_member_shard_inner(
     bucket: u16,
     not_found_cooldown_ms: i64,
 ) -> Result<(), String> {
-    if bucket >= MEMBER_SHARD_COUNT {
-        return Err(format!("member shard bucket {bucket} out of range"));
-    }
-    let key = member_shard_key(owner, bucket);
-    let contract_id = *key.id();
-    let now = now_ms();
-    // Read-only loads never PUT an empty shard contract; only `record_member`
-    // creates a shard on demand. Skip buckets that are already synced or were
-    // requested/confirmed-missing within their cooldown window.
-    if MEMBER_SHARDS
-        .peek()
-        .get(&contract_id)
-        .is_some_and(|board| board.synced)
+    #[cfg(feature = "no-sync")]
     {
-        return Ok(());
+        let _ = (owner, bucket, not_found_cooldown_ms);
+        Ok(())
     }
-    let params = MemberShardParametersV1 { owner, bucket };
+    #[cfg(not(feature = "no-sync"))]
     {
-        let mut pending = PENDING_MEMBER_SHARDS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = pending.get(&contract_id) {
-            if let Some(nf_at) = existing.not_found_at {
-                if now.saturating_sub(nf_at) < not_found_cooldown_ms {
+        if bucket >= MEMBER_SHARD_COUNT {
+            return Err(format!("member shard bucket {bucket} out of range"));
+        }
+        let key = member_shard_key(owner, bucket);
+        let contract_id = *key.id();
+        let now = now_ms();
+        // Read-only loads never PUT an empty shard contract; only `record_member`
+        // creates a shard on demand. Skip buckets that are already synced or were
+        // requested/confirmed-missing within their cooldown window.
+        if MEMBER_SHARDS
+            .peek()
+            .get(&contract_id)
+            .is_some_and(|board| board.synced)
+        {
+            return Ok(());
+        }
+        let params = MemberShardParametersV1 { owner, bucket };
+        {
+            let mut pending = PENDING_MEMBER_SHARDS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = pending.get(&contract_id) {
+                if let Some(nf_at) = existing.not_found_at {
+                    if now.saturating_sub(nf_at) < not_found_cooldown_ms {
+                        return Ok(());
+                    }
+                } else if now.saturating_sub(existing.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS {
                     return Ok(());
                 }
-            } else if now.saturating_sub(existing.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS {
-                return Ok(());
             }
-        }
-        pending.insert(
-            contract_id,
-            PendingMemberShardFetch {
-                params,
-                last_fetch: now,
-                not_found_at: None,
-            },
-        );
-        while pending.len() > MAX_PENDING_MEMBER_SHARD_FETCHES {
-            let victim = pending
-                .iter()
-                .filter(|(id, _)| **id != contract_id)
-                .min_by_key(|(_, entry)| entry.last_fetch)
-                .map(|(id, _)| *id);
-            match victim {
-                Some(id) => {
-                    pending.remove(&id);
+            pending.insert(
+                contract_id,
+                PendingMemberShardFetch {
+                    params,
+                    last_fetch: now,
+                    not_found_at: None,
+                },
+            );
+            while pending.len() > MAX_PENDING_MEMBER_SHARD_FETCHES {
+                let victim = pending
+                    .iter()
+                    .filter(|(id, _)| **id != contract_id)
+                    .min_by_key(|(_, entry)| entry.last_fetch)
+                    .map(|(id, _)| *id);
+                match victim {
+                    Some(id) => {
+                        pending.remove(&id);
+                    }
+                    None => break,
                 }
-                None => break,
             }
         }
+        if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+            key: contract_id,
+            return_contract_code: false,
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        {
+            if let Ok(mut pending) = PENDING_MEMBER_SHARDS.lock() {
+                pending.remove(&contract_id);
+            }
+            return Err(format!("get member shard {bucket}: {error}"));
+        }
+        Ok(())
     }
-    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
-        key: contract_id,
-        return_contract_code: false,
-        subscribe: true,
-        blocking_subscribe: false,
-    }))
-    .await
-    .map_err(|error| format!("get member shard {bucket}: {error}"))
 }
 
 pub async fn load_member_shard(owner: KeySetId, bucket: u16) -> Result<(), String> {
@@ -333,8 +349,28 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .await;
             }
         }
-        ContractResponse::PutResponse { key }
-        | ContractResponse::UpdateResponse { key, .. } => {
+        ContractResponse::PutResponse { key } => {
+            MEMBER_SHARDS.with_mut(|shards| {
+                if let Some(board) = shards.get_mut(key.id()) {
+                    board.synced = true;
+                    board.dirty = false;
+                }
+            });
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: *key.id(),
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to member shard {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
+        }
+        ContractResponse::UpdateResponse { key, .. } => {
             MEMBER_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
                     board.synced = true;
@@ -345,7 +381,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         ContractResponse::SubscribeResponse { .. } => {}
         ContractResponse::UpdateNotification { key, update } => {
             let (params, mut state) = MEMBER_SHARDS
-                .read()
+                .peek()
                 .get(key.id())
                 .map(|board| (board.params.clone(), board.state.clone()))
                 .ok_or_else(|| "unknown member shard key".to_string())?;
@@ -573,7 +609,7 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
     if signer_id == owner.to_member_id() {
         return None;
     }
-    let boards = crate::components::app::BOARDS.read();
+    let boards = crate::components::app::BOARDS.peek();
     let board = boards.map.get(&owner)?;
     let ownership_transfers = ownership_proof_for(board);
     if ownership_transfers
@@ -585,7 +621,7 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
             membership: None,
         });
     }
-    let entry = find_member_entry(owner, signer_id)
+    let entry = cached_member_entry(owner, signer_id)
         .map(|mut existing| {
             if existing.ownership_transfers.is_empty() && !ownership_transfers.is_empty() {
                 existing.ownership_transfers = ownership_transfers.clone();
@@ -621,7 +657,7 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
 pub fn is_member_synced_in_shard(owner: KeySetId, member_id: MemberId) -> bool {
     let bucket = member_shard_bucket(&member_id);
     let key = member_shard_key(owner, bucket);
-    MEMBER_SHARDS.read().get(key.id()).is_some_and(|shard| {
+    MEMBER_SHARDS.peek().get(key.id()).is_some_and(|shard| {
         shard.synced
             && !shard.dirty
             && shard
@@ -647,39 +683,47 @@ pub async fn record_member(owner: KeySetId, entry: MemberShardEntryV1) -> Result
         })
         .ok_or_else(|| "missing board owner verifying keys for member shard".to_string())?;
     entry.verify(&params, &owner_keys)?;
-    let already_synced = MEMBER_SHARDS
-        .read()
+    let (already_synced, mut next_state) = MEMBER_SHARDS
+        .peek()
         .get(&contract_id)
-        .map(|board| board.synced)
-        .unwrap_or(false);
+        .map(|board| (board.synced, board.state.clone()))
+        .unwrap_or_else(|| (false, MemberShardStateV1::default()));
     let delta = MemberShardDeltaV1 {
         owner_keys: Some(owner_keys),
         entries: vec![entry],
     };
+    next_state
+        .apply_delta(&params, &delta)
+        .map_err(|error| format!("apply member shard delta failed: {error}"))?;
     if let Ok(mut pending) = PENDING_MEMBER_SHARDS.lock() {
         pending.remove(&contract_id);
     }
     let now = now_ms();
-    let mut apply_err: Option<String> = None;
     MEMBER_SHARDS.with_mut(|shards| {
         let board = shards.entry(contract_id).or_insert(MemberShardBoard {
             params: params.clone(),
             state: MemberShardStateV1::default(),
             synced: false,
-            dirty: true,
+            dirty: false,
             last_fetch: now,
         });
-        if let Err(error) = board.state.apply_delta(&params, &delta) {
-            apply_err = Some(error);
-            return;
-        }
+        board.state = next_state.clone();
         board.dirty = true;
         board.last_fetch = now;
     });
     evict_member_shards(contract_id);
-    if let Some(error) = apply_err {
-        return Err(format!("apply member shard delta failed: {error}"));
+    #[cfg(feature = "no-sync")]
+    {
+        MEMBER_SHARDS.with_mut(|shards| {
+            if let Some(board) = shards.get_mut(&contract_id) {
+                board.synced = true;
+                board.dirty = false;
+            }
+        });
+        let _ = (already_synced, key, owner, bucket, next_state);
+        Ok(())
     }
+    #[cfg(not(feature = "no-sync"))]
     if already_synced {
         send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
             key,
@@ -692,17 +736,12 @@ pub async fn record_member(owner: KeySetId, entry: MemberShardEntryV1) -> Result
         // is GET-only and never PUTs empty buckets). PUT creates the contract
         // on first write and is merged additively if another peer already
         // created it.
-        let state = MEMBER_SHARDS
-            .read()
-            .get(&contract_id)
-            .map(|board| board.state.clone())
-            .unwrap_or_default();
         let contract = member_shard_contract(owner, bucket).await?;
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
             contract,
-            state: WrappedState::new(to_cbor_vec(&state)),
+            state: WrappedState::new(to_cbor_vec(&next_state)),
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         }))
         .await

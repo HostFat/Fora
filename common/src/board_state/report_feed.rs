@@ -16,7 +16,7 @@ use crate::board_state::member_shards::{
     merge_owner_keys, merge_ownership_transfers, owner_key_at_epochs,
     verify_image_retire_proof_standalone_at, verify_member_moderation_proof_standalone_at,
     verify_member_proof, verify_moderation_proof_standalone_at, verify_owner_keys_binding,
-    verify_ownership_epochs,
+    verify_ownership_epochs, OwnerEpoch,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
@@ -124,10 +124,14 @@ pub struct ReportFeedSummaryV1 {
     pub ownership_transfers: BTreeMap<u64, (u64, u64)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub image_retirement_ids: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub image_retirement_ties: BTreeMap<MessageId, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_retirements_floor: Option<(i64, MessageId)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub warning_ids: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub warning_ties: BTreeMap<MessageId, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warnings_floor: Option<(i64, MessageId)>,
     /// Per-member oldest retained warning `(created_at, id)` when at `MAX_WARNINGS_PER_MEMBER`.
@@ -183,8 +187,8 @@ fn verify_report(
     entry: &AuthorizedTopicReportV1,
     owner_keys: &VerifyingKeySet,
 ) -> Result<(), String> {
-    if entry.report.generation == 0 {
-        return Err("report generation must be positive".to_string());
+    if entry.report.generation == 0 || entry.report.generation == u64::MAX {
+        return Err("report generation is out of range".to_string());
     }
     if entry.report.created_at <= 0 {
         return Err("report timestamp is missing".to_string());
@@ -214,8 +218,8 @@ fn verify_resolution(
     owner_keys: &VerifyingKeySet,
 ) -> Result<(), String> {
     let value = &entry.resolution;
-    if value.generation == 0 {
-        return Err("resolution generation must be positive".to_string());
+    if value.generation == 0 || value.generation == u64::MAX {
+        return Err("resolution generation is out of range".to_string());
     }
     if value.created_at <= 0 {
         return Err("resolution timestamp is missing".to_string());
@@ -338,17 +342,19 @@ fn verify_warning_standalone(
     params: &ModerationParametersV1,
     owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
+    epochs: &[OwnerEpoch],
 ) -> Result<(), String> {
     let board_params = crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     };
-    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers)?;
     let founding_owner = board_params.owner_id();
     let current_owner = epochs
         .last()
         .map(|e| MemberId::from(&e.key))
         .unwrap_or(founding_owner);
-    let owner_at = MemberId::from(&owner_key_at_epochs(&epochs, entry.warning.created_at));
+    let owner_at_vk = owner_key_at_epochs(epochs, entry.warning.created_at)
+        .ok_or_else(|| "missing ownership epochs".to_string())?;
+    let owner_at = MemberId::from(owner_at_vk);
     if entry.warning.target == founding_owner
         || entry.warning.target == current_owner
         || entry.warning.target == owner_at
@@ -380,17 +386,22 @@ fn verify_suspension_standalone(
     params: &ModerationParametersV1,
     owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
+    epochs: &[OwnerEpoch],
 ) -> Result<(), String> {
+    if entry.suspension.generation == 0 || entry.suspension.generation == u64::MAX {
+        return Err("Suspension generation is out of range".to_string());
+    }
     let board_params = crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     };
-    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers)?;
     let founding_owner = board_params.owner_id();
     let current_owner = epochs
         .last()
         .map(|e| MemberId::from(&e.key))
         .unwrap_or(founding_owner);
-    let owner_at = MemberId::from(&owner_key_at_epochs(&epochs, entry.suspension.created_at));
+    let owner_at_vk = owner_key_at_epochs(epochs, entry.suspension.created_at)
+        .ok_or_else(|| "missing ownership epochs".to_string())?;
+    let owner_at = MemberId::from(owner_at_vk);
     if entry.suspension.target == founding_owner
         || entry.suspension.target == current_owner
         || entry.suspension.target == owner_at
@@ -466,9 +477,7 @@ impl ReportFeedStateV1 {
             .owner_keys
             .as_ref()
             .ok_or_else(|| "report feed is missing owner_keys".to_string())?;
-        if !self.ownership_transfers.is_empty() {
-            verify_ownership_epochs(owner_keys, &self.ownership_transfers)?;
-        }
+        let epochs = verify_ownership_epochs(owner_keys, &self.ownership_transfers)?;
         let mut reports = HashSet::new();
         for entry in &self.reports {
             verify_report(entry, owner_keys)?;
@@ -502,7 +511,13 @@ impl ReportFeedStateV1 {
         let mut warning_ids = HashSet::new();
         let mut warnings_per_member: BTreeMap<MemberId, usize> = BTreeMap::new();
         for entry in &self.warnings {
-            verify_warning_standalone(entry, params, owner_keys, &self.ownership_transfers)?;
+            verify_warning_standalone(
+                entry,
+                params,
+                owner_keys,
+                &self.ownership_transfers,
+                &epochs,
+            )?;
             if !warning_ids.insert(entry.id()) {
                 return Err("duplicate warning".to_string());
             }
@@ -514,7 +529,13 @@ impl ReportFeedStateV1 {
         }
         let mut suspension_targets = HashSet::new();
         for entry in &self.suspensions {
-            verify_suspension_standalone(entry, params, owner_keys, &self.ownership_transfers)?;
+            verify_suspension_standalone(
+                entry,
+                params,
+                owner_keys,
+                &self.ownership_transfers,
+                &epochs,
+            )?;
             if !suspension_targets.insert(entry.suspension.target) {
                 return Err("duplicate suspension for target".to_string());
             }
@@ -605,9 +626,7 @@ impl ReportFeedStateV1 {
             &mut next.ownership_transfers,
             &delta.ownership_transfers,
         )?;
-        if !next.ownership_transfers.is_empty() {
-            verify_ownership_epochs(&owner_keys, &next.ownership_transfers)?;
-        }
+        let epochs = verify_ownership_epochs(&owner_keys, &next.ownership_transfers)?;
         for entry in &delta.reports {
             verify_report(entry, &owner_keys)?;
             upsert_report(&mut next.reports, entry);
@@ -619,6 +638,19 @@ impl ReportFeedStateV1 {
                 .iter()
                 .any(|report| report_key(report) == resolution_key(entry))
             {
+                let reporter = entry.resolution.reporter;
+                let reporter_count = next
+                    .reports
+                    .iter()
+                    .filter(|r| r.report.reporter == reporter)
+                    .count();
+                if next.reports.len() >= MAX_REPORT_FEED
+                    || reporter_count >= MAX_FEED_REPORTS_PER_HOUR
+                {
+                    // Target report may have been deterministically evicted by
+                    // global or per-reporter caps/burst limits on this replica.
+                    continue;
+                }
                 return Err("resolution targets a missing report".to_string());
             }
             upsert_resolution(&mut next.resolutions, entry);
@@ -641,7 +673,13 @@ impl ReportFeedStateV1 {
             }
         }
         for entry in &delta.warnings {
-            verify_warning_standalone(entry, params, &owner_keys, &next.ownership_transfers)?;
+            verify_warning_standalone(
+                entry,
+                params,
+                &owner_keys,
+                &next.ownership_transfers,
+                &epochs,
+            )?;
             let id = entry.id();
             match next.warnings.iter_mut().find(|e| e.id() == id) {
                 Some(existing) => {
@@ -653,7 +691,13 @@ impl ReportFeedStateV1 {
             }
         }
         for entry in &delta.suspensions {
-            verify_suspension_standalone(entry, params, &owner_keys, &next.ownership_transfers)?;
+            verify_suspension_standalone(
+                entry,
+                params,
+                &owner_keys,
+                &next.ownership_transfers,
+                &epochs,
+            )?;
             match next
                 .suspensions
                 .iter_mut()
@@ -707,10 +751,9 @@ impl ReportFeedStateV1 {
             }
             // 2) Per-reporter cap: keep unresolved over resolved, then newest.
             if window_kept.len() > MAX_REPORTS_PER_REPORTER {
-                window_kept.sort_by(|a, b| {
-                    let a_key = (!resolved_set.contains(&report_key(a)), a.report.created_at, report_key(a));
-                    let b_key = (!resolved_set.contains(&report_key(b)), b.report.created_at, report_key(b));
-                    b_key.cmp(&a_key)
+                window_kept.sort_by_cached_key(|entry| {
+                    let key = report_key(entry);
+                    std::cmp::Reverse((!resolved_set.contains(&key), entry.report.created_at, key))
                 });
                 window_kept.truncate(MAX_REPORTS_PER_REPORTER);
             }
@@ -720,10 +763,9 @@ impl ReportFeedStateV1 {
 
         // Global cap: keep unresolved reports over resolved reports, newest first.
         if next.reports.len() > MAX_REPORT_FEED {
-            next.reports.sort_by(|a, b| {
-                let a_key = (!resolved_set.contains(&report_key(a)), a.report.created_at, report_key(a));
-                let b_key = (!resolved_set.contains(&report_key(b)), b.report.created_at, report_key(b));
-                b_key.cmp(&a_key)
+            next.reports.sort_by_cached_key(|entry| {
+                let key = report_key(entry);
+                std::cmp::Reverse((!resolved_set.contains(&key), entry.report.created_at, key))
             });
             next.reports.truncate(MAX_REPORT_FEED);
         }
@@ -738,11 +780,8 @@ impl ReportFeedStateV1 {
 
         // Deterministic caps for board-wide moderation lists.
         if next.image_retirements.len() > MAX_IMAGE_RETIREMENTS {
-            next.image_retirements.sort_by(|a, b| {
-                b.retirement
-                    .created_at
-                    .cmp(&a.retirement.created_at)
-                    .then_with(|| a.id().0 .0.cmp(&b.id().0 .0))
+            next.image_retirements.sort_by_cached_key(|entry| {
+                (std::cmp::Reverse(entry.retirement.created_at), entry.id().0 .0)
             });
             next.image_retirements.truncate(MAX_IMAGE_RETIREMENTS);
         }
@@ -753,32 +792,26 @@ impl ReportFeedStateV1 {
         }
         for mut list in by_target.into_values() {
             if list.len() > MAX_WARNINGS_PER_MEMBER {
-                list.sort_by(|a, b| {
-                    b.warning
-                        .created_at
-                        .cmp(&a.warning.created_at)
-                        .then_with(|| a.id().0 .0.cmp(&b.id().0 .0))
+                list.sort_by_cached_key(|entry| {
+                    (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
                 });
                 list.truncate(MAX_WARNINGS_PER_MEMBER);
             }
             next.warnings.extend(list);
         }
         if next.warnings.len() > MAX_BOARD_WARNINGS {
-            next.warnings.sort_by(|a, b| {
-                b.warning
-                    .created_at
-                    .cmp(&a.warning.created_at)
-                    .then_with(|| a.id().0 .0.cmp(&b.id().0 .0))
+            next.warnings.sort_by_cached_key(|entry| {
+                (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
             });
             next.warnings.truncate(MAX_BOARD_WARNINGS);
         }
         if next.suspensions.len() > MAX_BOARD_SUSPENSIONS {
-            next.suspensions.sort_by(|a, b| {
-                b.suspension
-                    .until
-                    .cmp(&a.suspension.until)
-                    .then_with(|| b.suspension.created_at.cmp(&a.suspension.created_at))
-                    .then_with(|| a.suspension.target.0 .0.cmp(&b.suspension.target.0 .0))
+            next.suspensions.sort_by_cached_key(|entry| {
+                (
+                    std::cmp::Reverse(entry.suspension.until),
+                    std::cmp::Reverse(entry.suspension.created_at),
+                    entry.suspension.target.0 .0,
+                )
             });
             next.suspensions.truncate(MAX_BOARD_SUSPENSIONS);
         }
@@ -805,16 +838,16 @@ impl ReportFeedStateV1 {
         let image_retirements_floor = if self.image_retirements.len() >= MAX_IMAGE_RETIREMENTS {
             self.image_retirements
                 .iter()
-                .min_by_key(|e| (e.retirement.created_at, std::cmp::Reverse(e.id())))
                 .map(|e| (e.retirement.created_at, e.id()))
+                .min_by_key(|&(created_at, id)| (created_at, std::cmp::Reverse(id)))
         } else {
             None
         };
         let warnings_floor = if self.warnings.len() >= MAX_BOARD_WARNINGS {
             self.warnings
                 .iter()
-                .min_by_key(|e| (e.warning.created_at, std::cmp::Reverse(e.id())))
                 .map(|e| (e.warning.created_at, e.id()))
+                .min_by_key(|&(created_at, id)| (created_at, std::cmp::Reverse(id)))
         } else {
             None
         };
@@ -864,20 +897,37 @@ impl ReportFeedStateV1 {
                 reporter_timestamps.insert(reporter, times);
             }
         }
-        let mut warnings_by_member: BTreeMap<MemberId, Vec<&AuthorizedWarning>> = BTreeMap::new();
+        let mut warnings_by_member: BTreeMap<MemberId, Vec<(i64, MessageId)>> = BTreeMap::new();
         for w in &self.warnings {
-            warnings_by_member.entry(w.warning.target).or_default().push(w);
+            warnings_by_member
+                .entry(w.warning.target)
+                .or_default()
+                .push((w.warning.created_at, w.id()));
         }
         let mut warning_member_floors = BTreeMap::new();
         for (member, list) in warnings_by_member {
             if list.len() >= MAX_WARNINGS_PER_MEMBER {
                 if let Some(floor) = list
                     .into_iter()
-                    .min_by_key(|e| (e.warning.created_at, std::cmp::Reverse(e.id())))
+                    .min_by_key(|&(created_at, id)| (created_at, std::cmp::Reverse(id)))
                 {
-                    warning_member_floors.insert(member, (floor.warning.created_at, floor.id()));
+                    warning_member_floors.insert(member, floor);
                 }
             }
+        }
+        let mut image_retirement_ids = BTreeSet::new();
+        let mut image_retirement_ties = BTreeMap::new();
+        for e in &self.image_retirements {
+            let id = e.id();
+            image_retirement_ids.insert(id);
+            image_retirement_ties.insert(id, sig_tie(&e.signature));
+        }
+        let mut warning_ids = BTreeSet::new();
+        let mut warning_ties = BTreeMap::new();
+        for e in &self.warnings {
+            let id = e.id();
+            warning_ids.insert(id);
+            warning_ties.insert(id, sig_tie(&e.signature));
         }
         ReportFeedSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
@@ -904,9 +954,11 @@ impl ReportFeedStateV1 {
                 .iter()
                 .map(|t| (t.transfer.generation, (t.transfer.digest(), sig_tie(&t.signature))))
                 .collect(),
-            image_retirement_ids: self.image_retirements.iter().map(|e| e.id()).collect(),
+            image_retirement_ids,
+            image_retirement_ties,
             image_retirements_floor,
-            warning_ids: self.warnings.iter().map(|e| e.id()).collect(),
+            warning_ids,
+            warning_ties,
             warnings_floor,
             warning_member_floors,
             suspensions: self
@@ -1015,7 +1067,10 @@ impl ReportFeedStateV1 {
             .filter(|e| {
                 let id = e.id();
                 if summary.image_retirement_ids.contains(&id) {
-                    return false;
+                    return summary
+                        .image_retirement_ties
+                        .get(&id)
+                        .is_some_and(|&peer_tie| sig_tie(&e.signature) < peer_tie);
                 }
                 if let Some((floor_at, floor_id)) = summary.image_retirements_floor {
                     if (e.retirement.created_at, std::cmp::Reverse(id))
@@ -1034,7 +1089,10 @@ impl ReportFeedStateV1 {
             .filter(|e| {
                 let id = e.id();
                 if summary.warning_ids.contains(&id) {
-                    return false;
+                    return summary
+                        .warning_ties
+                        .get(&id)
+                        .is_some_and(|&peer_tie| sig_tie(&e.signature) < peer_tie);
                 }
                 if let Some((floor_at, floor_id)) = summary.warnings_floor {
                     if (e.warning.created_at, std::cmp::Reverse(id))
@@ -1121,7 +1179,10 @@ impl ReportFeedStateV1 {
                 None => target.image_retirements.retirements.push(r.clone()),
             }
         }
-        target.image_retirements.retirements.sort_by_key(|e| e.id().0 .0);
+        target
+            .image_retirements
+            .retirements
+            .sort_by_cached_key(|e| e.id().0 .0);
         for w in &self.warnings {
             let id = w.id();
             match target.warnings.warnings.iter_mut().find(|e| e.id() == id) {
@@ -1133,7 +1194,7 @@ impl ReportFeedStateV1 {
                 None => target.warnings.warnings.push(w.clone()),
             }
         }
-        target.warnings.warnings.sort_by_key(|e| e.id().0 .0);
+        target.warnings.warnings.sort_by_cached_key(|e| e.id().0 .0);
         for s in &self.suspensions {
             match target
                 .suspensions
@@ -1176,8 +1237,9 @@ impl ReportFeedStateV1 {
                 *entry.resolution.reporter.as_bytes(),
             )
         });
-        self.image_retirements.sort_by_key(|entry| entry.id().0 .0);
-        self.warnings.sort_by_key(|entry| entry.id().0 .0);
+        self.image_retirements
+            .sort_by_cached_key(|entry| entry.id().0 .0);
+        self.warnings.sort_by_cached_key(|entry| entry.id().0 .0);
         self.suspensions
             .sort_by_key(|entry| entry.suspension.target.0 .0);
     }

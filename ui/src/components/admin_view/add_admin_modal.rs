@@ -95,6 +95,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             // re-added member gets their rights back.
             generation: board_data.board_state.admin.next_generation(&member_id),
             signed_at: get_current_system_time(),
+            appointed_at: None,
             can_edit_news: *can_edit_news.read(),
         };
 
@@ -189,7 +190,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                             div {
                                 p { class: "text-icon-warn font-semibold", {t("Admins get forum-wide powers")} }
                                 p { class: "text-text-muted text-sm mt-1",
-                                    {t("Admins can create and edit categories, moderate posts and manage bans. The owner can remove an admin later; the removal is signed by the owner and is permanent for that member.")}
+                                    {t("Admins can create and edit categories, moderate posts and manage bans. The owner can remove an admin at any time (and re-add them later if needed).")}
                                 }
                             }
                         }
@@ -222,9 +223,10 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                                         .find(|member_id| member_id.to_string() == value);
                                     selected_member.set(found);
                                 },
-                                option { value: "", {t("-- Select a member --")} }
+                                option { key: "__none__", value: "", {t("-- Select a member --")} }
                                 for member_id in available_members.read().iter() {
                                     option {
+                                        key: "{member_id}",
                                         value: "{member_id}",
                                         "{get_nickname(*member_id)} ({member_id})"
                                     }

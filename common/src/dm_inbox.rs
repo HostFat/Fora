@@ -20,6 +20,9 @@ pub const MAX_DM_INBOX_DISMISSED: usize = 64;
 pub const MAX_DM_INBOX_COMMITMENTS: usize = 64;
 pub const MAX_DM_INBOX_CIPHERTEXT_BYTES: usize = 2048;
 pub const MAX_DM_INBOX_STATE_BYTES: usize = 512 * 1024;
+/// Upper bound on inbox timestamps (2100-01-01T00:00:00Z in ms) so attackers
+/// cannot pin entries permanently at `i64::MAX` or evade dismissal floors.
+pub const MAX_DM_INBOX_TIMESTAMP_MS: i64 = 4_102_444_800_000;
 /// Minimum leading zero bits required on `blake3(POW_DOMAIN || ... || pow_nonce)`
 /// for every `DmInboxEntryV1` (~32,768 blake3 hashes, ~5-15ms in browser WASM).
 pub const DM_INBOX_POW_BITS: u8 = 15;
@@ -400,7 +403,6 @@ impl DmInboxEntryV1 {
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_board_proof(
         recipient_id: &KeySetId,
-        _id: [u8; 32],
         sender_sk: &ForaSigningKey,
         created_at: i64,
         ephemeral_pk: [u8; 32],
@@ -478,7 +480,6 @@ impl DmInboxEntryV1 {
 
     pub fn new(
         recipient_id: &KeySetId,
-        id: [u8; 32],
         sender_sk: &ForaSigningKey,
         created_at: i64,
         ephemeral_pk: [u8; 32],
@@ -487,7 +488,6 @@ impl DmInboxEntryV1 {
     ) -> Self {
         Self::new_with_board_proof(
             recipient_id,
-            id,
             sender_sk,
             created_at,
             ephemeral_pk,
@@ -517,6 +517,9 @@ impl DmInboxEntryV1 {
     }
 
     pub fn verify(&self, params: &DmInboxParametersV1) -> Result<(), String> {
+        if self.created_at <= 0 || self.created_at > MAX_DM_INBOX_TIMESTAMP_MS {
+            return Err("dm inbox entry created_at out of allowed range".to_string());
+        }
         if self.ciphertext.is_empty() || self.ciphertext.len() > MAX_DM_INBOX_CIPHERTEXT_BYTES {
             return Err("dm inbox entry ciphertext size out of range".to_string());
         }
@@ -600,6 +603,9 @@ impl DmInboxDismissalV1 {
     }
 
     pub fn verify(&self, recipient_keys: &VerifyingKeySet) -> Result<(), String> {
+        if self.dismissed_at <= 0 || self.dismissed_at > MAX_DM_INBOX_TIMESTAMP_MS {
+            return Err("dm inbox dismissal timestamp out of allowed range".to_string());
+        }
         let msg = Self::sign_bytes(&self.entry_id, self.dismissed_at);
         recipient_keys
             .verify_exact(HYBRID_DEFAULT, SIGNING_DOMAIN_DM_INBOX, &msg, &self.signature)
@@ -749,7 +755,7 @@ impl DmInboxStateV1 {
                 return Err("dismissed entry still present in dm inbox".to_string());
             }
             if let Some(floor) = min_dismissed_at {
-                if e.created_at < floor {
+                if e.created_at <= floor {
                     return Err(
                         "dm inbox entry older than dismissed retention floor".to_string(),
                     );
@@ -865,7 +871,7 @@ impl DmInboxStateV1 {
             if dismissed_set.contains(&e.id) {
                 continue;
             }
-            if min_dismissed_at.is_some_and(|floor| e.created_at < floor) {
+            if min_dismissed_at.is_some_and(|floor| e.created_at <= floor) {
                 continue;
             }
             if let Some(tags) = required_tags {
@@ -1000,7 +1006,7 @@ impl DmInboxStateV1 {
                 {
                     return false;
                 }
-                if dismissed_floor_ts.is_some_and(|floor| e.created_at < floor) {
+                if dismissed_floor_ts.is_some_and(|floor| e.created_at <= floor) {
                     return false;
                 }
                 if summary
@@ -1033,9 +1039,9 @@ impl DmInboxStateV1 {
                     (d.dismissed_at, std::cmp::Reverse(sig_tie_hash(&d.signature)))
                         > (peer_at, std::cmp::Reverse(peer_tie))
                 }
-                None => !summary
+                None => summary
                     .dismissed_horizon
-                    .is_some_and(|horizon| (d.dismissed_at, d.entry_id) < horizon),
+                    .is_none_or(|horizon| (d.dismissed_at, d.entry_id) >= horizon),
             })
             .cloned()
             .collect();
@@ -1083,7 +1089,6 @@ mod tests {
     ) -> DmInboxEntryV1 {
         DmInboxEntryV1::new(
             recipient,
-            [0u8; 32],
             sender,
             created_at,
             [tag; 32],
@@ -1367,7 +1372,6 @@ mod tests {
 
         let valid_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_member,
             1_000,
             [1u8; 32],
@@ -1378,7 +1382,6 @@ mod tests {
         let unproved_entry = make_entry(&params.recipient_id, &sender_outsider, 2_000, 2);
         let wrong_board_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_outsider,
             3_000,
             [3u8; 32],
@@ -1529,7 +1532,6 @@ mod tests {
         let old_open_entry = make_entry(&params.recipient_id, &sender_a, 1_000, 1);
         let proved_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_b,
             2_000,
             [2u8; 32],
@@ -1637,7 +1639,6 @@ mod tests {
                 .collect();
             entries.push(DmInboxEntryV1::new_with_board_proof(
                 &params.recipient_id,
-                [0u8; 32],
                 sender,
                 1_000 + i as i64,
                 [i as u8; 32],
@@ -1770,7 +1771,6 @@ mod tests {
 
         let unproved = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_sk,
             5_000,
             [7u8; 32],
@@ -1780,7 +1780,6 @@ mod tests {
         );
         let proved_a = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_sk,
             5_000,
             [7u8; 32],
@@ -1790,7 +1789,6 @@ mod tests {
         );
         let proved_b = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_sk,
             5_000,
             [7u8; 32],
@@ -1879,5 +1877,82 @@ mod tests {
             peer_b.delta(&summary_a).is_none(),
             "per-sender retention floor must suppress older entry from capped sender"
         );
+    }
+
+    #[test]
+    fn timestamp_bounds_and_same_timestamp_dismissal_floor_are_enforced() {
+        let recipient_sk = key(210);
+        let sender_sk = key(211);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
+
+        // Non-positive and far-future entry timestamps are rejected.
+        let zero_ts = make_entry(&params.recipient_id, &sender_sk, 0, 1);
+        assert!(zero_ts.verify(&params).is_err());
+        let far_future = make_entry(
+            &params.recipient_id,
+            &sender_sk,
+            MAX_DM_INBOX_TIMESTAMP_MS + 1,
+            2,
+        );
+        assert!(far_future.verify(&params).is_err());
+
+        // Non-positive and far-future dismissal timestamps are rejected.
+        let bad_d0 = DmInboxDismissalV1::new([1u8; 32], 0, &recipient_sk);
+        assert!(bad_d0.verify(&recipient_sk.verifying_key()).is_err());
+        let bad_df =
+            DmInboxDismissalV1::new([2u8; 32], MAX_DM_INBOX_TIMESTAMP_MS + 1, &recipient_sk);
+        assert!(bad_df.verify(&recipient_sk.verifying_key()).is_err());
+
+        // An entry whose `created_at == min_dismissed_at` is evicted and cannot resurrect.
+        let mut state = DmInboxStateV1::default();
+        let dismissals: Vec<DmInboxDismissalV1> = (0..MAX_DM_INBOX_DISMISSED)
+            .map(|i| {
+                let mut eid = [0u8; 32];
+                eid[0] = i as u8;
+                eid[1] = 0xEE;
+                DmInboxDismissalV1::new(eid, 5_000 + i as i64, &recipient_sk)
+            })
+            .collect();
+        state
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
+                    entries: Vec::new(),
+                    dismissed: dismissals,
+                    policy: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(state.min_dismissed_at(), Some(5_000));
+
+        let same_ts_entry = make_entry(&params.recipient_id, &sender_sk, 5_000, 9);
+        state
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    entries: vec![same_ts_entry.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(state.entries.is_empty());
+
+        let mut peer_with_same_ts = DmInboxStateV1::default();
+        peer_with_same_ts
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
+                    entries: vec![same_ts_entry.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(peer_with_same_ts.delta(&state.summarize()).is_none());
+
+        let mut forged = state.clone();
+        forged.entries.push(same_ts_entry);
+        assert!(forged.verify(&params).is_err());
     }
 }

@@ -9,7 +9,6 @@ license = "LGPL-3.0"
 
 [dependencies]
 ciborium = "0.2.2"
-freenet-crypto = { version = "0.1.1", default-features = false, features = ["serde", "slh-dsa"] }
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 fora-dm-core = { path = "../dm-core" }
 

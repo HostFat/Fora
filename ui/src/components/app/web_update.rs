@@ -14,12 +14,14 @@ use freenet_stdlib::prelude::ContractInstanceId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::{spawn_local, JsFuture};
+use wasm_bindgen_futures::JsFuture;
 
 const CURRENT_WEB_VERSION_STR: &str = env!("WEB_CONTAINER_VERSION");
 const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 static FALLBACK_POLL_STARTED: AtomicBool = AtomicBool::new(false);
+static VERSION_CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static VERSION_CHECK_PENDING_NOTIFY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebUpdateNotice {
@@ -39,26 +41,37 @@ pub fn current_web_version() -> Option<u64> {
         .filter(|v| *v > 0)
 }
 
-static CACHED_WEB_CONTAINER_ID_STR: std::sync::OnceLock<Option<String>> =
+static CACHED_WEB_CONTAINER_PREFIX_AND_ID: std::sync::OnceLock<Option<(String, String)>> =
     std::sync::OnceLock::new();
 static CACHED_WEB_CONTAINER_INSTANCE_ID: std::sync::OnceLock<Option<ContractInstanceId>> =
     std::sync::OnceLock::new();
 
-/// Extract the web-container contract ID string from `/v1/contract/web/<id>/...`.
-/// Cached after first lookup because the SPA pathname does not change without reload.
-pub fn web_container_id_str() -> Option<String> {
-    CACHED_WEB_CONTAINER_ID_STR
+fn parse_web_container_prefix_and_id(path: &str) -> Option<(String, String)> {
+    for prefix in ["/v1/contract/web/", "/v2/contract/web/"] {
+        if let Some(rest) = path.split(prefix).nth(1) {
+            let id = rest.split('/').next()?.trim();
+            if !id.is_empty() {
+                return Some((prefix.to_string(), id.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn web_container_prefix_and_id() -> Option<(String, String)> {
+    CACHED_WEB_CONTAINER_PREFIX_AND_ID
         .get_or_init(|| {
             let path = web_sys::window()?.location().pathname().ok()?;
-            let rest = path.split("/v1/contract/web/").nth(1)?;
-            let id = rest.split('/').next()?.trim();
-            if id.is_empty() {
-                None
-            } else {
-                Some(id.to_string())
-            }
+            parse_web_container_prefix_and_id(&path)
         })
         .clone()
+}
+
+/// Extract the web-container contract ID string from `/v1/contract/web/<id>/...`
+/// or `/v2/contract/web/<id>/...`. Cached after first lookup because the SPA
+/// pathname does not change without reload.
+pub fn web_container_id_str() -> Option<String> {
+    web_container_prefix_and_id().map(|(_, id)| id)
 }
 
 /// Parsed `ContractInstanceId` of the web container serving this page, if any.
@@ -74,8 +87,8 @@ fn can_check_remote_version() -> bool {
 }
 
 fn version_txt_url(ts: u64) -> String {
-    if let Some(wc_id) = web_container_id_str() {
-        format!("/v1/contract/web/{wc_id}/version.txt?t={ts}")
+    if let Some((prefix, wc_id)) = web_container_prefix_and_id() {
+        format!("{prefix}{wc_id}/version.txt?t={ts}")
     } else {
         format!("/version.txt?t={ts}")
     }
@@ -196,7 +209,7 @@ fn schedule_periodic_fallback_check() {
         "Scheduling periodic web version check every {}s",
         FALLBACK_POLL_INTERVAL.as_secs()
     );
-    spawn_local(async {
+    crate::util::safe_spawn_local(async {
         loop {
             crate::util::sleep(FALLBACK_POLL_INTERVAL).await;
             spawn_version_check(false);
@@ -222,43 +235,66 @@ pub fn spawn_version_check(from_update_notification: bool) {
     if !can_check_remote_version() {
         return;
     }
-    spawn_local(async move {
-        let baseline = known_highest_version();
-        let remote = fetch_remote_version().await;
-        match (baseline, remote) {
-            (Some(cur), Some(rem)) if rem > cur => {
-                info!("Detected newer web container version: v{cur} -> v{rem}");
-                mark_update_available(Some(rem));
+    if VERSION_CHECK_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        if from_update_notification {
+            VERSION_CHECK_PENDING_NOTIFY.store(true, Ordering::SeqCst);
+        }
+        return;
+    }
+    crate::util::safe_spawn_local(async move {
+        struct VersionCheckGuard;
+        impl Drop for VersionCheckGuard {
+            fn drop(&mut self) {
+                VERSION_CHECK_IN_FLIGHT.store(false, Ordering::SeqCst);
             }
-            (Some(cur), Some(_)) if from_update_notification => {
-                // Gateway extraction may lag behind the WS notification.
-                // Retry up to 3 times with increasing backoff (1s, 2.5s, 5s).
-                for delay_ms in [1_000u64, 2_500, 5_000] {
-                    crate::util::sleep(Duration::from_millis(delay_ms)).await;
-                    let latest_known = known_highest_version().unwrap_or(cur);
-                    if latest_known > cur {
-                        return;
-                    }
-                    if let Some(rem_retry) = fetch_remote_version().await {
-                        if rem_retry > latest_known {
-                            info!(
-                                "Detected newer web container version after {delay_ms}ms retry: v{latest_known} -> v{rem_retry}"
-                            );
-                            mark_update_available(Some(rem_retry));
-                            return;
+        }
+        let _guard = VersionCheckGuard;
+        let mut notify_mode = from_update_notification;
+        loop {
+            let baseline = known_highest_version();
+            let remote = fetch_remote_version().await;
+            match (baseline, remote) {
+                (Some(cur), Some(rem)) if rem > cur => {
+                    info!("Detected newer web container version: v{cur} -> v{rem}");
+                    mark_update_available(Some(rem));
+                }
+                (Some(cur), Some(_)) if notify_mode => {
+                    // Gateway extraction may lag behind the WS notification.
+                    // Retry up to 3 times with increasing backoff (1s, 2.5s, 5s).
+                    for delay_ms in [1_000u64, 2_500, 5_000] {
+                        crate::util::sleep(Duration::from_millis(delay_ms)).await;
+                        let latest_known = known_highest_version().unwrap_or(cur);
+                        if latest_known > cur {
+                            break;
+                        }
+                        if let Some(rem_retry) = fetch_remote_version().await {
+                            if rem_retry > latest_known {
+                                info!(
+                                    "Detected newer web container version after {delay_ms}ms retry: v{latest_known} -> v{rem_retry}"
+                                );
+                                mark_update_available(Some(rem_retry));
+                                break;
+                            }
                         }
                     }
                 }
+                (_, None) if notify_mode => {
+                    info!(
+                        "Web container updated on node (version.txt unavailable); prompting refresh"
+                    );
+                    mark_update_available(None);
+                }
+                (None, _) if notify_mode => {
+                    info!("Web container updated on node; prompting refresh");
+                    mark_update_available(remote);
+                }
+                _ => {}
             }
-            (_, None) if from_update_notification => {
-                info!("Web container updated on node (version.txt unavailable); prompting refresh");
-                mark_update_available(None);
+            if VERSION_CHECK_PENDING_NOTIFY.swap(false, Ordering::SeqCst) {
+                notify_mode = true;
+                continue;
             }
-            (None, _) if from_update_notification => {
-                info!("Web container updated on node; prompting refresh");
-                mark_update_available(remote);
-            }
-            _ => {}
+            break;
         }
     });
 }
@@ -269,7 +305,7 @@ fn flush_and_reload(mut refreshing: Signal<bool>) {
         return;
     }
     refreshing.set(true);
-    spawn_local(async move {
+    crate::util::safe_spawn_local(async move {
         use futures::future::{select, Either};
         let save_fut = save_boards_to_delegate();
         let timeout_fut = crate::util::sleep(Duration::from_millis(1_500));

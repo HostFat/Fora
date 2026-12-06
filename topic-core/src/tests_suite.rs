@@ -53,7 +53,8 @@ mod scale_bench {
 
             let start = Instant::now();
             for _ in 0..5 {
-                black_box(state.verify(&params).unwrap());
+                state.verify(&params).unwrap();
+                black_box(());
             }
             println!(
                 "verify: {:.1} ms/op",
@@ -816,6 +817,7 @@ mod phase1_extra_tests {
                 member_id: member_id(),
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner(),
@@ -1711,9 +1713,11 @@ mod pow_tests {
         let mut state = base_state();
         state.participants.push(replier_participant);
         // Set board min_post_pow_bits = 6
-        let mut policy = TopicPolicyV1::default();
-        policy.min_post_pow_bits = 6;
-        policy.updated_at = 50;
+        let policy = TopicPolicyV1 {
+            min_post_pow_bits: 6,
+            updated_at: 50,
+            ..Default::default()
+        };
         state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
 
         // Auto-moderated topic created by OP (`member`) at t=100 with initial_post_pow_bits = 8
@@ -2599,8 +2603,18 @@ mod phase4c_security_tests {
         let p_id = p.id();
         base.posts.insert(p_id, p);
         // Include author Delete on post and SetPostPow on header before purging.
-        base.actions
-            .push(action(&member(), TopicActionKind::Delete, p_id, 1));
+        base.actions.push(AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Delete,
+                target: p_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 110,
+                signer: member_id(),
+            },
+            &member(),
+            None,
+        ));
         base.actions.push(AuthorizedTopicActionV1::new(
             TopicActionV1 {
                 kind: TopicActionKind::SetPostPow,
@@ -2715,9 +2729,11 @@ mod phase4c_security_tests {
             signed_at: 1,
         };
         let mut state = base_state();
-        let mut policy = TopicPolicyV1::default();
-        policy.min_post_pow_bits = 8;
-        policy.updated_at = 50;
+        let policy = TopicPolicyV1 {
+            min_post_pow_bits: 8,
+            updated_at: 50,
+            ..Default::default()
+        };
         state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
         state.header = Some(header(&owner(), Some(section)));
         state.section = Some(AuthorizedSectionSnapshotV1::new(snapshot, &owner(), None));
@@ -2945,6 +2961,7 @@ mod phase4c_security_tests {
                 member_id: new_owner.member_id(),
                 generation: 1,
                 signed_at: at(10),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner(),
@@ -3026,6 +3043,7 @@ mod phase4c_security_tests {
                 member_id: owner_p.member_id(),
                 generation: 1,
                 signed_at: at(150),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_b,
@@ -3337,6 +3355,7 @@ mod phase4c_security_tests {
                 member_id: mgr.member_id(),
                 generation: 1,
                 signed_at: at(100),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner(),
@@ -3561,9 +3580,11 @@ mod phase4c_security_tests {
         // #40 Medium: enforce policy.read_only in TopicStateV1::verify_header_author.
         use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
 
-        let mut ro_policy = TopicPolicyV1::default();
-        ro_policy.read_only = true;
-        ro_policy.updated_at = 500;
+        let ro_policy = TopicPolicyV1 {
+            read_only: true,
+            updated_at: 500,
+            ..Default::default()
+        };
 
         // 1) Regular member creating a topic at t=600 (>= updated_at 500) -> rejected.
         let mut member_topic = base_state();
@@ -3598,6 +3619,7 @@ mod phase4c_security_tests {
                 member_id: member_id(),
                 generation: 1,
                 signed_at: at(100),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner(),
@@ -3930,5 +3952,346 @@ mod phase4c_security_tests {
 
         assert_eq!(peer_a, peer_b, "unsealed close + concurrent post must converge identically");
         assert_eq!(peer_a.generation.closed_at, Some(9_000));
+    }
+
+    #[test]
+    fn author_edit_flood_cannot_evict_moderator_actions_and_backdated_actions_rejected() {
+        // #1: Author self-edits cannot evict moderator Delete/Hide/Close via cap or i64::MAX timestamp.
+        let mut state = base_state();
+        let p = post(&member(), "reply", 100, 1);
+        let p_id = p.id();
+        state.posts.insert(p_id, p);
+
+        // Backdated action (created_at < post.created_at) is rejected.
+        let backdated = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Edit,
+                target: p_id,
+                payload: SealedBytes::public(b"backdated".to_vec()),
+                generation: 1,
+                created_at: 50,
+                signer: member_id(),
+            },
+            &member(),
+            None,
+        );
+        assert!(state
+            .clone()
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![backdated],
+                    ..Default::default()
+                }
+            )
+            .is_err());
+
+        // Owner/moderator Delete + Close actions.
+        let mod_delete = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Delete,
+                target: p_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 200,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        );
+        let mod_close = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Close,
+                target: state.header.as_ref().unwrap().header.id(),
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 200,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        );
+        state.actions.push(mod_delete.clone());
+        state.actions.push(mod_close.clone());
+
+        // Author floods MAX_ACTIONS + 10 self-edits with created_at = i64::MAX.
+        for g in 1..=(MAX_ACTIONS as u64 + 10) {
+            state.actions.push(AuthorizedTopicActionV1::new(
+                TopicActionV1 {
+                    kind: TopicActionKind::Edit,
+                    target: p_id,
+                    payload: SealedBytes::public(format!("spam {g}").into_bytes()),
+                    generation: g,
+                    created_at: i64::MAX,
+                    signer: member_id(),
+                },
+                &member(),
+                None,
+            ));
+        }
+        state.enforce_caps();
+        assert!(state.actions.len() <= MAX_ACTIONS);
+        assert!(state.is_deleted(p_id), "moderator Delete must survive author Edit flood");
+        assert!(state.is_closed(), "moderator Close must survive author Edit flood");
+        // Per-bucket cap keeps at most 16 edits for the single target.
+        let edits = state
+            .actions
+            .iter()
+            .filter(|a| a.action.target == p_id && a.action.kind == TopicActionKind::Edit)
+            .count();
+        assert!(edits <= 16);
+    }
+
+    #[test]
+    fn headerless_topic_and_page_reject_non_empty_authority_and_generation() {
+        // #5: Headerless state cannot smuggle non-empty authority or generation links/closes.
+        let topic = TopicStateV1 {
+            authority: authority(),
+            ..Default::default()
+        };
+        assert!(topic.verify(&params()).is_err());
+
+        let mut topic_gen = TopicStateV1::default();
+        topic_gen.generation.closed_at = Some(100);
+        assert!(topic_gen.verify(&params()).is_err());
+
+        let page_params = TopicParamsV1::new(owner().key_set_id(), [7u8; 32], 1);
+        let page = crate::TopicPageStateV1 {
+            authority: authority(),
+            ..Default::default()
+        };
+        assert!(page.verify(&page_params).is_err());
+
+        let mut page_gen = crate::TopicPageStateV1::default();
+        page_gen.generation.previous_hash = Some([1u8; 32]);
+        assert!(page_gen.verify(&page_params).is_err());
+    }
+
+    #[test]
+    fn move_requires_signed_snapshot_for_role_mod_and_preserves_historical_posts() {
+        // #6: Role moderator cannot forge raw SectionSnapshotV1 in Move, and moving to
+        // a no-images / role-restricted section does not retroactively break earlier posts.
+        use fora_core::board_state::roles::{
+            AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment, RoleId,
+        };
+
+        let sec_a = MessageId::from_bytes([0xA1; 32]);
+        let sec_b = MessageId::from_bytes([0xB2; 32]);
+        let mod_role_id: RoleId = [0x33; 16];
+        let vip_role_id: RoleId = [0x44; 16];
+
+        let snap_a = SectionSnapshotV1 {
+            section: sec_a,
+            parent: None,
+            chain: vec![sec_a],
+            allowed_roles: Vec::new(),
+            sealed_name: None,
+            hidden: false,
+            images_allowed: true,
+            auto_moderated_topics: None,
+            generation: 1,
+            signed_at: 10,
+        };
+        let snap_b = SectionSnapshotV1 {
+            section: sec_b,
+            parent: None,
+            chain: vec![sec_b],
+            allowed_roles: vec![vip_role_id],
+            sealed_name: None,
+            hidden: false,
+            images_allowed: false,
+            auto_moderated_topics: None,
+            generation: 1,
+            signed_at: 50,
+        };
+
+        let mut state = base_state();
+        state.header = Some(header(&owner(), Some(sec_a)));
+        state.section = Some(AuthorizedSectionSnapshotV1::new(snap_a, &owner(), None));
+        let mod_role = AuthorizedRole::new(
+            Role {
+                id: mod_role_id,
+                name: "Mover".to_string(),
+                generation: 1,
+                can_manage_access: false,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: false,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: true,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: false,
+                signed_at: at(10),
+            },
+            &owner(),
+        );
+        let mod_assign = AuthorizedRoleAssignment::new(
+            RoleAssignment {
+                role_id: mod_role_id,
+                member_id: member_id(),
+                generation: 1,
+                revoked: false,
+                signed_at: at(10),
+            },
+            &owner(),
+        );
+        state.authority.roles.roles.push(mod_role);
+        state.authority.roles.assignments.push(mod_assign);
+
+        // Regular member posts in Section A at t=100 (allowed before move).
+        let early_post = post(&member(), "before move", 100, 1);
+        state.posts.insert(early_post.id(), early_post);
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        let hdr_id = state.header.as_ref().unwrap().header.id();
+        // 1) Role moderator trying to Move with UNSIGNED SectionSnapshotV1 -> rejected!
+        let unsigned_move = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Move,
+                target: hdr_id,
+                payload: SealedBytes::public(encode(&snap_b).unwrap()),
+                generation: 1,
+                created_at: 200,
+                signer: member_id(),
+            },
+            &member(),
+            None,
+        );
+        assert!(state
+            .clone()
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![unsigned_move],
+                    ..Default::default()
+                }
+            )
+            .is_err());
+
+        // 2) Role moderator moving with OWNER-SIGNED AuthorizedSectionSnapshotV1 -> accepted!
+        let signed_snap_b = AuthorizedSectionSnapshotV1::new(snap_b, &owner(), None);
+        let signed_move = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Move,
+                target: hdr_id,
+                payload: SealedBytes::public(encode(&signed_snap_b).unwrap()),
+                generation: 1,
+                created_at: 200,
+                signer: member_id(),
+            },
+            &member(),
+            None,
+        );
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![signed_move],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // Historical post at t=100 stays valid even though Section B restricts to vip_role_id!
+        state.verify(&params()).unwrap();
+
+        // 3) New post by `member` at t=300 (AFTER move into VIP-only Section B) -> rejected!
+        let late_post = post(&member(), "after move", 300, 2);
+        assert!(state
+            .clone()
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![late_post],
+                    ..Default::default()
+                }
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn build_board_view_merges_higher_generation_role_revocation_from_member_proofs() {
+        // #2: Higher-generation revoked assignment in member_proofs must override stale
+        // lower-generation active assignment in authority.roles.
+        use fora_core::board_state::authority::{AuthorityTreeV1, MemberStatusV1};
+        use fora_core::board_state::roles::{
+            AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment, RoleId,
+        };
+
+        let role_id: RoleId = [0x55; 16];
+        let role = AuthorizedRole::new(
+            Role {
+                id: role_id,
+                name: "Mod".to_string(),
+                generation: 1,
+                can_manage_access: false,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: true,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: false,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: false,
+                signed_at: at(10),
+            },
+            &owner(),
+        );
+        let stale_assign = AuthorizedRoleAssignment::new(
+            RoleAssignment {
+                role_id,
+                member_id: member_id(),
+                generation: 1,
+                revoked: false,
+                signed_at: at(10),
+            },
+            &owner(),
+        );
+        let revoked_assign = AuthorizedRoleAssignment::new(
+            RoleAssignment {
+                role_id,
+                member_id: member_id(),
+                generation: 2,
+                revoked: true,
+                signed_at: at(50),
+            },
+            &owner(),
+        );
+
+        let status = MemberStatusV1 {
+            member: participant(&member(), 1).record.certificate.member,
+            member_info: None,
+            roles: vec![role.clone()],
+            assignments: vec![revoked_assign],
+            bans: Vec::new(),
+            revocations: Vec::new(),
+            suspensions: Vec::new(),
+        };
+        let tree = AuthorityTreeV1::new(vec![status]);
+        let mut raw_root = tree.root(100);
+        raw_root.content_hash = tree.content_hash();
+        let root = fora_core::board_state::authority::AuthorizedAuthorityRootV1::new(
+            raw_root,
+            &owner(),
+        );
+        let proof = tree.proof(member_id()).unwrap();
+
+        let mut state = base_state();
+        state.authority.roles.roles.push(role);
+        state.authority.roles.assignments.push(stale_assign);
+        state.authority.root = Some(root);
+        state.authority.member_proofs = vec![proof];
+
+        let view = state.board_view(&params());
+        assert_eq!(view.roles.assignments.len(), 1);
+        assert!(view.roles.assignments[0].assignment.revoked);
+        assert_eq!(view.roles.assignments[0].assignment.generation, 2);
     }
 }

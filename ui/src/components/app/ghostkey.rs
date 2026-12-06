@@ -43,7 +43,10 @@ enum ResponseClass {
 enum ExpectedResponseKind {
     Check,
     Access,
-    SignForFingerprint(String),
+    Sign {
+        fingerprint: String,
+        message: Vec<u8>,
+    },
 }
 
 impl ExpectedResponseKind {
@@ -51,7 +54,7 @@ impl ExpectedResponseKind {
         match self {
             Self::Check => ResponseClass::Check,
             Self::Access => ResponseClass::Access,
-            Self::SignForFingerprint(_) => ResponseClass::Sign,
+            Self::Sign { .. } => ResponseClass::Sign,
         }
     }
 }
@@ -97,27 +100,39 @@ impl GhostkeyRequest {
         match self {
             Self::HasIdentity => ExpectedResponseKind::Check,
             Self::RequestAnyAccess => ExpectedResponseKind::Access,
-            Self::SignMessage { fingerprint, .. } => {
-                ExpectedResponseKind::SignForFingerprint(fingerprint.clone())
-            }
+            Self::SignMessage {
+                fingerprint,
+                message,
+            } => ExpectedResponseKind::Sign {
+                fingerprint: fingerprint.clone(),
+                message: message.clone(),
+            },
         }
     }
 }
 
+#[derive(Deserialize)]
+struct ScopedPayloadEnvelope {
+    #[serde(with = "serde_bytes")]
+    payload: Vec<u8>,
+}
+
+fn extract_signed_payload(scoped_payload: &[u8]) -> Option<Vec<u8>> {
+    ciborium::de::from_reader::<ScopedPayloadEnvelope, _>(scoped_payload)
+        .ok()
+        .map(|env| env.payload)
+}
+
 /// Wire-compatible subset of `ghostkey-common 0.3.0` key metadata.
 #[derive(Deserialize, Debug, Clone)]
-#[allow(dead_code)]
 pub struct GhostKeyInfo {
     pub fingerprint: String,
     #[serde(default)]
     pub label: Option<String>,
-    #[serde(rename = "delegate_info", default)]
-    pub notary_info: String,
 }
 
 /// Wire-compatible subset of `ghostkey-common 0.3.0` responses.
 #[derive(Deserialize, Debug)]
-#[allow(dead_code)]
 pub enum GhostkeyResponse {
     IdentityPresence {
         usable: usize,
@@ -177,12 +192,29 @@ fn select_waiter_index(
         Ok(GhostkeyResponse::GhostKeyList { .. }) => queue
             .iter()
             .position(|w| matches!(w.expected, ExpectedResponseKind::Access)),
-        Ok(GhostkeyResponse::SignResult { .. }) => queue
-            .iter()
-            .position(|w| w.expected.class() == ResponseClass::Sign),
+        Ok(GhostkeyResponse::SignResult { scoped_payload, .. }) => {
+            if let Some(payload) = extract_signed_payload(scoped_payload) {
+                if let Some(idx) = queue.iter().position(|w| {
+                    matches!(&w.expected, ExpectedResponseKind::Sign { message, .. } if *message == payload)
+                }) {
+                    return Some(idx);
+                }
+            }
+            // Only fall back when there is a single unambiguous Sign waiter
+            // (so malformed responses surface a verification error instead of timing out).
+            let mut sign_indices = queue
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.expected.class() == ResponseClass::Sign)
+                .map(|(i, _)| i);
+            match (sign_indices.next(), sign_indices.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
+            }
+        }
         Ok(GhostkeyResponse::KeyNotFound { fingerprint }) => queue
             .iter()
-            .position(|w| matches!(&w.expected, ExpectedResponseKind::SignForFingerprint(fp) if fp == fingerprint))
+            .position(|w| matches!(&w.expected, ExpectedResponseKind::Sign { fingerprint: fp, .. } if fp == fingerprint))
             .or_else(|| {
                 queue
                     .iter()
@@ -190,7 +222,7 @@ fn select_waiter_index(
             }),
         Ok(GhostkeyResponse::PermissionDenied { fingerprint }) => queue
             .iter()
-            .position(|w| matches!(&w.expected, ExpectedResponseKind::SignForFingerprint(fp) if fp == fingerprint))
+            .position(|w| matches!(&w.expected, ExpectedResponseKind::Sign { fingerprint: fp, .. } if fp == fingerprint))
             .or_else(|| {
                 queue
                     .iter()
@@ -309,7 +341,14 @@ pub async fn resolve_ghostkey_delegate_key() -> Result<DelegateKey, String> {
         use wasm_bindgen_futures::JsFuture;
 
         let win = web_sys::window().ok_or("No browser window available")?;
-        let url = format!("/v1/contract/web/{GHOSTKEY_VAULT_CONTRACT_ID}/delegate-key.json");
+        let api_prefix = win
+            .location()
+            .pathname()
+            .ok()
+            .filter(|p| p.starts_with("/v2/contract/web/"))
+            .map(|_| "/v2/contract/web")
+            .unwrap_or("/v1/contract/web");
+        let url = format!("{api_prefix}/{GHOSTKEY_VAULT_CONTRACT_ID}/delegate-key.json");
         let resp_val = JsFuture::from(win.fetch_with_str(&url))
             .await
             .map_err(|_| "GhostKeys vault is not available on this Freenet node.".to_string())?;
@@ -402,20 +441,9 @@ async fn send_ghostkey_request(
         };
     }
 
-    #[cfg(target_arch = "wasm32")]
     {
         use futures::future::{select, Either};
-        let timeout_fut = async {
-            let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-                if let Some(win) = web_sys::window() {
-                    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-                        &resolve,
-                        timeout_ms as i32,
-                    );
-                }
-            });
-            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-        };
+        let timeout_fut = crate::util::sleep(std::time::Duration::from_millis(timeout_ms as u64));
         futures::pin_mut!(rx);
         futures::pin_mut!(timeout_fut);
         match select(rx, timeout_fut).await {
@@ -427,18 +455,6 @@ async fn send_ghostkey_request(
             Either::Right((_, _)) => {
                 remove_pending_waiter(waiter_id);
                 Err("Timed out waiting for GhostKey delegate approval.".to_string())
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = timeout_ms;
-        match rx.await {
-            Ok(res) => res,
-            Err(_) => {
-                remove_pending_waiter(waiter_id);
-                Err("GhostKey delegate response channel closed.".to_string())
             }
         }
     }
@@ -631,9 +647,17 @@ pub async fn sign_directory_ping_ghostkey_for_fingerprint(
     board_owner: &[u8; 32],
     day: u32,
     author_tag: &[u8; 16],
+    timestamp_ms: i64,
+    pow_nonce: u64,
 ) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
-    let expected_payload =
-        fora_directory_core::ghostkey_ping_bind_message(namespace, board_owner, day, author_tag);
+    let expected_payload = fora_directory_core::ghostkey_ping_bind_message(
+        namespace,
+        board_owner,
+        day,
+        author_tag,
+        timestamp_ms,
+        pow_nonce,
+    );
     let resp = send_ghostkey_request(
         GhostkeyRequest::SignMessage {
             fingerprint: fingerprint.to_string(),
@@ -654,16 +678,41 @@ mod tests {
         (PendingGhostkeyWaiter { id, expected, tx }, rx)
     }
 
+    fn encode_scoped_payload(payload: &[u8]) -> Vec<u8> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            requestor: &'a str,
+            #[serde(with = "serde_bytes")]
+            payload: &'a [u8],
+        }
+        let mut out = Vec::new();
+        ciborium::ser::into_writer(
+            &Wire {
+                requestor: "webapp",
+                payload,
+            },
+            &mut out,
+        )
+        .expect("encode scoped payload");
+        out
+    }
+
     #[test]
     fn background_sign_result_does_not_steal_interactive_access_waiter() {
         let mut q = VecDeque::new();
         let (w_access, _rx1) = waiter(1, ExpectedResponseKind::Access);
-        let (w_sign, _rx2) = waiter(2, ExpectedResponseKind::SignForFingerprint("fp-ping".to_string()));
+        let (w_sign, _rx2) = waiter(
+            2,
+            ExpectedResponseKind::Sign {
+                fingerprint: "fp-ping".to_string(),
+                message: b"ping-payload".to_vec(),
+            },
+        );
         q.push_back(w_access);
         q.push_back(w_sign);
 
         let sign_resp = Ok(GhostkeyResponse::SignResult {
-            scoped_payload: vec![1, 2, 3],
+            scoped_payload: encode_scoped_payload(b"ping-payload"),
             signature: vec![0u8; 64],
             certificate_pem: String::new(),
         });
@@ -685,10 +734,53 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_sign_results_match_by_payload_even_out_of_order() {
+        let mut q = VecDeque::new();
+        let (w_bind, _rx1) = waiter(
+            1,
+            ExpectedResponseKind::Sign {
+                fingerprint: "fp-1".to_string(),
+                message: b"fora-gk-bind-v1:member".to_vec(),
+            },
+        );
+        let (w_ping, _rx2) = waiter(
+            2,
+            ExpectedResponseKind::Sign {
+                fingerprint: "fp-1".to_string(),
+                message: b"fora-dir-gk-ping-v1:day".to_vec(),
+            },
+        );
+        q.push_back(w_bind);
+        q.push_back(w_ping);
+
+        // Background ping finishes before the interactive bind: must route to idx 1, not idx 0.
+        let ping_resp = Ok(GhostkeyResponse::SignResult {
+            scoped_payload: encode_scoped_payload(b"fora-dir-gk-ping-v1:day"),
+            signature: vec![0u8; 64],
+            certificate_pem: String::new(),
+        });
+        assert_eq!(select_waiter_index(&q, &ping_resp), Some(1));
+
+        // Unrelated/unmatched payload among multiple Sign waiters must not collide.
+        let unknown_resp = Ok(GhostkeyResponse::SignResult {
+            scoped_payload: encode_scoped_payload(b"other-payload"),
+            signature: vec![0u8; 64],
+            certificate_pem: String::new(),
+        });
+        assert_eq!(select_waiter_index(&q, &unknown_resp), None);
+    }
+
+    #[test]
     fn generic_error_only_matches_when_unambiguous() {
         let mut mixed = VecDeque::new();
         let (w_access, _rx1) = waiter(1, ExpectedResponseKind::Access);
-        let (w_sign, _rx2) = waiter(2, ExpectedResponseKind::SignForFingerprint("fp1".to_string()));
+        let (w_sign, _rx2) = waiter(
+            2,
+            ExpectedResponseKind::Sign {
+                fingerprint: "fp1".to_string(),
+                message: b"msg".to_vec(),
+            },
+        );
         mixed.push_back(w_access);
         mixed.push_back(w_sign);
 

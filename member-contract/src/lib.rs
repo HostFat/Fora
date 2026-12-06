@@ -5,7 +5,7 @@
 //! carries its invite chain or invite token so the contract verifies incoming
 //! deltas without fetching the parent board or the other shards.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -13,6 +13,7 @@ use freenet_stdlib::prelude::{
 use fora_core::board_state::member_shards::{
     MemberShardDeltaV1, MemberShardParametersV1, MemberShardStateV1, MemberShardSummaryV1,
 };
+use fora_core::util::decode_cbor_exact;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
@@ -27,6 +28,12 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
     Ok(())
 }
 
+macro_rules! decode_exact {
+    ($ty:ty, $bytes:expr) => {
+        decode_cbor_exact::<$ty>($bytes).map_err(ContractError::Deser)
+    };
+}
+
 #[allow(dead_code)]
 struct MemberShardContract;
 
@@ -38,8 +45,7 @@ impl ContractInterface for MemberShardContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<MemberShardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params = decode_exact!(MemberShardParametersV1, parameters.as_ref())?;
         params.verify().map_err(|error| ContractError::InvalidUpdateWithInfo {
             reason: format!("member shard parameters do not verify: {error}"),
         })?;
@@ -47,13 +53,16 @@ impl ContractInterface for MemberShardContract {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
-        let shard = from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let shard = decode_exact!(MemberShardStateV1, state.as_ref())?;
         shard
             .verify(&params)
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("member shard state does not verify: {error}"),
             })?;
+        let mut canonical = Vec::new();
+        into_writer(&shard, &mut canonical)
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&canonical, MAX_STATE_BYTES, "canonical member shard state")?;
         Ok(ValidateResult::Valid)
     }
 
@@ -63,18 +72,18 @@ impl ContractInterface for MemberShardContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<MemberShardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params = decode_exact!(MemberShardParametersV1, parameters.as_ref())?;
         params.verify().map_err(|error| ContractError::InvalidUpdateWithInfo {
             reason: format!("member shard parameters do not verify: {error}"),
         })?;
-        let mut shard = if state.as_ref().is_empty() {
+        let has_existing = !state.as_ref().is_empty();
+        let mut shard = if !has_existing {
             MemberShardStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
-            from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(MemberShardStateV1, state.as_ref())?
         };
+        let mut applied = false;
         for item in data {
             match item {
                 UpdateData::State(bytes) => {
@@ -82,8 +91,7 @@ impl ContractInterface for MemberShardContract {
                         continue;
                     }
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming member shard state")?;
-                    let incoming = from_reader::<MemberShardStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let incoming = decode_exact!(MemberShardStateV1, bytes.as_ref())?;
                     let delta = MemberShardDeltaV1 {
                         owner_keys: incoming.owner_keys,
                         entries: incoming.entries,
@@ -93,19 +101,20 @@ impl ContractInterface for MemberShardContract {
                             reason: format!("member shard state merge failed: {error}"),
                         }
                     })?;
+                    applied = true;
                 }
                 UpdateData::Delta(bytes) => {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "member shard delta")?;
-                    let delta = from_reader::<MemberShardDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let delta = decode_exact!(MemberShardDeltaV1, bytes.as_ref())?;
                     shard.apply_delta(&params, &delta).map_err(|error| {
                         ContractError::InvalidUpdateWithInfo {
                             reason: format!("member shard delta does not verify: {error}"),
                         }
                     })?;
+                    applied = true;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
@@ -117,9 +126,7 @@ impl ContractInterface for MemberShardContract {
                             MAX_STATE_BYTES,
                             "incoming member shard state",
                         )?;
-                        let incoming =
-                            from_reader::<MemberShardStateV1, &[u8]>(state_bytes.as_ref())
-                                .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let incoming = decode_exact!(MemberShardStateV1, state_bytes.as_ref())?;
                         let delta = MemberShardDeltaV1 {
                             owner_keys: incoming.owner_keys,
                             entries: incoming.entries,
@@ -129,21 +136,31 @@ impl ContractInterface for MemberShardContract {
                                 reason: format!("member shard state merge failed: {error}"),
                             }
                         })?;
+                        applied = true;
                     }
                     if !delta_bytes.as_ref().is_empty() {
                         check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "member shard delta")?;
-                        let delta =
-                            from_reader::<MemberShardDeltaV1, &[u8]>(delta_bytes.as_ref())
-                                .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let delta = decode_exact!(MemberShardDeltaV1, delta_bytes.as_ref())?;
                         shard.apply_delta(&params, &delta).map_err(|error| {
                             ContractError::InvalidUpdateWithInfo {
                                 reason: format!("member shard delta does not verify: {error}"),
                             }
                         })?;
+                        applied = true;
                     }
                 }
                 _ => {}
             }
+        }
+        if !applied {
+            if !has_existing {
+                return Ok(UpdateModification::valid(Vec::new().into()));
+            }
+            shard
+                .verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("member shard state does not verify: {error}"),
+                })?;
         }
         let mut updated = Vec::new();
         into_writer(&shard, &mut updated)
@@ -157,12 +174,15 @@ impl ContractInterface for MemberShardContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = decode_exact!(MemberShardParametersV1, parameters.as_ref())?;
+        params.verify().map_err(|error| ContractError::InvalidUpdateWithInfo {
+            reason: format!("member shard parameters do not verify: {error}"),
+        })?;
         let shard = if state.as_ref().is_empty() {
             MemberShardStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
-            from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(MemberShardStateV1, state.as_ref())?
         };
         let summary = shard.summarize();
         let mut bytes = Vec::new();
@@ -177,18 +197,20 @@ impl ContractInterface for MemberShardContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = decode_exact!(MemberShardParametersV1, parameters.as_ref())?;
+        params.verify().map_err(|error| ContractError::InvalidUpdateWithInfo {
+            reason: format!("member shard parameters do not verify: {error}"),
+        })?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "member shard summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        let shard = from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let shard = decode_exact!(MemberShardStateV1, state.as_ref())?;
         let old_summary = if summary.as_ref().is_empty() {
             MemberShardSummaryV1::default()
         } else {
-            from_reader::<MemberShardSummaryV1, &[u8]>(summary.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(MemberShardSummaryV1, summary.as_ref())?
         };
         match shard.delta(&old_summary) {
             Some(delta) => {
@@ -210,6 +232,7 @@ pub extern "C" fn fora_member_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ciborium::de::from_reader;
     use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::member_shards::{member_shard_bucket, MemberShardEntryV1};
     use fora_core::crypto::ForaSigningKey;

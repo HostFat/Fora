@@ -181,11 +181,12 @@ pub fn CreateBoardModal() -> Element {
     };
 
     let is_open = CREATE_BOARD_MODAL.read().show;
-    let profiles = BOARDS.read().profiles.clone();
 
     if !is_open {
         return rsx! {};
     }
+
+    let profiles = BOARDS.read().profiles.clone();
 
     rsx! {
         // Backdrop + Modal wrapper (clicking outside the card or pressing Escape closes the modal)

@@ -62,10 +62,9 @@ fn apply_config_change(
     board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
-    mut busy: Signal<bool>,
     change: impl FnOnce(&mut Configuration),
 ) {
-    if !is_owner || *busy.read() {
+    if !is_owner {
         return;
     }
     let owner_key = board_vk;
@@ -83,7 +82,7 @@ fn apply_config_change(
     let mut new_config = config;
     change(&mut new_config);
     new_config.configuration_version += 1;
-    busy.set(true);
+    new_config.updated_at = crate::util::get_current_system_time();
 
     // Sign locally with the owner key. The delegate may hold the
     // profile key after a reload, which fails verification.
@@ -118,7 +117,6 @@ fn apply_config_change(
             ));
         }
     }
-    busy.set(false);
 }
 
 /// Shared GhostKey minimum USD threshold preset buttons + custom input.
@@ -127,10 +125,10 @@ fn GhostKeyMinUsdSelector(
     board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
-    busy: Signal<bool>,
     mut custom_usd: Signal<String>,
     current_usd: u32,
     key_prefix: &'static str,
+    id_prefix: &'static str,
     container_class: &'static str,
     label_class: &'static str,
 ) -> Element {
@@ -145,7 +143,7 @@ fn GhostKeyMinUsdSelector(
                         button {
                             key: "{key_prefix}-{preset_usd}",
                             r#type: "button",
-                            disabled: !is_owner || busy(),
+                            disabled: !is_owner,
                             class: if active {
                                 "px-2 py-0.5 rounded bg-accent text-white text-[11px] font-medium"
                             } else {
@@ -157,7 +155,6 @@ fn GhostKeyMinUsdSelector(
                                     board_vk,
                                     cfg_preset.clone(),
                                     is_owner,
-                                    busy,
                                     move |c| {
                                         c.ghostkey_bypass_min_usd = Some(preset_usd);
                                     },
@@ -171,20 +168,20 @@ fn GhostKeyMinUsdSelector(
             div { class: "inline-flex items-center gap-1",
                 span { class: "text-xs text-text-muted", "$" }
                 input {
-                    id: "{key_prefix}-custom-usd",
+                    id: "{id_prefix}{key_prefix}-custom-usd",
                     name: "ghostkey_custom_usd",
                     aria_label: t("Minimum GhostKey value:"),
                     r#type: "number",
                     min: "1",
                     max: "10000",
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     class: "w-16 px-2 py-0.5 rounded bg-surface border border-border text-xs text-text",
                     value: "{custom_usd}",
                     oninput: move |evt| custom_usd.set(evt.value()),
                 }
                 button {
                     r#type: "button",
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-[11px] text-accent font-medium",
                     onclick: move |_| {
                         let parsed = custom_usd
@@ -198,7 +195,6 @@ fn GhostKeyMinUsdSelector(
                             board_vk,
                             config.clone(),
                             is_owner,
-                            busy,
                             move |c| {
                                 c.ghostkey_bypass_min_usd = Some(parsed);
                             },
@@ -217,8 +213,9 @@ pub fn BoardFeatureSwitchesField(
     board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
+    #[props(default = false)] is_modal: bool,
 ) -> Element {
-    let busy = use_signal(|| false);
+    let id_prefix = if is_modal { "modal-" } else { "" };
     let reactions_enabled = config.reactions_enabled;
     let auto_moderated_topics = config.auto_moderated_topics;
     let personal_invites_enabled = config.personal_invites_enabled;
@@ -231,14 +228,14 @@ pub fn BoardFeatureSwitchesField(
         div { class: "space-y-3",
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
-                    id: "board-feature-reactions",
+                    id: "{id_prefix}board-feature-reactions",
                     name: "reactions_enabled",
                     r#type: "checkbox",
                     checked: reactions_enabled,
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     class: "mt-1",
                     onchange: move |_| {
-                        apply_config_change(board_vk, cfg_reactions.clone(), is_owner, busy, |c| {
+                        apply_config_change(board_vk, cfg_reactions.clone(), is_owner, |c| {
                             c.reactions_enabled = !c.reactions_enabled;
                         });
                     },
@@ -252,14 +249,14 @@ pub fn BoardFeatureSwitchesField(
             }
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
-                    id: "board-feature-auto-moderated",
+                    id: "{id_prefix}board-feature-auto-moderated",
                     name: "auto_moderated_topics",
                     r#type: "checkbox",
                     checked: auto_moderated_topics,
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     class: "mt-1",
                     onchange: move |_| {
-                        apply_config_change(board_vk, cfg_auto.clone(), is_owner, busy, |c| {
+                        apply_config_change(board_vk, cfg_auto.clone(), is_owner, |c| {
                             c.auto_moderated_topics = !c.auto_moderated_topics;
                         });
                     },
@@ -273,14 +270,14 @@ pub fn BoardFeatureSwitchesField(
             }
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
-                    id: "board-feature-personal-invites",
+                    id: "{id_prefix}board-feature-personal-invites",
                     name: "personal_invites_enabled",
                     r#type: "checkbox",
                     checked: personal_invites_enabled,
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     class: "mt-1",
                     onchange: move |_| {
-                        apply_config_change(board_vk, cfg_invites.clone(), is_owner, busy, |c| {
+                        apply_config_change(board_vk, cfg_invites.clone(), is_owner, |c| {
                             c.personal_invites_enabled = !c.personal_invites_enabled;
                         });
                     },
@@ -298,7 +295,12 @@ pub fn BoardFeatureSwitchesField(
 
 /// Shareable public link card for public forums (read-only preview and optional open join).
 #[component]
-pub fn PublicForumLinkCard(board_vk: KeySetId, open_join_enabled: bool) -> Element {
+pub fn PublicForumLinkCard(
+    board_vk: KeySetId,
+    open_join_enabled: bool,
+    #[props(default = false)] is_modal: bool,
+) -> Element {
+    let id_prefix = if is_modal { "modal-" } else { "" };
     let mut copied = use_signal(|| false);
     let preview_link = crate::util::freenet_open_url(&format!(
         "/view/{}",
@@ -317,7 +319,7 @@ pub fn PublicForumLinkCard(board_vk: KeySetId, open_join_enabled: bool) -> Eleme
     };
 
     let link_input_id = format!(
-        "public-forum-link-{}",
+        "{id_prefix}public-forum-link-{}",
         bs58::encode(board_vk.as_bytes()).into_string()
     );
 
@@ -363,8 +365,9 @@ pub fn BoardEntryPolicyField(
     board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
+    #[props(default = false)] is_modal: bool,
 ) -> Element {
-    let busy = use_signal(|| false);
+    let id_prefix = if is_modal { "modal-" } else { "" };
     let custom_usd = use_signal(|| {
         config
             .ghostkey_bypass_min_usd
@@ -416,16 +419,16 @@ pub fn BoardEntryPolicyField(
             // Unified entry policy dropdown
             div { class: "space-y-1.5",
                 label {
-                    r#for: "board-entry-policy-select",
+                    r#for: "{id_prefix}board-entry-policy-select",
                     class: "block text-xs font-medium text-text",
                     {t("Forum entry policy")}
                 }
                 select {
-                    id: "board-entry-policy-select",
+                    id: "{id_prefix}board-entry-policy-select",
                     name: "entry_policy",
                     class: "w-full sm:max-w-md px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                     value: "{entry_mode}",
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     onchange: move |evt| {
                         let mode = evt.value();
                         let usd_val = custom_usd
@@ -438,7 +441,6 @@ pub fn BoardEntryPolicyField(
                             board_vk,
                             cfg_entry_mode.clone(),
                             is_owner,
-                            busy,
                             move |c| match mode.as_str() {
                                 "open_pow" => {
                                     c.open_join_enabled = true;
@@ -516,10 +518,10 @@ pub fn BoardEntryPolicyField(
                             board_vk,
                             config: cfg_gk_usd.clone(),
                             is_owner,
-                            busy,
                             custom_usd,
                             current_usd,
                             key_prefix: "gk-only-usd",
+                            id_prefix,
                             container_class: "flex items-center gap-2 flex-wrap",
                             label_class: "text-xs font-medium text-text",
                         }
@@ -528,18 +530,17 @@ pub fn BoardEntryPolicyField(
                     if open_join_enabled {
                         label { class: "flex items-start gap-2.5 cursor-pointer",
                             input {
-                                id: "board-allow-invites-without-ghostkey",
+                                id: "{id_prefix}board-allow-invites-without-ghostkey",
                                 name: "allow_invites_without_ghostkey",
                                 r#type: "checkbox",
                                 checked: allow_invites_without_ghostkey,
-                                disabled: !is_owner || busy(),
+                                disabled: !is_owner,
                                 class: "mt-0.5",
                                 onchange: move |_| {
                                     apply_config_change(
                                         board_vk,
                                         cfg_allow_inv_no_gk.clone(),
                                         is_owner,
-                                        busy,
                                         |c| {
                                             c.allow_invites_without_ghostkey =
                                                 !c.allow_invites_without_ghostkey;
@@ -560,16 +561,16 @@ pub fn BoardEntryPolicyField(
                 // Identity PoW + optional GhostKey bypass controls
                 div { class: "space-y-1.5 pl-4 border-l-2 border-border/60",
                     label {
-                        r#for: "board-min-identity-pow",
+                        r#for: "{id_prefix}board-min-identity-pow",
                         class: "block text-xs font-medium text-text",
                         {t("Minimum Identity PoW to join")}
                     }
                     select {
-                        id: "board-min-identity-pow",
+                        id: "{id_prefix}board-min-identity-pow",
                         name: "min_identity_pow_bits",
                         class: "w-full sm:max-w-xs px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                         value: "{min_identity_pow_bits}",
-                        disabled: !is_owner || busy(),
+                        disabled: !is_owner,
                         onchange: move |evt| {
                             if let Ok(bits) = evt.value().parse::<u8>() {
                                 let clamped = bits.min(MAX_IDENTITY_POW_BITS);
@@ -577,7 +578,6 @@ pub fn BoardEntryPolicyField(
                                     board_vk,
                                     cfg_id_pow.clone(),
                                     is_owner,
-                                    busy,
                                     move |c| {
                                         c.min_identity_pow_bits = clamped;
                                     },
@@ -586,6 +586,7 @@ pub fn BoardEntryPolicyField(
                         },
                         for preset in IDENTITY_POW_PRESETS.iter() {
                             option {
+                                key: "{preset.bits}",
                                 value: "{preset.bits}",
                                 selected: preset.bits == min_identity_pow_bits,
                                 "{preset.label} ({preset.estimate})"
@@ -609,18 +610,17 @@ pub fn BoardEntryPolicyField(
                     if min_identity_pow_bits > 0 {
                         label { class: "flex items-start gap-2.5 pt-1 cursor-pointer",
                             input {
-                                id: "board-require-pow-for-invites",
+                                id: "{id_prefix}board-require-pow-for-invites",
                                 name: "require_pow_for_invites",
                                 r#type: "checkbox",
                                 checked: require_pow_for_invites,
-                                disabled: !is_owner || busy(),
+                                disabled: !is_owner,
                                 class: "mt-0.5",
                                 onchange: move |_| {
                                     apply_config_change(
                                         board_vk,
                                         cfg_req_inv.clone(),
                                         is_owner,
-                                        busy,
                                         |c| {
                                             c.require_pow_for_invites = !c.require_pow_for_invites;
                                         },
@@ -639,11 +639,11 @@ pub fn BoardEntryPolicyField(
                     div { class: "pt-1 space-y-2",
                         label { class: "flex items-start gap-2.5 cursor-pointer",
                             input {
-                                id: "board-ghostkey-bypass-join",
+                                id: "{id_prefix}board-ghostkey-bypass-join",
                                 name: "ghostkey_bypass_join",
                                 r#type: "checkbox",
                                 checked: ghostkey_bypass_min_usd.is_some(),
-                                disabled: !is_owner || busy(),
+                                disabled: !is_owner,
                                 class: "mt-0.5",
                                 onchange: move |evt| {
                                     let enabled = evt.checked();
@@ -657,7 +657,6 @@ pub fn BoardEntryPolicyField(
                                         board_vk,
                                         cfg_gk_toggle.clone(),
                                         is_owner,
-                                        busy,
                                         move |c| {
                                             c.ghostkey_bypass_min_usd =
                                                 if enabled { Some(usd_val) } else { None };
@@ -677,10 +676,10 @@ pub fn BoardEntryPolicyField(
                                 board_vk,
                                 config: cfg_gk_usd.clone(),
                                 is_owner,
-                                busy,
                                 custom_usd,
                                 current_usd,
                                 key_prefix: "gk-usd",
+                                id_prefix,
                                 container_class: "flex items-center gap-2 flex-wrap pl-5",
                                 label_class: "text-[11px] text-text-muted",
                             }
@@ -692,16 +691,16 @@ pub fn BoardEntryPolicyField(
             // Board-wide posting PoW (applies to both public and private boards)
             div { class: "space-y-1.5 pt-1",
                 label {
-                    r#for: "board-min-post-pow",
+                    r#for: "{id_prefix}board-min-post-pow",
                     class: "block text-xs font-medium text-text",
                     {t("Minimum Posting PoW (topics & replies)")}
                 }
                 select {
-                    id: "board-min-post-pow",
+                    id: "{id_prefix}board-min-post-pow",
                     name: "min_post_pow_bits",
                     class: "w-full sm:max-w-xs px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                     value: "{min_post_pow_bits}",
-                    disabled: !is_owner || busy(),
+                    disabled: !is_owner,
                     onchange: move |evt| {
                         if let Ok(bits) = evt.value().parse::<u8>() {
                             let clamped = bits.min(MAX_POST_POW_BITS);
@@ -709,7 +708,6 @@ pub fn BoardEntryPolicyField(
                                 board_vk,
                                 cfg_post_pow.clone(),
                                 is_owner,
-                                busy,
                                 move |c| {
                                     c.min_post_pow_bits = clamped;
                                 },
@@ -718,6 +716,7 @@ pub fn BoardEntryPolicyField(
                     },
                     for preset in POST_POW_PRESETS.iter() {
                         option {
+                            key: "{preset.bits}",
                             value: "{preset.bits}",
                             selected: preset.bits == min_post_pow_bits,
                             "{preset.label} ({preset.estimate})"
@@ -737,18 +736,17 @@ pub fn BoardEntryPolicyField(
             if min_post_pow_bits > 0 {
                 label { class: "flex items-start gap-2.5 cursor-pointer",
                     input {
-                        id: "board-ghostkey-bypasses-post-pow",
+                        id: "{id_prefix}board-ghostkey-bypasses-post-pow",
                         name: "ghostkey_bypasses_post_pow",
                         r#type: "checkbox",
                         checked: ghostkey_bypasses_post_pow,
-                        disabled: !is_owner || busy(),
+                        disabled: !is_owner,
                         class: "mt-0.5",
                         onchange: move |_| {
                             apply_config_change(
                                 board_vk,
                                 cfg_gk_post.clone(),
                                 is_owner,
-                                busy,
                                 |c| {
                                     c.ghostkey_bypasses_post_pow =
                                         !c.ghostkey_bypasses_post_pow;
@@ -770,6 +768,7 @@ pub fn BoardEntryPolicyField(
                     PublicForumLinkCard {
                         board_vk,
                         open_join_enabled,
+                        is_modal,
                     }
                 }
             }

@@ -254,6 +254,11 @@ a {
 }
 
 /* Sections */
+.section,
+#top {
+  scroll-margin-top: 84px;
+}
+
 .section {
   padding: 40px 0;
 }

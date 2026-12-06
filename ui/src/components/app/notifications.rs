@@ -1,18 +1,16 @@
-//! Browser notification permission helpers and initial-sync tracking.
+//! Browser notification permission helpers.
 
 use dioxus::logger::tracing::{info, warn};
-use dioxus::prelude::*;
-use fora_core::board_state::member::MemberId;
-use fora_core::crypto::KeySetId;
-use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Notification, NotificationOptions, NotificationPermission};
+use web_sys::{Notification, NotificationPermission};
 
 /// Test function to verify browser notifications work at all.
-/// Can be called from browser console via: river_test_notification()
-#[wasm_bindgen]
+/// Registered on `window.riverTestNotification` in debug/example-data builds.
+#[cfg(any(debug_assertions, feature = "example-data"))]
 pub fn river_test_notification() {
+    use web_sys::NotificationOptions;
+
     web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
         "[Fora] Testing notification system...",
     ));
@@ -44,7 +42,7 @@ pub fn river_test_notification() {
         web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
             "[Fora] Permission not yet granted. Requesting permission...",
         ));
-        wasm_bindgen_futures::spawn_local(async {
+        crate::util::safe_spawn_local(async {
             let granted = request_permission().await;
             if granted {
                 web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
@@ -62,9 +60,6 @@ pub fn river_test_notification() {
         ));
     }
 }
-
-/// Tracks which boards have completed initial sync (don't notify for initial message load)
-pub static INITIAL_SYNC_COMPLETE: GlobalSignal<HashSet<KeySetId>> = Global::new(HashSet::new);
 
 fn has_notification_api() -> bool {
     web_sys::window()
@@ -104,14 +99,4 @@ pub async fn request_permission() -> bool {
             false
         }
     }
-}
-
-/// Mark a board as having completed initial sync
-/// Should be called after first successful state load
-pub fn mark_initial_sync_complete(board_key: &KeySetId) {
-    INITIAL_SYNC_COMPLETE.write().insert(*board_key);
-    info!(
-        "Marked initial sync complete for forum: {:?}",
-        MemberId::from(*board_key)
-    );
 }

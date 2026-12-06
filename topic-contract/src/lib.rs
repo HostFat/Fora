@@ -62,21 +62,24 @@ fn apply_updates<S, FState, FDelta>(
     data: Vec<UpdateData<'static>>,
     mut apply_state: FState,
     mut apply_delta: FDelta,
-) -> Result<(), ContractError>
+) -> Result<bool, ContractError>
 where
     FState: FnMut(&mut S, &[u8]) -> Result<(), ContractError>,
     FDelta: FnMut(&mut S, &[u8]) -> Result<(), ContractError>,
 {
+    let mut applied = false;
     for update in data {
         match update {
             UpdateData::State(new_state) => {
                 if !new_state.as_ref().is_empty() {
                     apply_state(current, new_state.as_ref())?;
+                    applied = true;
                 }
             }
             UpdateData::Delta(delta) => {
                 if !delta.as_ref().is_empty() {
                     apply_delta(current, delta.as_ref())?;
+                    applied = true;
                 }
             }
             UpdateData::StateAndDelta {
@@ -85,16 +88,17 @@ where
             } => {
                 if !state_bytes.as_ref().is_empty() {
                     apply_state(current, state_bytes.as_ref())?;
+                    applied = true;
                 }
                 if !delta_bytes.as_ref().is_empty() {
                     apply_delta(current, delta_bytes.as_ref())?;
+                    applied = true;
                 }
             }
-            UpdateData::RelatedState { .. } => {}
             _ => {}
         }
     }
-    Ok(())
+    Ok(applied)
 }
 
 #[contract]
@@ -132,15 +136,16 @@ impl ContractInterface for Contract {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         params.verify().map_err(contract_error)?;
+        let has_existing = !state.as_ref().is_empty();
         if params.part > 0 {
             let max_incoming = MAX_TOPIC_PAGE_BYTES * 2;
-            let mut current = if !state.as_ref().is_empty() {
-                check_size(state.as_ref(), max_incoming, "topic page state")?;
+            let mut current = if has_existing {
+                check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
                 decode_page_state(state.as_ref()).map_err(ContractError::Deser)?
             } else {
                 TopicPageStateV1::default()
             };
-            apply_updates(
+            let applied = apply_updates(
                 &mut current,
                 data,
                 |current, bytes| {
@@ -160,18 +165,24 @@ impl ContractInterface for Contract {
                     Ok(())
                 },
             )?;
+            if !applied {
+                if !has_existing {
+                    return Ok(UpdateModification::valid(Vec::new().into()));
+                }
+                current.verify(&params).map_err(contract_error)?;
+            }
             let bytes = page_state_bytes(&current)?;
             return Ok(UpdateModification::valid(bytes.into()));
         }
 
         let max_incoming = MAX_TOPIC_STATE_BYTES * 2;
-        let mut current = if !state.as_ref().is_empty() {
-            check_size(state.as_ref(), max_incoming, "topic state")?;
+        let mut current = if has_existing {
+            check_size(state.as_ref(), MAX_TOPIC_STATE_BYTES, "topic state")?;
             decode_state(state.as_ref()).map_err(ContractError::Deser)?
         } else {
             TopicStateV1::default()
         };
-        apply_updates(
+        let applied = apply_updates(
             &mut current,
             data,
             |current, bytes| {
@@ -191,6 +202,12 @@ impl ContractInterface for Contract {
                 Ok(())
             },
         )?;
+        if !applied {
+            if !has_existing {
+                return Ok(UpdateModification::valid(Vec::new().into()));
+            }
+            current.verify(&params).map_err(contract_error)?;
+        }
 
         let bytes = state_bytes(&current)?;
         Ok(UpdateModification::valid(bytes.into()))
@@ -232,12 +249,12 @@ impl ContractInterface for Contract {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         params.verify().map_err(contract_error)?;
-        if state.as_ref().is_empty() {
-            return Ok(StateDelta::from(Vec::new()));
-        }
         if params.part > 0 {
             check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
             check_size(summary.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page summary")?;
+            if state.as_ref().is_empty() {
+                return Ok(StateDelta::from(Vec::new()));
+            }
             let page = decode_page_state(state.as_ref()).map_err(ContractError::Deser)?;
             let summary = if summary.as_ref().is_empty() {
                 TopicPageSummaryV1::default()
@@ -254,6 +271,9 @@ impl ContractInterface for Contract {
         }
         check_size(state.as_ref(), MAX_TOPIC_STATE_BYTES, "topic state")?;
         check_size(summary.as_ref(), MAX_TOPIC_STATE_BYTES, "topic summary")?;
+        if state.as_ref().is_empty() {
+            return Ok(StateDelta::from(Vec::new()));
+        }
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         let summary = if summary.as_ref().is_empty() {
             TopicStateSummaryV1::default()
@@ -331,8 +351,10 @@ mod tests {
             },
             &member_sk,
         );
-        let mut policy = TopicPolicyV1::default();
-        policy.updated_at = 100;
+        let policy = TopicPolicyV1 {
+            updated_at: 100,
+            ..Default::default()
+        };
         let header = TopicPageHeaderV1 {
             topic_id: [9u8; 32],
             part: 1,
@@ -491,8 +513,10 @@ mod tests {
             },
             &member_sk,
         );
-        let mut policy = TopicPolicyV1::default();
-        policy.updated_at = 100;
+        let policy = TopicPolicyV1 {
+            updated_at: 100,
+            ..Default::default()
+        };
         let header = TopicHeaderV1 {
             topic_id: [9u8; 32],
             author: owner_sk.member_id(),

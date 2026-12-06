@@ -62,8 +62,8 @@ pub struct TopicEntryV1 {
 
 impl TopicEntryV1 {
     pub fn verify_basics(&self) -> Result<(), String> {
-        if self.generation == 0 {
-            return Err("topic entry generation must be positive".to_string());
+        if self.generation == 0 || self.generation == u64::MAX {
+            return Err("topic entry generation is out of range".to_string());
         }
         if self.protocol_version != TOPIC_PROTOCOL_VERSION {
             return Err("unsupported topic protocol version".to_string());
@@ -82,6 +82,9 @@ impl TopicEntryV1 {
         }
         if self.section.is_none() && !self.section_chain.is_empty() {
             return Err("a root topic cannot carry a section chain".to_string());
+        }
+        if self.section_chain.len() > crate::board_state::sections::MAX_SECTION_CHAIN {
+            return Err("topic section chain is too deep".to_string());
         }
         Ok(())
     }
@@ -265,6 +268,8 @@ pub struct TopicIndexV1 {
 pub struct TopicEntryState {
     pub generation: u64,
     pub digest: i64,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -280,6 +285,8 @@ pub struct TopicFlagState {
     #[serde(default)]
     pub value: bool,
     pub digest: i64,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -393,7 +400,7 @@ impl TopicIndexV1 {
 
     pub fn next_entry_generation(&self, topic_id: &TopicId) -> u64 {
         self.entry(topic_id)
-            .map(|entry| entry.entry.generation + 1)
+            .map(|entry| entry.entry.generation.checked_add(1).unwrap_or(u64::MAX - 1))
             .unwrap_or(1)
     }
 
@@ -406,6 +413,25 @@ impl TopicIndexV1 {
         resolve_signer_key(state, parameters, &signer, embedded)
     }
 
+    fn is_privileged_part_signer(
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+        signer: &MemberId,
+        created_at: i64,
+    ) -> bool {
+        let at = crate::board_state::rate_limit::system_time_from_ms(created_at);
+        let current_owner = state.ownership.current_owner(parameters);
+        let owner_at = state.ownership.owner_at(parameters, at);
+        *signer == current_owner
+            || (*signer == owner_at && !state.ownership.is_deactivated_at(signer, at))
+            || is_board_admin(state, signer)
+            || state
+                .roles
+                .active_roles_of(signer)
+                .iter()
+                .any(|role| role.can_move_posts)
+    }
+
     fn verify_entry(
         &self,
         state: &ChatBoardStateV1,
@@ -415,9 +441,12 @@ impl TopicIndexV1 {
         let value = &entry.entry;
         value.verify_basics()?;
         let required = state.required_sig_algs()?;
+        let at = crate::board_state::rate_limit::system_time_from_ms(value.created_at);
         let current_owner_id = state.ownership.current_owner(parameters);
-        if value.author != parameters.owner_id()
-            && value.author != current_owner_id
+        let owner_at = state.ownership.owner_at(parameters, at);
+        let is_active_owner = value.author == current_owner_id
+            || (value.author == owner_at && !state.ownership.is_deactivated_at(&value.author, at));
+        if !is_active_owner
             && !state
                 .members
                 .members
@@ -428,7 +457,7 @@ impl TopicIndexV1 {
         }
         let author_key = crate::board_state::roles::signer_key(state, parameters, &value.author)?;
         if let Some(signer_key) = &entry.signer_key {
-            if MemberId::from(signer_key) != value.author {
+            if MemberId::from(signer_key) != value.author || *signer_key != author_key {
                 return Err("topic entry signer is not the author".to_string());
             }
         }
@@ -452,20 +481,17 @@ impl TopicIndexV1 {
             if state.sections.chain(&section) != value.section_chain {
                 return Err("topic section chain does not match the board".to_string());
             }
-            if !section_value.allowed_roles.is_empty() {
-                let owner = state.ownership.current_owner(parameters);
-                if value.author != owner
-                    && value.author != parameters.owner_id()
-                    && !is_board_admin(state, &value.author)
-                {
-                    let allowed = state
-                        .roles
-                        .active_roles_of(&value.author)
-                        .iter()
-                        .any(|role| section_value.allowed_roles.contains(&role.id));
-                    if !allowed {
-                        return Err("topic author cannot post in this section".to_string());
-                    }
+            if !section_value.allowed_roles.is_empty()
+                && !is_active_owner
+                && !is_board_admin(state, &value.author)
+            {
+                let allowed = state
+                    .roles
+                    .active_roles_of(&value.author)
+                    .iter()
+                    .any(|role| section_value.allowed_roles.contains(&role.id));
+                if !allowed {
+                    return Err("topic author cannot post in this section".to_string());
                 }
             }
         }
@@ -482,8 +508,8 @@ impl TopicIndexV1 {
         if self.entry(&value.topic_id).is_none() {
             return Err("activity targets a missing topic".to_string());
         }
-        if value.generation == 0 {
-            return Err("activity generation must be positive".to_string());
+        if value.generation == 0 || value.generation == u64::MAX {
+            return Err("activity generation is out of range".to_string());
         }
         if value.part > MAX_TOPIC_PARTS {
             return Err("activity part is out of range".to_string());
@@ -495,13 +521,12 @@ impl TopicIndexV1 {
             return Err("topic pending approvals are out of range".to_string());
         }
         let signer = entry.signer.unwrap_or(parameters.owner_id());
-        let is_authorized_member = signer == parameters.owner_id()
-            || signer == state.ownership.current_owner(parameters)
-            || state
-                .admin
-                .admins
-                .iter()
-                .any(|admin| admin.admin.id() == signer)
+        let at = crate::board_state::rate_limit::system_time_from_ms(value.last_activity);
+        let owner_at = state.ownership.owner_at(parameters, at);
+        let current_owner = state.ownership.current_owner(parameters);
+        let is_authorized_member = signer == current_owner
+            || (signer == owner_at && !state.ownership.is_deactivated_at(&signer, at))
+            || is_board_admin(state, &signer)
             || state
                 .members
                 .members
@@ -551,19 +576,35 @@ impl TopicIndexV1 {
                 state.sections.chain(&manifest_section)
             }
         };
-        if value.generation == 0 {
-            return Err("topic flag generation must be positive".to_string());
+        if value.generation == 0 || value.generation == u64::MAX {
+            return Err("topic flag generation is out of range".to_string());
         }
         if value.kind == TopicFlagKind::Merged {
-            if value.value && value.destination.is_none() {
-                return Err("a merged topic needs a destination".to_string());
+            if value.part.is_some() {
+                return Err("a merge flag cannot carry a part".to_string());
             }
-            if value.destination == Some(value.topic_id) {
-                return Err("a topic cannot merge into itself".to_string());
-            }
-            if let Some(destination) = value.destination {
+            if !value.value {
+                if value.destination.is_some()
+                    || value.section.is_some()
+                    || !value.section_chain.is_empty()
+                    || !value.destination_sections.is_empty()
+                {
+                    return Err(
+                        "an inactive merge flag cannot carry destination fields".to_string()
+                    );
+                }
+            } else {
+                let destination = value
+                    .destination
+                    .ok_or("a merged topic needs a destination")?;
+                if destination == value.topic_id {
+                    return Err("a topic cannot merge into itself".to_string());
+                }
                 if self.entry(&destination).is_some() {
-                    if value.section.is_some() || !value.section_chain.is_empty() {
+                    if value.section.is_some()
+                        || !value.section_chain.is_empty()
+                        || !value.destination_sections.is_empty()
+                    {
                         return Err("a local merge flag cannot move the section".to_string());
                     }
                 } else {
@@ -580,13 +621,15 @@ impl TopicIndexV1 {
             if !value.value {
                 return Err("a section move flag must be active".to_string());
             }
+            if value.destination.is_some() || value.part.is_some() {
+                return Err(
+                    "a section move cannot carry a topic destination or part".to_string(),
+                );
+            }
             let section = value
                 .section
                 .ok_or("a section move needs a destination section")?;
             verify_flag_destination(state, parameters, value, section)?;
-            if value.destination.is_some() {
-                return Err("a section move cannot carry a topic destination".to_string());
-            }
             if value.scope_chain != chain {
                 return Err("a section move must name the current section chain".to_string());
             }
@@ -605,12 +648,19 @@ impl TopicIndexV1 {
             if value.destination.is_some()
                 || value.section.is_some()
                 || !value.section_chain.is_empty()
+                || !value.destination_sections.is_empty()
             {
                 return Err("a continuation flag only carries a part".to_string());
             }
+            if value.scope_chain.len() > crate::board_state::sections::MAX_SECTION_CHAIN {
+                return Err("continuation flag scope chain is too deep".to_string());
+            }
             let signer = entry.signer.unwrap_or(parameters.owner_id());
-            let is_member = signer == parameters.owner_id()
-                || signer == state.ownership.current_owner(parameters)
+            let at = crate::board_state::rate_limit::system_time_from_ms(value.created_at);
+            let owner_at = state.ownership.owner_at(parameters, at);
+            let current_owner = state.ownership.current_owner(parameters);
+            let is_member = signer == current_owner
+                || (signer == owner_at && !state.ownership.is_deactivated_at(&signer, at))
                 || state
                     .members
                     .members
@@ -670,7 +720,6 @@ impl TopicIndexV1 {
         )
     }
 
-
     fn verify_report(
         &self,
         state: &ChatBoardStateV1,
@@ -681,14 +730,27 @@ impl TopicIndexV1 {
         if self.entry(&value.topic_id).is_none() {
             return Err("report targets a missing topic".to_string());
         }
-        if value.generation == 0 {
-            return Err("report generation must be positive".to_string());
+        if value.generation == 0 || value.generation == u64::MAX {
+            return Err("report generation is out of range".to_string());
         }
         if value.body.declared_len() > MAX_TOPIC_REPORT_BYTES {
             return Err("report body is too large".to_string());
         }
-        let required = state.required_sig_algs()?;
         let signer = value.reporter;
+        let at = crate::board_state::rate_limit::system_time_from_ms(value.created_at);
+        let owner_at = state.ownership.owner_at(parameters, at);
+        let current_owner = state.ownership.current_owner(parameters);
+        let is_member = signer == current_owner
+            || (signer == owner_at && !state.ownership.is_deactivated_at(&signer, at))
+            || state
+                .members
+                .members
+                .iter()
+                .any(|member| member.member.id() == signer);
+        if !is_member {
+            return Err("only a board member can report".to_string());
+        }
+        let required = state.required_sig_algs()?;
         let key = Self::member_key(state, parameters, signer, None)?;
         verify_struct_with_algs(
             SIGNING_DOMAIN_BOARD,
@@ -697,19 +759,8 @@ impl TopicIndexV1 {
             &key,
             &required,
         )
-        .map_err(|error| format!("invalid report signature: {error}"))?;
-        if signer != parameters.owner_id()
-            && !state
-                .members
-                .members
-                .iter()
-                .any(|member| member.member.id() == signer)
-        {
-            return Err("only a board member can report".to_string());
-        }
-        Ok(())
+        .map_err(|error| format!("invalid report signature: {error}"))
     }
-
 
     fn verify_report_resolution(
         &self,
@@ -725,8 +776,8 @@ impl TopicIndexV1 {
         }) {
             return Err("resolution targets a missing report".to_string());
         }
-        if value.generation == 0 {
-            return Err("resolution generation must be positive".to_string());
+        if value.generation == 0 || value.generation == u64::MAX {
+            return Err("resolution generation is out of range".to_string());
         }
         let required = state.required_sig_algs()?;
         let signer = value.resolved_by;
@@ -791,16 +842,17 @@ impl TopicIndexV1 {
     /// Keep the highest-generation record per key (matching `apply_delta`
     /// tie-breakers) and restore canonical sort order.
     fn dedup_highest(&mut self) {
-        self.entries.sort_by_key(|entry| {
+        self.entries.sort_by_cached_key(|entry| {
             (
                 entry.entry.topic_id.0 .0,
                 std::cmp::Reverse(entry.entry.generation),
                 entry.digest(),
+                sig_tie_hash(&entry.signature),
             )
         });
         self.entries.dedup_by_key(|entry| entry.entry.topic_id);
 
-        self.activity.sort_by_key(|entry| {
+        self.activity.sort_by_cached_key(|entry| {
             (
                 entry.activity.topic_id.0 .0,
                 std::cmp::Reverse(entry.activity.generation),
@@ -809,19 +861,20 @@ impl TopicIndexV1 {
         });
         self.activity.dedup_by_key(|entry| entry.activity.topic_id);
 
-        self.flags.sort_by_key(|entry| {
+        self.flags.sort_by_cached_key(|entry| {
             (
                 entry.flag.topic_id.0 .0,
                 entry.flag.kind,
                 std::cmp::Reverse(entry.flag.generation),
                 entry.flag.value,
                 entry.digest(),
+                sig_tie_hash(&entry.signature),
             )
         });
         self.flags
             .dedup_by_key(|entry| (entry.flag.topic_id, entry.flag.kind));
 
-        self.reports.sort_by_key(|entry| {
+        self.reports.sort_by_cached_key(|entry| {
             (
                 entry.report.topic_id.0 .0,
                 entry.report.post_id.map(|id| id.0 .0),
@@ -838,7 +891,7 @@ impl TopicIndexV1 {
             )
         });
 
-        self.report_resolutions.sort_by_key(|entry| {
+        self.report_resolutions.sort_by_cached_key(|entry| {
             (
                 entry.resolution.topic_id.0 .0,
                 entry.resolution.post_id.map(|id| id.0 .0),
@@ -857,6 +910,191 @@ impl TopicIndexV1 {
 
         self.sort();
     }
+
+    fn enforce_deterministic_caps(
+        &mut self,
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) {
+        let has_extra_pages = state.mode == crate::board_state::BoardModeV1::SectionedTopicIndex
+            && state
+                .topic_pages
+                .0
+                .as_ref()
+                .is_some_and(|list| !list.data.pages.is_empty());
+
+        // 1. Entries: per-author sliding window rate limit, then global cap.
+        let mut by_author: BTreeMap<MemberId, Vec<AuthorizedTopicEntryV1>> = BTreeMap::new();
+        for entry in std::mem::take(&mut self.entries) {
+            by_author.entry(entry.entry.author).or_default().push(entry);
+        }
+        let mut kept_entries = Vec::new();
+        for mut list in by_author.into_values() {
+            list.sort_by_key(|e| (e.entry.created_at, e.entry.topic_id));
+            let mut accepted_times: Vec<i64> = Vec::new();
+            for entry in list {
+                let t = entry.entry.created_at;
+                let in_window = accepted_times
+                    .iter()
+                    .filter(|&&prev| t.saturating_sub(prev) < TOPIC_RATE_WINDOW_MS)
+                    .count();
+                if in_window < MAX_TOPICS_PER_WINDOW {
+                    accepted_times.push(t);
+                    kept_entries.push(entry);
+                }
+            }
+        }
+        if kept_entries.len() > MAX_TOPICS {
+            kept_entries.sort_by_key(|e| (e.entry.created_at, e.entry.topic_id));
+            kept_entries.truncate(MAX_TOPICS);
+        }
+        self.entries = kept_entries;
+
+        let live_topics: HashSet<TopicId> =
+            self.entries.iter().map(|e| e.entry.topic_id).collect();
+
+        // 2. Activity: drop orphaned & cap.
+        self.activity
+            .retain(|a| live_topics.contains(&a.activity.topic_id));
+        if self.activity.len() > MAX_TOPIC_ACTIVITY {
+            self.activity
+                .sort_by_key(|a| (std::cmp::Reverse(a.activity.last_activity), a.activity.topic_id));
+            self.activity.truncate(MAX_TOPIC_ACTIVITY);
+        }
+
+        // 3. Flags: drop orphaned (unless extra pages exist), enforce non-mod Part caps & total cap.
+        if !has_extra_pages {
+            self.flags.retain(|f| live_topics.contains(&f.flag.topic_id));
+        }
+        let founding_owner = parameters.owner_id();
+        let mut part_by_member: BTreeMap<MemberId, Vec<AuthorizedTopicFlagV1>> = BTreeMap::new();
+        let mut kept_flags = Vec::with_capacity(self.flags.len());
+        for flag in std::mem::take(&mut self.flags) {
+            let signer = flag.signer.unwrap_or(founding_owner);
+            if flag.flag.kind != TopicFlagKind::Part
+                || Self::is_privileged_part_signer(state, parameters, &signer, flag.flag.created_at)
+            {
+                kept_flags.push(flag);
+            } else {
+                part_by_member.entry(signer).or_default().push(flag);
+            }
+        }
+        for mut list in part_by_member.into_values() {
+            list.sort_by_key(|f| (f.flag.created_at, f.flag.topic_id, f.flag.kind));
+            let mut window_kept = Vec::with_capacity(list.len());
+            let mut accepted_times: Vec<i64> = Vec::new();
+            for flag in list {
+                let t = flag.flag.created_at;
+                let in_window = accepted_times
+                    .iter()
+                    .filter(|&&prev| t.saturating_sub(prev) < TOPIC_RATE_WINDOW_MS)
+                    .count();
+                if in_window < MAX_TOPICS_PER_WINDOW {
+                    accepted_times.push(t);
+                    window_kept.push(flag);
+                }
+            }
+            if window_kept.len() > MAX_NON_MODERATOR_PART_FLAGS {
+                window_kept.sort_by(|a, b| {
+                    (b.flag.created_at, b.flag.topic_id, b.flag.kind)
+                        .cmp(&(a.flag.created_at, a.flag.topic_id, a.flag.kind))
+                });
+                window_kept.truncate(MAX_NON_MODERATOR_PART_FLAGS);
+            }
+            kept_flags.extend(window_kept);
+        }
+        if kept_flags.len() > MAX_TOPIC_FLAGS {
+            kept_flags.sort_by_cached_key(|f| {
+                let signer = f.signer.unwrap_or(founding_owner);
+                let is_priv = f.flag.kind != TopicFlagKind::Part
+                    || Self::is_privileged_part_signer(
+                        state,
+                        parameters,
+                        &signer,
+                        f.flag.created_at,
+                    );
+                (
+                    std::cmp::Reverse(is_priv),
+                    std::cmp::Reverse(f.flag.created_at),
+                    f.flag.topic_id,
+                    f.flag.kind,
+                )
+            });
+            kept_flags.truncate(MAX_TOPIC_FLAGS);
+        }
+        self.flags = kept_flags;
+
+        // 4. Reports: drop orphaned, per-reporter sliding window, then global cap.
+        let mut by_reporter: BTreeMap<MemberId, Vec<AuthorizedTopicReportV1>> = BTreeMap::new();
+        for report in std::mem::take(&mut self.reports) {
+            if live_topics.contains(&report.report.topic_id) {
+                by_reporter
+                    .entry(report.report.reporter)
+                    .or_default()
+                    .push(report);
+            }
+        }
+        let mut kept_reports = Vec::new();
+        for mut list in by_reporter.into_values() {
+            list.sort_by_key(|r| {
+                (
+                    r.report.created_at,
+                    r.report.topic_id,
+                    r.report.post_id,
+                    r.report.reporter,
+                )
+            });
+            let mut accepted_times: Vec<i64> = Vec::new();
+            for report in list {
+                let t = report.report.created_at;
+                let in_window = accepted_times
+                    .iter()
+                    .filter(|&&prev| t.saturating_sub(prev) < REPORT_RATE_WINDOW_MS)
+                    .count();
+                if in_window < MAX_REPORTS_PER_WINDOW {
+                    accepted_times.push(t);
+                    kept_reports.push(report);
+                }
+            }
+        }
+        if kept_reports.len() > MAX_TOPIC_REPORTS {
+            kept_reports.sort_by_key(|r| {
+                (
+                    r.report.created_at,
+                    r.report.topic_id,
+                    r.report.post_id,
+                    r.report.reporter,
+                )
+            });
+            kept_reports.truncate(MAX_TOPIC_REPORTS);
+        }
+        self.reports = kept_reports;
+
+        // 5. Report resolutions: drop those targeting missing/evicted reports & cap.
+        let live_reports: HashSet<TopicReportKey> = self
+            .reports
+            .iter()
+            .map(|r| (r.report.topic_id, r.report.post_id, r.report.reporter))
+            .collect();
+        self.report_resolutions.retain(|res| {
+            live_reports.contains(&(
+                res.resolution.topic_id,
+                res.resolution.post_id,
+                res.resolution.reporter,
+            ))
+        });
+        if self.report_resolutions.len() > MAX_TOPIC_REPORTS {
+            self.report_resolutions.sort_by_key(|res| {
+                (
+                    res.resolution.created_at,
+                    res.resolution.topic_id,
+                    res.resolution.post_id,
+                    res.resolution.reporter,
+                )
+            });
+            self.report_resolutions.truncate(MAX_TOPIC_REPORTS);
+        }
+    }
 }
 
 impl ComposableState for TopicIndexV1 {
@@ -871,21 +1109,21 @@ impl ComposableState for TopicIndexV1 {
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
         self.verify_limits()?;
-        let mut topics = HashSet::new();
+        let mut topics = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
             if !topics.insert(entry.entry.topic_id) {
                 return Err("duplicate topic".to_string());
             }
             self.verify_entry(parent_state, parameters, entry)?;
         }
-        let mut activity = HashSet::new();
+        let mut activity = HashSet::with_capacity(self.activity.len());
         for entry in &self.activity {
             if !activity.insert(entry.activity.topic_id) {
                 return Err("duplicate topic activity".to_string());
             }
             self.verify_activity(parent_state, parameters, entry)?;
         }
-        let mut flags = HashSet::new();
+        let mut flags = HashSet::with_capacity(self.flags.len());
         for entry in &self.flags {
             if !flags.insert((entry.flag.topic_id, entry.flag.kind)) {
                 return Err("duplicate topic flag".to_string());
@@ -893,7 +1131,7 @@ impl ComposableState for TopicIndexV1 {
             self.verify_flag(parent_state, parameters, entry)?;
         }
         self.verify_part_flag_caps(parent_state, parameters)?;
-        let mut reports = HashSet::new();
+        let mut reports = HashSet::with_capacity(self.reports.len());
         for entry in &self.reports {
             if !reports.insert((
                 entry.report.topic_id,
@@ -904,7 +1142,7 @@ impl ComposableState for TopicIndexV1 {
             }
             self.verify_report(parent_state, parameters, entry)?;
         }
-        let mut resolutions = HashSet::new();
+        let mut resolutions = HashSet::with_capacity(self.report_resolutions.len());
         for entry in &self.report_resolutions {
             if !resolutions.insert((
                 entry.resolution.topic_id,
@@ -933,6 +1171,7 @@ impl ComposableState for TopicIndexV1 {
                         TopicEntryState {
                             generation: entry.entry.generation,
                             digest: entry.digest(),
+                            sig_tie: sig_tie(&entry.signature),
                         },
                     )
                 })
@@ -960,6 +1199,7 @@ impl ComposableState for TopicIndexV1 {
                             generation: entry.flag.generation,
                             value: entry.flag.value,
                             digest: entry.digest(),
+                            sig_tie: sig_tie(&entry.signature),
                         },
                     )
                 })
@@ -1009,9 +1249,12 @@ impl ComposableState for TopicIndexV1 {
                     .entries
                     .get(&entry.entry.topic_id)
                     .map(|known| {
+                        let dig = entry.digest();
                         known.generation < entry.entry.generation
                             || (known.generation == entry.entry.generation
-                                && entry.digest() < known.digest)
+                                && (dig < known.digest
+                                    || (dig == known.digest
+                                        && sig_tie(&entry.signature) < known.sig_tie)))
                     })
                     .unwrap_or(true)
             })
@@ -1041,11 +1284,14 @@ impl ComposableState for TopicIndexV1 {
                     .flags
                     .get(&(entry.flag.topic_id, entry.flag.kind))
                     .map(|known| {
+                        let dig = entry.digest();
                         known.generation < entry.flag.generation
                             || (known.generation == entry.flag.generation
                                 && ((!entry.flag.value && known.value)
                                     || (entry.flag.value == known.value
-                                        && entry.digest() < known.digest)))
+                                        && (dig < known.digest
+                                            || (dig == known.digest
+                                                && sig_tie(&entry.signature) < known.sig_tie)))))
                     })
                     .unwrap_or(true)
             })
@@ -1115,10 +1361,11 @@ impl ComposableState for TopicIndexV1 {
         parameters: &Self::Parameters,
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
+        let mut next = self.clone();
         if let Some(delta) = delta {
             for entry in &delta.entries {
-                self.verify_entry(parent_state, parameters, entry)?;
-                match self
+                next.verify_entry(parent_state, parameters, entry)?;
+                match next
                     .entries
                     .iter_mut()
                     .find(|existing| existing.entry.topic_id == entry.entry.topic_id)
@@ -1127,19 +1374,35 @@ impl ComposableState for TopicIndexV1 {
                         if existing.entry.author != entry.entry.author {
                             return Err("topic entry update cannot change author".to_string());
                         }
+                        if existing.entry.created_at != entry.entry.created_at
+                            || existing.entry.header_hash != entry.entry.header_hash
+                            || existing.entry.part != entry.entry.part
+                            || existing.entry.section != entry.entry.section
+                            || existing.entry.section_chain != entry.entry.section_chain
+                        {
+                            return Err(
+                                "topic entry update cannot change immutable topic metadata"
+                                    .to_string(),
+                            );
+                        }
+                        let new_dig = entry.digest();
+                        let old_dig = existing.digest();
                         let take = entry.entry.generation > existing.entry.generation
                             || (entry.entry.generation == existing.entry.generation
-                                && entry.digest() < existing.digest());
+                                && (new_dig < old_dig
+                                    || (new_dig == old_dig
+                                        && sig_tie_hash(&entry.signature)
+                                            < sig_tie_hash(&existing.signature))));
                         if take {
                             *existing = entry.clone();
                         }
                     }
-                    None => self.entries.push(entry.clone()),
+                    None => next.entries.push(entry.clone()),
                 }
             }
             for entry in &delta.activity {
-                self.verify_activity(parent_state, parameters, entry)?;
-                match self
+                next.verify_activity(parent_state, parameters, entry)?;
+                match next
                     .activity
                     .iter_mut()
                     .find(|existing| existing.activity.topic_id == entry.activity.topic_id)
@@ -1153,33 +1416,38 @@ impl ComposableState for TopicIndexV1 {
                             *existing = entry.clone();
                         }
                     }
-                    None => self.activity.push(entry.clone()),
+                    None => next.activity.push(entry.clone()),
                 }
             }
             for entry in &delta.flags {
-                self.verify_flag(parent_state, parameters, entry)?;
-                match self.flags.iter_mut().find(|existing| {
+                next.verify_flag(parent_state, parameters, entry)?;
+                match next.flags.iter_mut().find(|existing| {
                     existing.flag.topic_id == entry.flag.topic_id
                         && existing.flag.kind == entry.flag.kind
                 }) {
                     Some(existing) => {
+                        let new_dig = entry.digest();
+                        let old_dig = existing.digest();
                         let take = entry.flag.generation > existing.flag.generation
                             || (entry.flag.generation == existing.flag.generation
                                 && !entry.flag.value
                                 && existing.flag.value)
                             || (entry.flag.generation == existing.flag.generation
                                 && entry.flag.value == existing.flag.value
-                                && entry.digest() < existing.digest());
+                                && (new_dig < old_dig
+                                    || (new_dig == old_dig
+                                        && sig_tie_hash(&entry.signature)
+                                            < sig_tie_hash(&existing.signature))));
                         if take {
                             *existing = entry.clone();
                         }
                     }
-                    None => self.flags.push(entry.clone()),
+                    None => next.flags.push(entry.clone()),
                 }
             }
             for entry in &delta.reports {
-                self.verify_report(parent_state, parameters, entry)?;
-                match self.reports.iter_mut().find(|existing| {
+                next.verify_report(parent_state, parameters, entry)?;
+                match next.reports.iter_mut().find(|existing| {
                     existing.report.topic_id == entry.report.topic_id
                         && existing.report.post_id == entry.report.post_id
                         && existing.report.reporter == entry.report.reporter
@@ -1193,12 +1461,12 @@ impl ComposableState for TopicIndexV1 {
                             *existing = entry.clone();
                         }
                     }
-                    None => self.reports.push(entry.clone()),
+                    None => next.reports.push(entry.clone()),
                 }
             }
             for entry in &delta.report_resolutions {
-                self.verify_report_resolution(parent_state, parameters, entry)?;
-                match self.report_resolutions.iter_mut().find(|existing| {
+                next.verify_report_resolution(parent_state, parameters, entry)?;
+                match next.report_resolutions.iter_mut().find(|existing| {
                     existing.resolution.topic_id == entry.resolution.topic_id
                         && existing.resolution.post_id == entry.resolution.post_id
                         && existing.resolution.reporter == entry.resolution.reporter
@@ -1212,13 +1480,17 @@ impl ComposableState for TopicIndexV1 {
                             *existing = entry.clone();
                         }
                     }
-                    None => self.report_resolutions.push(entry.clone()),
+                    None => next.report_resolutions.push(entry.clone()),
                 }
             }
         }
-        self.dedup_highest();
-        self.verify_part_flag_caps(parent_state, parameters)?;
-        self.verify_limits()
+        next.dedup_highest();
+        next.enforce_deterministic_caps(parent_state, parameters);
+        next.sort();
+        next.verify_part_flag_caps(parent_state, parameters)?;
+        next.verify_limits()?;
+        *self = next;
+        Ok(())
     }
 }
 
@@ -1242,7 +1514,6 @@ impl TopicIndexV1 {
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         let founding_owner = parameters.owner_id();
-        let current_owner = state.ownership.current_owner(parameters);
         let mut counts: std::collections::HashMap<MemberId, usize> =
             std::collections::HashMap::new();
         let mut non_mod_events = Vec::new();
@@ -1251,15 +1522,7 @@ impl TopicIndexV1 {
                 continue;
             }
             let signer = entry.signer.unwrap_or(founding_owner);
-            let is_privileged = signer == founding_owner
-                || signer == current_owner
-                || is_board_admin(state, &signer)
-                || state
-                    .roles
-                    .active_roles_of(&signer)
-                    .iter()
-                    .any(|role| role.can_move_posts);
-            if is_privileged {
+            if Self::is_privileged_part_signer(state, parameters, &signer, entry.flag.created_at) {
                 continue;
             }
             let count = counts.entry(signer).or_insert(0);
@@ -1360,18 +1623,25 @@ impl TopicIndexV1 {
                 && self.verify_report(state, parameters, entry).is_ok()
         });
         self.reports = reports;
+        let live_reports: HashSet<TopicReportKey> = self
+            .reports
+            .iter()
+            .map(|r| (r.report.topic_id, r.report.post_id, r.report.reporter))
+            .collect();
         let mut resolutions = std::mem::take(&mut self.report_resolutions);
         resolutions.retain(|entry| {
-            live.contains(&entry.resolution.topic_id)
-                && self.reports.iter().any(|report| {
-                    report.report.topic_id == entry.resolution.topic_id
-                        && report.report.post_id == entry.resolution.post_id
-                        && report.report.reporter == entry.resolution.reporter
-                })
-                && self.verify_report_resolution(state, parameters, entry).is_ok()
+            live_reports.contains(&(
+                entry.resolution.topic_id,
+                entry.resolution.post_id,
+                entry.resolution.reporter,
+            )) && self
+                .verify_report_resolution(state, parameters, entry)
+                .is_ok()
         });
         self.report_resolutions = resolutions;
         self.dedup_highest();
+        self.enforce_deterministic_caps(state, parameters);
+        self.sort();
     }
 
     pub fn section_chain_for(&self, sections: &SectionsV1, section: Option<SectionId>) -> Vec<SectionId> {
@@ -1379,6 +1649,68 @@ impl TopicIndexV1 {
             .map(|section| sections.chain(&section))
             .unwrap_or_default()
     }
+}
+
+/// Validate a flag's embedded `destination_sections` proof records against
+/// `section` and `section_chain`. Shared between `TopicIndexV1` and
+/// `SectionPageStateV1` so cross-section move/merge proofs obey identical
+/// bounds, uniqueness, chain membership, and non-deletion rules.
+pub(crate) fn verify_flag_destination_sections(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    destination_sections: &[AuthorizedSectionV1],
+    section_chain: &[SectionId],
+    section: SectionId,
+    check_board_freshness: bool,
+) -> Result<(), String> {
+    use crate::board_state::sections::MAX_SECTION_CHAIN;
+
+    if destination_sections.len() > MAX_SECTION_CHAIN || section_chain.len() > MAX_SECTION_CHAIN {
+        return Err("destination section proof exceeds maximum chain depth".to_string());
+    }
+    let chain_ids: HashSet<SectionId> = section_chain.iter().copied().collect();
+    let mut seen_ids = HashSet::with_capacity(destination_sections.len());
+    for entry in destination_sections {
+        if !seen_ids.insert(entry.section.id) {
+            return Err("destination section proof contains duplicate sections".to_string());
+        }
+        if entry.section.deleted {
+            return Err("destination section proof contains a deleted section".to_string());
+        }
+        if !chain_ids.contains(&entry.section.id) {
+            return Err("destination section proof contains an unrelated section".to_string());
+        }
+    }
+    let proof = SectionsV1 {
+        sections: destination_sections.to_vec(),
+    };
+    if !proof.exists(&section) {
+        return Err("the new section proof does not contain the section".to_string());
+    }
+    if proof.chain(&section) != section_chain {
+        return Err("the new section chain does not match the proof".to_string());
+    }
+    for entry in destination_sections {
+        proof.verify_record(state, parameters, entry)?;
+        if check_board_freshness {
+            if let Some(board_sec) = state
+                .sections
+                .sections
+                .iter()
+                .find(|s| s.section.id == entry.section.id)
+            {
+                if board_sec.section.deleted
+                    || board_sec.section.generation > entry.section.generation
+                {
+                    return Err(
+                        "destination section proof is superseded by newer board section state"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validate the destination of a move or cross-section merge. A child board
@@ -1399,19 +1731,14 @@ fn verify_flag_destination(
         }
         return Ok(());
     }
-    let proof = SectionsV1 {
-        sections: value.destination_sections.clone(),
-    };
-    if !proof.exists(&section) {
-        return Err("the new section proof does not contain the section".to_string());
-    }
-    if proof.chain(&section) != value.section_chain {
-        return Err("the new section chain does not match the proof".to_string());
-    }
-    for entry in &value.destination_sections {
-        state.sections.verify_record(state, parameters, entry)?;
-    }
-    Ok(())
+    verify_flag_destination_sections(
+        state,
+        parameters,
+        &value.destination_sections,
+        &value.section_chain,
+        section,
+        true,
+    )
 }
 
 #[cfg(test)]

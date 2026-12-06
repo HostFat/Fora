@@ -104,8 +104,8 @@ impl SectionV1 {
     }
 
     pub fn verify_basics(&self) -> Result<(), String> {
-        if self.generation == 0 {
-            return Err("section generation must be positive".to_string());
+        if self.generation == 0 || self.generation == u64::MAX {
+            return Err("section generation must be positive and below u64::MAX".to_string());
         }
         if self.name.chars().count() > MAX_SECTION_NAME {
             return Err("section name is too long".to_string());
@@ -195,12 +195,33 @@ pub struct SectionState {
     pub digest: i64,
     #[serde(default)]
     pub sig_tie: [u8; 32],
+    #[serde(default)]
+    pub signer_active: bool,
+    #[serde(default)]
+    pub owner_epoch: u32,
+}
+
+fn section_epoch_u32(state: &ChatBoardStateV1, entry: &AuthorizedSectionV1) -> u32 {
+    u32::try_from(state.ownership.epoch_at(entry.section.signed_at)).unwrap_or(u32::MAX)
 }
 
 fn section_rank(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
     entry: &AuthorizedSectionV1,
-) -> (u64, bool, std::cmp::Reverse<i64>, std::cmp::Reverse<[u8; 32]>) {
+) -> (
+    bool,
+    u32,
+    u64,
+    bool,
+    std::cmp::Reverse<i64>,
+    std::cmp::Reverse<[u8; 32]>,
+) {
+    let signer = entry.signer_id(parameters);
+    let active = crate::board_state::roles::is_active_admin_signer(state, parameters, &signer);
     (
+        active,
+        section_epoch_u32(state, entry),
         entry.section.generation,
         entry.section.deleted,
         std::cmp::Reverse(entry.digest()),
@@ -266,7 +287,7 @@ impl SectionsV1 {
 
     pub fn next_generation(&self, id: &SectionId) -> u64 {
         self.section_including_deleted(id)
-            .map(|section| section.generation + 1)
+            .map(|section| section.generation.checked_add(1).unwrap_or(u64::MAX - 1))
             .unwrap_or(1)
     }
 
@@ -333,7 +354,7 @@ impl SectionsV1 {
     fn enforce_cap_and_sort(&mut self) {
         if self.sections.len() > MAX_SECTIONS {
             self.sections
-                .sort_by(|a, b| section_retention_rank(b).cmp(&section_retention_rank(a)));
+                .sort_by_key(|entry| std::cmp::Reverse(section_retention_rank(entry)));
             self.sections.truncate(MAX_SECTIONS);
         }
         self.sort();
@@ -379,13 +400,11 @@ impl SectionsV1 {
         let mut sections = std::mem::take(&mut self.sections);
         sections.retain(|entry| self.verify_entry(state, parameters, entry).is_ok());
         self.sections = sections;
-        self.sections.sort_by(|a, b| {
-            a.section
-                .id
-                .0
-                 .0
-                .cmp(&b.section.id.0 .0)
-                .then_with(|| section_rank(b).cmp(&section_rank(a)))
+        self.sections.sort_by_cached_key(|entry| {
+            (
+                entry.section.id.0 .0,
+                std::cmp::Reverse(section_rank(state, parameters, entry)),
+            )
         });
         self.sections.dedup_by_key(|entry| entry.section.id);
         self.break_parent_cycles();
@@ -439,8 +458,8 @@ impl ComposableState for SectionsV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
     ) -> Self::Summary {
         let retention_floor = if self.sections.len() >= MAX_SECTIONS {
             self.sections
@@ -455,6 +474,7 @@ impl ComposableState for SectionsV1 {
                 .sections
                 .iter()
                 .map(|entry| {
+                    let signer = entry.signer_id(parameters);
                     (
                         entry.section.id,
                         SectionState {
@@ -462,6 +482,12 @@ impl ComposableState for SectionsV1 {
                             deleted: entry.section.deleted,
                             digest: entry.digest(),
                             sig_tie: crate::crypto::sig_tie_hash(&entry.signature),
+                            signer_active: crate::board_state::roles::is_active_admin_signer(
+                                parent_state,
+                                parameters,
+                                &signer,
+                            ),
+                            owner_epoch: section_epoch_u32(parent_state, entry),
                         },
                     )
                 })
@@ -472,18 +498,20 @@ impl ComposableState for SectionsV1 {
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         let sections: Vec<_> = self
             .sections
             .iter()
             .filter(|entry| {
-                let my_rank = section_rank(entry);
+                let my_rank = section_rank(parent_state, parameters, entry);
                 match old_state_summary.sections.get(&entry.section.id) {
                     Some(known) => {
                         let known_rank = (
+                            known.signer_active,
+                            known.owner_epoch,
                             known.generation,
                             known.deleted,
                             std::cmp::Reverse(known.digest),
@@ -521,24 +549,29 @@ impl ComposableState for SectionsV1 {
         if let Some(delta) = delta {
             for entry in &delta.sections {
                 self.verify_entry(parent_state, parameters, entry)?;
-                match self
+            }
+            let mut combined = self.clone();
+            for entry in &delta.sections {
+                let incoming_rank = section_rank(parent_state, parameters, entry);
+                match combined
                     .sections
                     .iter_mut()
                     .find(|existing| existing.section.id == entry.section.id)
                 {
                     Some(existing) => {
-                        if section_rank(entry) > section_rank(existing) {
+                        if incoming_rank > section_rank(parent_state, parameters, existing) {
                             *existing = entry.clone();
                         }
                     }
-                    None => self.sections.push(entry.clone()),
+                    None => combined.sections.push(entry.clone()),
                 }
             }
+            combined.sort();
+            combined.sections.dedup_by_key(|entry| entry.section.id);
+            combined.break_parent_cycles();
+            combined.enforce_cap_and_sort();
+            *self = combined;
         }
-        self.sort();
-        self.sections.dedup_by_key(|entry| entry.section.id);
-        self.break_parent_cycles();
-        self.enforce_cap_and_sort();
         Ok(())
     }
 }
@@ -730,7 +763,7 @@ mod tests {
             assert_eq!(decoded.sort_order, s.sort_order);
         }
 
-        let mut list = vec![s1.clone(), s2.clone(), s3.clone()];
+        let mut list = [s1.clone(), s2.clone(), s3.clone()];
         list.sort_by_key(|s| s.display_order_key());
         assert_eq!(list[0].id, s3.id);
         assert_eq!(list[1].id, s2.id);

@@ -17,14 +17,20 @@
 //!    re-probed in the same session, and at most `MAX_CONCURRENT_PROBES` legacy
 //!    probes run concurrently so empty shard buckets cannot flood the node.
 
+#[cfg(not(feature = "no-sync"))]
 use crate::components::app::send_client_request;
-use crate::constants::{contract_key_from_code_hash, load_contract_code, WasmAsset};
+#[cfg(not(feature = "no-sync"))]
+use crate::constants::load_contract_code;
+use crate::constants::{contract_key_from_code_hash, WasmAsset};
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{debug, info, warn};
-use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
+use freenet_stdlib::client_api::ContractResponse;
+use freenet_stdlib::prelude::{ContractInstanceId, ContractKey};
+#[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::prelude::{
-    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-    WrappedContract, WrappedState,
+    ContractContainer, ContractWasmAPIVersion, Parameters, WrappedContract, WrappedState,
 };
 use fora_core::board_state::activity::{ActivityParametersV1, ActivityStateV1};
 use fora_core::board_state::member_shards::{MemberShardParametersV1, MemberShardStateV1};
@@ -50,6 +56,14 @@ pub const MAX_AUTO_PROBE_GENERATIONS: usize = 5;
 /// empty shard scans.
 pub const MAX_CONCURRENT_PROBES: usize = 3;
 
+/// Evict silent/stalled legacy probe GETs after 30s so `ACTIVE_TARGETS` slots
+/// never leak permanently when a peer drops a response.
+const PROBE_TIMEOUT_MS: i64 = 30_000;
+
+fn now_ms() -> i64 {
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContractKind {
     Board,
@@ -63,6 +77,17 @@ pub enum ContractKind {
 }
 
 impl ContractKind {
+    pub const ALL: [Self; 8] = [
+        Self::Board,
+        Self::Section,
+        Self::Topic,
+        Self::Member,
+        Self::Profile,
+        Self::Secret,
+        Self::Moderation,
+        Self::Activity,
+    ];
+
     pub const fn wasm_asset(self) -> WasmAsset {
         match self {
             Self::Board => WasmAsset::BoardContract,
@@ -108,13 +133,39 @@ impl ContractKind {
             .iter()
             .any(|g| g.code_hash != current)
     }
+
+    /// True when this contract kind has at least one historical generation whose
+    /// version did NOT also change `section_contract`. Used so a board whose
+    /// sections already match the current `section_contract` still probes child
+    /// kinds that upgraded independently.
+    fn has_independent_legacy_generation(self) -> bool {
+        if self == Self::Section {
+            return false;
+        }
+        let current = self.wasm_asset().code_hash_bytes();
+        let section_current = Self::Section.wasm_asset().code_hash_bytes();
+        let section_versions: HashSet<&str> = Self::Section
+            .raw_legacy_entries()
+            .iter()
+            .filter(|g| g.code_hash != section_current)
+            .map(|g| g.version)
+            .collect();
+        self.raw_legacy_entries()
+            .iter()
+            .any(|g| g.code_hash != current && !section_versions.contains(g.version))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoardMigrationState {
-    /// Board was created on the current WASM (or all of its sections match the
-    /// current `section_contract` hash): skip child backward probing entirely.
+    /// Board was created locally on this exact WASM build: skip all child
+    /// backward probing entirely.
     FreshCurrent,
+    /// Board loaded from the network has sections whose contract IDs all match
+    /// the current `section_contract`: skip `Section` probing, and skip other
+    /// kinds unless they have an independent legacy generation without a
+    /// corresponding `Section` upgrade.
+    SectionsCurrent,
     /// Board root (or at least one section) originated from a previous WASM
     /// generation; child contracts should probe this version first on `NotFound`.
     MigratedFrom(&'static str),
@@ -133,6 +184,8 @@ struct ActiveProbe {
     remaining: Vec<LegacyContractGen>,
     /// The generation currently in flight.
     active_gen: LegacyContractGen,
+    /// Timestamp (ms) when the current legacy GET was dispatched.
+    started_at_ms: i64,
 }
 
 /// Result returned when a legacy backward probe successfully verified and
@@ -168,6 +221,32 @@ static EXHAUSTED_PROBES: LazyLock<Mutex<HashSet<(ContractKind, ContractInstanceI
 static PENDING_CARRY_FORWARD_SUBSCRIPTIONS: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Sweep any in-flight legacy probes older than `PROBE_TIMEOUT_MS` so dropped
+/// GETs cannot permanently occupy the `MAX_CONCURRENT_PROBES` budget.
+fn sweep_expired_probes(now: i64) {
+    if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let mut expired_targets = Vec::new();
+    if let Ok(mut probes) = IN_FLIGHT_PROBES.lock() {
+        probes.retain(|_, probe| {
+            let expired = now.saturating_sub(probe.started_at_ms) >= PROBE_TIMEOUT_MS;
+            if expired {
+                expired_targets.push((probe.kind, *probe.current_key.id()));
+            }
+            !expired
+        });
+        ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
+    }
+    if !expired_targets.is_empty() {
+        if let Ok(mut active) = ACTIVE_TARGETS.lock() {
+            for target in expired_targets {
+                active.remove(&target);
+            }
+        }
+    }
+}
+
 /// Clear all transient in-flight legacy probe state when the WebSocket
 /// connection resets so `ACTIVE_TARGETS` (cap 3) never leaks across disconnects.
 pub fn reset_on_disconnect() {
@@ -185,6 +264,7 @@ pub fn reset_on_disconnect() {
 
 /// True while a legacy backward probe for `(kind, current_id)` is in flight.
 pub fn is_probe_active(kind: ContractKind, current_id: ContractInstanceId) -> bool {
+    sweep_expired_probes(now_ms());
     ACTIVE_TARGETS
         .lock()
         .map(|active| active.contains(&(kind, current_id)))
@@ -263,6 +343,7 @@ pub async fn handle_host_error_not_found(contract_id_str: &str) -> bool {
     if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) == 0 {
         return false;
     }
+    sweep_expired_probes(now_ms());
     let matched = {
         let mut probes = IN_FLIGHT_PROBES.lock().unwrap_or_else(|e| e.into_inner());
         let found_key = probes
@@ -336,10 +417,13 @@ pub fn mark_board_migrated_from(owner: KeySetId, version: &'static str) {
 /// - If any non-deleted section stores a `SectionV1.contract` different from
 ///   the current `section_contract` ID, mark `LegacyUnknown` so children probe.
 /// - If the board has sections and every one matches the current hash (and it
-///   was not already marked migrated), mark `FreshCurrent` (0 child probes).
+///   was not already marked migrated/fresh), mark `SectionsCurrent` so
+///   `Section` skips probing while any child kind with an independent legacy
+///   generation can still carry forward.
 pub fn inspect_board_lineage(owner: KeySetId, board_state: &ChatBoardStateV1) {
-    if !ContractKind::Section.has_legacy_generations()
-        && !ContractKind::Board.has_legacy_generations()
+    if !ContractKind::ALL
+        .iter()
+        .any(|k| k.has_legacy_generations())
     {
         return;
     }
@@ -393,11 +477,10 @@ pub fn inspect_board_lineage(owner: KeySetId, board_state: &ChatBoardStateV1) {
                 .entry(owner)
                 .or_insert(BoardMigrationState::LegacyUnknown);
         } else if saw_any_section {
-            // Do not downgrade an explicit `MigratedFrom` hint set when root
-            // itself was just carried forward.
+            // Do not downgrade an explicit `FreshCurrent` or `MigratedFrom` hint.
             hints
                 .entry(owner)
-                .or_insert(BoardMigrationState::FreshCurrent);
+                .or_insert(BoardMigrationState::SectionsCurrent);
         }
     }
 }
@@ -417,19 +500,32 @@ pub fn should_probe_child(owner: &KeySetId, kind: ContractKind) -> Option<Option
     }
     match board_migration_state(owner) {
         Some(BoardMigrationState::FreshCurrent) => None,
+        Some(BoardMigrationState::SectionsCurrent) => {
+            if kind.has_independent_legacy_generation() {
+                Some(None)
+            } else {
+                None
+            }
+        }
         Some(BoardMigrationState::MigratedFrom(ver)) => Some(Some(ver)),
         Some(BoardMigrationState::LegacyUnknown) => Some(None),
         // If we haven't seen a lineage classification yet (e.g. a board with no
         // sections yet loaded directly on current root), skip shard scans to
         // preserve zero-overhead on brand-new boards unless it's a section/topic
-        // explicitly requested by the user.
+        // explicitly requested by the user or a shard kind upgraded independently.
         None => match kind {
             ContractKind::Board | ContractKind::Section | ContractKind::Topic => Some(None),
             ContractKind::Member
             | ContractKind::Profile
             | ContractKind::Secret
             | ContractKind::Moderation
-            | ContractKind::Activity => None,
+            | ContractKind::Activity => {
+                if kind.has_independent_legacy_generation() {
+                    Some(None)
+                } else {
+                    None
+                }
+            }
         },
     }
 }
@@ -440,6 +536,7 @@ pub fn is_legacy_probe_response(response: &ContractResponse) -> bool {
     if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) == 0 {
         return false;
     }
+    sweep_expired_probes(now_ms());
     let id = match response {
         ContractResponse::GetResponse { key, .. } => key.id(),
         ContractResponse::NotFound { instance_id } => instance_id,
@@ -489,6 +586,8 @@ async fn start_probe_inner(
     params_bytes: Vec<u8>,
     hint: Option<&'static str>,
 ) -> bool {
+    let now = now_ms();
+    sweep_expired_probes(now);
     let current_code_hash = kind.wasm_asset().code_hash_bytes();
     let mut candidates = build_probe_order(kind.raw_legacy_entries(), current_code_hash, hint);
     if candidates.is_empty() {
@@ -523,6 +622,7 @@ async fn start_probe_inner(
         params_bytes,
         remaining: candidates,
         active_gen: first_gen,
+        started_at_ms: now,
     };
 
     {
@@ -575,7 +675,7 @@ async fn send_legacy_get(instance_id: ContractInstanceId) -> Result<(), String> 
     #[cfg(feature = "no-sync")]
     {
         let _ = instance_id;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -625,8 +725,10 @@ pub async fn handle_probe_response(response: ContractResponse) -> Option<Carried
                     if probe.kind == ContractKind::Board {
                         mark_board_migrated_from(probe.owner, probe.active_gen.version);
                     }
-                    // Mark target done so we never probe it again in this session.
-                    cleanup_probe(legacy_id, target, true);
+                    // Free the active probe slot now, but only record `target` in
+                    // `EXHAUSTED_PROBES` after the carry-forward PUT succeeds so a
+                    // transient send failure can be retried later in the session.
+                    cleanup_probe(legacy_id, target, false);
 
                     // Record pending subscription BEFORE sending the PUT so
                     // `maybe_subscribe_on_put_response` subscribes as soon as
@@ -635,22 +737,29 @@ pub async fn handle_probe_response(response: ContractResponse) -> Option<Carried
                         pending.insert(*probe.current_key.id());
                     }
 
-                    if let Err(err) = put_carried_forward_state(
+                    match put_carried_forward_state(
                         probe.kind,
                         &probe.params_bytes,
                         state_bytes.clone(),
                     )
                     .await
                     {
-                        if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
-                            pending.remove(probe.current_key.id());
+                        Ok(()) => {
+                            if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
+                                exhausted.insert(target);
+                            }
                         }
-                        warn!(
-                            "Carry-forward re-PUT failed for {} ({}): {}",
-                            probe.kind.label(),
-                            probe.current_key.id(),
-                            err
-                        );
+                        Err(err) => {
+                            if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
+                                pending.remove(probe.current_key.id());
+                            }
+                            warn!(
+                                "Carry-forward re-PUT failed for {} ({}): {}",
+                                probe.kind.label(),
+                                probe.current_key.id(),
+                                err
+                            );
+                        }
                     }
 
                     Some(CarriedForwardState {
@@ -701,6 +810,7 @@ async fn advance_or_finish_probe(
     let legacy_key = contract_key_from_code_hash(next_gen.code_hash, &probe.params_bytes);
     let legacy_id = *legacy_key.id();
     probe.active_gen = next_gen;
+    probe.started_at_ms = now_ms();
 
     {
         let mut probes = IN_FLIGHT_PROBES.lock().unwrap_or_else(|e| e.into_inner());
@@ -728,7 +838,7 @@ async fn put_carried_forward_state(
     #[cfg(feature = "no-sync")]
     {
         let _ = (kind, params_bytes, state_bytes);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -883,11 +993,15 @@ mod tests {
         let owner = identity_key_set_id(&owner_vk);
         let params = ChatBoardParametersV1 { owner };
 
-        let mut config = Configuration::default();
-        config.owner_member_id = params.owner_id();
-        let mut state = ChatBoardStateV1::default();
-        state.owner_keys = OwnerKeysV1::new(owner_vk);
-        state.configuration = AuthorizedConfigurationV1::new(config, &owner_sk);
+        let config = Configuration {
+            owner_member_id: params.owner_id(),
+            ..Default::default()
+        };
+        let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_vk),
+            configuration: AuthorizedConfigurationV1::new(config, &owner_sk),
+            ..Default::default()
+        };
 
         let params_bytes = to_cbor_vec(&params);
         let state_bytes = to_cbor_vec(&state);
@@ -970,5 +1084,69 @@ mod tests {
             board_migration_state(&owner),
             Some(BoardMigrationState::MigratedFrom(legacy_gen.version))
         );
+    }
+
+    #[test]
+    fn sweep_expired_probes_evicts_stalled_entries_and_frees_slots() {
+        let sk = ForaSigningKey::from_bytes(&[88u8; 32]);
+        let owner = identity_key_set_id(&sk.verifying_key());
+        let current_key = contract_key_from_code_hash([11u8; 32], b"curr");
+        let legacy_key = contract_key_from_code_hash([12u8; 32], b"curr");
+        let target = (ContractKind::Topic, *current_key.id());
+        let legacy_id = *legacy_key.id();
+
+        let probe = ActiveProbe {
+            kind: ContractKind::Topic,
+            owner,
+            current_key,
+            params_bytes: b"curr".to_vec(),
+            remaining: Vec::new(),
+            active_gen: LegacyContractGen {
+                version: "vtest",
+                code_hash: [12u8; 32],
+            },
+            started_at_ms: 1_000,
+        };
+        {
+            let mut active = ACTIVE_TARGETS.lock().unwrap();
+            active.insert(target);
+        }
+        {
+            let mut probes = IN_FLIGHT_PROBES.lock().unwrap();
+            probes.insert(legacy_id, probe);
+            ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
+        }
+
+        // Before timeout: still active.
+        sweep_expired_probes(1_000 + PROBE_TIMEOUT_MS - 1);
+        assert!(ACTIVE_TARGETS.lock().unwrap().contains(&target));
+
+        // At timeout: evicted from both maps.
+        sweep_expired_probes(1_000 + PROBE_TIMEOUT_MS);
+        assert!(!ACTIVE_TARGETS.lock().unwrap().contains(&target));
+        assert!(!IN_FLIGHT_PROBES.lock().unwrap().contains_key(&legacy_id));
+    }
+
+    #[test]
+    fn sections_current_never_probes_section_and_respects_independent_kinds() {
+        let sk = ForaSigningKey::from_bytes(&[99u8; 32]);
+        let owner = identity_key_set_id(&sk.verifying_key());
+        if let Ok(mut hints) = BOARD_MIGRATION_HINTS.lock() {
+            hints.insert(owner, BoardMigrationState::SectionsCurrent);
+        }
+        assert_eq!(should_probe_child(&owner, ContractKind::Section), None);
+        for kind in ContractKind::ALL {
+            if kind == ContractKind::Section {
+                continue;
+            }
+            let expected = if kind.has_legacy_generations()
+                && kind.has_independent_legacy_generation()
+            {
+                Some(None)
+            } else {
+                None
+            };
+            assert_eq!(should_probe_child(&owner, kind), expected);
+        }
     }
 }

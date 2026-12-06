@@ -1267,6 +1267,7 @@ impl Boards {
                 member_id: profile_key_id.into(),
                 generation: 0,
                 signed_at: get_current_system_time(),
+                appointed_at: None,
                 can_edit_news: false,
             };
             board_state
@@ -1840,6 +1841,32 @@ impl Boards {
             .profiles
             .iter()
             .any(|profile| is_scrubbed_signing_key(&profile.signing_key))
+    }
+
+    /// Remove any boards or profiles whose signing keys still hold the scrubbed
+    /// sentinel after vault hydration. Returns `(dropped_boards, dropped_profiles)`.
+    pub fn strip_unhydrated_scrubbed_entries(&mut self) -> (usize, usize) {
+        let boards_before = self.map.len();
+        self.map.retain(|_, board| {
+            !is_scrubbed_signing_key(&board.self_sk)
+                && !board
+                    .owner_sk
+                    .as_ref()
+                    .is_some_and(is_scrubbed_signing_key)
+        });
+        let dropped_boards = boards_before - self.map.len();
+
+        let profiles_before = self.profiles.len();
+        self.profiles
+            .retain(|profile| !is_scrubbed_signing_key(&profile.signing_key));
+        let dropped_profiles = profiles_before - self.profiles.len();
+        if self
+            .current_board_key
+            .is_some_and(|key| !self.map.contains_key(&key))
+        {
+            self.current_board_key = None;
+        }
+        (dropped_boards, dropped_profiles)
     }
 
     pub fn cached_key_vault_loaded() -> bool {
@@ -2667,20 +2694,20 @@ mod key_vault_tests {
             let b = joined.map.get_mut(&vk).unwrap();
             b.secrets.insert(1, [0x11; 32]);
             b.current_secret_version = Some(1);
-            b.category_secrets.insert(cat_id.clone(), (2, [0x22; 32]));
+            b.category_secrets.insert(cat_id, (2, [0x22; 32]));
             b.old_category_secrets
-                .entry(cat_id.clone())
+                .entry(cat_id)
                 .or_default()
                 .insert(1, [0x21; 32]);
             b.invite_chain = vec![invite_member.clone()];
             b.owner_hd_index = Some(3);
             b.standalone = true;
-            b.topic_read.insert(topic_id.clone(), 500);
+            b.topic_read.insert(topic_id, 500);
             b.topic_drafts
-                .insert(topic_id.clone(), "saved draft".to_string());
+                .insert(topic_id, "saved draft".to_string());
             b.last_visit = 1234;
-            b.subscribed_categories.push(cat_id.clone());
-            b.collapsed_groups.push(group_id.clone());
+            b.subscribed_categories.push(cat_id);
+            b.collapsed_groups.push(group_id);
             b.notification_mode = NotificationMode::Muted;
             b.mail_visibility = MailVisibility::Board;
             b.pending_uploads.push(PendingUpload {
@@ -2766,11 +2793,11 @@ mod key_vault_tests {
             let b = incoming.map.get_mut(&vk).unwrap();
             b.secrets.insert(2, [0x12; 32]);
             b.current_secret_version = Some(2);
-            b.category_secrets.insert(cat_id.clone(), (3, [0x23; 32]));
-            b.topic_read.insert(topic_id.clone(), 900);
-            b.topic_read.insert(topic_id_2.clone(), 400);
+            b.category_secrets.insert(cat_id, (3, [0x23; 32]));
+            b.topic_read.insert(topic_id, 900);
+            b.topic_read.insert(topic_id_2, 400);
             b.topic_drafts
-                .insert(topic_id_2.clone(), "second draft".to_string());
+                .insert(topic_id_2, "second draft".to_string());
             b.last_visit = 2000;
         }
         live.merge(incoming).expect("normal merge");
@@ -2912,8 +2939,10 @@ mod key_vault_tests {
         // configuration with owner_member_id = [0; 32], plus cached_name and
         // even partially populated owner_keys as observed after a failed merge).
         let mut placeholder_board = real_board.clone();
-        let mut placeholder_state = ChatBoardStateV1::default();
-        placeholder_state.owner_keys = real_board.board_state.owner_keys.clone();
+        let mut placeholder_state = ChatBoardStateV1 {
+            owner_keys: real_board.board_state.owner_keys.clone(),
+            ..Default::default()
+        };
         placeholder_state.configuration.configuration.display.name =
             fora_core::board_state::privacy::SealedBytes::public(b"Real Forum".to_vec());
         placeholder_board.board_state = placeholder_state;

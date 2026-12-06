@@ -56,6 +56,9 @@ pub struct BoardSyncInfo {
     // TODO: Would be better if state implemented Hash trait and just store
     //       a hash of the state
     pub last_synced_state: Option<ChatBoardStateV1>,
+    /// Slim state currently in flight on the wire (promoted to `last_synced_state`
+    /// only when the node confirms via `PutResponse` / `UpdateResponse`).
+    pub in_flight_state: Option<ChatBoardStateV1>,
     /// Timestamp (in ms) when subscription was initiated, used for timeout detection
     pub subscribing_since: Option<f64>,
     /// Bumped for every local change that has to reach the network.
@@ -90,6 +93,7 @@ impl SyncInfo {
             e.insert(BoardSyncInfo {
                 sync_status: BoardSyncStatus::Disconnected,
                 last_synced_state: None,
+                in_flight_state: None,
                 subscribing_since: None,
                 local_revision: 0,
                 sent_revision: None,
@@ -119,6 +123,10 @@ impl SyncInfo {
             } else {
                 sync_info.subscribing_since = None;
             }
+            if matches!(status, BoardSyncStatus::Disconnected | BoardSyncStatus::Error(_)) {
+                sync_info.in_flight_state = None;
+                sync_info.sent_revision = None;
+            }
             sync_info.sync_status = status;
         }
     }
@@ -126,6 +134,14 @@ impl SyncInfo {
     /// Current sync status of a board, if it is known.
     pub fn sync_status_of(&self, owner_key: &KeySetId) -> Option<BoardSyncStatus> {
         self.map.get(owner_key).map(|info| info.sync_status.clone())
+    }
+
+    /// Current local revision counter for `owner_key` (captured BEFORE awaiting a send).
+    pub fn local_revision_of(&self, owner_key: &KeySetId) -> u64 {
+        self.map
+            .get(owner_key)
+            .map(|info| info.local_revision)
+            .unwrap_or(0)
     }
 
     /// Record a local change that has to be published.
@@ -139,19 +155,39 @@ impl SyncInfo {
         }
     }
 
+    /// Record that a request carrying `revision` and `sent_state` has been written
+    /// to the WebSocket. Does NOT advance `last_synced_state` until `mark_acked`
+    /// confirms the node accepted it.
+    pub fn mark_sent_revision(
+        &mut self,
+        owner_key: &KeySetId,
+        revision: u64,
+        sent_state: &ChatBoardStateV1,
+    ) {
+        if let Some(info) = self.map.get_mut(owner_key) {
+            info.sent_revision = Some(revision);
+            info.in_flight_state = Some(slim_root_state(sent_state));
+        }
+    }
+
     /// Record that the last request carried the current local revision.
+    #[cfg(test)]
     pub fn mark_sent(&mut self, owner_key: &KeySetId) {
         if let Some(info) = self.map.get_mut(owner_key) {
             info.sent_revision = Some(info.local_revision);
         }
     }
 
-    /// The node confirmed the last request: it carried that revision.
+    /// The node confirmed the last request: promote its in-flight state to
+    /// `last_synced_state` and acknowledge the revision it carried.
     /// A confirmation also clears an earlier send error.
     pub fn mark_acked(&mut self, owner_key: &KeySetId) {
         if let Some(info) = self.map.get_mut(owner_key) {
             let revision = info.sent_revision.take().unwrap_or(info.local_revision);
             info.acked_revision = info.acked_revision.max(revision);
+            if let Some(acked_state) = info.in_flight_state.take() {
+                info.last_synced_state = Some(acked_state);
+            }
             if matches!(info.sync_status, BoardSyncStatus::Error(_)) {
                 info.sync_status = BoardSyncStatus::Subscribed;
             }
@@ -212,7 +248,7 @@ impl SyncInfo {
 
     pub fn boards_awaiting_subscription(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
         let mut boards_awaiting_subscription = HashMap::new();
-        let boards = BOARDS.read();
+        let boards = BOARDS.peek();
         let current_time = now_ms();
 
         for (key, board_data) in boards.map.iter() {
@@ -231,7 +267,6 @@ impl SyncInfo {
             // Register new boards automatically
             if !self.map.contains_key(key) {
                 self.register_new_board(*key);
-                self.update_last_synced_state(key, &board_data.board_state);
             }
 
             let sync_info = self.map.get(key).unwrap();
@@ -268,6 +303,8 @@ impl SyncInfo {
                 if sync_info.sync_status == BoardSyncStatus::Subscribing {
                     sync_info.sync_status = BoardSyncStatus::Disconnected;
                     sync_info.subscribing_since = None;
+                    sync_info.in_flight_state = None;
+                    sync_info.sent_revision = None;
                 }
             }
         }
@@ -281,7 +318,7 @@ impl SyncInfo {
     /// `ContractRequest::Get` (never `ContractRequest::Put`).
     pub fn placeholder_boards_awaiting_fetch(&mut self) -> Vec<KeySetId> {
         let mut placeholders = Vec::new();
-        let boards = BOARDS.read();
+        let boards = BOARDS.peek();
         let current_time = now_ms();
 
         for (key, board_data) in boards.map.iter() {
@@ -319,37 +356,11 @@ impl SyncInfo {
         placeholders
     }
 
-    /// Returns a list of boards for which an update should be sent to the network,
-    /// automatically updates the last_synced_state for each board
+    /// Returns a map of boards for which an update should be sent to the network.
+    /// Does not advance `last_synced_state` — that is promoted only on node ACK.
     pub fn needs_to_send_update(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
         let mut boards_needing_update = HashMap::new();
-
-        // FIXME: Temporarily disabled to fix infinite loop bug
-        // This secret rotation/generation code was modifying boards inside a "check if sync needed" function,
-        // which triggered use_effect → ProcessBoards → needs_to_send_update → boards.with_mut → use_effect (infinite loop)
-        //
-        // TODO: Move this logic to a separate periodic task that runs independently of sync triggers
-        // See: https://github.com/freenet/river/issues/XXX
-        //
-        // let keys_to_process: Vec<VerifyingKey> = boards.read().map.keys().copied().collect();
-        //
-        // for key in &keys_to_process {
-        //     let should_generate = BOARDS.read().map.get(key).map(|board_data| {
-        //         board_data.owner_vk == board_data.self_sk.verifying_key()
-        //     }).unwrap_or(false);
-        //
-        //     if should_generate {
-        //         BOARDS.with_mut(|boards| {
-        //             if let Some(board_data) = boards.map.get_mut(key) {
-        //                 if board_data.needs_secret_rotation() { ... }
-        //                 if let Some(secrets_delta) = board_data.generate_missing_member_secrets() { ... }
-        //             }
-        //         });
-        //     }
-        // }
-
-        // Second pass: check which boards need updates
-        let boards = BOARDS.read();
+        let boards = BOARDS.peek();
 
         debug!(
             "Checking for boards that need updates, total boards: {}",
@@ -369,28 +380,34 @@ impl SyncInfo {
 
             let sync_info = self.map.get(key).unwrap();
             let sync_status = &sync_info.sync_status;
-            let has_last_synced = sync_info.last_synced_state.is_some();
-            // An unconfirmed revision may have been sent just before a
-            // reconnect. Resending it is harmless and closes the gap. A board
-            // that was never sent yet has no baseline to compare, so it keeps
-            // using the state comparison only.
-            let revision_pending = sync_info.last_synced_state.is_some()
-                && sync_info.local_revision > sync_info.acked_revision;
+            // Compare against the in-flight snapshot (if a request is currently on
+            // the wire) so duplicate ticks don't spam identical updates, while still
+            // falling back to `last_synced_state` if the in-flight request fails or
+            // disconnects.
+            let baseline = sync_info
+                .in_flight_state
+                .as_ref()
+                .or(sync_info.last_synced_state.as_ref());
+            let has_baseline = baseline.is_some();
+            let highest_sent_or_acked = sync_info
+                .sent_revision
+                .map_or(sync_info.acked_revision, |s| s.max(sync_info.acked_revision));
+            let revision_pending =
+                has_baseline && sync_info.local_revision > highest_sent_or_acked;
             let slim_state = slim_root_state(&board_data.board_state);
-            let states_match = sync_info.last_synced_state.as_ref() == Some(&slim_state)
-                && !revision_pending;
+            let states_match = baseline == Some(&slim_state) && !revision_pending;
 
             debug!(
-                "Board {:?} - sync status: {:?}, has last synced: {}, states match: {}",
+                "Board {:?} - sync status: {:?}, has baseline: {}, states match: {}",
                 MemberId::from(key),
                 sync_status,
-                has_last_synced,
+                has_baseline,
                 states_match
             );
 
-            if let Some(last_state) = &sync_info.last_synced_state {
+            if let Some(last_state) = baseline {
                 debug!(
-                    "Board {:?} - last synced: {} members/{} member_info, current: {} members/{} member_info",
+                    "Board {:?} - baseline: {} members/{} member_info, current: {} members/{} member_info",
                     MemberId::from(key),
                     last_state.members.members.len(),
                     last_state.member_info.member_info.len(),
@@ -407,7 +424,6 @@ impl SyncInfo {
                         MemberId::from(key)
                     );
                     boards_needing_update.insert(*key, slim_state);
-                    // Don't update the last synced state here - it will be updated after successful network send
                 } else {
                     debug!(
                         "Board {:?} doesn't need update - state unchanged",
@@ -435,13 +451,6 @@ impl SyncInfo {
         self.map
             .get(owner_key)
             .and_then(|info| info.last_synced_state.clone())
-    }
-
-    /// Register that the state's current value has been sent to the network
-    pub fn state_updated(&mut self, owner_key: &KeySetId, new_state: ChatBoardStateV1) {
-        if let Some(sync_info) = self.map.get_mut(owner_key) {
-            sync_info.last_synced_state = Some(slim_root_state(&new_state));
-        }
     }
 }
 
@@ -536,5 +545,35 @@ mod tests {
         info.mark_acked(&board);
 
         assert_eq!(info.sync_status_of(&board), Some(BoardSyncStatus::Subscribed));
+    }
+
+    #[test]
+    fn last_synced_state_advances_only_on_ack_and_reverts_on_disconnect() {
+        let mut info = SyncInfo::new();
+        let board = board();
+        info.register_new_board(board);
+        let initial = ChatBoardStateV1::default();
+        info.update_last_synced_state(&board, &initial);
+
+        let mut modified = ChatBoardStateV1::default();
+        modified.configuration.configuration.configuration_version = 7;
+
+        info.mark_local_change(&board);
+        let rev = info.local_revision_of(&board);
+        info.mark_sent_revision(&board, rev, &modified);
+
+        // Sending does NOT advance last_synced_state until the node ACKs.
+        assert_eq!(info.last_synced_state(&board), Some(slim_root_state(&initial)));
+
+        // Disconnecting discards the in-flight snapshot while preserving the confirmed baseline.
+        info.update_sync_status(&board, BoardSyncStatus::Disconnected);
+        assert_eq!(info.last_synced_state(&board), Some(slim_root_state(&initial)));
+        assert!(info.has_unacked(&board));
+
+        // Re-sending and receiving an ACK promotes the in-flight state.
+        info.mark_sent_revision(&board, rev, &modified);
+        info.mark_acked(&board);
+        assert_eq!(info.last_synced_state(&board), Some(slim_root_state(&modified)));
+        assert!(!info.has_unacked(&board));
     }
 }

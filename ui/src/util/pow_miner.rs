@@ -42,16 +42,6 @@ pub const POST_POW_PRESETS: &[PowPreset] = &[
     PowPreset { bits: 22, label: "High (22 bits)", estimate: "~5–15s" },
 ];
 
-pub fn format_pow_label(bits: u8) -> String {
-    if bits == 0 {
-        return "Off (0 bits)".to_string();
-    }
-    if let Some(p) = IDENTITY_POW_PRESETS.iter().find(|p| p.bits == bits) {
-        return format!("{} ({})", p.label, p.estimate);
-    }
-    format!("{bits} bits")
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PowProgress {
     pub hashes_done: u64,
@@ -129,21 +119,26 @@ where
     }
 }
 
+/// Parameters identifying the post/topic header for which posting PoW is mined.
+pub struct PostPowTarget {
+    pub board_owner: KeySetId,
+    pub topic_id: [u8; 32],
+    pub author: MemberId,
+    pub created_at: i64,
+    pub post_nonce: [u8; 16],
+    pub min_bits: u8,
+}
+
 /// Asynchronously mine a posting PoW nonce for a topic header or reply.
 pub async fn mine_post_pow<F>(
-    board_owner: KeySetId,
-    topic_id: [u8; 32],
-    author: MemberId,
-    created_at: i64,
-    post_nonce: [u8; 16],
-    min_bits: u8,
+    pow: PostPowTarget,
     cancel: Rc<Cell<bool>>,
     mut on_progress: F,
 ) -> Result<(u64, u8), String>
 where
     F: FnMut(PowProgress),
 {
-    let target = min_bits.min(MAX_POST_POW_BITS);
+    let target = pow.min_bits.min(MAX_POST_POW_BITS);
     if target == 0 {
         return Ok((0, 0));
     }
@@ -155,11 +150,11 @@ where
             return Err("Posting PoW cancelled.".to_string());
         }
         if let Some((nonce, bits)) = grind_post_pow_chunk(
-            &board_owner,
-            &topic_id,
-            &author,
-            created_at,
-            &post_nonce,
+            &pow.board_owner,
+            &pow.topic_id,
+            &pow.author,
+            pow.created_at,
+            &pow.post_nonce,
             target,
             start,
             GRIND_CHUNK,

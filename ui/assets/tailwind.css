@@ -23,21 +23,11 @@
   --color-text: var(--theme-text);
   --color-text-muted: var(--theme-text-muted);
   --color-text-inverse: var(--theme-text-inverse);
-  --color-success-bg: var(--theme-success-bg);
   --color-warning-bg: var(--theme-warning-bg);
   --color-error-bg: var(--theme-error-bg);
   --color-icon-warn: var(--theme-icon-warn);
   --color-icon-danger: var(--theme-icon-danger);
   --color-icon-success: var(--theme-icon-success);
-
-  /* Status colors */
-  --color-success: #22c55e;
-  --color-warning: #eab308;
-  --color-error: #ef4444;
-
-  /* Spacing for chat density */
-  --spacing-message-gap: 0.25rem;
-  --spacing-block-gap: 1rem;
 
   /* Font settings */
   --font-sans: system-ui, sans-serif;
@@ -60,7 +50,6 @@
   --theme-text: #e8f5ee;
   --theme-text-muted: #8faea0;
   --theme-text-inverse: #04140d;
-  --theme-success-bg: #052e16;
   --theme-warning-bg: #422006;
   --theme-error-bg: #450a0a;
   --color-head-bg: #13241c;
@@ -86,7 +75,6 @@
   --theme-text: #e6f1fa;
   --theme-text-muted: #8ea5be;
   --theme-text-inverse: #04131a;
-  --theme-success-bg: #052e16;
   --theme-warning-bg: #422006;
   --theme-error-bg: #450a0a;
   --color-head-bg: #112233;
@@ -112,7 +100,6 @@
   --theme-text: #f5efe4;
   --theme-text-muted: #a89b86;
   --theme-text-inverse: #140c02;
-  --theme-success-bg: #052e16;
   --theme-warning-bg: #422006;
   --theme-error-bg: #450a0a;
   --color-head-bg: #261e11;
@@ -138,7 +125,6 @@
   --theme-text: #111827;
   --theme-text-muted: #4b5a6e;
   --theme-text-inverse: #ffffff;
-  --theme-success-bg: #f0fdf4;
   --theme-warning-bg: #fefce8;
   --theme-error-bg: #fef2f2;
   --color-head-bg: #d5e2f2;
@@ -164,7 +150,6 @@
   --theme-text: #102018;
   --theme-text-muted: #476053;
   --theme-text-inverse: #ffffff;
-  --theme-success-bg: #f0fdf4;
   --theme-warning-bg: #fefce8;
   --theme-error-bg: #fef2f2;
   --color-head-bg: #d8ece2;
@@ -190,7 +175,6 @@
   --theme-text: #1f1b16;
   --theme-text-muted: #5e5446;
   --theme-text-inverse: #ffffff;
-  --theme-success-bg: #f0fdf4;
   --theme-warning-bg: #fefce8;
   --theme-error-bg: #fef2f2;
   --color-head-bg: #e7dfd0;

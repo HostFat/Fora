@@ -10,8 +10,8 @@ license = "LGPL-3.0"
 [dependencies]
 ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
-freenet-crypto = { version = "0.1.1", default-features = false, features = ["serde"] }
 fora-vault-core = { path = "../vault-core", default-features = false }
+serde = { version = "1.0.130", features = ["derive"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -21,9 +21,6 @@ default = ["freenet-main-contract"]
 contract = ["freenet-stdlib/contract"]
 freenet-main-contract = []
 trace = ["freenet-stdlib/trace"]
-
-[dev-dependencies]
-serde = { version = "1.0.130", features = ["derive"] }
 
 [profile.test.package.ml-dsa]
 opt-level = 2

@@ -126,20 +126,22 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
         invited_by_target,
     ) = {
         let boards = BOARDS.read();
-        match boards
-            .map
-            .get(&owner_vk)
-            .map(|board| board.clone().with_merged_topics())
-        {
+        match boards.map.get(&owner_vk) {
             Some(board) => {
                 let self_id = MemberId::from(&board.self_sk.verifying_key());
                 let founding_owner = MemberId::from(&board.owner_vk);
                 let current_owner = board.current_owner_id();
                 let target_is_owner = target == founding_owner || target == current_owner;
-                let viewer_is_owner = board.is_active_owner();
-                let is_moderator = viewer_is_owner || board.is_active_admin();
-                let viewer_manages_access = viewer_is_owner
-                    || crate::board_data::can_manage_access(&board.board_state, self_id);
+                let viewing_as_member = crate::components::app::view_as_member();
+                let viewer_is_owner =
+                    !viewing_as_member && !board.spectator && board.is_active_owner();
+                let is_moderator = !viewing_as_member
+                    && !board.spectator
+                    && (viewer_is_owner || board.is_active_admin());
+                let viewer_manages_access = !viewing_as_member
+                    && !board.spectator
+                    && (viewer_is_owner
+                        || crate::board_data::can_manage_access(&board.board_state, self_id));
                 let notices: Vec<(String, i64)> = board
                     .board_state
                     .warnings
@@ -147,7 +149,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                     .iter()
                     .map(|entry| {
                         (
-                            entry.warning.reason.label().to_string(),
+                            t(entry.warning.reason.label()),
                             entry.warning.created_at,
                         )
                     })
@@ -176,7 +178,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                         })
                         .map(|(rid, _)| *rid)
                         .collect();
-                let (how_joined, invited) = crate::util::invite_provenance_summary(&board, target);
+                let (how_joined, invited) = crate::util::invite_provenance_summary(board, target);
                 let can_edit_roles = viewer_manages_access
                     && !target_is_owner
                     && (!viewer_is_owner || target != self_id)
@@ -212,8 +214,9 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
             div { class: "flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
                 button {
                     r#type: "button",
-                    class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                     title: t("Back to forum"),
+                    aria_label: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
@@ -221,9 +224,9 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", {t("Forum")} }
+                    span { {t("Forum")} }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0", "{nickname}" }
+                h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 min-w-0 truncate", "{nickname}" }
             }
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",

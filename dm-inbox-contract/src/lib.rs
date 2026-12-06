@@ -4,7 +4,7 @@
 //! completely outside the board state. Senders deposit ECIES-encrypted DM
 //! invite envelopes; only the recipient can decrypt them and dismiss entries.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -13,6 +13,7 @@ use fora_core::dm_inbox::{
     DmInboxDeltaV1, DmInboxParametersV1, DmInboxStateV1, DmInboxSummaryV1,
     MAX_DM_INBOX_STATE_BYTES,
 };
+use fora_core::util::decode_cbor_exact;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 
@@ -36,8 +37,8 @@ impl ContractInterface for DmInboxContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DmInboxParametersV1 =
+            decode_cbor_exact(parameters.as_ref()).map_err(ContractError::Deser)?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
@@ -45,13 +46,17 @@ impl ContractInterface for DmInboxContract {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
-        let inbox = from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let inbox: DmInboxStateV1 =
+            decode_cbor_exact(state.as_ref()).map_err(ContractError::Deser)?;
         inbox
             .verify(&params)
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("dm inbox state does not verify: {error}"),
             })?;
+        let mut encoded = Vec::new();
+        into_writer(&inbox, &mut encoded)
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&encoded, MAX_DM_INBOX_STATE_BYTES, "state")?;
         Ok(ValidateResult::Valid)
     }
 
@@ -61,75 +66,96 @@ impl ContractInterface for DmInboxContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DmInboxParametersV1 =
+            decode_cbor_exact(parameters.as_ref()).map_err(ContractError::Deser)?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
-        let mut inbox = if state.as_ref().is_empty() {
-            DmInboxStateV1::default()
-        } else {
+        let base_non_empty = !state.as_ref().is_empty();
+        let mut inbox = if base_non_empty {
             check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
-            from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_cbor_exact::<DmInboxStateV1>(state.as_ref()).map_err(ContractError::Deser)?
+        } else {
+            DmInboxStateV1::default()
         };
-        let apply_state =
-            |inbox: &mut DmInboxStateV1, bytes: &[u8]| -> Result<(), ContractError> {
-                if bytes.is_empty() {
-                    return Ok(());
-                }
-                check_size(bytes, MAX_DM_INBOX_STATE_BYTES, "incoming state")?;
-                let next = from_reader::<DmInboxStateV1, &[u8]>(bytes)
-                    .map_err(|error| ContractError::Deser(error.to_string()))?;
-                inbox
-                    .apply_delta(
-                        &params,
-                        &DmInboxDeltaV1 {
-                            recipient_keys: next.recipient_keys,
-                            entries: next.entries,
-                            dismissed: next.dismissed,
-                            policy: next.policy,
-                        },
-                    )
-                    .map_err(|error| ContractError::InvalidUpdateWithInfo {
-                        reason: format!("dm inbox state does not verify: {error}"),
-                    })?;
-                Ok(())
-            };
-        let apply_delta =
-            |inbox: &mut DmInboxStateV1, bytes: &[u8]| -> Result<(), ContractError> {
-                if bytes.is_empty() {
-                    return Ok(());
-                }
-                check_size(bytes, MAX_DM_INBOX_STATE_BYTES, "delta")?;
-                let delta = from_reader::<DmInboxDeltaV1, &[u8]>(bytes)
-                    .map_err(|error| ContractError::Deser(error.to_string()))?;
-                inbox.apply_delta(&params, &delta).map_err(|error| {
-                    ContractError::InvalidUpdateWithInfo {
-                        reason: format!("dm inbox delta does not verify: {error}"),
-                    }
+        let mut applied = false;
+        let apply_state = |inbox: &mut DmInboxStateV1,
+                           applied: &mut bool,
+                           bytes: &[u8]|
+         -> Result<(), ContractError> {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            check_size(bytes, MAX_DM_INBOX_STATE_BYTES, "incoming state")?;
+            let next: DmInboxStateV1 = decode_cbor_exact(bytes).map_err(ContractError::Deser)?;
+            let has_content = next.recipient_keys.is_some()
+                || !next.entries.is_empty()
+                || !next.dismissed.is_empty()
+                || next.policy.is_some();
+            if !has_content {
+                return Ok(());
+            }
+            inbox
+                .apply_delta(
+                    &params,
+                    &DmInboxDeltaV1 {
+                        recipient_keys: next.recipient_keys,
+                        entries: next.entries,
+                        dismissed: next.dismissed,
+                        policy: next.policy,
+                    },
+                )
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("dm inbox state does not verify: {error}"),
                 })?;
-                Ok(())
-            };
+            *applied = true;
+            Ok(())
+        };
+        let apply_delta = |inbox: &mut DmInboxStateV1,
+                           applied: &mut bool,
+                           bytes: &[u8]|
+         -> Result<(), ContractError> {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            check_size(bytes, MAX_DM_INBOX_STATE_BYTES, "delta")?;
+            let delta: DmInboxDeltaV1 = decode_cbor_exact(bytes).map_err(ContractError::Deser)?;
+            let has_content = delta.recipient_keys.is_some()
+                || !delta.entries.is_empty()
+                || !delta.dismissed.is_empty()
+                || delta.policy.is_some();
+            if !has_content {
+                return Ok(());
+            }
+            inbox.apply_delta(&params, &delta).map_err(|error| {
+                ContractError::InvalidUpdateWithInfo {
+                    reason: format!("dm inbox delta does not verify: {error}"),
+                }
+            })?;
+            *applied = true;
+            Ok(())
+        };
         for update in data {
             match update {
-                UpdateData::State(bytes) => apply_state(&mut inbox, bytes.as_ref())?,
-                UpdateData::Delta(bytes) => apply_delta(&mut inbox, bytes.as_ref())?,
+                UpdateData::State(bytes) => apply_state(&mut inbox, &mut applied, bytes.as_ref())?,
+                UpdateData::Delta(bytes) => apply_delta(&mut inbox, &mut applied, bytes.as_ref())?,
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    apply_state(&mut inbox, state_bytes.as_ref())?;
-                    apply_delta(&mut inbox, delta_bytes.as_ref())?;
+                    apply_state(&mut inbox, &mut applied, state_bytes.as_ref())?;
+                    apply_delta(&mut inbox, &mut applied, delta_bytes.as_ref())?;
                 }
                 _ => {}
             }
         }
-        inbox
-            .verify(&params)
-            .map_err(|error| ContractError::InvalidUpdateWithInfo {
-                reason: format!("dm inbox state does not verify: {error}"),
-            })?;
+        if !applied && base_non_empty {
+            inbox
+                .verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("dm inbox state does not verify: {error}"),
+                })?;
+        }
         let mut updated = Vec::new();
         into_writer(&inbox, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
@@ -142,8 +168,8 @@ impl ContractInterface for DmInboxContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DmInboxParametersV1 =
+            decode_cbor_exact(parameters.as_ref()).map_err(ContractError::Deser)?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
@@ -151,8 +177,7 @@ impl ContractInterface for DmInboxContract {
             DmInboxStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
-            from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_cbor_exact::<DmInboxStateV1>(state.as_ref()).map_err(ContractError::Deser)?
         };
         let summary = inbox.summarize();
         let mut bytes = Vec::new();
@@ -168,23 +193,23 @@ impl ContractInterface for DmInboxContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params: DmInboxParametersV1 =
+            decode_cbor_exact(parameters.as_ref()).map_err(ContractError::Deser)?;
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
+        check_size(summary.as_ref(), MAX_DM_INBOX_STATE_BYTES, "summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
         check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
-        let inbox = from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let inbox: DmInboxStateV1 =
+            decode_cbor_exact(state.as_ref()).map_err(ContractError::Deser)?;
         let old_summary = if summary.as_ref().is_empty() {
             DmInboxSummaryV1::default()
         } else {
-            check_size(summary.as_ref(), MAX_DM_INBOX_STATE_BYTES, "summary")?;
-            from_reader::<DmInboxSummaryV1, &[u8]>(summary.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_cbor_exact::<DmInboxSummaryV1>(summary.as_ref())
+                .map_err(ContractError::Deser)?
         };
         match inbox.delta(&old_summary) {
             Some(delta) => {
@@ -207,6 +232,7 @@ pub extern "C" fn dm_inbox_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ciborium::de::from_reader;
     use fora_core::crypto::ForaSigningKey;
     use fora_core::dm_inbox::{
         derive_board_commitment_tag, DmInboxEntryV1, DmInboxPolicyV1,
@@ -248,7 +274,6 @@ mod tests {
 
         let e1 = DmInboxEntryV1::new(
             &params.recipient_id,
-            [0u8; 32],
             &sender_a,
             1_000,
             [1u8; 32],
@@ -257,7 +282,6 @@ mod tests {
         );
         let e2 = DmInboxEntryV1::new(
             &params.recipient_id,
-            [0u8; 32],
             &sender_b,
             2_000,
             [2u8; 32],
@@ -342,7 +366,6 @@ mod tests {
 
         let valid_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_member,
             2_000,
             [1u8; 32],
@@ -352,7 +375,6 @@ mod tests {
         );
         let unproved_entry = DmInboxEntryV1::new(
             &params.recipient_id,
-            [0u8; 32],
             &sender_outsider,
             1_000,
             [2u8; 32],
@@ -361,7 +383,6 @@ mod tests {
         );
         let wrong_board_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_outsider,
             3_000,
             [3u8; 32],
@@ -496,10 +517,37 @@ mod tests {
             dismissed: Vec::new(),
             policy: Some(policy),
         };
+        let invalid_state_bytes = encode(&invalid_state);
         assert!(DmInboxContract::validate_state(
-            Parameters::from(params_bytes),
-            State::from(encode(&invalid_state)),
+            Parameters::from(params_bytes.clone()),
+            State::from(invalid_state_bytes.clone()),
             RelatedContracts::default(),
+        )
+        .is_err());
+
+        // Empty CBOR delta `{}` (`0xa0`) must not bypass base state verification.
+        assert!(DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(invalid_state_bytes),
+            vec![UpdateData::Delta(StateDelta::from(vec![0xa0]))],
+        )
+        .is_err());
+
+        // Trailing bytes after CBOR state/params must be rejected.
+        let mut trailing_state = locked_state.as_ref().to_vec();
+        trailing_state.push(0x00);
+        assert!(DmInboxContract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(trailing_state),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        // Oversized summary rejected even on empty state.
+        assert!(DmInboxContract::get_state_delta(
+            Parameters::from(params_bytes),
+            State::from(Vec::new()),
+            StateSummary::from(vec![0u8; MAX_DM_INBOX_STATE_BYTES + 1]),
         )
         .is_err());
     }

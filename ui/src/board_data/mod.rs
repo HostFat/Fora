@@ -39,9 +39,9 @@ use std::collections::HashMap;
 
 #[derive(Debug, PartialEq)]
 pub enum SendMessageError {
-    UserNotMember,
-    UserBanned,
-    UserSuspended,
+    NotMember,
+    Banned,
+    Suspended,
 }
 
 /// Client-side suspension check. The contract has no clock, so only the
@@ -484,6 +484,21 @@ impl BoardData {
         self.owner_key().key_set_id() == self.current_owner_key()
     }
 
+    /// Return the signing key matching the board's founding `owner_vk` when this
+    /// device holds it. Operations cryptographically keyed to the founding board
+    /// contract (such as Public Directory publish/delist) must sign with this key.
+    pub fn founding_owner_key(&self) -> Option<&ForaSigningKey> {
+        if let Some(owner) = &self.owner_sk {
+            if owner.key_set_id() == self.owner_vk {
+                return Some(owner);
+            }
+        }
+        if self.self_sk.key_set_id() == self.owner_vk {
+            return Some(&self.self_sk);
+        }
+        None
+    }
+
     /// Recompute and sign the board authority root when the member, role, ban
     /// or suspension records changed. Members cannot sign it; they receive the
     /// owner's root through the board state.
@@ -696,9 +711,9 @@ impl BoardData {
     /// management all go through this instead of repeating the checks.
     pub fn ensure_can_write(&self) -> Result<(), String> {
         self.can_participate().map_err(|error| match error {
-            SendMessageError::UserBanned => "You are banned from this forum".to_string(),
-            SendMessageError::UserSuspended => "You are suspended from this forum".to_string(),
-            SendMessageError::UserNotMember => "You are not a member of this forum".to_string(),
+            SendMessageError::Banned => "You are banned from this forum".to_string(),
+            SendMessageError::Suspended => "You are suspended from this forum".to_string(),
+            SendMessageError::NotMember => "You are not a member of this forum".to_string(),
         })
     }
 
@@ -964,10 +979,10 @@ impl BoardData {
             .iter()
             .any(|b| b.ban.banned_user == member_id)
         {
-            return Err(SendMessageError::UserBanned);
+            return Err(SendMessageError::Banned);
         }
         if self.is_suspended_now() {
-            return Err(SendMessageError::UserSuspended);
+            return Err(SendMessageError::Suspended);
         }
 
         // Owner can always participate
@@ -991,7 +1006,7 @@ impl BoardData {
             return Ok(());
         }
 
-        Err(SendMessageError::UserNotMember)
+        Err(SendMessageError::NotMember)
     }
 
     /// Check if the current user can create categories (must be owner or active admin)
@@ -1440,7 +1455,7 @@ mod secret_and_ownership_tests {
         let v0_cat = [44u8; 32];
         let v1_cat = [55u8; 32];
         let v2_cat = [66u8; 32];
-        board.category_secrets.insert(cat_id.clone(), (2, v2_cat));
+        board.category_secrets.insert(cat_id, (2, v2_cat));
         board
             .old_category_secrets
             .entry(cat_id)
@@ -1550,6 +1565,7 @@ mod secret_and_ownership_tests {
                                 member_id: new_owner_id,
                                 generation: 0,
                                 signed_at: now,
+                                appointed_at: None,
                                 can_edit_news: false,
                             },
                             &founding_sk,

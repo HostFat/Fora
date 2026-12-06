@@ -9,13 +9,13 @@
 pub mod delegate;
 
 pub use freenet_crypto::{
-    contains_post_quantum, encapsulate, key_set_id, signed_message, AlgId, Error as CryptoError,
-    KemCiphertext, KemPublicKey, KemSecretKey, SharedKey, Signature as TaggedSignature,
-    SignatureSet, SigningKeySet, VerifyingKey as TaggedVerifyingKey, VerifyingKeySet,
-    ENCAPS_COINS_LEN, HYBRID_DEFAULT,
+    encapsulate, key_set_id, AlgId, KemCiphertext, KemPublicKey, KemSecretKey, SharedKey,
+    Signature as TaggedSignature, SignatureSet, SigningKeySet, VerifyingKeySet, ENCAPS_COINS_LEN,
+    HYBRID_DEFAULT,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -102,6 +102,13 @@ pub type DmMessageId = [u8; 32];
 pub type DmContractId = [u8; 32];
 
 fn check_hybrid_vks(vks: &VerifyingKeySet) -> Result<(), String> {
+    if vks.keys().len() != HYBRID_DEFAULT.len() {
+        return Err(format!(
+            "verifying key set must contain exactly {} algorithms, got {}",
+            HYBRID_DEFAULT.len(),
+            vks.keys().len()
+        ));
+    }
     for &alg in HYBRID_DEFAULT {
         if vks.get(alg).is_none() {
             return Err(format!(
@@ -196,8 +203,36 @@ fn sealed_key_retention_key(key: &AuthorizedSealedDmKey) -> DmKeyHorizon {
     )
 }
 
+fn invite_retention_key(invite: &DmInvite, backs_member: bool) -> DmInviteHorizon {
+    (
+        backs_member,
+        invite.used_at.is_some(),
+        invite.created_at,
+        invite.expires_at,
+        invite.invite_id,
+        sig_digest(&invite.signature),
+    )
+}
+
+fn invite_retention_cmp(a: &DmInviteHorizon, b: &DmInviteHorizon) -> Ordering {
+    (a.0, a.1, a.2, a.3, a.4, std::cmp::Reverse(a.5)).cmp(&(
+        b.0,
+        b.1,
+        b.2,
+        b.3,
+        b.4,
+        std::cmp::Reverse(b.5),
+    ))
+}
+
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    ciborium::de::from_reader(bytes).map_err(|error| format!("decode failed: {error}"))
+    let mut slice = bytes;
+    let value = ciborium::de::from_reader(&mut slice)
+        .map_err(|error| format!("decode failed: {error}"))?;
+    if !slice.is_empty() {
+        return Err("trailing bytes after CBOR value".to_string());
+    }
+    Ok(value)
 }
 
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -409,6 +444,16 @@ impl DmParamsV1 {
             part,
         }
     }
+
+    pub fn verify(&self) -> Result<(), String> {
+        if self.protocol_version != PROTOCOL_VERSION {
+            return Err("unsupported protocol version".to_string());
+        }
+        if self.part > MAX_DM_PARTS {
+            return Err("dm part index out of range".to_string());
+        }
+        Ok(())
+    }
 }
 
 impl Default for DmParamsV1 {
@@ -450,17 +495,39 @@ pub struct DmDevice {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedDmDevice {
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub device: DmDevice,
     pub signature: SignatureSet,
 }
 
 impl AuthorizedDmDevice {
-    pub fn new(device: DmDevice, identity_signing_key: &SigningKeySet) -> Self {
-        let signature = sign_value(&device, identity_signing_key);
-        Self { device, signature }
+    pub fn new(
+        conversation_id: [u8; 32],
+        device: DmDevice,
+        identity_signing_key: &SigningKeySet,
+    ) -> Self {
+        let signature = sign_value(&(conversation_id, &device), identity_signing_key);
+        Self {
+            conversation_id,
+            device,
+            signature,
+        }
     }
 
-    pub fn verify_with_identity(&self, identity_vks: &VerifyingKeySet) -> Result<(), String> {
+    pub fn verify_with_identity(
+        &self,
+        conversation_id: &[u8; 32],
+        identity_vks: &VerifyingKeySet,
+    ) -> Result<(), String> {
+        if self.conversation_id != *conversation_id {
+            return Err("device authorization belongs to another conversation".to_string());
+        }
+        if let Some(revoked_at) = self.device.revoked_at {
+            if revoked_at < self.device.created_at {
+                return Err("device revoked_at cannot precede created_at".to_string());
+            }
+        }
         check_hybrid_vks(&self.device.verifying_keys)?;
         if self.device.device_id != device_id_from_vks(&self.device.verifying_keys) {
             return Err("device id does not match its verifying keys".to_string());
@@ -472,7 +539,11 @@ impl AuthorizedDmDevice {
             .kem_pk
             .validate()
             .map_err(|error| format!("invalid device KEM public key: {error}"))?;
-        verify_value(&self.device, &self.signature, identity_vks)
+        verify_value(
+            &(self.conversation_id, &self.device),
+            &self.signature,
+            identity_vks,
+        )
     }
 }
 
@@ -538,6 +609,11 @@ impl AuthorizedDmMember {
     }
 
     pub fn verify(&self) -> Result<(), String> {
+        if let Some(left_at) = self.member.left_at {
+            if left_at < self.member.joined_at {
+                return Err("member left_at cannot precede joined_at".to_string());
+            }
+        }
         check_hybrid_vks(&self.member.verifying_keys)?;
         if self.member.identity != identity_id_from_vks(&self.member.verifying_keys) {
             return Err("member identity does not match its verifying keys".to_string());
@@ -826,6 +902,8 @@ pub struct DmMessagesV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmReadEntry {
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub member: DmIdentityId,
     pub device: DmDeviceId,
     pub last_message: DmMessageId,
@@ -943,6 +1021,9 @@ pub fn generation_sign_bytes(value: &DmGenerationV1) -> Vec<u8> {
 
 pub type DmKeyHorizon = (u32, i64, DmIdentityId, DmDeviceId);
 pub type DmMessageHorizon = (i64, DmMessageId);
+/// Minimum retained invite priority `(backs_member, is_used, created_at, expires_at, invite_id, sig_digest)`
+/// when `invites` is at `MAX_INVITES` (note: smaller `sig_digest` has higher priority).
+pub type DmInviteHorizon = (bool, bool, i64, i64, [u8; 32], [u8; 32]);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmStateV1 {
@@ -989,15 +1070,19 @@ pub struct DmStateSummaryV1 {
     /// `invite_id -> (is_used, sig_digest)`
     #[serde(default)]
     pub invites: BTreeMap<[u8; 32], (bool, [u8; 32])>,
+    /// Minimum retained invite priority when `invites` is at cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_horizon: Option<DmInviteHorizon>,
     /// Digests of retained sealed keys.
     #[serde(default)]
     pub key_digests: BTreeSet<[u8; 32]>,
     /// Minimum retained `(key_version, sealed_at, member, device)` when `keys` is at cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_horizon: Option<DmKeyHorizon>,
-    /// Retained message IDs.
+    /// Retained messages mapped as `message_id -> sig_digest` so identical payloads
+    /// with distinct randomized PQ signatures still converge via tie-breaking.
     #[serde(default)]
-    pub message_ids: BTreeSet<DmMessageId>,
+    pub message_ids: BTreeMap<DmMessageId, [u8; 32]>,
     /// Minimum retained `(created_at, id)` when `messages` is at cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_horizon: Option<DmMessageHorizon>,
@@ -1034,7 +1119,7 @@ impl DmStateV1 {
             version: 0,
             role: DmRole::Creator,
             joined_at: now,
-            devices: vec![AuthorizedDmDevice::new(device, identity)],
+            devices: vec![AuthorizedDmDevice::new(conversation_id, device, identity)],
             left_at: None,
             conversation_id,
             join_proof: None,
@@ -1062,10 +1147,6 @@ impl DmStateV1 {
 
     pub fn meta_sign_bytes(&self) -> Vec<u8> {
         meta_sign_bytes(&self.meta)
-    }
-
-    pub fn sign_meta(&mut self, creator_identity: &SigningKeySet) {
-        self.meta_signature = Some(sign_meta(&self.meta, creator_identity));
     }
 
     pub fn set_signed_name(
@@ -1187,8 +1268,13 @@ impl DmStateV1 {
                 .iter()
                 .find(|candidate| &candidate.device.device_id == device)
             {
-                let at = self.meta.created_at.max(dev.device.created_at);
-                return self.device_vks(&authorized.member.identity, device, at);
+                if authorized.member.left_at.is_some() {
+                    return Err("member has already left".to_string());
+                }
+                if dev.device.revoked_at.is_some() {
+                    return Err("device was already revoked".to_string());
+                }
+                return Ok(&dev.device.verifying_keys);
             }
         }
         Err("device not found".to_string())
@@ -1296,12 +1382,7 @@ impl DmStateV1 {
     }
 
     pub fn verify(&self, params: &DmParamsV1) -> Result<(), String> {
-        if params.protocol_version != PROTOCOL_VERSION {
-            return Err("unsupported protocol version".to_string());
-        }
-        if params.part > MAX_DM_PARTS {
-            return Err("dm part index out of range".to_string());
-        }
+        params.verify()?;
         if self.meta.state_version == u32::MAX {
             return Err("state version exhausted".to_string());
         }
@@ -1403,7 +1484,10 @@ impl DmStateV1 {
                 {
                     return Err("member devices are not in canonical order".to_string());
                 }
-                device.verify_with_identity(&member.verifying_keys)?;
+                device.verify_with_identity(
+                    &self.meta.conversation_id,
+                    &member.verifying_keys,
+                )?;
             }
         }
         if creators != 1 {
@@ -1585,15 +1669,12 @@ impl DmStateV1 {
         if self.read.entries.len() > MAX_MEMBERS * MAX_DEVICES_PER_MEMBER {
             return Err("too many read entries".to_string());
         }
-        let messages: HashSet<_> = self
-            .messages
-            .messages
-            .iter()
-            .map(|message| message.message.id)
-            .collect();
         let mut seen = HashSet::new();
         for (idx, authorized) in self.read.entries.iter().enumerate() {
             let entry = &authorized.entry;
+            if entry.conversation_id != self.meta.conversation_id {
+                return Err("read entry belongs to another conversation".to_string());
+            }
             let key = (entry.member, entry.device);
             if !seen.insert(key) {
                 return Err("duplicate read entry".to_string());
@@ -1606,9 +1687,6 @@ impl DmStateV1 {
             }
             let vks = self.device_vks(&entry.member, &entry.device, entry.updated_at)?;
             authorized.verify(vks)?;
-            if entry.last_message != [0u8; 32] && !messages.contains(&entry.last_message) {
-                return Err("read state points to an unknown message".to_string());
-            }
         }
         Ok(())
     }
@@ -1650,6 +1728,24 @@ impl DmStateV1 {
         *blake3::hash(&bytes).as_bytes()
     }
 
+    fn invite_backs_non_creator(&self, invite: &DmInvite) -> bool {
+        self.members
+            .members
+            .iter()
+            .filter(|am| !matches!(am.member.role, DmRole::Creator))
+            .any(|am| {
+                invite.used_by == Some(am.member.identity)
+                    || am.member.join_proof.is_some_and(|proof| {
+                        verify_dm_join_proof(
+                            &invite.invite_verifying_key,
+                            &self.meta.conversation_id,
+                            &am.member.identity,
+                            &proof,
+                        )
+                    })
+            })
+    }
+
     pub fn summarize(&self) -> DmStateSummaryV1 {
         let initialized = !self.members.members.is_empty() || self.meta.state_version > 0;
         let members = self
@@ -1664,6 +1760,15 @@ impl DmStateV1 {
             .iter()
             .map(|i| (i.invite_id, (i.used_at.is_some(), sig_digest(&i.signature))))
             .collect();
+        let invite_horizon = if self.invites.invites.len() >= MAX_INVITES {
+            self.invites
+                .invites
+                .iter()
+                .map(|i| invite_retention_key(i, self.invite_backs_non_creator(i)))
+                .min_by(invite_retention_cmp)
+        } else {
+            None
+        };
         let key_digests = self.keys.keys.iter().map(sealed_key_digest).collect();
         let key_horizon = if self.keys.keys.len() >= MAX_KEYS {
             self.keys.keys.iter().map(sealed_key_retention_key).min()
@@ -1674,7 +1779,7 @@ impl DmStateV1 {
             .messages
             .messages
             .iter()
-            .map(|m| m.message.id)
+            .map(|m| (m.message.id, sig_digest(&m.signature)))
             .collect();
         let message_horizon = if self.messages.messages.len() >= MAX_MESSAGES {
             self.messages
@@ -1712,6 +1817,7 @@ impl DmStateV1 {
             meta_signed: self.meta_signature.is_some(),
             members,
             invites,
+            invite_horizon,
             key_digests,
             key_horizon,
             message_ids,
@@ -1776,7 +1882,16 @@ impl DmStateV1 {
                 let my_used = i.used_at.is_some();
                 let my_sig = sig_digest(&i.signature);
                 match summary.invites.get(&i.invite_id) {
-                    None => true,
+                    None => {
+                        if let Some(ref horizon) = summary.invite_horizon {
+                            let my_key =
+                                invite_retention_key(i, self.invite_backs_non_creator(i));
+                            if invite_retention_cmp(&my_key, horizon) == Ordering::Less {
+                                return false;
+                            }
+                        }
+                        true
+                    }
                     Some(&(peer_used, peer_sig)) => {
                         if peer_used && !my_used {
                             false
@@ -1811,16 +1926,16 @@ impl DmStateV1 {
             .messages
             .messages
             .iter()
-            .filter(|m| {
-                if summary.message_ids.contains(&m.message.id) {
-                    return false;
-                }
-                if let Some(horizon) = summary.message_horizon {
-                    if (m.message.created_at, m.message.id) < horizon {
-                        return false;
+            .filter(|m| match summary.message_ids.get(&m.message.id) {
+                Some(&peer_sig) => sig_digest(&m.signature) < peer_sig,
+                None => {
+                    if let Some(horizon) = summary.message_horizon {
+                        if (m.message.created_at, m.message.id) < horizon {
+                            return false;
+                        }
                     }
+                    true
                 }
-                true
             })
             .cloned()
             .collect();
@@ -1830,20 +1945,6 @@ impl DmStateV1 {
             .entries
             .iter()
             .filter(|r| {
-                if r.entry.last_message != [0u8; 32] {
-                    if let Some(horizon) = summary.message_horizon {
-                        if let Some(target) = self
-                            .messages
-                            .messages
-                            .iter()
-                            .find(|m| m.message.id == r.entry.last_message)
-                        {
-                            if (target.message.created_at, target.message.id) < horizon {
-                                return false;
-                            }
-                        }
-                    }
-                }
                 let my_sig = sig_digest(&r.signature);
                 match summary.read_cursors.get(&(r.entry.member, r.entry.device)) {
                     None => true,
@@ -1910,11 +2011,155 @@ impl DmStateV1 {
         }
     }
 
+    fn prune_revoked_records(&mut self) {
+        let valid_keys: Vec<AuthorizedSealedDmKey> = self
+            .keys
+            .keys
+            .iter()
+            .filter(|k| self.device_vks_any(&k.signer, k.record.sealed_at).is_ok())
+            .cloned()
+            .collect();
+        self.keys.keys = valid_keys;
+
+        let valid_messages: Vec<AuthorizedDmMessage> = self
+            .messages
+            .messages
+            .iter()
+            .filter(|m| {
+                self.device_vks(&m.message.author, &m.message.device, m.message.created_at)
+                    .is_ok()
+            })
+            .cloned()
+            .collect();
+        self.messages.messages = valid_messages;
+
+        let valid_reads: Vec<AuthorizedDmRead> = self
+            .read
+            .entries
+            .iter()
+            .filter(|r| {
+                self.device_vks(&r.entry.member, &r.entry.device, r.entry.updated_at)
+                    .is_ok()
+            })
+            .cloned()
+            .collect();
+        self.read.entries = valid_reads;
+
+        if self.generation != DmGenerationV1::default()
+            && self
+                .device_vks_for_generation(&self.generation.signer, self.generation.closed_at)
+                .is_err()
+        {
+            self.generation = DmGenerationV1::default();
+        }
+    }
+
+    /// Cheap structural post-merge checks without re-verifying already-verified
+    /// existing PQ signatures.
+    fn verify_structural_after_merge(
+        &self,
+        params: &DmParamsV1,
+        verify_meta_sig: bool,
+        check_member_invites: bool,
+    ) -> Result<(), String> {
+        params.verify()?;
+        if self.meta.state_version == u32::MAX {
+            return Err("state version exhausted".to_string());
+        }
+        if let Some(name) = &self.meta.name {
+            if name.len() > MAX_NAME_BYTES {
+                return Err("conversation name is too large".to_string());
+            }
+        }
+        if self.members.members.is_empty() {
+            return Err("conversation has no members".to_string());
+        }
+        if self.members.members.len() > MAX_MEMBERS {
+            return Err("too many members".to_string());
+        }
+        let mut all_devices = HashSet::new();
+        let mut creators = 0usize;
+        for authorized in &self.members.members {
+            let member = &authorized.member;
+            if member.conversation_id != self.meta.conversation_id {
+                return Err("member belongs to another conversation".to_string());
+            }
+            if matches!(member.role, DmRole::Creator) {
+                creators += 1;
+            }
+            if member.devices.len() > MAX_DEVICES_PER_MEMBER {
+                return Err("too many devices for a member".to_string());
+            }
+            for dev in &member.devices {
+                if !all_devices.insert(dev.device.device_id) {
+                    return Err("duplicate device id".to_string());
+                }
+            }
+        }
+        if creators != 1 {
+            return Err("conversation must have exactly one creator".to_string());
+        }
+        if verify_meta_sig {
+            self.verify_meta()?;
+        } else {
+            let creator = self
+                .members
+                .members
+                .iter()
+                .find(|m| matches!(m.member.role, DmRole::Creator))
+                .ok_or_else(|| "conversation has no creator".to_string())?;
+            if self.meta.conversation_id != creator.member.conversation_id {
+                return Err("meta conversation_id does not match signed creator".to_string());
+            }
+            if self.meta.created_at != creator.member.joined_at {
+                return Err("meta created_at does not match signed creator".to_string());
+            }
+            if self.meta.name.is_some() && self.meta_signature.is_none() {
+                return Err("conversation name requires creator meta signature".to_string());
+            }
+        }
+        if params.part > 0 {
+            let creator_id = self
+                .creator_identity()
+                .ok_or_else(|| "conversation has no creator".to_string())?;
+            if params.contract_secret != dm_part_secret(&self.meta.conversation_id, &creator_id) {
+                return Err(
+                    "continuation part contract_secret does not match (conversation_id, creator)"
+                        .to_string(),
+                );
+            }
+            if !self.keys.keys.is_empty() {
+                return Err("continuation part must not store sealed keys".to_string());
+            }
+            if !self.read.entries.is_empty() {
+                return Err("continuation part must not store read cursors".to_string());
+            }
+        }
+        for invite in &self.invites.invites {
+            if let Some(used_by) = invite.used_by {
+                if self.member(&used_by).is_none() {
+                    return Err("invite was used by a non-member".to_string());
+                }
+            }
+        }
+        if check_member_invites {
+            self.verify_member_invites()?;
+        }
+        if self.read.entries.len() > MAX_MEMBERS * MAX_DEVICES_PER_MEMBER {
+            return Err("too many read entries".to_string());
+        }
+        if self.generation.generation > MAX_DM_PARTS {
+            return Err("generation exceeds MAX_DM_PARTS".to_string());
+        }
+        Ok(())
+    }
+
     pub fn apply_delta(
         &mut self,
         params: &DmParamsV1,
         delta: &DmStateDeltaV1,
     ) -> Result<(), String> {
+        params.verify()?;
         let is_uninitialized =
             self.members.members.is_empty() && self.meta.state_version == 0;
         let has_signed_payload = delta.meta_signature.is_some()
@@ -1955,7 +2200,77 @@ impl DmStateV1 {
                 }
             }
         }
+
+        let members_changed = delta.members.as_ref().is_some_and(|v| !v.is_empty());
+        if let Some(members) = &delta.members {
+            next.merge_members_inner(members, true)?;
+        }
         if let Some(incoming_sig) = &delta.meta_signature {
+            if next.meta_signature.as_ref() != Some(incoming_sig) {
+                let creator = next
+                    .members
+                    .members
+                    .iter()
+                    .find(|m| matches!(m.member.role, DmRole::Creator))
+                    .ok_or_else(|| "conversation has no creator".to_string())?;
+                verify_meta_signature(&next.meta, incoming_sig, &creator.member.verifying_keys)?;
+                match &next.meta_signature {
+                    None => next.meta_signature = Some(incoming_sig.clone()),
+                    Some(existing_sig) => {
+                        if sig_digest(incoming_sig) < sig_digest(existing_sig) {
+                            next.meta_signature = Some(incoming_sig.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if members_changed {
+            next.prune_revoked_records();
+        }
+        if let Some(invites) = &delta.invites {
+            next.merge_invites_inner(invites, true)?;
+        }
+        if let Some(keys) = &delta.keys {
+            next.merge_keys_inner(keys, true, false)?;
+        }
+        if let Some(messages) = &delta.messages {
+            next.merge_messages_inner(params, messages, true, false)?;
+        }
+        if let Some(read) = &delta.read {
+            next.merge_read_inner(read, true, false)?;
+        }
+        if let Some(generation) = &delta.generation {
+            next.merge_generation_inner(generation, true, false)?;
+        }
+        next.meta.state_version = next.derived_state_version();
+        let verify_meta_sig = is_uninitialized || delta.meta.is_some();
+        let check_member_invites =
+            is_uninitialized || members_changed || delta.invites.is_some();
+        next.verify_structural_after_merge(params, verify_meta_sig, check_member_invites)?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn merge(&mut self, params: &DmParamsV1, other: &DmStateV1) -> Result<(), String> {
+        params.verify()?;
+        if other.meta.conversation_id != self.meta.conversation_id {
+            return Err("conversation id mismatch".to_string());
+        }
+        if other.meta.created_at != self.meta.created_at {
+            return Err("conversation created_at is immutable".to_string());
+        }
+        if other.meta.name != self.meta.name {
+            return Err("conversation name is immutable".to_string());
+        }
+        // Validate `other` once in its own pre-merge context before merging.
+        // Every record in `other` is therefore already cryptographically verified,
+        // and any record invalidated by a concurrent device revocation or member
+        // departure in `self` (or vice versa) is deterministically dropped so
+        // `merge(A, B) == merge(B, A)` always holds.
+        other.verify(params)?;
+
+        let mut next = self.clone();
+        if let Some(incoming_sig) = &other.meta_signature {
             match &next.meta_signature {
                 None => next.meta_signature = Some(incoming_sig.clone()),
                 Some(existing_sig) => {
@@ -1965,51 +2280,24 @@ impl DmStateV1 {
                 }
             }
         }
-
-        if let Some(members) = &delta.members {
-            next.merge_members(members)?;
-        }
-        if let Some(invites) = &delta.invites {
-            next.merge_invites(invites)?;
-        }
-        if let Some(keys) = &delta.keys {
-            next.merge_keys(keys)?;
-        }
-        if let Some(messages) = &delta.messages {
-            next.merge_messages(params, messages)?;
-        }
-        if let Some(read) = &delta.read {
-            next.merge_read(read)?;
-        }
-        if let Some(generation) = &delta.generation {
-            next.merge_generation(generation)?;
-        }
-        // If message truncation evicted a message referenced by a read watermark,
-        // prune the dangling read entry so verification stays consistent.
-        let kept_msg_ids: HashSet<DmMessageId> = next
-            .messages
-            .messages
-            .iter()
-            .map(|m| m.message.id)
-            .collect();
-        next.read.entries.retain(|r| {
-            r.entry.last_message == [0u8; 32] || kept_msg_ids.contains(&r.entry.last_message)
-        });
+        next.merge_members_inner(&other.members.members, false)?;
+        next.prune_revoked_records();
+        next.merge_invites_inner(&other.invites.invites, false)?;
+        next.merge_keys_inner(&other.keys.keys, false, true)?;
+        next.merge_messages_inner(params, &other.messages.messages, false, true)?;
+        next.merge_read_inner(&other.read.entries, false, true)?;
+        next.merge_generation_inner(&other.generation, false, true)?;
         next.meta.state_version = next.derived_state_version();
-        next.verify(params)?;
+        next.verify_structural_after_merge(params, false, true)?;
         *self = next;
         Ok(())
     }
 
-    pub fn merge(&mut self, params: &DmParamsV1, other: &DmStateV1) -> Result<(), String> {
-        if other.meta.conversation_id != self.meta.conversation_id {
-            return Err("conversation id mismatch".to_string());
-        }
-        let delta = other.full_delta(other.meta.state_version);
-        self.apply_delta(params, &delta)
-    }
-
-    fn merge_members(&mut self, incoming: &[AuthorizedDmMember]) -> Result<(), String> {
+    fn merge_members_inner(
+        &mut self,
+        incoming: &[AuthorizedDmMember],
+        verify_sigs: bool,
+    ) -> Result<(), String> {
         let member_header_rank = |m: &AuthorizedDmMember| {
             (
                 m.member.left_at.is_some(),
@@ -2027,9 +2315,17 @@ impl DmStateV1 {
         };
 
         for authorized in incoming {
-            authorized.verify()?;
-            for dev in &authorized.member.devices {
-                dev.verify_with_identity(&authorized.member.verifying_keys)?;
+            if authorized.member.conversation_id != self.meta.conversation_id {
+                return Err("member belongs to another conversation".to_string());
+            }
+            if verify_sigs {
+                authorized.verify()?;
+                for dev in &authorized.member.devices {
+                    dev.verify_with_identity(
+                        &self.meta.conversation_id,
+                        &authorized.member.verifying_keys,
+                    )?;
+                }
             }
             let identity = authorized.member.identity;
             if let Some(existing) = self
@@ -2124,7 +2420,11 @@ impl DmStateV1 {
         Ok(())
     }
 
-    fn merge_invites(&mut self, incoming: &[DmInvite]) -> Result<(), String> {
+    fn merge_invites_inner(
+        &mut self,
+        incoming: &[DmInvite],
+        verify_sigs: bool,
+    ) -> Result<(), String> {
         for invite in incoming {
             let creator = self
                 .member(&invite.created_by)
@@ -2135,7 +2435,27 @@ impl DmStateV1 {
             if invite.conversation_id != self.meta.conversation_id {
                 return Err("invite belongs to another conversation".to_string());
             }
-            invite.verify(&creator.verifying_keys)?;
+            if verify_sigs {
+                invite.verify(&creator.verifying_keys)?;
+            }
+            if invite.used_at.is_some() != invite.used_by.is_some() {
+                return Err("used invite must specify both used_at and used_by".to_string());
+            }
+            if let Some(used_at) = invite.used_at {
+                if used_at < invite.created_at || used_at > invite.expires_at {
+                    return Err("invite use timestamp is outside its validity window".to_string());
+                }
+            }
+            if let Some(used_by) = invite.used_by {
+                if self.member(&used_by).is_none() {
+                    return Err("invite was used by a non-member".to_string());
+                }
+                if let Some(bound) = invite.bound_identity {
+                    if bound != used_by {
+                        return Err("invite was used by a non-bound identity".to_string());
+                    }
+                }
+            }
             if let Some(existing) = self
                 .invites
                 .invites
@@ -2182,37 +2502,39 @@ impl DmStateV1 {
                 .filter(|am| !matches!(am.member.role, DmRole::Creator))
                 .map(|am| (am.member.identity, am.member.join_proof))
                 .collect();
-            let retention_key = |inv: &DmInvite| {
-                let backs_member = non_creators.iter().any(|(member_id, join_proof)| {
-                    inv.used_by == Some(*member_id)
-                        || join_proof.is_some_and(|proof| {
-                            verify_dm_join_proof(
-                                &inv.invite_verifying_key,
-                                &conv_id,
-                                member_id,
-                                &proof,
-                            )
-                        })
-                });
-                (
-                    backs_member,
-                    inv.used_at.is_some(),
-                    inv.created_at,
-                    inv.expires_at,
-                    inv.invite_id,
-                    std::cmp::Reverse(sig_digest(&inv.signature)),
-                )
-            };
-            self.invites
+            let mut keyed: Vec<(DmInviteHorizon, DmInvite)> = self
                 .invites
-                .sort_by_key(|b| std::cmp::Reverse(retention_key(b)));
-            self.invites.invites.truncate(MAX_INVITES);
+                .invites
+                .drain(..)
+                .map(|inv| {
+                    let backs_member = non_creators.iter().any(|(member_id, join_proof)| {
+                        inv.used_by == Some(*member_id)
+                            || join_proof.is_some_and(|proof| {
+                                verify_dm_join_proof(
+                                    &inv.invite_verifying_key,
+                                    &conv_id,
+                                    member_id,
+                                    &proof,
+                                )
+                            })
+                    });
+                    (invite_retention_key(&inv, backs_member), inv)
+                })
+                .collect();
+            keyed.sort_by(|a, b| invite_retention_cmp(&b.0, &a.0));
+            keyed.truncate(MAX_INVITES);
+            self.invites.invites = keyed.into_iter().map(|(_, inv)| inv).collect();
         }
         self.invites.invites.sort_by_key(|invite| invite.invite_id);
         Ok(())
     }
 
-    fn merge_keys(&mut self, incoming: &[AuthorizedSealedDmKey]) -> Result<(), String> {
+    fn merge_keys_inner(
+        &mut self,
+        incoming: &[AuthorizedSealedDmKey],
+        verify_sigs: bool,
+        skip_revoked: bool,
+    ) -> Result<(), String> {
         for authorized in incoming {
             let record = &authorized.record;
             if record.conversation_id != self.meta.conversation_id {
@@ -2227,8 +2549,14 @@ impl DmStateV1 {
             if record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
                 return Err("unsupported sealed key KEM algorithm".to_string());
             }
-            let signer_vks = self.device_vks_any(&authorized.signer, record.sealed_at)?;
-            authorized.verify(signer_vks)?;
+            let signer_vks = match self.device_vks_any(&authorized.signer, record.sealed_at) {
+                Ok(vks) => vks,
+                Err(_) if skip_revoked => continue,
+                Err(err) => return Err(err),
+            };
+            if verify_sigs {
+                authorized.verify(signer_vks)?;
+            }
             if self.device(&record.member, &record.device).is_none() {
                 return Err("sealed key targets a missing device".to_string());
             }
@@ -2262,10 +2590,12 @@ impl DmStateV1 {
         Ok(())
     }
 
-    fn merge_messages(
+    fn merge_messages_inner(
         &mut self,
         params: &DmParamsV1,
         incoming: &[AuthorizedDmMessage],
+        verify_sigs: bool,
+        skip_revoked: bool,
     ) -> Result<(), String> {
         if incoming.len() > MAX_MESSAGES {
             return Err("message cap reached; create a new generation".to_string());
@@ -2287,8 +2617,15 @@ impl DmStateV1 {
                 if self.messages.messages[existing_idx].signature == authorized.signature {
                     continue;
                 }
-                let vks = self.device_vks(&message.author, &message.device, message.created_at)?;
-                authorized.verify(vks)?;
+                let vks = match self.device_vks(&message.author, &message.device, message.created_at)
+                {
+                    Ok(vks) => vks,
+                    Err(_) if skip_revoked => continue,
+                    Err(err) => return Err(err),
+                };
+                if verify_sigs {
+                    authorized.verify(vks)?;
+                }
                 if sig_digest(&authorized.signature)
                     < sig_digest(&self.messages.messages[existing_idx].signature)
                 {
@@ -2307,8 +2644,14 @@ impl DmStateV1 {
             if message.reply_to == Some(message.id) {
                 return Err("message cannot reply to itself".to_string());
             }
-            let vks = self.device_vks(&message.author, &message.device, message.created_at)?;
-            authorized.verify(vks)?;
+            let vks = match self.device_vks(&message.author, &message.device, message.created_at) {
+                Ok(vks) => vks,
+                Err(_) if skip_revoked => continue,
+                Err(err) => return Err(err),
+            };
+            if verify_sigs {
+                authorized.verify(vks)?;
+            }
             self.messages.messages.push(authorized.clone());
         }
         // Keep the newest MAX_MESSAGES by (created_at, id) descending, then
@@ -2321,11 +2664,25 @@ impl DmStateV1 {
         Ok(())
     }
 
-    fn merge_read(&mut self, incoming: &[AuthorizedDmRead]) -> Result<(), String> {
+    fn merge_read_inner(
+        &mut self,
+        incoming: &[AuthorizedDmRead],
+        verify_sigs: bool,
+        skip_revoked: bool,
+    ) -> Result<(), String> {
         for authorized in incoming {
             let entry = &authorized.entry;
-            let vks = self.device_vks(&entry.member, &entry.device, entry.updated_at)?;
-            authorized.verify(vks)?;
+            if entry.conversation_id != self.meta.conversation_id {
+                return Err("read entry belongs to another conversation".to_string());
+            }
+            let vks = match self.device_vks(&entry.member, &entry.device, entry.updated_at) {
+                Ok(vks) => vks,
+                Err(_) if skip_revoked => continue,
+                Err(err) => return Err(err),
+            };
+            if verify_sigs {
+                authorized.verify(vks)?;
+            }
             if let Some(existing) = self.read.entries.iter_mut().find(|existing| {
                 existing.entry.member == entry.member && existing.entry.device == entry.device
             }) {
@@ -2348,15 +2705,26 @@ impl DmStateV1 {
         Ok(())
     }
 
-    fn merge_generation(&mut self, incoming: &DmGenerationV1) -> Result<(), String> {
+    fn merge_generation_inner(
+        &mut self,
+        incoming: &DmGenerationV1,
+        verify_sigs: bool,
+        skip_revoked: bool,
+    ) -> Result<(), String> {
         if incoming == &DmGenerationV1::default() {
             return Ok(());
         }
         if incoming.conversation_id != self.meta.conversation_id {
             return Err("generation belongs to another conversation".to_string());
         }
-        let vks = self.device_vks_for_generation(&incoming.signer, incoming.closed_at)?;
-        incoming.verify(vks)?;
+        let vks = match self.device_vks_for_generation(&incoming.signer, incoming.closed_at) {
+            Ok(vks) => vks,
+            Err(_) if skip_revoked => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if verify_sigs {
+            incoming.verify(vks)?;
+        }
         let incoming_sig = incoming
             .signature
             .as_ref()

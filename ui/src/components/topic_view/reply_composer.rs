@@ -97,15 +97,16 @@ pub fn ReplyComposerView(
         .map(|ctx| mention_dir.search(&ctx.query))
         .unwrap_or_default();
 
-    let preview_imgs: Vec<ImageRef> = attachments
-        .read()
-        .iter()
-        .filter_map(ComposerAttachment::ready_image)
-        .collect();
-    let preview_html = if *reply_preview.read() {
-        mention_dir.render_html(&reply.read(), Some(self_id))
+    let (preview_html, preview_imgs) = if *reply_preview.read() {
+        let imgs: Vec<ImageRef> = attachments
+            .read()
+            .iter()
+            .filter_map(ComposerAttachment::ready_image)
+            .collect();
+        let html = mention_dir.render_html(&reply.read(), Some(self_id));
+        (html, imgs)
     } else {
-        String::new()
+        (String::new(), Vec::new())
     };
 
     let navigator = navigator();
@@ -114,12 +115,45 @@ pub fn ReplyComposerView(
     let sec_nav = navigator;
     let sec_board_id = board_id.clone();
 
+    use_drop(move || {
+        if let Ok(text) = reply.try_peek() {
+            let needs_update = BOARDS
+                .peek()
+                .map
+                .get(&owner)
+                .is_some_and(|board| board.topic_draft(&topic_id) != text.as_str());
+            if needs_update {
+                let text = text.clone();
+                BOARDS.with_mut(|boards| {
+                    if let Some(board) = boards.map.get_mut(&owner) {
+                        board.set_topic_draft(topic_id, &text);
+                    }
+                });
+            }
+        }
+        if let Ok(slot) = pow_cancel.try_peek() {
+            if let Some(flag) = slot.as_ref() {
+                flag.set(true);
+            }
+        }
+        if let Ok(mut w) = pow_cancel.try_write() {
+            *w = None;
+        }
+        if let Ok(mut w) = pow_progress.try_write() {
+            *w = None;
+        }
+        if let Ok(mut w) = poll_busy.try_write() {
+            *w = false;
+        }
+    });
+
     let mut cancel_and_close = move || {
         if let Some(flag) = pow_cancel.peek().as_ref() {
             flag.set(true);
         }
         pow_cancel.set(None);
         pow_progress.set(None);
+        poll_busy.set(false);
         auto_send.set(false);
         compose_open.set(false);
     };
@@ -323,18 +357,19 @@ pub fn ReplyComposerView(
                                 value: "{reply}",
                                 oninput: move |event| {
                                     let value = event.value();
-                                    reply.set(value.clone());
+                                    reply.set(value);
                                     refresh_topic_reply_mentions(mention_autocomplete);
-                                    BOARDS.with_mut(|boards| {
-                                        if let Some(board) = boards.map.get_mut(&owner) {
-                                            board.set_topic_draft(topic_id, &value);
-                                        }
-                                    });
                                     let seq = draft_save_seq.peek().wrapping_add(1);
                                     draft_save_seq.set(seq);
                                     spawn(async move {
                                         crate::util::sleep(std::time::Duration::from_millis(600)).await;
                                         if *draft_save_seq.peek() == seq {
+                                            let latest = reply.peek().clone();
+                                            BOARDS.with_mut(|boards| {
+                                                if let Some(board) = boards.map.get_mut(&owner) {
+                                                    board.set_topic_draft(topic_id, &latest);
+                                                }
+                                            });
                                             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
                                         }
                                     });

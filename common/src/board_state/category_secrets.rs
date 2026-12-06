@@ -54,6 +54,7 @@ fn verify_blob(
     blob: &AuthorizedEncryptedSecretForMember,
     current_version: u32,
     category_id: MessageId,
+    version_created_at: std::time::SystemTime,
 ) -> Result<(), String> {
     let required_algs = state.required_sig_algs()?;
     let signer = blob.signer_id(parameters);
@@ -64,9 +65,9 @@ fn verify_blob(
         parameters,
         &signer,
         blob.authority.as_deref(),
-        std::time::SystemTime::UNIX_EPOCH,
+        version_created_at,
     )
-        .map_err(|_| "Category key signer cannot distribute keys".to_string())?;
+    .map_err(|_| "Category key signer cannot distribute keys".to_string())?;
     if !is_board_member(state, parameters, &blob.secret.member_id) {
         return Err("Category key recipient is not a board member".to_string());
     }
@@ -85,7 +86,8 @@ fn verify_blob(
 }
 
 /// Deterministic order used when two distributors produce a blob for the same
-/// member and version. Lower signer id wins, then the ciphertext bytes.
+/// member and version. Lower signer id wins, then ciphertext bytes, then
+/// signature tie-hash so re-signed identical ciphertexts still converge.
 fn blob_precedes(
     candidate: &AuthorizedEncryptedSecretForMember,
     existing: &AuthorizedEncryptedSecretForMember,
@@ -94,12 +96,31 @@ fn blob_precedes(
     let candidate_key = (
         candidate.signer.unwrap_or(owner_id).0 .0,
         candidate.secret.ciphertext.as_slice(),
+        crate::crypto::sig_tie_hash(&candidate.owner_signature),
     );
     let existing_key = (
         existing.signer.unwrap_or(owner_id).0 .0,
         existing.secret.ciphertext.as_slice(),
+        crate::crypto::sig_tie_hash(&existing.owner_signature),
     );
     candidate_key < existing_key
+}
+
+fn cat_version_epoch_u32(
+    parent_state: &ChatBoardStateV1,
+    v: &AuthorizedSecretVersionRecord,
+) -> u32 {
+    u32::try_from(parent_state.ownership.epoch_at(v.record.created_at)).unwrap_or(u32::MAX)
+}
+
+fn cat_version_rank(
+    parent_state: &ChatBoardStateV1,
+    v: &AuthorizedSecretVersionRecord,
+) -> (u32, std::cmp::Reverse<[u8; 32]>) {
+    (
+        cat_version_epoch_u32(parent_state, v),
+        std::cmp::Reverse(crate::crypto::sig_tie_hash(&v.owner_signature)),
+    )
 }
 
 impl ComposableState for CategorySecretsV1 {
@@ -119,13 +140,15 @@ impl ComposableState for CategorySecretsV1 {
         let required_algs = parent_state.required_sig_algs()?;
         let mut seen = std::collections::HashSet::new();
         for set in &self.categories {
-            if !seen.insert(set.category_id.clone()) {
+            if !seen.insert(set.category_id) {
                 return Err("Duplicate category secret set".to_string());
             }
+            let mut version_times: HashMap<SecretVersion, std::time::SystemTime> = HashMap::new();
             for record in &set.versions {
-                crate::board_state::secret::verify_owner_signature_any_epoch(
+                crate::board_state::secret::verify_owner_signature_at(
                     parent_state,
                     parameters,
+                    record.record.created_at,
                     |key| record.verify_signature_with_algs(key, &required_algs),
                 )?;
                 if let Some(bound_category) = record.record.category_id {
@@ -135,14 +158,31 @@ impl ComposableState for CategorySecretsV1 {
                         );
                     }
                 }
+                if version_times
+                    .insert(record.record.version, record.record.created_at)
+                    .is_some()
+                {
+                    return Err("Duplicate category secret version record".to_string());
+                }
             }
+            let mut seen_blobs = std::collections::HashSet::new();
             for secret in &set.encrypted_secrets {
+                let created_at = version_times
+                    .get(&secret.secret.secret_version)
+                    .copied()
+                    .ok_or_else(|| {
+                        "Category key blob references a non-existent version".to_string()
+                    })?;
+                if !seen_blobs.insert((secret.secret.secret_version, secret.secret.member_id)) {
+                    return Err("Duplicate category secret blob".to_string());
+                }
                 verify_blob(
                     parent_state,
                     parameters,
                     secret,
                     set.current_version,
                     set.category_id,
+                    created_at,
                 )?;
             }
             if let Some(max) = set.versions.iter().map(|v| v.record.version).max() {
@@ -158,19 +198,27 @@ impl ComposableState for CategorySecretsV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
         let mut versions = BTreeSet::new();
+        let mut version_ranks = BTreeMap::new();
         let mut member_secrets = BTreeMap::new();
         for set in &self.categories {
             for record in &set.versions {
-                versions.insert((set.category_id.clone(), record.record.version));
+                versions.insert((set.category_id, record.record.version));
+                version_ranks.insert(
+                    (set.category_id, record.record.version),
+                    (
+                        cat_version_epoch_u32(parent_state, record),
+                        crate::crypto::sig_tie_u64(&record.owner_signature),
+                    ),
+                );
             }
             for secret in &set.encrypted_secrets {
                 member_secrets.insert(
                     (
-                        set.category_id.clone(),
+                        set.category_id,
                         secret.secret.secret_version,
                         secret.secret.member_id,
                     ),
@@ -181,12 +229,13 @@ impl ComposableState for CategorySecretsV1 {
         CategorySecretsSummary {
             versions,
             member_secrets,
+            version_ranks,
         }
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
@@ -196,9 +245,18 @@ impl ComposableState for CategorySecretsV1 {
                 .versions
                 .iter()
                 .filter(|r| {
-                    !old_state_summary
-                        .versions
-                        .contains(&(set.category_id.clone(), r.record.version))
+                    let key = (set.category_id, r.record.version);
+                    if !old_state_summary.versions.contains(&key) {
+                        return true;
+                    }
+                    if let Some(&(peer_ep, peer_tie)) = old_state_summary.version_ranks.get(&key) {
+                        let my_ep = cat_version_epoch_u32(parent_state, r);
+                        let my_tie = crate::crypto::sig_tie_u64(&r.owner_signature);
+                        (my_ep, std::cmp::Reverse(my_tie))
+                            > (peer_ep, std::cmp::Reverse(peer_tie))
+                    } else {
+                        false
+                    }
                 })
                 .cloned()
                 .collect();
@@ -209,7 +267,7 @@ impl ComposableState for CategorySecretsV1 {
                     old_state_summary
                         .member_secrets
                         .get(&(
-                            set.category_id.clone(),
+                            set.category_id,
                             s.secret.secret_version,
                             s.secret.member_id,
                         ))
@@ -220,7 +278,7 @@ impl ComposableState for CategorySecretsV1 {
                 .collect();
             if !versions.is_empty() || !encrypted_secrets.is_empty() {
                 sets.push(CategorySecretSetDelta {
-                    category_id: set.category_id.clone(),
+                    category_id: set.category_id,
                     current_version: set.current_version,
                     versions,
                     encrypted_secrets,
@@ -242,11 +300,13 @@ impl ComposableState for CategorySecretsV1 {
     ) -> Result<(), String> {
         if let Some(delta) = delta {
             let required_algs = parent_state.required_sig_algs()?;
+            let mut next = self.clone();
             for incoming in &delta.sets {
                 for record in &incoming.versions {
-                    crate::board_state::secret::verify_owner_signature_any_epoch(
+                    crate::board_state::secret::verify_owner_signature_at(
                         parent_state,
                         parameters,
+                        record.record.created_at,
                         |key| record.verify_signature_with_algs(key, &required_algs),
                     )?;
                     if let Some(bound_category) = record.record.category_id {
@@ -257,46 +317,95 @@ impl ComposableState for CategorySecretsV1 {
                         }
                     }
                 }
-                for secret in &incoming.encrypted_secrets {
-                    verify_blob(
-                        parent_state,
-                        parameters,
-                        secret,
-                        incoming.current_version,
-                        incoming.category_id,
-                    )?;
-                }
 
-                let set = match self
+                let set = match next
                     .categories
                     .iter_mut()
-                    .find(|s| s.category_id.clone() == incoming.category_id.clone())
+                    .find(|s| s.category_id == incoming.category_id)
                 {
                     Some(set) => set,
                     None => {
-                        self.categories.push(CategorySecretSet {
-                            category_id: incoming.category_id.clone(),
+                        next.categories.push(CategorySecretSet {
+                            category_id: incoming.category_id,
                             current_version: 0,
                             versions: Vec::new(),
                             encrypted_secrets: Vec::new(),
                         });
-                        self.categories.last_mut().expect("just pushed")
+                        next.categories.last_mut().expect("just pushed")
                     }
                 };
 
+                // Merge versions FIRST so incoming blobs can validate against
+                // the real post-merge version set and `next_current_version`.
                 for record in &incoming.versions {
-                    if !set
+                    match set
                         .versions
-                        .iter()
-                        .any(|v| v.record.version == record.record.version)
+                        .iter_mut()
+                        .find(|v| v.record.version == record.record.version)
                     {
-                        set.versions.push(record.clone());
+                        Some(existing) => {
+                            if cat_version_rank(parent_state, record)
+                                > cat_version_rank(parent_state, existing)
+                            {
+                                *existing = record.clone();
+                            }
+                        }
+                        None => set.versions.push(record.clone()),
                     }
                 }
+                set.versions.sort_by_key(|v| v.record.version);
+                set.current_version = set
+                    .versions
+                    .iter()
+                    .map(|v| v.record.version)
+                    .max()
+                    .unwrap_or(0);
+
+                let version_times: HashMap<SecretVersion, std::time::SystemTime> = set
+                    .versions
+                    .iter()
+                    .map(|v| (v.record.version, v.record.created_at))
+                    .collect();
+
                 for secret in &incoming.encrypted_secrets {
+                    let created_at = version_times
+                        .get(&secret.secret.secret_version)
+                        .copied()
+                        .ok_or_else(|| {
+                            "Category key blob references a non-existent version".to_string()
+                        })?;
+                    if !is_board_member(parent_state, parameters, &secret.secret.member_id) {
+                        // Still verify signature & distributor authority, then skip
+                        // blobs for removed members cleanly without failing the merge.
+                        let signer = secret.signer_id(parameters);
+                        let signing_key = resolve_signer_key(
+                            parent_state,
+                            parameters,
+                            &signer,
+                            secret.signer_key.as_ref(),
+                        )?;
+                        secret.verify_signature_with_algs(&signing_key, &required_algs)?;
+                        verify_distributor_authority(
+                            parent_state,
+                            parameters,
+                            &signer,
+                            secret.authority.as_deref(),
+                            created_at,
+                        )
+                        .map_err(|_| "Category key signer cannot distribute keys".to_string())?;
+                        continue;
+                    }
+                    verify_blob(
+                        parent_state,
+                        parameters,
+                        secret,
+                        set.current_version,
+                        incoming.category_id,
+                        created_at,
+                    )?;
                     // One blob per member and version. When two distributors
-                    // produce one, keep the lowest (signer, ciphertext) so every
-                    // peer converges on the same record.
+                    // produce one, keep the lowest (signer, ciphertext, sig_tie)
+                    // so every peer converges on the same record.
                     if let Some(existing) = set.encrypted_secrets.iter_mut().find(|s| {
                         s.secret.secret_version == secret.secret.secret_version
                             && s.secret.member_id == secret.secret.member_id
@@ -309,17 +418,11 @@ impl ComposableState for CategorySecretsV1 {
                     }
                 }
 
-                set.versions.sort_by_key(|v| v.record.version);
                 set.encrypted_secrets
                     .sort_by_key(|s| (s.secret.secret_version, s.secret.member_id));
-                set.current_version = set
-                    .versions
-                    .iter()
-                    .map(|v| v.record.version)
-                    .max()
-                    .unwrap_or(0);
             }
-            self.categories.sort_by_key(|s| s.category_id.clone());
+            next.categories.sort_by_key(|s| s.category_id);
+            *self = next;
         }
         Ok(())
     }
@@ -329,7 +432,7 @@ impl CategorySecretsV1 {
     pub fn set(&self, category_id: &MessageId) -> Option<&CategorySecretSet> {
         self.categories
             .iter()
-            .find(|s| s.category_id.clone() == *category_id)
+            .find(|s| s.category_id == *category_id)
     }
 
     pub fn current_version(&self, category_id: &MessageId) -> Option<SecretVersion> {
@@ -373,7 +476,7 @@ impl CategorySecretsV1 {
     pub fn versions_by_category(&self) -> HashMap<MessageId, SecretVersion> {
         self.categories
             .iter()
-            .map(|s| (s.category_id.clone(), s.current_version))
+            .map(|s| (s.category_id, s.current_version))
             .collect()
     }
 }
@@ -384,6 +487,8 @@ pub struct CategorySecretsSummary {
     /// Digest of the blob so two distributors' records for the same member and
     /// version are exchanged and converge on the same one.
     pub member_secrets: BTreeMap<(MessageId, SecretVersion, MemberId), i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub version_ranks: BTreeMap<(MessageId, SecretVersion), (u32, u64)>,
 }
 
 fn blob_digest<T: serde::Serialize>(value: &T) -> i64 {
@@ -467,7 +572,7 @@ mod tests {
             owner,
         ));
         state.category_secrets.categories.push(CategorySecretSet {
-            category_id: category_id.clone(),
+            category_id,
             current_version: 1,
             versions: vec![AuthorizedSecretVersionRecord::new(version, owner)],
             encrypted_secrets: vec![AuthorizedEncryptedSecretForMember::new(blob, owner)],
@@ -597,7 +702,7 @@ mod tests {
 
         let category = MessageId::from_bytes([21u8; 32]);
         state.category_secrets.categories.push(CategorySecretSet {
-            category_id: category.clone(),
+            category_id: category,
             current_version: 0,
             versions: vec![AuthorizedSecretVersionRecord::new(
                 SecretVersionRecordV1 {
@@ -823,7 +928,7 @@ mod tests {
             let mut state = base.clone();
             let delta = CategorySecretsDelta {
                 sets: vec![CategorySecretSetDelta {
-                    category_id: category.clone(),
+                    category_id: category,
                     current_version: 0,
                     versions: vec![version.clone()],
                     encrypted_secrets: secrets,

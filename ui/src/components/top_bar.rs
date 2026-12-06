@@ -429,11 +429,11 @@ pub fn TopBar() -> Element {
                         &[("until", &crate::util::format_utc_as_local_time(until))],
                     )
                 }),
-                Err(SendMessageError::UserNotMember) => None,
-                Err(SendMessageError::UserSuspended) => {
+                Err(SendMessageError::NotMember) => None,
+                Err(SendMessageError::Suspended) => {
                     Some(t("You are suspended and cannot post."))
                 }
-                Err(SendMessageError::UserBanned) => {
+                Err(SendMessageError::Banned) => {
                     Some(t("You have been banned from this forum."))
                 }
             };

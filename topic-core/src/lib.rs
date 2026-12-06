@@ -58,7 +58,7 @@ pub const MAX_ACTIONS: usize = 150;
 pub const MAX_APPROVALS: usize = 150;
 pub const MAX_JOIN_DEPTH: usize = 64;
 
-const _: () = assert!(1 + MAX_POSTS + 1 + MAX_ACTIONS <= MAX_PARTICIPANTS);
+const _: () = assert!(1 + MAX_POSTS + 1 + 1 + MAX_ACTIONS + MAX_APPROVALS <= MAX_PARTICIPANTS);
 
 pub type TopicId = MessageId;
 pub type SectionId = MessageId;
@@ -392,7 +392,7 @@ impl TopicStateV1 {
             return true;
         }
         if include_mod_check {
-            let chain = self.section_chain();
+            let chain = self.section_chain_at(at_ms);
             if has_moderation_power_at(&view.roles, &author, ModerationPower::Delete, &chain, at_ms)
                 || has_moderation_power_at(&view.roles, &author, ModerationPower::Close, &chain, at_ms)
             {
@@ -480,6 +480,8 @@ impl TopicStateV1 {
         let Some(header) = &self.header else {
             if self.board_owner_keys.is_some()
                 || self.section.is_some()
+                || !self.authority.is_empty()
+                || self.generation.has_close_or_link()
                 || !self.participants.is_empty()
                 || !self.trust.is_empty()
                 || !self.posts.is_empty()
@@ -533,7 +535,9 @@ impl TopicStateV1 {
         if !header.header.images.is_empty() && policy_active && !policy.images_allowed {
             return Err("images are disabled by the topic policy".to_string());
         }
-        if !header.header.images.is_empty() && !self.section_images_allowed() {
+        if !header.header.images.is_empty()
+            && !self.section_images_allowed_at(header.header.created_at)
+        {
             return Err("images are disabled in this section".to_string());
         }
 
@@ -661,20 +665,46 @@ impl TopicStateV1 {
         &self,
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
-        params: &TopicParamsV1,
+        _params: &TopicParamsV1,
     ) -> Result<(), String> {
         let header = self.header.as_ref().ok_or("missing header")?;
-        if let Some(action) = self.latest_action(header.header.id(), TopicActionKind::Move) {
-            let SealedBytes::Public { value } = &action.action.payload else {
-                return Err("a section move payload must be public".to_string());
-            };
-            let snapshot: SectionSnapshotV1 = ciborium::de::from_reader(value.as_slice())
-                .map_err(|error| format!("decode section move: {error}"))?;
-            if !snapshot.chain.contains(&snapshot.section) {
-                return Err("section move chain does not include the section".to_string());
-            }
-            if snapshot.section == header.header.id() {
-                return Err("a topic cannot be its own section".to_string());
+        for action in self.actions.iter().filter(|entry| {
+            entry.action.target == header.header.id() && entry.action.kind == TopicActionKind::Move
+        }) {
+            match decode_move_snapshot(&action.action.payload)? {
+                MoveSnapshotPayload::Authorized(auth_snap) => {
+                    verify_authorized_section_snapshot(
+                        &auth_snap,
+                        header.header.id(),
+                        &self.authority,
+                        view,
+                        board_params,
+                    )?;
+                }
+                MoveSnapshotPayload::LegacyRaw(snapshot) => {
+                    if !snapshot.chain.contains(&snapshot.section) {
+                        return Err(
+                            "section move chain does not include the section".to_string()
+                        );
+                    }
+                    if snapshot.chain.len() > MAX_JOIN_DEPTH {
+                        return Err("section move chain is too deep".to_string());
+                    }
+                    if snapshot.section == header.header.id() {
+                        return Err("a topic cannot be its own section".to_string());
+                    }
+                    verify_owner_or_admin(
+                        view,
+                        board_params,
+                        &action.action.signer,
+                        action.authority.as_deref(),
+                        system_time_from_ms(action.action.created_at),
+                    )
+                    .map_err(|_| {
+                        "section move by a moderator requires an owner- or admin-signed section snapshot"
+                            .to_string()
+                    })?;
+                }
             }
         }
         match (&header.header.section, &self.section) {
@@ -683,33 +713,12 @@ impl TopicStateV1 {
                 if snapshot.snapshot.section != *section {
                     return Err("section snapshot does not match the header".to_string());
                 }
-                if !snapshot.snapshot.chain.contains(section) {
-                    return Err("section snapshot chain does not include the section".to_string());
-                }
-                if snapshot.snapshot.section == header.header.id() {
-                    return Err("a topic cannot be its own section".to_string());
-                }
-                let signer = snapshot.signer.unwrap_or(params.owner_id());
-                let key = resolve_signer_key(
+                verify_authorized_section_snapshot(
+                    snapshot,
+                    header.header.id(),
+                    &self.authority,
                     view,
                     board_params,
-                    &signer,
-                    snapshot.signer_key.as_ref(),
-                )?;
-                let required = view.required_sig_algs()?;
-                verify_topic_struct_with_algs(
-                    &snapshot.snapshot,
-                    &snapshot.signature,
-                    &key,
-                    &required,
-                )
-                .map_err(|error| format!("invalid section snapshot signature: {error}"))?;
-                verify_owner_or_admin(
-                    view,
-                    board_params,
-                    &signer,
-                    snapshot.authority.as_deref(),
-                    system_time_from_ms(snapshot.snapshot.signed_at),
                 )?;
             }
             _ => return Err("header and section snapshot disagree".to_string()),
@@ -722,8 +731,13 @@ impl TopicStateV1 {
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
-        let chain = self.section_chain();
-        verify_trust_records(&self.trust, &self.participants, &chain, view, board_params)
+        verify_trust_records(
+            &self.trust,
+            &self.participants,
+            |at_ms| self.section_chain_at(at_ms),
+            view,
+            board_params,
+        )
     }
 
     fn verify_posts(
@@ -782,7 +796,7 @@ impl TopicStateV1 {
         if !post.images.is_empty() && policy_active && !policy.images_allowed {
             return Err("images are disabled by the topic policy".to_string());
         }
-        if !post.images.is_empty() && !self.section_images_allowed() {
+        if !post.images.is_empty() && !self.section_images_allowed_at(post.created_at) {
             return Err("images are disabled in this section".to_string());
         }
         let (max_img_bytes, max_anim_bytes) = if policy_active {
@@ -923,6 +937,9 @@ impl TopicStateV1 {
     ) -> Result<(), String> {
         let header = self.header.as_ref().ok_or("missing header")?;
         let action = &entry.action;
+        if action.created_at < 0 {
+            return Err("action timestamp cannot be negative".to_string());
+        }
         if matches!(
             action.kind,
             TopicActionKind::Edit
@@ -936,12 +953,18 @@ impl TopicStateV1 {
         if action.payload.declared_len() > MAX_BODY_BYTES {
             return Err("action payload is too large".to_string());
         }
-        let target_author = if action.target == header.header.id() {
-            Some(header.header.author)
+        let target_info = if action.target == header.header.id() {
+            Some((header.header.author, header.header.created_at))
         } else {
-            self.posts.get(&action.target).map(|post| post.post.author)
+            self.posts
+                .get(&action.target)
+                .map(|post| (post.post.author, post.post.created_at))
         };
-        let target_author = target_author.ok_or("action target does not exist")?;
+        let (target_author, target_created_at) =
+            target_info.ok_or("action target does not exist")?;
+        if !self.is_purged(action.target) && action.created_at < target_created_at {
+            return Err("action timestamp cannot predate its target".to_string());
+        }
 
         let signer = action.signer;
         let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
@@ -1016,7 +1039,7 @@ impl TopicStateV1 {
                 }
                 return Ok(());
             }
-            let chain = self.section_chain();
+            let chain = self.section_chain_at(action.created_at);
             verify_moderation_authority(
                 view,
                 board_params,
@@ -1064,17 +1087,46 @@ impl TopicStateV1 {
             .power()
             .ok_or("the action has no moderation power")?;
         if action.kind == TopicActionKind::Move {
-            let SealedBytes::Public { value } = &action.payload else {
-                return Err("a section move payload must be public".to_string());
-            };
-            let dest: SectionSnapshotV1 = ciborium::de::from_reader(value.as_slice())
-                .map_err(|error| format!("decode section move: {error}"))?;
-            if !dest.chain.contains(&dest.section) {
-                return Err("section move chain does not include the section".to_string());
+            if action.target != header.header.id() {
+                return Err("a section move must target the topic header".to_string());
             }
-            if dest.section == header.header.id() {
-                return Err("a topic cannot be its own section".to_string());
+            let dest_payload = decode_move_snapshot(&action.payload)?;
+            match &dest_payload {
+                MoveSnapshotPayload::Authorized(auth_snap) => {
+                    verify_authorized_section_snapshot(
+                        auth_snap,
+                        header.header.id(),
+                        &self.authority,
+                        view,
+                        board_params,
+                    )?;
+                }
+                MoveSnapshotPayload::LegacyRaw(dest) => {
+                    if !dest.chain.contains(&dest.section) {
+                        return Err(
+                            "section move chain does not include the section".to_string()
+                        );
+                    }
+                    if dest.chain.len() > MAX_JOIN_DEPTH {
+                        return Err("section move chain is too deep".to_string());
+                    }
+                    if dest.section == header.header.id() {
+                        return Err("a topic cannot be its own section".to_string());
+                    }
+                    verify_owner_or_admin(
+                        view,
+                        board_params,
+                        &signer,
+                        entry.authority.as_deref(),
+                        at,
+                    )
+                    .map_err(|_| {
+                        "section move by a moderator requires an owner- or admin-signed section snapshot"
+                            .to_string()
+                    })?;
+                }
             }
+            let dest = dest_payload.snapshot();
             let source_chain = self.source_section_chain_before_move(
                 header.header.id(),
                 action.generation,
@@ -1099,7 +1151,7 @@ impl TopicStateV1 {
             )?;
             return Ok(());
         }
-        let chain = self.section_chain();
+        let chain = self.section_chain_at(action.created_at);
         verify_moderation_authority(
             view,
             board_params,
@@ -1132,7 +1184,7 @@ impl TopicStateV1 {
         let header = self.header.as_ref().ok_or("missing header")?;
         let target_exists = entry.approval.target == header.header.id()
             || self.posts.contains_key(&entry.approval.target);
-        let chain = self.section_chain();
+        let chain = self.section_chain_at(entry.approval.created_at);
         verify_approval_record_common(entry, target_exists, &chain, view, board_params)
     }
 
@@ -1175,6 +1227,11 @@ impl TopicStateV1 {
         if self.header.is_none()
             && (self.board_owner_keys.is_some()
                 || delta.section.is_some()
+                || delta.authority.as_ref().is_some_and(|a| !a.is_empty())
+                || delta
+                    .generation
+                    .as_ref()
+                    .is_some_and(|g| g.has_close_or_link() || g.part != params.part)
                 || !delta.participants.is_empty()
                 || !delta.trust.is_empty()
                 || !delta.posts.is_empty()
@@ -1330,7 +1387,8 @@ impl TopicStateV1 {
             let posts_may_trim = self.posts_seal.is_none()
                 && (self.posts.len() > MAX_POSTS
                     || verify_posts_rate_limit_state(&self.authority, &self.posts).is_err());
-            let actions_may_trim = self.actions.len() > MAX_ACTIONS || posts_may_trim;
+            let actions_may_trim =
+                actions_would_compact(&self.actions, MAX_ACTIONS) || posts_may_trim;
             let approvals_may_trim = self.approvals.len() > MAX_APPROVALS || posts_may_trim;
             let participants_may_trim = self.participants.len() > MAX_PARTICIPANTS;
             let has_delta_records = !delta.participants.is_empty()
@@ -1363,12 +1421,11 @@ impl TopicStateV1 {
                     }
                 }
                 if !delta.trust.is_empty() {
-                    let chain = self.section_chain();
                     if !full_verify_follows || participants_may_trim {
                         verify_trust_records(
                             &delta.trust,
                             &self.participants,
-                            &chain,
+                            |at_ms| self.section_chain_at(at_ms),
                             &view,
                             &board_params,
                         )?;
@@ -1378,7 +1435,7 @@ impl TopicStateV1 {
                                 verify_trust_records(
                                     std::slice::from_ref(entry),
                                     &self.participants,
-                                    &chain,
+                                    |at_ms| self.section_chain_at(at_ms),
                                     &view,
                                     &board_params,
                                 )?;
@@ -1481,6 +1538,9 @@ impl TopicStateV1 {
             }
         }
 
+        // Apply purges before caps so erased records and purged actions do not
+        // consume cap slots or distort participant protection.
+        self.apply_purges();
         self.enforce_caps();
         Ok(())
     }
@@ -1498,33 +1558,48 @@ impl TopicStateV1 {
                     || self.posts.contains_key(&entry.approval.target)
             });
         }
-        enforce_actions_cap(&mut self.actions, MAX_ACTIONS);
-        enforce_approvals_cap(&mut self.approvals, MAX_APPROVALS);
-        let mut protected: HashSet<MemberId> = HashSet::new();
+        let mut target_authors: HashMap<MessageId, MemberId> =
+            HashMap::with_capacity(self.posts.len() + 1);
         if let Some(header) = &self.header {
-            protected.insert(header.header.author);
+            target_authors.insert(header.header.id(), header.header.author);
+        }
+        for (id, post) in &self.posts {
+            target_authors.insert(*id, post.post.author);
+        }
+        enforce_actions_cap(&mut self.actions, &target_authors, MAX_ACTIONS);
+        enforce_approvals_cap(&mut self.approvals, MAX_APPROVALS);
+        let mut core_protected: HashSet<MemberId> = HashSet::new();
+        if let Some(header) = &self.header {
+            core_protected.insert(header.header.author);
         }
         for post in self.posts.values() {
-            protected.insert(post.post.author);
+            core_protected.insert(post.post.author);
         }
         for entry in &self.actions {
-            protected.insert(entry.action.signer);
+            core_protected.insert(entry.action.signer);
         }
         for entry in &self.approvals {
-            protected.insert(entry.approval.signed_by);
-        }
-        for entry in &self.trust {
-            protected.insert(entry.trust.signed_by);
+            core_protected.insert(entry.approval.signed_by);
         }
         if let Some(section) = &self.section {
             if let Some(signer) = section.signer {
-                protected.insert(signer);
+                core_protected.insert(signer);
             }
         }
         if let Some(proof) = &self.generation.close_proof {
-            protected.insert(proof.close.signer);
+            core_protected.insert(proof.close.signer);
         }
-        enforce_participants_cap(&mut self.participants, &protected, MAX_PARTICIPANTS);
+        let secondary_protected: HashSet<MemberId> = self
+            .trust
+            .iter()
+            .map(|entry| entry.trust.signed_by)
+            .collect();
+        enforce_participants_cap(
+            &mut self.participants,
+            &core_protected,
+            &secondary_protected,
+            MAX_PARTICIPANTS,
+        );
         let live_participants: HashSet<MemberId> = self
             .participants
             .iter()
@@ -1626,6 +1701,13 @@ impl TopicStateV1 {
     }
 
     pub fn merge(&mut self, params: &TopicParamsV1, other: &TopicStateV1) -> Result<(), String> {
+        if other.header.is_none() {
+            other.verify_shape(params)?;
+            return self.verify(params);
+        }
+        if self.header.is_none() {
+            self.verify_shape(params)?;
+        }
         merge_owner_keys(
             &mut self.board_owner_keys,
             &other.board_owner_keys,
@@ -1702,6 +1784,7 @@ impl TopicStateV1 {
             });
         }
         self.generation = merge_generation(&self.generation, &other.generation);
+        self.apply_purges();
         self.enforce_caps();
         self.normalize();
         self.verify(params)
@@ -1711,7 +1794,7 @@ impl TopicStateV1 {
         self.apply_purges();
         normalize_participants(&mut self.participants);
         normalize_trust(&mut self.trust);
-        self.actions.sort_by_key(|a| {
+        self.actions.sort_by_cached_key(|a| {
             (
                 a.action.target.0 .0,
                 a.action.kind,
@@ -1805,9 +1888,15 @@ impl TopicStateV1 {
             }
         }
         let seal_hash = self.posts_seal.as_ref().map(pages::seal_summary_hash);
+        let self_has_unseen_post_purge = self.actions.iter().any(|entry| {
+            entry.action.kind == TopicActionKind::Purge
+                && self.posts.contains_key(&entry.action.target)
+                && !summary.purged_targets.contains(&entry.action.target)
+        });
         let send_all_sealed_posts = self.posts_seal.is_some()
             && summary.posts_seal_hash != seal_hash
             && (summary.posts_seal_hash.is_some()
+                || self_has_unseen_post_purge
                 || summary.posts.iter().any(|id| !self.posts.contains_key(id))
                 || summary
                     .purged_targets
@@ -1922,12 +2011,8 @@ impl TopicStateV1 {
                     .then_with(|| sig_tie_hash(&b.signature).cmp(&sig_tie_hash(&a.signature)))
             });
         if let Some(action) = prior {
-            if let SealedBytes::Public { value } = &action.action.payload {
-                if let Ok(snapshot) =
-                    ciborium::de::from_reader::<SectionSnapshotV1, _>(value.as_slice())
-                {
-                    return snapshot.chain;
-                }
+            if let Ok(dest) = decode_move_snapshot(&action.action.payload) {
+                return dest.snapshot().chain.clone();
             }
         }
         self.section
@@ -1936,14 +2021,46 @@ impl TopicStateV1 {
             .unwrap_or_default()
     }
 
-    fn section_chain(&self) -> Vec<MessageId> {
-        self.effective_section()
+    /// Section active at `at_ms`: latest `Move` with `created_at <= at_ms`, or
+    /// the creation snapshot.
+    pub fn section_at(&self, at_ms: i64) -> Option<SectionSnapshotV1> {
+        if let Some(header) = &self.header {
+            let target = header.header.id();
+            let mv = self
+                .actions
+                .iter()
+                .filter(|entry| {
+                    entry.action.target == target
+                        && entry.action.kind == TopicActionKind::Move
+                        && entry.action.created_at <= at_ms
+                })
+                .max_by(|a, b| {
+                    a.action
+                        .generation
+                        .cmp(&b.action.generation)
+                        .then_with(|| a.action.created_at.cmp(&b.action.created_at))
+                        .then_with(|| b.id().cmp(&a.id()))
+                        .then_with(|| sig_tie_hash(&b.signature).cmp(&sig_tie_hash(&a.signature)))
+                });
+            if let Some(action) = mv {
+                if let Ok(dest) = decode_move_snapshot(&action.action.payload) {
+                    return Some(dest.snapshot().clone());
+                }
+            }
+        }
+        self.section
+            .as_ref()
+            .map(|section| section.snapshot.clone())
+    }
+
+    fn section_chain_at(&self, at_ms: i64) -> Vec<MessageId> {
+        self.section_at(at_ms)
             .map(|section| section.chain)
             .unwrap_or_default()
     }
 
-    fn section_images_allowed(&self) -> bool {
-        self.effective_section()
+    fn section_images_allowed_at(&self, at_ms: i64) -> bool {
+        self.section_at(at_ms)
             .map(|section| section.images_allowed)
             .unwrap_or(true)
     }
@@ -1956,7 +2073,7 @@ impl TopicStateV1 {
         board_params: &ChatBoardParametersV1,
         _params: &TopicParamsV1,
     ) -> bool {
-        let Some(section) = self.effective_section() else {
+        let Some(section) = self.section_at(at_ms) else {
             return true;
         };
         if section.allowed_roles.is_empty() {
@@ -1990,27 +2107,20 @@ impl TopicStateV1 {
         self.trust
             .iter()
             .filter(|entry| entry.trust.member_id == member)
-            .max_by_key(|entry| entry.trust.generation)
+            .max_by_key(|entry| {
+                (
+                    entry.trust.generation,
+                    !entry.trust.trusted,
+                    std::cmp::Reverse(trust_tie_hash(entry)),
+                )
+            })
             .map(|entry| entry.trust.trusted)
             .unwrap_or(false)
     }
 
     /// Section after an owner/moderator move, or the creation snapshot.
     pub fn effective_section(&self) -> Option<SectionSnapshotV1> {
-        if let Some(header) = &self.header {
-            if let Some(action) = self.latest_action(header.header.id(), TopicActionKind::Move) {
-                if let SealedBytes::Public { value } = &action.action.payload {
-                    if let Ok(snapshot) =
-                        ciborium::de::from_reader::<SectionSnapshotV1, _>(value.as_slice())
-                    {
-                        return Some(snapshot);
-                    }
-                }
-            }
-        }
-        self.section
-            .as_ref()
-            .map(|section| section.snapshot.clone())
+        self.section_at(i64::MAX)
     }
 
     pub fn merged_into(&self) -> Option<MessageId> {
@@ -2123,11 +2233,12 @@ impl TopicStateV1 {
         self.approvals
             .iter()
             .filter(|entry| entry.approval.target == target)
-            .max_by(|a, b| {
-                a.approval
-                    .generation
-                    .cmp(&b.approval.generation)
-                    .then_with(|| approval_tie_hash(a).cmp(&approval_tie_hash(b)))
+            .max_by_key(|entry| {
+                (
+                    entry.approval.generation,
+                    !entry.approval.approved,
+                    std::cmp::Reverse(approval_tie_hash(entry)),
+                )
             })
     }
 

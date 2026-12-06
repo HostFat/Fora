@@ -9,7 +9,13 @@ use crate::i18n::{t, tf};
 use crate::util::images::{image_object_url, request_image, ImageStatus, IMAGES};
 use dioxus::prelude::*;
 use fora_core::board_state::images::ImageRef;
-use wasm_bindgen_futures::spawn_local;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AttachmentFetchState {
+    Ready,
+    Loading,
+    Failed(String),
+}
 
 fn kilobytes(bytes: u32) -> String {
     if bytes >= 1024 * 1024 {
@@ -44,10 +50,13 @@ pub fn ImageAttachment(
         image.alt.clone()
     };
 
-    let status = IMAGES
-        .read()
-        .get(&instance)
-        .map(|entry| entry.status.clone());
+    // Match by reference so multi-megabyte `Ready(Vec<u8>)` buffers are never
+    // cloned during render.
+    let status = IMAGES.read().get(&instance).map(|entry| match &entry.status {
+        ImageStatus::Ready(_) => AttachmentFetchState::Ready,
+        ImageStatus::Loading => AttachmentFetchState::Loading,
+        ImageStatus::Failed(reason) => AttachmentFetchState::Failed(reason.clone()),
+    });
 
     // A board-level retirement hides the image even if its contract still has
     // the bytes; the hash entry also blocks the same file under another key.
@@ -66,6 +75,9 @@ pub fn ImageAttachment(
             .unwrap_or(false)
     });
     let can_retire = use_memo(move || {
+        if crate::components::app::view_as_member() {
+            return false;
+        }
         let Some(key) = CURRENT_BOARD.read().owner_key else {
             return false;
         };
@@ -73,24 +85,25 @@ pub fn ImageAttachment(
             .read()
             .map
             .get(&key)
-            .map(|board| board.may_retire_images())
-            .unwrap_or(false)
+            .is_some_and(|board| !board.spectator && board.may_retire_images())
     });
     // The device denylist wins over any cached or fetched copy.
     let blocked = use_memo(move || crate::util::images::is_hash_blocked(&expected));
     // The contract kill switch belongs to the uploader and the board owners.
-    let is_board_owner = use_memo(move || {        let Some(key) = CURRENT_BOARD.read().owner_key else {
+    let is_board_owner = use_memo(move || {
+        if crate::components::app::view_as_member() {
+            return false;
+        }
+        let Some(key) = CURRENT_BOARD.read().owner_key else {
             return false;
         };
         BOARDS
             .read()
             .map
             .get(&key)
-            .map(|board| {
-                let self_id = board.owner_key().key_set_id();
-                self_id == board.owner_vk || board.is_current_owner()
+            .is_some_and(|board| {
+                !board.spectator && (board.is_active_owner() || board.founding_owner_key().is_some())
             })
-            .unwrap_or(false)
     });
     let retire_contract = move |_| {
         crate::components::confirm_modal::ask_confirm(
@@ -98,7 +111,7 @@ pub fn ImageAttachment(
             t("Retire this image contract? Nodes that apply the update drop the bytes. Copies already on other nodes can persist."),
             t("Retire contract"),
             move || {
-                spawn_local(async move {
+                crate::util::safe_spawn_local(async move {
                     match crate::util::images::retire_in_contract(instance).await {
                         Ok(()) => {
                             // Do not offer a retired blob again under "Your images".
@@ -138,7 +151,7 @@ pub fn ImageAttachment(
                 } else {
                     reason
                 };
-                spawn_local(async move {
+                crate::util::safe_spawn_local(async move {
                     if let Err(error) =
                         crate::util::image_retire::retire_image(&ctx, instance, expected, reason)
                     {
@@ -169,19 +182,23 @@ pub fn ImageAttachment(
     });
 
     use_effect(move || {
-        if let Some(bytes) = ready_bytes_for(&instance) {
-            if url.peek().is_none() {
-                if let Some(created) = image_object_url(&bytes, &mime_for_url) {
-                    url.set(Some(created));
-                }
-            }
+        if url.peek().is_some() {
+            return;
+        }
+        let created = IMAGES.read().get(&instance).and_then(|entry| match &entry.status {
+            ImageStatus::Ready(bytes) => image_object_url(bytes, &mime_for_url),
+            _ => None,
+        });
+        if let Some(created) = created {
+            url.set(Some(created));
         }
     });
     let current_url = url.read().clone();
     use_drop(move || {
-        let created = url.peek().clone();
-        if let Some(created) = created {
-            let _ = web_sys::Url::revoke_object_url(&created);
+        if let Ok(slot) = url.try_peek() {
+            if let Some(created) = slot.as_ref() {
+                let _ = web_sys::Url::revoke_object_url(created);
+            }
         }
     });
 
@@ -209,7 +226,7 @@ pub fn ImageAttachment(
                 }
             } else {
             {match status {
-                Some(ImageStatus::Ready(_)) if opened() => rsx! {
+                Some(AttachmentFetchState::Ready) if opened() => rsx! {
                     div { class: "flex flex-col gap-2",
                         if let Some(created) = current_url.clone() {
                             img {
@@ -272,13 +289,13 @@ pub fn ImageAttachment(
                         }
                     }
                 },
-                Some(ImageStatus::Loading) if opened() => rsx! {
+                Some(AttachmentFetchState::Loading) if opened() => rsx! {
                     div { class: "flex items-center gap-2 text-xs text-text-muted",
                         div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
                         {t("Downloading image...")}
                     }
                 },
-                Some(ImageStatus::Failed(reason)) => rsx! {
+                Some(AttachmentFetchState::Failed(reason)) => rsx! {
                     div { class: "text-xs text-red-400",
                         {t("Image unavailable")}
                         if !reason.is_empty() { " ({reason})" }
@@ -337,12 +354,5 @@ pub fn ImageAttachment(
             }}
             }
         }
-    }
-}
-
-fn ready_bytes_for(instance: &[u8; 32]) -> Option<Vec<u8>> {
-    match IMAGES.read().get(instance).map(|entry| entry.status.clone()) {
-        Some(ImageStatus::Ready(bytes)) => Some(bytes),
-        _ => None,
     }
 }

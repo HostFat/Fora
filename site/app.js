@@ -37,29 +37,35 @@
   const catalogs = window.FREEFORA_I18N || {};
   const supported = Object.keys(catalogs);
 
+  function hasCatalog(code) {
+    return typeof code === "string" && Object.hasOwn(catalogs, code);
+  }
+
   function resolveLocale(raw) {
-    if (!raw) return "en";
+    if (!raw) return null;
     const norm = String(raw).trim().toLowerCase().replace("_", "-");
-    if (norm === "pt-br" || norm.startsWith("pt")) return "pt-BR";
-    if (norm === "zh-tw" || norm === "zh-hk" || norm === "zh-mo" || norm.includes("hant")) return "zh-TW";
-    if (norm.startsWith("zh")) return "zh-CN";
+    if (norm === "pt-br" || norm.startsWith("pt")) return hasCatalog("pt-BR") ? "pt-BR" : null;
+    if (norm === "zh-tw" || norm === "zh-hk" || norm === "zh-mo" || norm.includes("hant")) {
+      return hasCatalog("zh-TW") ? "zh-TW" : null;
+    }
+    if (norm.startsWith("zh")) return hasCatalog("zh-CN") ? "zh-CN" : null;
     const exact = supported.find((code) => code.toLowerCase() === norm);
     if (exact) return exact;
     const base = norm.split("-")[0];
-    return supported.find((code) => code.toLowerCase() === base) || "en";
+    return supported.find((code) => code.toLowerCase() === base) || null;
   }
 
   function detectInitialLocale() {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved && catalogs[saved]) return saved;
+      if (hasCatalog(saved)) return saved;
     } catch {}
     const langs = navigator.languages && navigator.languages.length
       ? navigator.languages
       : [navigator.language || "en"];
     for (const lang of langs) {
       const match = resolveLocale(lang);
-      if (catalogs[match]) return match;
+      if (hasCatalog(match)) return match;
     }
     return "en";
   }
@@ -67,7 +73,7 @@
   let activeLocale = "en";
 
   function applyLocale(locale) {
-    const code = catalogs[locale] ? locale : "en";
+    const code = hasCatalog(locale) ? locale : "en";
     activeLocale = code;
     const dict = catalogs[code] || catalogs.en || {};
     const fallback = catalogs.en || {};
@@ -75,8 +81,9 @@
     document.documentElement.lang = code;
     document.documentElement.dir = RTL_LOCALES.has(code) ? "rtl" : "ltr";
 
-    if (dict.page_title) {
-      document.title = dict.page_title;
+    const pageTitle = dict.page_title ?? fallback.page_title;
+    if (typeof pageTitle === "string" && pageTitle) {
+      document.title = pageTitle;
     }
 
     document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -90,8 +97,9 @@
     const select = document.getElementById("lang-select");
     if (select) {
       select.value = code;
-      if (dict.choose_language) {
-        select.setAttribute("aria-label", dict.choose_language);
+      const chooseLabel = dict.choose_language ?? fallback.choose_language;
+      if (typeof chooseLabel === "string" && chooseLabel) {
+        select.setAttribute("aria-label", chooseLabel);
       }
     }
   }
@@ -111,8 +119,10 @@
   if (copyBtn) {
     let resetTimer = null;
     copyBtn.addEventListener("click", async () => {
+      let copied = false;
       try {
         await navigator.clipboard.writeText(CONTRACT_ID);
+        copied = true;
       } catch {
         const ta = document.createElement("textarea");
         ta.value = CONTRACT_ID;
@@ -120,15 +130,18 @@
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        try { document.execCommand("copy"); } catch {}
+        try { copied = Boolean(document.execCommand("copy")); } catch {}
         document.body.removeChild(ta);
       }
+      if (!copied) return;
       const dict = catalogs[activeLocale] || catalogs.en || {};
-      copyBtn.textContent = dict.copied_btn || "Copied!";
+      const fallback = catalogs.en || {};
+      copyBtn.textContent = dict.copied_btn || fallback.copied_btn || "Copied!";
       if (resetTimer) clearTimeout(resetTimer);
       resetTimer = setTimeout(() => {
         const cur = catalogs[activeLocale] || catalogs.en || {};
-        copyBtn.textContent = cur.copy_btn || "Copy";
+        const fb = catalogs.en || {};
+        copyBtn.textContent = cur.copy_btn || fb.copy_btn || "Copy";
       }, 2000);
     });
   }

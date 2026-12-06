@@ -119,10 +119,7 @@ pub fn count_total_unread_messages() -> usize {
                 && !boards.is_archived(**owner)
                 && board_data.notification_mode != crate::board_data::NotificationMode::Muted
         })
-        .map(|(_, board_data)| {
-            let board = board_data.clone().with_merged_topics();
-            crate::util::notifications::count_unread_topics(&board)
-        })
+        .map(|(_, board_data)| crate::util::notifications::count_unread_topics_live(board_data))
         .sum()
 }
 
@@ -246,14 +243,14 @@ pub fn init_document_title_manager() {
             });
         }) as Box<dyn Fn()>);
 
-        document
+        if document
             .add_event_listener_with_callback("visibilitychange", callback.as_ref().unchecked_ref())
-            .expect("Failed to add visibilitychange listener");
-
-        // Leak the closure to keep it alive for the lifetime of the app
-        callback.forget();
-
-        info!("Document title manager initialized");
+            .is_ok()
+        {
+            // Leak the closure to keep it alive for the lifetime of the app
+            callback.forget();
+            info!("Document title manager initialized");
+        }
     }
 
     // Track the active hash so the top-bar tabs can highlight themselves.

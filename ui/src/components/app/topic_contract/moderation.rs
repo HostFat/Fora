@@ -33,11 +33,11 @@ pub async fn move_topic(
     _part: u32,
     section_id: MessageId,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     if !board.is_current_owner() {
         return Err("only the board owner can move a topic for now".to_string());
     }
-    let conversation = conversation_for(owner, topic_id, 0)?;
+    let conversation = conversation_for_peek(owner, topic_id, 0)?;
     let head = conversation
         .state
         .as_head()
@@ -47,9 +47,10 @@ pub async fn move_topic(
         .as_ref()
         .ok_or("the topic is still loading")?;
     let snapshot = section_snapshot_from_board(&board, section_id)?;
-    let payload = SealedBytes::public(encode(&snapshot)?);
-    let now = system_time_ms(get_current_system_time());
     let owner_key = board.owner_key();
+    let authorized_snapshot = AuthorizedSectionSnapshotV1::new(snapshot.clone(), owner_key, None);
+    let payload = SealedBytes::public(encode(&authorized_snapshot)?);
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = head
         .latest_action(header.header.id(), TopicActionKind::Move)
@@ -73,7 +74,7 @@ pub async fn move_topic(
     )
     .await?;
 
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -126,14 +127,14 @@ pub async fn merge_topic(
     _part: u32,
     destination: MessageId,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     if !board.is_current_owner() {
         return Err("only the board owner can merge topics for now".to_string());
     }
     if topic_id == destination {
         return Err("a topic cannot merge into itself".to_string());
     }
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -144,7 +145,7 @@ pub async fn merge_topic(
     let destination_section = index.section_of(&destination).0;
     let dest_on_page0 = source_section
         .and_then(|section| {
-            crate::components::app::section_contract::section_page_index(owner, section, 0)
+            crate::components::app::section_contract::section_page_index_peek(owner, section, 0)
         })
         .is_some_and(|manifest| manifest.entry(&destination).is_some());
     let (flag_section, flag_section_chain) =
@@ -156,7 +157,7 @@ pub async fn merge_topic(
         } else {
             (None, Vec::new())
         };
-    let conversation = conversation_for(owner, topic_id, 0)?;
+    let conversation = conversation_for_peek(owner, topic_id, 0)?;
     let head = conversation
         .state
         .as_head()
@@ -165,7 +166,7 @@ pub async fn merge_topic(
         .header
         .as_ref()
         .ok_or("the topic is still loading")?;
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let owner_key = board.owner_key();
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = head
@@ -243,11 +244,11 @@ pub async fn split_reply(
     title: String,
     section: Option<MessageId>,
 ) -> Result<MessageId, String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     if !board.is_current_owner() {
         return Err("only the board owner can split a reply for now".to_string());
     }
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let post = conversation
         .state
         .posts()
@@ -261,7 +262,7 @@ pub async fn split_reply(
         None => return Err("the reply content could not be read".to_string()),
     };
     let new_topic = create_topic(owner, title, body, section).await?;
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(post.post.created_at);
     let owner_key = board.owner_key();
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = conversation
@@ -277,7 +278,10 @@ pub async fn split_reply(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
+    let mut authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
+    if matches!(&conversation.state, TopicPartState::Page(_)) {
+        authorized = authorized.with_signer_key(owner_key.verifying_key());
+    }
     publish_part_action(&conversation, authorized).await?;
     Ok(new_topic)
 }
@@ -293,8 +297,16 @@ pub async fn report_post(
     reason: ReportReason,
     body: String,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let index = board.clone().with_merged_topics().board_state.topics;
+    let board = board_for_peek(owner)?;
+    let mut index = crate::components::app::section_contract::merged_index_peek(
+        owner,
+        &board.board_state.topics,
+    );
+    crate::components::app::moderation_contract::apply_to_index_peek(
+        owner,
+        &board.board_state,
+        &mut index,
+    );
     if index.entry(&topic_id).is_none() {
         return Err("the topic is not indexed".to_string());
     }
@@ -358,8 +370,16 @@ pub async fn resolve_report(
     post_id: Option<MessageId>,
     reporter: MemberId,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let index = board.clone().with_merged_topics().board_state.topics;
+    let board = board_for_peek(owner)?;
+    let mut index = crate::components::app::section_contract::merged_index_peek(
+        owner,
+        &board.board_state.topics,
+    );
+    crate::components::app::moderation_contract::apply_to_index_peek(
+        owner,
+        &board.board_state,
+        &mut index,
+    );
     let report = index
         .reports
         .iter()
@@ -529,7 +549,7 @@ pub async fn create_section_with_options(
     owner: KeySetId,
     draft: NewSection,
 ) -> Result<MessageId, String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     let (signer_sk, authority) = section_signer(&board)?;
     let name = draft.name.trim().to_string();
     if name.is_empty() {
@@ -571,9 +591,6 @@ pub async fn create_section_with_options(
         if board.board_state.sections.section(&parent_id).is_none() {
             return Err("the parent section does not exist".to_string());
         }
-    }
-    if is_group && parent.is_some() {
-        return Err("a group cannot sit inside another section".to_string());
     }
     let allowed_roles = if is_group {
         Vec::new()
@@ -679,7 +696,7 @@ pub async fn update_section(
     owner: KeySetId,
     update: SectionUpdate,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     let (signer_sk, authority) = section_signer(&board)?;
     let existing = board
         .board_state
@@ -824,7 +841,7 @@ pub async fn update_section(
 /// Soft-delete a section or group (`deleted = true`, generation incremented).
 /// When deleting a group, child sections that pointed to it are detached to root.
 pub async fn delete_section(owner: KeySetId, section_id: MessageId) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     let (signer_sk, authority) = section_signer(&board)?;
     let existing = board
         .board_state
@@ -873,7 +890,7 @@ pub async fn reorder_sections(
     if updates.is_empty() {
         return Ok(());
     }
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     let (signer_sk, authority) = section_signer(&board)?;
     let now = get_current_system_time();
     let mut signed_updates = Vec::new();
@@ -1223,12 +1240,12 @@ pub async fn sync_topic_authority(
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, topic_id, part);
-        return Ok(false);
+        Ok(false)
     }
     #[cfg(not(feature = "no-sync"))]
     {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
         return Ok(false);
     }
@@ -1307,9 +1324,9 @@ const MAX_PROACTIVE_AUTHORITY_SYNC_TOPICS: usize = 16;
 /// opened in `TopicView`, avoiding an O(topics) network storm on every ban or
 /// role change.
 pub async fn propagate_authority(owner: KeySetId) -> Result<(), String> {
-    let _board = board_for(owner)?;
+    let _board = board_for_peek(owner)?;
     let mut cached_targets: Vec<(i64, MessageId, u32)> = TOPIC_CACHE
-        .read()
+        .peek()
         .values()
         .filter(|conversation| {
             conversation.params.board_owner == owner

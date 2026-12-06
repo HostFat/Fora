@@ -21,6 +21,7 @@ pub fn set_approval_required(ctx: &ActionContext, required: bool) -> Result<(), 
     let mut config = ctx.board_state.configuration.configuration.clone();
     config.approval_required = required;
     config.configuration_version += 1;
+    config.updated_at = crate::util::get_current_system_time();
     let authorized = AuthorizedConfigurationV1::new(config, &ctx.owner_sk);
     let delta = ChatBoardStateV1Delta {
         configuration: Some(authorized),

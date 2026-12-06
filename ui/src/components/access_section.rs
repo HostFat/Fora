@@ -236,9 +236,9 @@ pub fn RolesSection() -> Element {
                                 let scope_id = *scope_id;
                                 let checked = role_scope.read().contains(&scope_id);
                                 rsx! {
-                                    label { key: "{scope_id:?}", class: "flex items-center gap-2 text-xs text-text-muted",
+                                    label { key: "{scope_id}", class: "flex items-center gap-2 text-xs text-text-muted",
                                         input {
-                                            id: "roles-new-scope-{scope_id:?}",
+                                            id: "roles-new-scope-{scope_id}",
                                             name: "role_scope",
                                             r#type: "checkbox",
                                             checked: checked,
@@ -295,6 +295,7 @@ pub fn RolesSection() -> Element {
                 for role in roles.iter() {
                     {
                         let role_id = role.role.id;
+                        let role_dom_id = bs58::encode(role_id).into_string();
                         let role_name = role.role.name.clone();
                         let manages = role.role.can_manage_access;
                         let distributes = role.role.can_distribute_keys;
@@ -320,7 +321,7 @@ pub fn RolesSection() -> Element {
                         };
                         let assigned = data.board_state.roles.members_of_role(&role_id);
                         rsx! {
-                            div { class: "bg-surface rounded-lg p-3",
+                            div { key: "{role_dom_id}", class: "bg-surface rounded-lg p-3",
                                 div { class: "flex flex-wrap items-center gap-1.5 mb-2",
                                     span { class: "text-text font-medium mr-1", "{role_name}" }
                                     if manages {
@@ -345,6 +346,7 @@ pub fn RolesSection() -> Element {
                                     ] {
                                         if enabled {
                                             span {
+                                                key: "{label}",
                                                 class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
                                                 title: "{tooltip}",
                                                 "{label}"
@@ -385,12 +387,15 @@ pub fn RolesSection() -> Element {
                                     for member_id in assigned.iter() {
                                         {
                                             let mid = *member_id;
+                                            let member_name = nickname_of(&data, mid);
                                             rsx! {
-                                                span { class: "flex items-center gap-1 bg-panel rounded px-2 py-0.5 text-xs text-text-muted",
-                                                    "{nickname_of(&data, mid)}"
+                                                span { key: "{mid}", class: "flex items-center gap-1 bg-panel rounded px-2 py-0.5 text-xs text-text-muted",
+                                                    "{member_name}"
                                                     button {
                                                         r#type: "button",
                                                         class: "text-red-400",
+                                                        title: tf("Remove {name}", &[("name", &member_name)]),
+                                                        aria_label: tf("Remove {name}", &[("name", &member_name)]),
                                                         onclick: move |_| { crate::util::feedback::submit(access::set_role_member(role_id, mid, false), &t("Member updated")); },
                                                         "×"
                                                     }
@@ -413,7 +418,7 @@ pub fn RolesSection() -> Element {
                                                             class: "flex items-center gap-1.5 cursor-pointer",
                                                             title: t("Can delete posts and approve/reject pending posts in scoped sections."),
                                                             input {
-                                                                id: "role-edit-delete-{role_id:?}",
+                                                                id: "role-edit-delete-{role_dom_id}",
                                                                 name: "role_edit_delete",
                                                                 r#type: "checkbox",
                                                                 checked: can_delete_posts,
@@ -438,7 +443,7 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it."),
                                                         input {
-                                                            id: "role-edit-distributes-{role_id:?}",
+                                                            id: "role-edit-distributes-{role_dom_id}",
                                                             name: "role_edit_distributes",
                                                             r#type: "checkbox",
                                                             checked: distributes,
@@ -460,7 +465,7 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins."),
                                                         input {
-                                                            id: "role-edit-trash-{role_id:?}",
+                                                            id: "role-edit-trash-{role_dom_id}",
                                                             name: "role_edit_trash",
                                                             r#type: "checkbox",
                                                             checked: role.role.can_manage_trash,
@@ -482,7 +487,7 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Members with this role can attach images to posts. A section that forbids images still wins."),
                                                         input {
-                                                            id: "role-edit-images-{role_id:?}",
+                                                            id: "role-edit-images-{role_dom_id}",
                                                             name: "role_edit_images",
                                                             r#type: "checkbox",
                                                             checked: role.role.can_attach_images,
@@ -504,7 +509,7 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Members with this role can retire an image for the whole forum, including images uploaded by others."),
                                                         input {
-                                                            id: "role-edit-retire-{role_id:?}",
+                                                            id: "role-edit-retire-{role_dom_id}",
                                                             name: "role_edit_retire",
                                                             r#type: "checkbox",
                                                             checked: role.role.can_retire_images,
@@ -535,9 +540,9 @@ pub fn RolesSection() -> Element {
                                                             let checked = role_scope_ids.contains(&id);
                                                             let current_scope = role_scope_ids.clone();
                                                             rsx! {
-                                                                label { key: "{id:?}", class: "flex items-center gap-2 text-xs text-text-muted",
+                                                                label { key: "{id}", class: "flex items-center gap-2 text-xs text-text-muted",
                                                                     input {
-                                                                        id: "role-edit-scope-{role_id:?}-{id:?}",
+                                                                        id: "role-edit-scope-{role_dom_id}-{id}",
                                                                         name: "role_edit_scope",
                                                                         r#type: "checkbox",
                                                                         checked: checked,
@@ -617,7 +622,7 @@ pub fn RolesSection() -> Element {
                                         } else {
                                             div { class: "mt-2 space-y-1.5",
                                                 input {
-                                                    id: "role-assign-search-{role_id:?}",
+                                                    id: "role-assign-search-{role_dom_id}",
                                                     name: "role_assign_search",
                                                     aria_label: t("Assign member: search by name or ID…"),
                                                     r#type: "text",
@@ -857,7 +862,18 @@ pub fn InviteLinksSection() -> Element {
                         error.set(Some(t("Choose a role for the link")));
                         return;
                     };
-                    let max = link_max.read().trim().parse::<u32>().ok();
+                    let max_raw = link_max.read().trim().to_string();
+                    let max = if max_raw.is_empty() {
+                        None
+                    } else {
+                        match max_raw.parse::<u32>() {
+                            Ok(n) if n >= 1 => Some(n),
+                            _ => {
+                                error.set(Some(t("Max uses must be a whole number of at least 1 (or leave blank for unlimited).")));
+                                return;
+                            }
+                        }
+                    };
                     let include_keys = has_restricted_categories && *link_includes_keys.read();
                     let label = link_label.read().clone();
                     match access::create_invite_link(role_id, max, include_keys, label) {

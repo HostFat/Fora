@@ -205,13 +205,36 @@ async fn wait_for_synced(contract_id: ContractInstanceId, timeout_ms: u64) -> bo
     false
 }
 
-/// True when the active local DM identity is present in `conversation.state.members`.
-pub fn is_local_member_in_conversation(contract_id: ContractInstanceId) -> bool {
+/// Wait until `DM_CONVERSATIONS[root_id].parts[part].synced` becomes true
+/// (`PutResponse` confirmed by the Freenet node), up to `timeout_ms`.
+async fn wait_for_part_synced(
+    root_id: ContractInstanceId,
+    part: u32,
+    timeout_ms: u64,
+) -> bool {
+    let steps = (timeout_ms / 50).max(1);
+    for _ in 0..steps {
+        let is_synced = DM_CONVERSATIONS
+            .peek()
+            .get(&root_id)
+            .and_then(|c| c.parts.get(&part))
+            .map(|p| p.synced)
+            .unwrap_or(false);
+        if is_synced {
+            return true;
+        }
+        crate::util::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// True when the active local DM identity is present in `conversation.state.members` (non-reactive).
+pub fn is_local_member_in_conversation_peek(contract_id: ContractInstanceId) -> bool {
     let Some(identity) = dm_delegate::active_identity_for_ops() else {
         return false;
     };
     DM_CONVERSATIONS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conv| {
             conv.state
@@ -366,11 +389,18 @@ pub async fn create_conversation_with_invite(
         contract,
         state: WrappedState::new(to_cbor_vec(&state)),
         related_contracts: Default::default(),
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     };
     if let Err(error) = send_contract_request(request).await {
         DM_CONVERSATIONS.with_mut(|conversations| conversations.remove(&contract_id));
+        if let Ok(contract_bytes) = <[u8; 32]>::try_from(contract_id.as_bytes()) {
+            let _ = dm_delegate::send_request(DmDelegateRequestMsg::RemoveConversation {
+                identity,
+                contract_key: contract_bytes,
+            })
+            .await;
+        }
         return Err(error);
     }
 
@@ -385,7 +415,7 @@ pub async fn create_conversation_with_invite(
 /// keep the node subscribed for real-time message updates.
 pub async fn fetch_conversation(contract_id: ContractInstanceId) -> Result<(), String> {
     let key = DM_CONVERSATIONS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conversation| conversation.key)
         .ok_or_else(|| "unknown DM conversation".to_string())?;
@@ -400,7 +430,7 @@ pub async fn fetch_conversation(contract_id: ContractInstanceId) -> Result<(), S
 
 pub async fn subscribe_conversation(contract_id: ContractInstanceId) -> Result<(), String> {
     let key = DM_CONVERSATIONS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conversation| conversation.key)
         .ok_or_else(|| "unknown DM conversation".to_string())?;
@@ -417,7 +447,7 @@ pub async fn publish_delta(
     delta: DmStateDeltaV1,
 ) -> Result<(), String> {
     let (key, params, next_state, bytes) = {
-        let conversations = DM_CONVERSATIONS.read();
+        let conversations = DM_CONVERSATIONS.peek();
         let conversation = conversations
             .get(&contract_id)
             .ok_or_else(|| "unknown DM conversation".to_string())?;
@@ -455,6 +485,19 @@ fn is_dm_instance_id(id: &ContractInstanceId) -> bool {
 
 fn is_dm_key(key: &ContractKey) -> bool {
     is_dm_instance_id(key.id())
+}
+
+fn is_dm_key_synced(id: &ContractInstanceId) -> bool {
+    let part_target = DM_PART_INDEX.peek().get(id).copied();
+    let conversations = DM_CONVERSATIONS.peek();
+    if let Some((root_id, part_num)) = part_target {
+        conversations
+            .get(&root_id)
+            .and_then(|conv| conv.parts.get(&part_num))
+            .is_some_and(|part| part.synced)
+    } else {
+        conversations.get(id).is_some_and(|conv| conv.synced)
+    }
 }
 
 /// Ensure continuation `part > 0` for `root_id` is registered and fetched/subscribed.
@@ -595,6 +638,9 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if !is_dm_key(&key) {
                 return Ok(());
             }
+            if state.as_ref().is_empty() {
+                return Ok(());
+            }
             let decoded = decode_state(state.as_ref())
                 .map_err(|error| format!("decode DM state: {error}"))?;
             let part_target = DM_PART_INDEX.peek().get(key.id()).copied();
@@ -636,6 +682,17 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);
+            if let Err(err) = send_contract_request(ContractRequest::Subscribe {
+                key: *key.id(),
+                summary: None,
+            })
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to DM contract {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
         }
         ContractResponse::UpdateResponse { key, .. } => {
             mark_synced(&key);
@@ -729,7 +786,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
-            if subscribed && is_dm_key(&key) {
+            if subscribed && is_dm_key(&key) && !is_dm_key_synced(key.id()) {
                 fetch_dm_state_only(*key.id()).await?;
             }
         }
@@ -837,7 +894,7 @@ fn conversation_identity(
     contract_id: ContractInstanceId,
 ) -> Result<(ContractKey, fora_dm_core::DmIdentityId), String> {
     let key = DM_CONVERSATIONS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conversation| conversation.key)
         .ok_or_else(|| "unknown DM conversation".to_string())?;
@@ -911,7 +968,7 @@ pub async fn accept_invite(
     token: [u8; 32],
 ) -> Result<(), String> {
     let state = DM_CONVERSATIONS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conversation| conversation.state.clone())
         .ok_or_else(|| "unknown DM conversation".to_string())?;
@@ -1063,7 +1120,7 @@ async fn join_from_link_for_identity(
     let expected_vk = fora_dm_core::invite_verifying_key(&token);
     for attempt in 0..80u32 {
         let ready = DM_CONVERSATIONS
-            .read()
+            .peek()
             .get(&contract_id)
             .map(|conversation| {
                 conversation
@@ -1171,49 +1228,64 @@ async fn encrypt_and_send_dm(
         .into_iter()
         .find(|device| device.revoked_at.is_none())
         .ok_or_else(|| "the DM identity has no active device".to_string())?;
-    let (conversation_id, target_part) = {
-        let convs = DM_CONVERSATIONS.peek();
-        let conv = convs
-            .get(&contract_id)
-            .ok_or_else(|| "unknown DM conversation".to_string())?;
-        let active = conv.active_part();
-        let target_state = if active == 0 {
-            &conv.state
-        } else if let Some(part) = conv.parts.get(&active) {
-            &part.state
-        } else {
-            &conv.state
+    let mut attempt = 0u8;
+    let (target_part, message) = loop {
+        let (conversation_id, target_part) = {
+            let convs = DM_CONVERSATIONS.peek();
+            let conv = convs
+                .get(&contract_id)
+                .ok_or_else(|| "unknown DM conversation".to_string())?;
+            let active = conv.active_part();
+            let target_state = if active == 0 {
+                &conv.state
+            } else if let Some(part) = conv.parts.get(&active) {
+                &part.state
+            } else {
+                &conv.state
+            };
+            let needs_rotation =
+                target_state.needs_next_part() && active < fora_dm_core::MAX_DM_PARTS;
+            let part = if needs_rotation { active + 1 } else { active };
+            (conv.state.meta.conversation_id, part)
         };
-        let needs_rotation =
-            target_state.needs_next_part() && active < fora_dm_core::MAX_DM_PARTS;
-        let part = if needs_rotation { active + 1 } else { active };
-        (conv.state.meta.conversation_id, part)
-    };
-    let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
-    let plaintext_copy = plaintext.clone();
-    let message = match dm_delegate::send_request(DmDelegateRequestMsg::EncryptMessage {
-        identity,
-        device_id: device.device_id,
-        contract_key: key_bytes,
-        conversation_id,
-        part: target_part,
-        key_version,
-        plaintext: plaintext.into_bytes(),
-        content_type,
-        reply_to,
-        created_at: chrono::Utc::now().timestamp_millis(),
-        nonce,
-    })
-    .await?
-    {
-        DmDelegateResponseMsg::MessageCreated { message } => message,
-        DmDelegateResponseMsg::Error { message } => return Err(message),
-        other => return Err(format!("unexpected EncryptMessage response: {other:?}")),
+        let mut nonce = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let message = match dm_delegate::send_request(DmDelegateRequestMsg::EncryptMessage {
+            identity,
+            device_id: device.device_id,
+            contract_key: key_bytes,
+            conversation_id,
+            part: target_part,
+            key_version,
+            plaintext: plaintext.as_bytes().to_vec(),
+            content_type,
+            reply_to,
+            created_at: chrono::Utc::now().timestamp_millis(),
+            nonce,
+        })
+        .await?
+        {
+            DmDelegateResponseMsg::MessageCreated { message } => message,
+            DmDelegateResponseMsg::Error { message } => return Err(message),
+            other => return Err(format!("unexpected EncryptMessage response: {other:?}")),
+        };
+        let current_active = DM_CONVERSATIONS
+            .peek()
+            .get(&contract_id)
+            .map(|conv| conv.active_part())
+            .unwrap_or(target_part);
+        if current_active > target_part {
+            if attempt == 0 {
+                attempt += 1;
+                continue;
+            }
+            return Err("DM conversation rotated while sending; please retry".to_string());
+        }
+        break (target_part, message);
     };
     let msg_id = message.message.id;
     DM_PLAINTEXT_CACHE.with_mut(|cache| {
-        cache.insert(msg_id, plaintext_copy);
+        cache.insert(msg_id, plaintext);
     });
     publish_message_with_rotation(
         contract_id,
@@ -1280,6 +1352,10 @@ async fn publish_message_with_rotation(
         )
     };
 
+    if active_part > target_part {
+        return Err("DM conversation rotated while sending; please retry".to_string());
+    }
+
     if needs_rotation {
         let next_part = target_part;
         let creator_id = root_state
@@ -1322,14 +1398,43 @@ async fn publish_message_with_rotation(
             code,
             Parameters::from(to_cbor_vec(&part_params)),
         )));
-        send_contract_request(ContractRequest::Put {
+        if let Err(err) = send_contract_request(ContractRequest::Put {
             contract,
             state: WrappedState::new(to_cbor_vec(&part_state)),
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         })
-        .await?;
+        .await
+        {
+            DM_PART_INDEX.with_mut(|idx| {
+                idx.remove(&part_id);
+            });
+            DM_CONVERSATIONS.with_mut(|conversations| {
+                if let Some(conv) = conversations.get_mut(&root_id) {
+                    conv.parts.remove(&next_part);
+                }
+            });
+            return Err(err);
+        }
+
+        // Wait for PutResponse on the new continuation part before advertising
+        // the generation pointer on `part 0` so peers never follow a dangling part.
+        if !wait_for_part_synced(root_id, next_part, 6_000).await {
+            DM_PART_INDEX.with_mut(|idx| {
+                idx.remove(&part_id);
+            });
+            DM_CONVERSATIONS.with_mut(|conversations| {
+                if let Some(conv) = conversations.get_mut(&root_id) {
+                    if conv.parts.get(&next_part).is_some_and(|p| !p.synced) {
+                        conv.parts.remove(&next_part);
+                    }
+                }
+            });
+            return Err(format!(
+                "timed out waiting for DM continuation part {next_part} confirmation"
+            ));
+        }
 
         let next_bytes: [u8; 32] = part_id.as_bytes().try_into().unwrap_or([0u8; 32]);
         let mut gen = fora_dm_core::DmGenerationV1 {
@@ -1421,6 +1526,23 @@ async fn publish_message_with_rotation(
     .await
 }
 
+fn is_transient_decrypt_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("disconnected")
+        || lower.contains("cancelled")
+        || lower.contains("canceled")
+        || lower.contains("not open")
+        || lower.contains("send dm")
+        || lower.contains("channel")
+        || lower.contains("already in progress")
+        || lower.contains("not synced")
+        || lower.contains("unknown dm conversation")
+        || lower.contains("no active profile")
+        || lower.contains("sender device verifying keys not found")
+}
+
 pub async fn decrypt_message(
     contract_id: ContractInstanceId,
     message: fora_dm_core::AuthorizedDmMessage,
@@ -1504,9 +1626,11 @@ pub async fn decrypt_message(
             Ok(text)
         }
         Err(err) => {
-            DM_DECRYPT_FAILED.with_mut(|failed| {
-                failed.insert(msg_id);
-            });
+            if !is_transient_decrypt_error(&err) {
+                DM_DECRYPT_FAILED.with_mut(|failed| {
+                    failed.insert(msg_id);
+                });
+            }
             Err(err)
         }
     }
@@ -1657,7 +1781,7 @@ pub async fn remove_conversation(contract_id: ContractInstanceId) -> Result<(), 
     });
     #[cfg(feature = "no-sync")]
     {
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {

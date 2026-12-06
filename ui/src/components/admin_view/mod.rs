@@ -173,6 +173,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                     r#type: "button",
                     class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                     title: t("Back to forum"),
+                    aria_label: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{back_board_id}");
                         if let Some(window) = web_sys::window() {
@@ -180,6 +181,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
+                    span { {t("Forum")} }
                 }
                 h1 { class: "text-xl sm:text-2xl font-bold text-text inline-flex items-center gap-2",
                     crate::components::icons::Ld {

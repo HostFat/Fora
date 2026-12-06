@@ -356,10 +356,12 @@ impl AuthorityTreeV1 {
     }
 
     pub fn from_board(state: &ChatBoardStateV1) -> Self {
+        use std::collections::{BTreeMap, HashMap};
+
         // A ban removes the member from the board list but keeps the target
         // record in the ban. The topic still needs a status leaf for that
         // member so it can show the ban and reject new posts.
-        let mut members: std::collections::BTreeMap<MemberId, AuthorizedMember> = state
+        let mut members: BTreeMap<MemberId, AuthorizedMember> = state
             .members
             .members
             .iter()
@@ -372,56 +374,80 @@ impl AuthorityTreeV1 {
                     .or_insert_with(|| target.clone());
             }
         }
+
+        let mut assignments_by_member: HashMap<MemberId, Vec<AuthorizedRoleAssignment>> =
+            HashMap::new();
+        for assignment in &state.roles.assignments {
+            assignments_by_member
+                .entry(assignment.assignment.member_id)
+                .or_default()
+                .push(assignment.clone());
+        }
+        let mut role_indices_by_id: HashMap<_, Vec<usize>> =
+            HashMap::with_capacity(state.roles.roles.len());
+        for (idx, role) in state.roles.roles.iter().enumerate() {
+            role_indices_by_id
+                .entry(role.role.id)
+                .or_default()
+                .push(idx);
+        }
+        let mut bans_by_member: HashMap<MemberId, Vec<AuthorizedUserBan>> = HashMap::new();
+        for ban in &state.bans.0 {
+            bans_by_member
+                .entry(ban.ban.banned_user)
+                .or_default()
+                .push(ban.clone());
+        }
+        let mut revocations_by_member: HashMap<MemberId, Vec<AuthorizedBanRevocation>> =
+            HashMap::new();
+        for revocation in &state.ban_revocations.revocations {
+            revocations_by_member
+                .entry(revocation.revocation.banned_user)
+                .or_default()
+                .push(revocation.clone());
+        }
+        let mut suspensions_by_member: HashMap<MemberId, Vec<AuthorizedSuspension>> =
+            HashMap::new();
+        for suspension in &state.suspensions.suspensions {
+            suspensions_by_member
+                .entry(suspension.suspension.target)
+                .or_default()
+                .push(suspension.clone());
+        }
+        let mut member_info_by_member: HashMap<MemberId, &AuthorizedMemberInfo> =
+            HashMap::with_capacity(state.member_info.member_info.len());
+        for info in &state.member_info.member_info {
+            member_info_by_member
+                .entry(info.member_info.member_id)
+                .and_modify(|existing| {
+                    if existing.member_info.version <= info.member_info.version {
+                        *existing = info;
+                    }
+                })
+                .or_insert(info);
+        }
+
         let mut statuses = Vec::with_capacity(members.len());
         for (member_id, member) in members {
-            let assignments: Vec<AuthorizedRoleAssignment> = state
-                .roles
-                .assignments
-                .iter()
-                .filter(|assignment| assignment.assignment.member_id == member_id)
-                .cloned()
+            let assignments = assignments_by_member.remove(&member_id).unwrap_or_default();
+            let mut matched_role_indices: Vec<usize> = Vec::new();
+            for assignment in &assignments {
+                if let Some(indices) = role_indices_by_id.get(&assignment.assignment.role_id) {
+                    matched_role_indices.extend_from_slice(indices);
+                }
+            }
+            matched_role_indices.sort_unstable();
+            matched_role_indices.dedup();
+            let roles: Vec<AuthorizedRole> = matched_role_indices
+                .into_iter()
+                .map(|idx| state.roles.roles[idx].clone())
                 .collect();
-            let role_ids: std::collections::HashSet<_> = assignments
-                .iter()
-                .map(|assignment| assignment.assignment.role_id)
-                .collect();
-            let roles: Vec<AuthorizedRole> = state
-                .roles
-                .roles
-                .iter()
-                .filter(|role| role_ids.contains(&role.role.id))
-                .cloned()
-                .collect();
-            let bans: Vec<AuthorizedUserBan> = state
-                .bans
-                .0
-                .iter()
-                .filter(|ban| ban.ban.banned_user == member_id)
-                .cloned()
-                .collect();
-            let revocations: Vec<AuthorizedBanRevocation> = state
-                .ban_revocations
-                .revocations
-                .iter()
-                .filter(|revocation| revocation.revocation.banned_user == member_id)
-                .cloned()
-                .collect();
-            let suspensions: Vec<AuthorizedSuspension> = state
-                .suspensions
-                .suspensions
-                .iter()
-                .filter(|suspension| suspension.suspension.target == member_id)
-                .cloned()
-                .collect();
-            let member_info = state
-                .member_info
-                .member_info
-                .iter()
-                .filter(|info| info.member_info.member_id == member_id)
-                .max_by_key(|info| info.member_info.version)
-                .cloned();
+            let bans = bans_by_member.remove(&member_id).unwrap_or_default();
+            let revocations = revocations_by_member.remove(&member_id).unwrap_or_default();
+            let suspensions = suspensions_by_member.remove(&member_id).unwrap_or_default();
+            let member_info = member_info_by_member.get(&member_id).copied().cloned();
             statuses.push(MemberStatusV1 {
-                member: member.clone(),
+                member,
                 roles,
                 assignments,
                 bans,
@@ -521,7 +547,7 @@ impl MemberStatusProofV1 {
         let mut hash = self.status.leaf_hash();
         for sibling in &self.path {
             let mut bytes = Vec::with_capacity(64);
-            if position % 2 == 0 {
+            if position.is_multiple_of(2) {
                 bytes.extend_from_slice(&hash);
                 bytes.extend_from_slice(sibling);
             } else {
@@ -681,9 +707,11 @@ mod tests {
     #[test]
     fn a_board_status_contains_roles_and_bans_for_one_member() {
         let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
-        let mut state = ChatBoardStateV1::default();
-        state.members = MembersV1 {
-            members: vec![member(2, &owner), member(3, &owner)],
+        let state = ChatBoardStateV1 {
+            members: MembersV1 {
+                members: vec![member(2, &owner), member(3, &owner)],
+            },
+            ..Default::default()
         };
         let tree = AuthorityTreeV1::from_board(&state);
         assert_eq!(tree.statuses.len(), 2);
@@ -727,6 +755,7 @@ mod tests {
                 member_id: next_id,
                 generation: 0,
                 signed_at: t0,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &founder,
@@ -871,6 +900,7 @@ mod tests {
                 member_id: alice_id,
                 generation: 1,
                 signed_at: t0,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &bob,

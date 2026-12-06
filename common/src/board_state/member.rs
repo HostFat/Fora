@@ -208,18 +208,19 @@ impl ComposableState for MembersV1 {
                         &combined_members_by_id,
                     )?;
                     let cfg = &parent_state.configuration.configuration;
-                    if cfg.ghostkey_only_join && !cfg.allow_invites_without_ghostkey {
-                        let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
-                        let cred = member.member.open_join.as_ref().ok_or_else(|| {
-                            format!(
-                                "This board requires a GhostKey certificate (>= ${min_usd}) even for direct invites"
-                            )
-                        })?;
+                    let require_gk_on_invite =
+                        cfg.ghostkey_only_join && !cfg.allow_invites_without_ghostkey;
+                    if let Some(cred) = &member.member.open_join {
+                        let min_bits = if !require_gk_on_invite && cfg.require_pow_for_invites {
+                            cfg.min_identity_pow_bits
+                        } else {
+                            0
+                        };
                         let verified = cred.verify_against_policy(
                             &member.member.id(),
-                            0,
-                            Some(min_usd),
-                            true,
+                            min_bits,
+                            cfg.ghostkey_bypass_min_usd,
+                            require_gk_on_invite,
                         )?;
                         if let Some(gk) = &verified.ghostkey {
                             if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
@@ -228,11 +229,21 @@ impl ComposableState for MembersV1 {
                         }
                         if let Some(vpk) = &verified.viso_pk {
                             if parent_state.bans.is_viso_pk_banned(vpk) {
-                                return Err("This Viso identity is banned from this board".to_string());
+                                return Err(
+                                    "This Viso identity is banned from this board".to_string(),
+                                );
                             }
                         }
-                    } else if let Some(cred) = &member.member.open_join {
-                        Self::verify_attached_credential_integrity(member, cred, parent_state)?;
+                    } else if require_gk_on_invite {
+                        let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+                        return Err(format!(
+                            "This board requires a GhostKey certificate (>= ${min_usd}) even for direct invites"
+                        ));
+                    } else if cfg.require_pow_for_invites && cfg.min_identity_pow_bits > 0 {
+                        return Err(format!(
+                            "This board requires a {}-bit identity PoW (or eligible GhostKey) even for direct invites",
+                            cfg.min_identity_pow_bits
+                        ));
                     }
                 }
             }
@@ -553,9 +564,12 @@ impl MembersV1 {
                 member.member.id()
             ));
         }
-        if member.member.invited_by == parameters.owner_id() {
-            // Member was invited by the owner, verify signature against owner's key
-            let owner_vk = parent_state.founding_owner_keys(parameters)?;
+        if let Some(owner_vk) = parent_state.ownership.owner_key_if_owner(
+            parent_state,
+            parameters,
+            &member.member.invited_by,
+        )? {
+            // Member was invited by the founding owner or a post-transfer owner.
             let required_algs = parent_state.required_sig_algs()?;
             member
                 .verify_signature_with_algs(&owner_vk, &required_algs)
@@ -730,7 +744,10 @@ impl MembersV1 {
             if current_member.member.invited_by == current_member.member.id() {
                 if !invite_chain.is_empty()
                     && (current_member.member.join_proof.is_some()
-                        || current_member.member.open_join.is_some())
+                        || current_member.member.open_join.is_some()
+                        || parent_state
+                            .ownership
+                            .was_owner(&current_member.member.id()))
                 {
                     current_member
                         .verify_signature_with_algs(&current_member.member.member_vk, &required_algs)
@@ -749,8 +766,11 @@ impl MembersV1 {
                 ));
             }
 
-            if current_member.member.invited_by == owner_id {
-                let owner_vk = parent_state.founding_owner_keys(parameters)?;
+            if let Some(owner_vk) = parent_state.ownership.owner_key_if_owner(
+                parent_state,
+                parameters,
+                &current_member.member.invited_by,
+            )? {
                 current_member
                     .verify_signature_with_algs(&owner_vk, &required_algs)
                     .map_err(|e| {

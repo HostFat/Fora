@@ -30,7 +30,9 @@ use fora_core::crypto::KeySetId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use freenet_scaffold::ComposableState;
-use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::client_api::ClientRequest;
+use freenet_stdlib::client_api::{ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
@@ -78,29 +80,29 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// append-only post page).
 #[derive(Clone, Debug)]
 pub enum TopicPartState {
-    Head(TopicStateV1),
-    Page(TopicPageStateV1),
+    Head(Box<TopicStateV1>),
+    Page(Box<TopicPageStateV1>),
 }
 
 impl TopicPartState {
     pub fn empty_for_part(part: u32) -> Self {
         if part == 0 {
-            Self::Head(TopicStateV1::default())
+            Self::Head(Box::default())
         } else {
-            Self::Page(TopicPageStateV1::default())
+            Self::Page(Box::default())
         }
     }
 
     pub fn as_head(&self) -> Option<&TopicStateV1> {
         match self {
-            Self::Head(state) => Some(state),
+            Self::Head(state) => Some(state.as_ref()),
             Self::Page(_) => None,
         }
     }
 
     pub fn as_page(&self) -> Option<&TopicPageStateV1> {
         match self {
-            Self::Page(page) => Some(page),
+            Self::Page(page) => Some(page.as_ref()),
             Self::Head(_) => None,
         }
     }
@@ -292,10 +294,6 @@ pub fn resubscribe_active_topics() {}
 /// disconnect so live replies and updates resume immediately after reconnect.
 #[cfg(target_arch = "wasm32")]
 pub fn resubscribe_active_topics() {
-    #[cfg(feature = "no-sync")]
-    {
-        return;
-    }
     #[cfg(not(feature = "no-sync"))]
     {
         let active_owner = crate::components::app::CURRENT_BOARD.peek().owner_key;
@@ -308,13 +306,18 @@ pub fn resubscribe_active_topics() {
             })
             .map(|(id, conv)| (*id, conv.last_used))
             .collect();
-        if to_resubscribe.is_empty() {
-            return;
-        }
         to_resubscribe.sort_by_key(|(_, last_used)| std::cmp::Reverse(*last_used));
         let ids: Vec<ContractInstanceId> =
             to_resubscribe.into_iter().map(|(id, _)| id).collect();
+        let has_pending_deltas = !PENDING_TOPIC_DELTAS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if ids.is_empty() && !has_pending_deltas {
+            return;
+        }
         crate::util::safe_spawn_local(async move {
+            retry_pending_topic_deltas().await;
             for contract_id in ids {
                 let still_unsynced = TOPIC_CACHE
                     .peek()
@@ -439,7 +442,7 @@ pub fn topic_key_for(owner: KeySetId, topic_id: MessageId, part: u32) -> Contrac
 }
 
 pub fn is_known_topic(key: &ContractInstanceId) -> bool {
-    TOPIC_CACHE.read().contains_key(key)
+    TOPIC_CACHE.peek().contains_key(key)
 }
 
 pub fn is_topic_contract_response(response: &ContractResponse) -> bool {
@@ -469,9 +472,20 @@ pub fn topic_state(
 /// Convenience accessor for the topic head (`part == 0`).
 pub fn topic_head(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> {
     topic_state(owner, topic_id, 0).and_then(|state| match state {
-        TopicPartState::Head(head) => Some(head),
+        TopicPartState::Head(head) => Some(*head),
         TopicPartState::Page(_) => None,
     })
+}
+
+fn topic_head_peek(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> {
+    let key = topic_key_for(owner, topic_id, 0);
+    TOPIC_CACHE
+        .peek()
+        .get(key.id())
+        .and_then(|conversation| match &conversation.state {
+            TopicPartState::Head(head) => Some(head.as_ref().clone()),
+            TopicPartState::Page(_) => None,
+        })
 }
 
 /// Latest post (or topic creation) timestamp across all loaded parts of a topic.
@@ -571,7 +585,7 @@ pub fn seed_topic_head(owner: KeySetId, topic_id: MessageId, state: TopicStateV1
             TopicConversation {
                 key,
                 params: TopicParamsV1::new(owner, *topic_id.as_bytes(), 0),
-                state: TopicPartState::Head(state),
+                state: TopicPartState::Head(Box::new(state)),
                 synced: true,
                 last_used: system_time_ms(get_current_system_time()),
             },
@@ -589,7 +603,7 @@ pub async fn load_topic(
     let key = topic_key_for(owner, topic_id, part);
     let contract_id = *key.id();
     let already_synced = TOPIC_CACHE
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conversation| conversation.synced && conversation.state.is_loaded())
         .unwrap_or(false);
@@ -666,8 +680,8 @@ pub async fn continue_topic(
     topic_id: MessageId,
     part: u32,
 ) -> Result<u32, String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
         return Err("the topic is still loading".to_string());
     }
@@ -697,6 +711,8 @@ pub async fn continue_topic(
         images_allowed,
         prev_previous_hash,
         carried_post_pow_bits,
+        head_created_at,
+        head_proof,
     ) = match &conversation.state {
         TopicPartState::Head(head) => {
             let header = head
@@ -717,6 +733,54 @@ pub async fn continue_topic(
                 .map(|s| s.images_allowed)
                 .unwrap_or(true);
             let (_, topic_pow, _) = head.current_post_pow();
+            let proof = if is_owner {
+                None
+            } else {
+                let target_id = header.header.id();
+                let move_action = head.latest_action(target_id, TopicActionKind::Move).cloned();
+                let section_snapshot = if move_action.is_none() {
+                    head.section.clone()
+                } else {
+                    None
+                };
+                let post_pow_action = if header.header.auto_moderated {
+                    head.actions
+                        .iter()
+                        .filter(|a| {
+                            a.action.target == target_id
+                                && a.action.kind == TopicActionKind::SetPostPow
+                        })
+                        .max_by(|a, b| {
+                            a.action
+                                .created_at
+                                .cmp(&b.action.created_at)
+                                .then_with(|| a.action.generation.cmp(&b.action.generation))
+                                .then_with(|| a.id().cmp(&b.id()))
+                        })
+                        .cloned()
+                } else {
+                    None
+                };
+                let topic_author_participant = if header.header.author != board.current_owner_id()
+                    && header.header.author != MemberId::from(&owner)
+                    && header.header.author != creator
+                {
+                    head.participants
+                        .iter()
+                        .find(|p| p.record.member_id == header.header.author)
+                        .cloned()
+                        .or_else(|| participant_for(&board, header.header.author))
+                } else {
+                    None
+                };
+                Some(Box::new(fora_topic_core::TopicPageHeadProofV1 {
+                    topic_header: header.clone(),
+                    topic_author_participant,
+                    section_snapshot,
+                    move_action,
+                    post_pow_action,
+                }))
+            };
             (
                 header.hash(),
                 head.state_hash()?,
@@ -727,6 +791,8 @@ pub async fn continue_topic(
                 images_allowed,
                 head.generation.previous_hash,
                 topic_pow,
+                header.header.created_at,
+                proof,
             )
         }
         TopicPartState::Page(page) => {
@@ -736,7 +802,7 @@ pub async fn continue_topic(
                 .ok_or("the topic page is still loading")?;
             // If the head (`part == 0`) is loaded, refresh section rules and
             // dynamic topic PoW in case the topic was moved or its PoW changed.
-            let loaded_head = topic_head(owner, topic_id);
+            let loaded_head = topic_head_peek(owner, topic_id);
             let (chain, allowed_roles, images_allowed) = loaded_head
                 .as_ref()
                 .and_then(|head| head.effective_section())
@@ -752,6 +818,63 @@ pub async fn continue_topic(
                 .as_ref()
                 .map(|head| head.current_post_pow().1)
                 .unwrap_or(page_header.header.initial_post_pow_bits);
+            let proof = if is_owner {
+                None
+            } else if let Some(head) = loaded_head.as_ref() {
+                head.header.as_ref().map(|header| {
+                    let target_id = header.header.id();
+                    let move_action = head.latest_action(target_id, TopicActionKind::Move).cloned();
+                    let section_snapshot = if move_action.is_none() {
+                        head.section.clone()
+                    } else {
+                        None
+                    };
+                    let post_pow_action = if header.header.auto_moderated {
+                        head.actions
+                            .iter()
+                            .filter(|a| {
+                                a.action.target == target_id
+                                    && a.action.kind == TopicActionKind::SetPostPow
+                            })
+                            .max_by(|a, b| {
+                                a.action
+                                    .created_at
+                                    .cmp(&b.action.created_at)
+                                    .then_with(|| a.action.generation.cmp(&b.action.generation))
+                                    .then_with(|| a.id().cmp(&b.id()))
+                            })
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    let topic_author_participant = if header.header.author
+                        != board.current_owner_id()
+                        && header.header.author != MemberId::from(&owner)
+                        && header.header.author != creator
+                    {
+                        head.participants
+                            .iter()
+                            .find(|p| p.record.member_id == header.header.author)
+                            .cloned()
+                            .or_else(|| participant_for(&board, header.header.author))
+                    } else {
+                        None
+                    };
+                    Box::new(fora_topic_core::TopicPageHeadProofV1 {
+                        topic_header: header.clone(),
+                        topic_author_participant,
+                        section_snapshot,
+                        move_action,
+                        post_pow_action,
+                    })
+                })
+            } else {
+                page.head_proof.clone()
+            };
+            let min_ts = loaded_head
+                .as_ref()
+                .and_then(|h| h.header.as_ref().map(|hdr| hdr.header.created_at))
+                .unwrap_or(page_header.header.created_at);
             (
                 page_header.header.header_hash,
                 page.state_hash()?,
@@ -762,10 +885,13 @@ pub async fn continue_topic(
                 images_allowed,
                 page.generation.previous_hash,
                 carried_pow,
+                min_ts,
+                proof,
             )
         }
     };
 
+    let page_created_at = now.max(head_created_at);
     let page_header = TopicPageHeaderV1 {
         topic_id: *topic_id.as_bytes(),
         part: next_part,
@@ -778,7 +904,7 @@ pub async fn continue_topic(
         images_allowed,
         max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
         creator,
-        created_at: now,
+        created_at: page_created_at,
         initial_post_pow_bits: if auto_moderated {
             carried_post_pow_bits
         } else {
@@ -794,10 +920,17 @@ pub async fn continue_topic(
         member_ids.insert(creator);
     }
     let authority = authority_from_board(&board, is_owner, &member_ids)?;
+    let mut auth_header = AuthorizedTopicPageHeaderV1::new(page_header, &signer_sk);
+    if !is_owner {
+        if let Some(admin_proof) = admin_authority_proof(&board.board_state, &creator) {
+            auth_header = auth_header.with_authority(admin_proof);
+        }
+    }
     let next_page = TopicPageStateV1 {
         version: fora_topic_core::PROTOCOL_VERSION,
         board_owner_keys: board.owner_verifying_keys(),
-        header: Some(AuthorizedTopicPageHeaderV1::new(page_header, &signer_sk)),
+        header: Some(auth_header),
+        head_proof,
         authority,
         participants,
         trust: Vec::new(),
@@ -827,7 +960,7 @@ pub async fn continue_topic(
             TopicConversation {
                 key,
                 params: next_params.clone(),
-                state: TopicPartState::Page(next_page.clone()),
+                state: TopicPartState::Page(Box::new(next_page.clone())),
                 synced: false,
                 last_used: now,
             },
@@ -838,14 +971,28 @@ pub async fn continue_topic(
         code,
         Parameters::from(to_cbor_vec(&next_params)),
     )));
-    send_contract_request(ContractRequest::Put {
+    if let Err(error) = send_contract_request(ContractRequest::Put {
         contract,
         state: WrappedState::new(to_cbor_vec(&next_page)),
         related_contracts: Default::default(),
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     })
-    .await?;
+    .await
+    {
+        TOPIC_CACHE.with_mut(|topics| {
+            topics.remove(&contract_id);
+        });
+        return Err(error);
+    }
+    if let Err(error) = wait_topic_synced(contract_id).await {
+        TOPIC_CACHE.with_mut(|topics| {
+            topics.remove(&contract_id);
+        });
+        return Err(format!(
+            "continuation part {next_part} was not accepted by the node: {error}"
+        ));
+    }
 
     let admin_seal_proof = if is_owner {
         None
@@ -976,7 +1123,7 @@ pub async fn continue_topic(
         }
     }
 
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -1172,7 +1319,6 @@ pub fn required_reply_pow(owner: KeySetId, topic_id: MessageId, part: u32) -> u8
 
 /// Create a topic contract owned by the current board owner and add its entry
 /// to the board index.
-#[allow(dead_code)]
 pub async fn create_topic(
     owner: KeySetId,
     title: String,
@@ -1247,7 +1393,7 @@ where
             TopicConversation {
                 key: prepared.key,
                 params: prepared.params.clone(),
-                state: TopicPartState::Head(prepared.state.clone()),
+                state: TopicPartState::Head(Box::new(prepared.state.clone())),
                 synced: false,
                 last_used: system_time_ms(get_current_system_time()),
             },
@@ -1262,7 +1408,7 @@ where
         contract,
         state: WrappedState::new(to_cbor_vec(&prepared.state)),
         related_contracts: Default::default(),
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     };
     if let Err(error) = send_contract_request(request).await {
@@ -1308,7 +1454,7 @@ where
         .unwrap_or(0)
         .max(system_time_ms(get_current_system_time()));
     mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
-    if let Ok(board) = board_for(owner) {
+    if let Ok(board) = board_for_peek(owner) {
         if !board.is_private() {
             crate::components::app::directory_contract::maybe_ping_board_activity(
                 owner,
@@ -1324,19 +1470,19 @@ async fn ensure_part_for_new_post(
     topic_id: MessageId,
     part: u32,
 ) -> Result<u32, String> {
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let full = match &conversation.state {
         TopicPartState::Head(head) => {
             head.is_closed_part()
                 || head.posts.len() >= DEFAULT_TOPIC_PAGE_SIZE
-                || encode(head)
+                || encode(head.as_ref())
                     .map(|bytes| bytes.len() >= fora_topic_core::MAX_TOPIC_STATE_BYTES * 7 / 8)
                     .unwrap_or(false)
         }
         TopicPartState::Page(page) => {
             page.is_closed_part()
                 || page.is_full()
-                || encode(page)
+                || encode(page.as_ref())
                     .map(|bytes| bytes.len() >= MAX_TOPIC_PAGE_BYTES * 7 / 8)
                     .unwrap_or(false)
         }
@@ -1463,19 +1609,15 @@ async fn publish_prepared_reply(
 ) -> Result<(), String> {
     let contract_id = prepared.contract_id;
     match prepared.delta {
-        PreparedReplyDelta::Head(delta) => publish_topic_delta(contract_id, delta).await?,
-        PreparedReplyDelta::Page(delta) => publish_topic_page_delta(contract_id, delta).await?,
+        PreparedReplyDelta::Head(delta) => publish_topic_delta(contract_id, *delta).await?,
+        PreparedReplyDelta::Page(delta) => publish_topic_page_delta(contract_id, *delta).await?,
     }
     let mut read_at = system_time_ms(get_current_system_time());
     if let Some(activity) = prepared.activity {
         read_at = read_at.max(activity.activity.last_activity);
-        let section = board_for(owner).ok().and_then(|board| {
-            let index = board.with_merged_topics().board_state.topics;
-            index
-                .section_of(&prepared.topic_id)
-                .0
-                .or_else(|| section_for_topic(owner, prepared.topic_id).map(|(s, _)| s))
-        });
+        let section = prepared
+            .section
+            .or_else(|| section_for_topic_peek(owner, prepared.topic_id).map(|(s, _)| s));
         if let Err(error) = crate::components::app::activity_contract::record_activity(
             owner,
             section,
@@ -1492,7 +1634,7 @@ async fn publish_prepared_reply(
         }
     }
     mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
-    if let Ok(board) = board_for(owner) {
+    if let Ok(board) = board_for_peek(owner) {
         if !board.is_private() {
             crate::components::app::directory_contract::maybe_ping_board_activity(
                 owner,
@@ -1510,9 +1652,23 @@ pub async fn delete_post(
     part: u32,
     target: MessageId,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
-    let now = system_time_ms(get_current_system_time());
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
+    let target_created_at = conversation
+        .state
+        .posts()
+        .get(&target)
+        .map(|post| post.post.created_at)
+        .or_else(|| {
+            conversation
+                .state
+                .as_head()
+                .and_then(|head| head.header.as_ref())
+                .filter(|header| header.header.id() == target)
+                .map(|header| header.header.created_at)
+        })
+        .unwrap_or(0);
+    let now = system_time_ms(get_current_system_time()).max(target_created_at);
     let self_id = MemberId::from(&board.self_sk.verifying_key());
     let target_author = conversation
         .state
@@ -1575,11 +1731,11 @@ pub async fn set_flag(
     kind: TopicFlagKind,
     value: bool,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     if !board.is_current_owner() {
         return Err("only the board owner can change this flag for now".to_string());
     }
-    let conversation = conversation_for(owner, topic_id, 0)?;
+    let conversation = conversation_for_peek(owner, topic_id, 0)?;
     let head = conversation
         .state
         .as_head()
@@ -1608,7 +1764,7 @@ pub async fn set_flag(
         }
     };
     let action_kind = if value { kind_on } else { kind_off };
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let owner_key = board.owner_key();
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = [kind_on, kind_off]
@@ -1637,7 +1793,7 @@ pub async fn set_flag(
         .as_ref()
         .map(|section| section.snapshot.chain.clone())
         .unwrap_or_default();
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -1700,13 +1856,13 @@ async fn prepare_topic<F>(
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
-    let mut board = board_for(owner)?;
+    let mut board = board_for_peek(owner)?;
     if board.board_state.mode != BoardModeV1::SectionedTopicIndex {
         return Err("this board does not use section-sharded topic contracts".to_string());
     }
     let section_id = section.ok_or("choose a section for the topic")?;
     let page = crate::components::app::section_contract::active_page(owner, section_id).await?;
-    let child_topics = crate::components::app::section_contract::section_page_index(
+    let child_topics = crate::components::app::section_contract::section_page_index_peek(
         owner,
         section_id,
         page,
@@ -1810,12 +1966,14 @@ where
     let required_creation_pow = required_topic_creation_pow(owner, section);
     let post_pow_nonce = if required_creation_pow > 0 {
         let (pow_nonce, _) = crate::util::pow_miner::mine_post_pow(
-            owner,
-            topic_id_bytes,
-            author,
-            now,
-            nonce,
-            required_creation_pow,
+            crate::util::pow_miner::PostPowTarget {
+                board_owner: owner,
+                topic_id: topic_id_bytes,
+                author,
+                created_at: now,
+                post_nonce: nonce,
+                min_bits: required_creation_pow,
+            },
             cancel,
             on_progress,
         )
@@ -1911,14 +2069,15 @@ where
 }
 
 enum PreparedReplyDelta {
-    Head(TopicDeltaV1),
-    Page(TopicPageDeltaV1),
+    Head(Box<TopicDeltaV1>),
+    Page(Box<TopicPageDeltaV1>),
 }
 
 struct PreparedReply {
     contract_id: ContractInstanceId,
     topic_id: MessageId,
     part: u32,
+    section: Option<MessageId>,
     delta: PreparedReplyDelta,
     activity: Option<AuthorizedTopicActivityV1>,
 }
@@ -1935,8 +2094,8 @@ async fn prepare_reply<F>(
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
         return Err("the topic is still loading".to_string());
     }
@@ -1952,9 +2111,11 @@ where
         _ => {}
     }
     let mut now = system_time_ms(get_current_system_time());
+    let loaded_head = topic_head_peek(owner, topic_id);
     // Ensure reply timestamp never predates the topic header (anti-backdating check).
-    if let Some(head_ts) = topic_head(owner, topic_id)
-        .and_then(|h| h.header.map(|hdr| hdr.header.created_at))
+    if let Some(head_ts) = loaded_head
+        .as_ref()
+        .and_then(|h| h.header.as_ref().map(|hdr| hdr.header.created_at))
     {
         if now < head_ts {
             now = head_ts;
@@ -1962,7 +2123,7 @@ where
     }
     // Also ensure reply timestamp is >= latest SetPostPow action so we mine against
     // the exact active difficulty and never trip timestamp ordering.
-    if let Some(head) = topic_head(owner, topic_id) {
+    if let Some(head) = loaded_head.as_ref() {
         if let Some(latest_pow_ts) = head
             .actions
             .iter()
@@ -1981,12 +2142,14 @@ where
     let required_pow = required_reply_pow(owner, topic_id, part);
     let post_pow_nonce = if required_pow > 0 {
         let (pow_nonce, _) = crate::util::pow_miner::mine_post_pow(
-            owner,
-            *topic_id.as_bytes(),
-            author,
-            now,
-            nonce,
-            required_pow,
+            crate::util::pow_miner::PostPowTarget {
+                board_owner: owner,
+                topic_id: *topic_id.as_bytes(),
+                author,
+                created_at: now,
+                post_nonce: nonce,
+                min_bits: required_pow,
+            },
             cancel,
             on_progress,
         )
@@ -2043,31 +2206,38 @@ where
         None
     };
     let delta = match &conversation.state {
-        TopicPartState::Head(_) => PreparedReplyDelta::Head(TopicDeltaV1 {
+        TopicPartState::Head(_) => PreparedReplyDelta::Head(Box::new(TopicDeltaV1 {
             posts: vec![authorized],
             participants,
             authority: bundled_authority,
             ..Default::default()
-        }),
-        TopicPartState::Page(_) => PreparedReplyDelta::Page(TopicPageDeltaV1 {
+        })),
+        TopicPartState::Page(_) => PreparedReplyDelta::Page(Box::new(TopicPageDeltaV1 {
             posts: vec![authorized],
             participants,
             authority: bundled_authority,
             ..Default::default()
-        }),
+        })),
     };
 
     // Activity hint for the board list. If the board update fails the reply is
     // still valid; the next successful one refreshes the count.
     let contract_id = *conversation.key.id();
-    let head_trusted = topic_head(owner, topic_id)
+    let head_trusted = loaded_head
+        .as_ref()
         .map(|head| head.is_trusted(author))
         .unwrap_or(false);
-    let activity_index = board.clone().with_merged_topics().board_state.topics;
-    let activity = activity_index.entry(&topic_id).map(|_| {
-        let current = activity_index
-            .activity_for(&topic_id)
-            .map(|activity| activity.activity.clone());
+    let topic_indexed = board.board_state.topics.entry(&topic_id).is_some()
+        || crate::components::app::section_contract::SECTION_BOARDS
+            .peek()
+            .values()
+            .any(|b| b.params.owner == owner && b.contains_topic(&topic_id));
+    let activity = topic_indexed.then(|| {
+        let current = crate::components::app::activity_contract::latest_activity_for_peek(
+            owner,
+            &board.board_state.topics,
+            &topic_id,
+        );
         let value = TopicActivityV1 {
             topic_id,
             part,
@@ -2109,6 +2279,7 @@ where
         contract_id,
         topic_id,
         part,
+        section: conversation.state.section_id(),
         delta,
         activity,
     })
@@ -2250,6 +2421,15 @@ fn board_for(owner: KeySetId) -> Result<BoardData, String> {
         .ok_or_else(|| "the board is not loaded".to_string())
 }
 
+fn board_for_peek(owner: KeySetId) -> Result<BoardData, String> {
+    BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .cloned()
+        .ok_or_else(|| "the board is not loaded".to_string())
+}
+
 fn conversation_for(
     owner: KeySetId,
     topic_id: MessageId,
@@ -2263,52 +2443,81 @@ fn conversation_for(
         .ok_or_else(|| "the topic is not loaded".to_string())
 }
 
-fn section_for_topic(owner: KeySetId, topic_id: MessageId) -> Option<(MessageId, u32)> {
-    let board = board_for(owner).ok()?;
+fn conversation_for_peek(
+    owner: KeySetId,
+    topic_id: MessageId,
+    part: u32,
+) -> Result<TopicConversation, String> {
+    let key = topic_key_for(owner, topic_id, part);
+    TOPIC_CACHE
+        .peek()
+        .get(key.id())
+        .cloned()
+        .ok_or_else(|| "the topic is not loaded".to_string())
+}
+
+/// Verified `(section, page)` lookup from the board index and loaded section
+/// pages. Never guesses `page == 0` when the topic lives on an unloaded page.
+fn section_page_for_topic_peek(owner: KeySetId, topic_id: MessageId) -> Option<(MessageId, u32)> {
+    let board = board_for_peek(owner).ok()?;
     if let Some(entry) = board.board_state.topics.entry(&topic_id) {
         return entry.entry.section.map(|section| (section, 0));
     }
-    if let Some(board) = crate::components::app::section_contract::SECTION_BOARDS
-        .read()
+    if let Some(section_board) = crate::components::app::section_contract::SECTION_BOARDS
+        .peek()
         .values()
         .find(|board| board.params.owner == owner && board.contains_topic(&topic_id))
     {
-        return Some((board.params.section, board.params.page));
+        return Some((section_board.params.section, section_board.params.page));
     }
+    None
+}
+
+fn section_hint_from_topic_cache(owner: KeySetId, topic_id: MessageId) -> Option<MessageId> {
     TOPIC_CACHE
-        .read()
+        .peek()
         .values()
         .find(|conversation| {
-            conversation.params.topic_id == *topic_id.as_bytes()
+            conversation.params.board_owner == owner
+                && conversation.params.topic_id == *topic_id.as_bytes()
                 && conversation.state.is_loaded()
         })
-        .and_then(|conversation| conversation.state.section_id().map(|section| (section, 0)))
+        .and_then(|conversation| conversation.state.section_id())
+}
+
+pub(super) fn section_for_topic_peek(
+    owner: KeySetId,
+    topic_id: MessageId,
+) -> Option<(MessageId, u32)> {
+    section_page_for_topic_peek(owner, topic_id)
+        .or_else(|| section_hint_from_topic_cache(owner, topic_id).map(|section| (section, 0)))
 }
 
 /// Extra index pages load on demand, so the page that holds a topic may not
 /// be in memory yet. The topic state knows its section; load that section's
-/// pages and retry.
+/// pages and retry so entry updates never silently target `page == 0`.
 async fn locate_section_page(
     owner: KeySetId,
     topic_id: MessageId,
+    exact_page: bool,
 ) -> Result<(MessageId, u32), String> {
-    if let Some(found) = section_for_topic(owner, topic_id) {
+    if let Some(found) = section_page_for_topic_peek(owner, topic_id) {
         return Ok(found);
     }
-    let section = TOPIC_CACHE
-        .read()
-        .values()
-        .find(|conversation| {
-            conversation.params.topic_id == *topic_id.as_bytes()
-                && conversation.state.is_loaded()
-        })
-        .and_then(|conversation| conversation.state.section_id());
+    let section = section_hint_from_topic_cache(owner, topic_id);
     if let Some(section) = section {
         let _ = crate::components::app::section_contract::load_all_section_pages(owner, section)
             .await;
     }
-    section_for_topic(owner, topic_id)
-        .ok_or_else(|| "the topic section is not loaded".to_string())
+    if let Some(found) = section_page_for_topic_peek(owner, topic_id) {
+        return Ok(found);
+    }
+    if !exact_page {
+        if let Some(section) = section {
+            return Ok((section, 0));
+        }
+    }
+    Err("the topic section page is not loaded".to_string())
 }
 
 async fn apply_topic_board_delta(
@@ -2320,7 +2529,7 @@ async fn apply_topic_board_delta(
         .topics
         .as_ref()
         .is_some_and(|topics| !topics.entries.is_empty());
-    let (section, page) = locate_section_page(owner, topic_id).await?;
+    let (section, page) = locate_section_page(owner, topic_id, has_entries).await?;
     // Section flags live on page 0 (the manifest) so compact extra pages
     // (`page > 0`) stay immutable once sealed and never need authority syncs.
     let target_page = if has_entries { page } else { 0 };
@@ -2357,6 +2566,7 @@ fn apply_board_delta(owner: KeySetId, delta: ChatBoardStateV1Delta) -> Result<()
 }
 
 async fn send_topic_delta_bytes(
+    owner: KeySetId,
     contract_id: ContractInstanceId,
     key: ContractKey,
     next_state: TopicPartState,
@@ -2379,8 +2589,8 @@ async fn send_topic_delta_bytes(
 
     #[cfg(feature = "no-sync")]
     {
-        let _ = (key, bytes);
-        return Ok(());
+        let _ = (owner, key, bytes);
+        Ok(())
     }
 
     #[cfg(not(feature = "no-sync"))]
@@ -2395,14 +2605,27 @@ async fn send_topic_delta_bytes(
     {
         Ok(()) => Ok(()),
         Err(error) => {
-            PENDING_TOPIC_DELTAS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(PendingTopicDelta {
+            let mut dropped_oldest = false;
+            {
+                let mut queue = PENDING_TOPIC_DELTAS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if queue.len() >= MAX_PENDING_TOPIC_DELTAS {
+                    queue.remove(0);
+                    dropped_oldest = true;
+                }
+                queue.push(PendingTopicDelta {
+                    owner,
                     key: retry_key,
                     bytes: retry_bytes,
                     attempts: 0,
                 });
+            }
+            if dropped_oldest {
+                crate::components::app::toasts::show_error(crate::i18n::t(
+                    "Topic sync queue full; an older unsynced change was dropped.",
+                ));
+            }
             dioxus::logger::tracing::warn!(
                 "topic delta could not be sent; queued for retry: {error}"
             );
@@ -2417,8 +2640,8 @@ async fn publish_topic_delta(
     contract_id: ContractInstanceId,
     mut delta: TopicDeltaV1,
 ) -> Result<(), String> {
-    let (key, next_state, bytes) = {
-        let topics = TOPIC_CACHE.read();
+    let (owner, key, next_state, bytes) = {
+        let topics = TOPIC_CACHE.peek();
         let conversation = topics
             .get(&contract_id)
             .ok_or_else(|| "the topic is not loaded".to_string())?;
@@ -2437,17 +2660,22 @@ async fn publish_topic_delta(
             .apply_delta(&conversation.params, &delta)
             .map_err(|error| format!("apply topic delta: {error}"))?;
         let bytes = encode(&delta).map_err(|error| format!("encode topic delta: {error}"))?;
-        (conversation.key, TopicPartState::Head(next_head), bytes)
+        (
+            conversation.params.board_owner,
+            conversation.key,
+            TopicPartState::Head(Box::new(next_head)),
+            bytes,
+        )
     };
-    send_topic_delta_bytes(contract_id, key, next_state, bytes).await
+    send_topic_delta_bytes(owner, contract_id, key, next_state, bytes).await
 }
 
 async fn publish_topic_page_delta(
     contract_id: ContractInstanceId,
     mut delta: TopicPageDeltaV1,
 ) -> Result<(), String> {
-    let (key, next_state, bytes) = {
-        let topics = TOPIC_CACHE.read();
+    let (owner, key, next_state, bytes) = {
+        let topics = TOPIC_CACHE.peek();
         let conversation = topics
             .get(&contract_id)
             .ok_or_else(|| "the topic page is not loaded".to_string())?;
@@ -2466,9 +2694,14 @@ async fn publish_topic_page_delta(
             .apply_delta(&conversation.params, &delta)
             .map_err(|error| format!("apply topic page delta: {error}"))?;
         let bytes = encode(&delta).map_err(|error| format!("encode topic page delta: {error}"))?;
-        (conversation.key, TopicPartState::Page(next_page), bytes)
+        (
+            conversation.params.board_owner,
+            conversation.key,
+            TopicPartState::Page(Box::new(next_page)),
+            bytes,
+        )
     };
-    send_topic_delta_bytes(contract_id, key, next_state, bytes).await
+    send_topic_delta_bytes(owner, contract_id, key, next_state, bytes).await
 }
 
 async fn publish_part_action(
@@ -2503,7 +2736,11 @@ async fn publish_part_action(
     }
 }
 
+#[cfg(not(feature = "no-sync"))]
+const MAX_PENDING_TOPIC_DELTAS: usize = 64;
+
 struct PendingTopicDelta {
+    owner: KeySetId,
     key: ContractKey,
     bytes: Vec<u8>,
     attempts: u8,
@@ -2511,6 +2748,14 @@ struct PendingTopicDelta {
 
 static PENDING_TOPIC_DELTAS: Mutex<Vec<PendingTopicDelta>> = Mutex::new(Vec::new());
 static RETRY_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Drop any queued topic deltas belonging to a board removed from this device.
+pub fn discard_pending_deltas_for_board(owner: KeySetId) {
+    PENDING_TOPIC_DELTAS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|item| item.owner != owner);
+}
 
 /// Retry topic deltas that could not be sent. Applying the same delta again is
 /// idempotent: posts, actions and approvals are keyed by id or generation.
@@ -2532,6 +2777,7 @@ pub async fn retry_pending_topic_deltas() {
         std::mem::take(&mut *queue)
     };
     let mut keep = Vec::new();
+    let mut dropped_any = false;
     for mut item in pending {
         let result = send_contract_request(ContractRequest::Update {
             key: item.key,
@@ -2547,12 +2793,18 @@ pub async fn retry_pending_topic_deltas() {
                 if item.attempts < 5 {
                     keep.push(item);
                 } else {
+                    dropped_any = true;
                     dioxus::logger::tracing::warn!(
                         "dropping a topic delta after 5 failed attempts: {error}"
                     );
                 }
             }
         }
+    }
+    if dropped_any {
+        crate::components::app::toasts::show_error(crate::i18n::t(
+            "Some topic changes could not be synced after multiple attempts.",
+        ));
     }
     PENDING_TOPIC_DELTAS
         .lock()
@@ -2574,9 +2826,8 @@ pub fn start_topic_outbox() {
     });
 }
 
-/// A new topic is confirmed either by a `PutResponse` or by the state a
-/// `subscribe: true` PUT starts streaming back (`GetResponse`); the node does
-/// not always send both.
+/// Wait for a newly PUT topic contract to be confirmed by `PutResponse` (or an
+/// incoming state response).
 async fn wait_topic_synced(contract_id: ContractInstanceId) -> Result<(), String> {
     #[cfg(feature = "no-sync")]
     {
@@ -2585,7 +2836,7 @@ async fn wait_topic_synced(contract_id: ContractInstanceId) -> Result<(), String
                 conversation.synced = true;
             }
         });
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -2621,7 +2872,7 @@ fn apply_topic_update_notification(
     update: UpdateData<'_>,
 ) -> bool {
     let Some((params, mut next_state)) = TOPIC_CACHE
-        .read()
+        .peek()
         .get(id)
         .map(|conv| (conv.params.clone(), conv.state.clone()))
     else {
@@ -2636,7 +2887,7 @@ fn apply_topic_update_notification(
                 decode_state(bytes.as_ref()).and_then(|incoming| {
                     if head.header.is_none() {
                         incoming.verify(&params)?;
-                        *head = incoming;
+                        **head = incoming;
                         Ok(())
                     } else {
                         head.merge(&params, &incoming)
@@ -2657,7 +2908,7 @@ fn apply_topic_update_notification(
                 ok = decode_state(state.as_ref()).and_then(|incoming| {
                     if head.header.is_none() {
                         incoming.verify(&params)?;
-                        *head = incoming;
+                        **head = incoming;
                         Ok(())
                     } else {
                         head.merge(&params, &incoming)
@@ -2676,7 +2927,7 @@ fn apply_topic_update_notification(
                 decode_page_state(bytes.as_ref()).and_then(|incoming| {
                     if page.header.is_none() {
                         incoming.verify(&params)?;
-                        *page = incoming;
+                        **page = incoming;
                         Ok(())
                     } else {
                         page.merge(&params, &incoming)
@@ -2698,7 +2949,7 @@ fn apply_topic_update_notification(
                 ok = decode_page_state(state.as_ref()).and_then(|incoming| {
                     if page.header.is_none() {
                         incoming.verify(&params)?;
-                        *page = incoming;
+                        **page = incoming;
                         Ok(())
                     } else {
                         page.merge(&params, &incoming)
@@ -2738,20 +2989,27 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             let part = {
-                let topics = TOPIC_CACHE.read();
+                let topics = TOPIC_CACHE.peek();
                 match topics.get(key.id()) {
                     Some(conversation) => conversation.params.part,
                     None => return Ok(()),
                 }
             };
+            if state.as_ref().is_empty() {
+                TOPIC_LAST_FETCH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(key.id());
+                return Ok(());
+            }
             let decoded = if part == 0 {
                 let head = decode_state(state.as_ref())
                     .map_err(|error| format!("decode topic state: {error}"))?;
-                TopicPartState::Head(head)
+                TopicPartState::Head(Box::new(head))
             } else {
                 let page = decode_page_state(state.as_ref())
                     .map_err(|error| format!("decode topic page state: {error}"))?;
-                TopicPartState::Page(page)
+                TopicPartState::Page(Box::new(page))
             };
             let mut rejected: Option<String> = None;
             TOPIC_CACHE.with_mut(|topics| {
@@ -2862,6 +3120,17 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);
+            if let Err(err) = send_contract_request(ContractRequest::Subscribe {
+                key: *key.id(),
+                summary: None,
+            })
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to topic {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
         }
         ContractResponse::UpdateResponse { key, .. } => {
             mark_synced(&key);
@@ -2872,7 +3141,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
-            if subscribed && is_known_topic(key.id()) {
+            let needs_fetch = subscribed
+                && TOPIC_CACHE
+                    .peek()
+                    .get(key.id())
+                    .is_some_and(|conv| !conv.synced);
+            if needs_fetch {
                 fetch_topic(*key.id()).await?;
             }
         }
@@ -2903,7 +3177,7 @@ async fn send_contract_request(request: ContractRequest<'static>) -> Result<(), 
     #[cfg(feature = "no-sync")]
     {
         let _ = request;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {

@@ -8,8 +8,7 @@ use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::ChatBoardParametersV1;
 use crate::crypto::{
-    sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
-    SIGNING_DOMAIN_BOARD,
+    sig_tie_u64, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
@@ -211,6 +210,30 @@ pub fn manager_authority_proof(
     role_authority_proof(state, signer, |role| role.can_manage_access)
 }
 
+pub(crate) fn is_active_admin_signer(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    signer: &MemberId,
+) -> bool {
+    if state.ownership.is_deactivated_now(signer) {
+        return false;
+    }
+    *signer == state.ownership.current_owner(parameters) || is_board_admin(state, signer)
+}
+
+pub(crate) fn is_active_manager_signer(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    signer: &MemberId,
+) -> bool {
+    if state.ownership.is_deactivated_now(signer) {
+        return false;
+    }
+    *signer == state.ownership.current_owner(parameters)
+        || is_board_admin(state, signer)
+        || state.roles.can_manage_access(signer)
+}
+
 pub(crate) fn verify_admin_authority(
     state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
@@ -222,7 +245,17 @@ pub(crate) fn verify_admin_authority(
     if state.ownership.is_deactivated_at(signer, at) {
         return Err("Signer's key was deactivated".to_string());
     }
-    if *signer == state.ownership.owner_at(parameters, at) || is_board_admin(state, signer) {
+    if *signer == state.ownership.owner_at(parameters, at) {
+        return Ok(());
+    }
+    if let Some(admin) = state.admin.admins.iter().find(|a| a.admin.id() == *signer) {
+        let appointed = admin.admin.effective_appointed_at();
+        if at != SystemTime::UNIX_EPOCH
+            && appointed != SystemTime::UNIX_EPOCH
+            && appointed > at
+        {
+            return Err("Admin appointment is newer than the record being verified".to_string());
+        }
         return Ok(());
     }
     if depth == 0 {
@@ -236,20 +269,24 @@ pub(crate) fn verify_admin_authority(
         let required = state.required_sig_algs()?;
         admin.verify_signature_with_algs(&owner_key, &required)?;
         if admin.admin.id() == *signer {
+            let appointed = admin.admin.effective_appointed_at();
             if at != SystemTime::UNIX_EPOCH
-                && admin.admin.signed_at != SystemTime::UNIX_EPOCH
-                && admin.admin.signed_at > at
+                && appointed != SystemTime::UNIX_EPOCH
+                && appointed > at
             {
                 return Err("Admin appointment is newer than the record being verified".to_string());
             }
             // The proof shows the appointment, not that it still stands. Once
             // the owner revokes it, the signer cannot vouch for records signed
-            // at or after the revocation (or legacy epoch-dated records).
+            // at or after the revocation (or before appointment, or epoch-dated).
             if state.admin.revoked.iter().any(|entry| {
                 entry.id() == *signer
                     && (at == SystemTime::UNIX_EPOCH
                         || entry.revocation.signed_at == SystemTime::UNIX_EPOCH
-                        || entry.revocation.signed_at <= at)
+                        || entry.revocation.signed_at <= at
+                        || entry.revocation.appointed_at.is_some_and(|app| {
+                            app != SystemTime::UNIX_EPOCH && at < app
+                        }))
             }) {
                 return Err("Signer's adminship was revoked".to_string());
             }
@@ -307,6 +344,12 @@ fn verify_role_grant(
         return Err("The proof assignment does not grant this role".to_string());
     }
 
+    if at != SystemTime::UNIX_EPOCH
+        && grant.role.role.signed_at != SystemTime::UNIX_EPOCH
+        && grant.role.role.signed_at > at
+    {
+        return Err("Role definition is newer than the record being verified".to_string());
+    }
     if at != SystemTime::UNIX_EPOCH
         && grant.assignment.assignment.signed_at != SystemTime::UNIX_EPOCH
         && grant.assignment.assignment.signed_at > at
@@ -781,18 +824,59 @@ fn assignment_retention_rank(a: &AuthorizedRoleAssignment) -> (bool, Reverse<(Ro
     )
 }
 
+fn role_epoch_u32(state: &ChatBoardStateV1, r: &AuthorizedRole) -> u32 {
+    u32::try_from(state.ownership.epoch_at(r.role.signed_at)).unwrap_or(u32::MAX)
+}
+
+fn assignment_epoch_u32(state: &ChatBoardStateV1, a: &AuthorizedRoleAssignment) -> u32 {
+    u32::try_from(state.ownership.epoch_at(a.assignment.signed_at)).unwrap_or(u32::MAX)
+}
+
+fn role_rank(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    r: &AuthorizedRole,
+) -> (bool, u32, u64, bool, Reverse<i64>, Reverse<u64>) {
+    let signer = r.signer_id(parameters);
+    let active = is_active_admin_signer(state, parameters, &signer);
+    (
+        active,
+        role_epoch_u32(state, r),
+        r.role.generation,
+        r.role.deleted,
+        Reverse(record_digest(&r.role)),
+        Reverse(sig_tie_u64(&r.signature)),
+    )
+}
+
+fn assignment_rank(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    a: &AuthorizedRoleAssignment,
+) -> (bool, u32, u64, bool, Reverse<i64>, Reverse<u64>) {
+    let signer = a.signer_id(parameters);
+    let active = is_active_manager_signer(state, parameters, &signer);
+    (
+        active,
+        assignment_epoch_u32(state, a),
+        a.assignment.generation,
+        a.assignment.revoked,
+        Reverse(record_digest(&a.assignment)),
+        Reverse(sig_tie_u64(&a.signature)),
+    )
+}
+
 impl RolesV1 {
     fn enforce_caps_and_sort(&mut self) {
         if self.roles.len() > MAX_ROLES {
-            self.roles
-                .sort_by(|a, b| role_retention_rank(b).cmp(&role_retention_rank(a)));
+            self.roles.sort_by_key(|r| Reverse(role_retention_rank(r)));
             self.roles.truncate(MAX_ROLES);
         }
         self.roles.sort_by_key(|role| role.role.id);
 
         if self.assignments.len() > MAX_ROLE_ASSIGNMENTS {
             self.assignments
-                .sort_by(|a, b| assignment_retention_rank(b).cmp(&assignment_retention_rank(a)));
+                .sort_by_key(|a| Reverse(assignment_retention_rank(a)));
             self.assignments.truncate(MAX_ROLE_ASSIGNMENTS);
         }
         self.assignments
@@ -820,6 +904,9 @@ fn verify_role_record(
     parameters: &ChatBoardParametersV1,
     role: &AuthorizedRole,
 ) -> Result<(), String> {
+    if role.role.generation == u64::MAX {
+        return Err("Role generation cannot be u64::MAX".to_string());
+    }
     if role.role.name.len() > MAX_ROLE_NAME_BYTES {
         return Err(format!(
             "Role name exceeds {} bytes",
@@ -852,6 +939,9 @@ fn verify_assignment_record(
     parameters: &ChatBoardParametersV1,
     assignment: &AuthorizedRoleAssignment,
 ) -> Result<(), String> {
+    if assignment.assignment.generation == u64::MAX {
+        return Err("Role assignment generation cannot be u64::MAX".to_string());
+    }
     let required = state.required_sig_algs()?;
     let signer = assignment.signer_id(parameters);
     let owner = state
@@ -934,11 +1024,12 @@ impl ComposableState for RolesV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
     ) -> Self::Summary {
         let mut roles = BTreeMap::new();
         for role in &self.roles {
+            let signer = role.signer_id(parameters);
             roles.insert(
                 role.role.id,
                 RoleState {
@@ -946,11 +1037,14 @@ impl ComposableState for RolesV1 {
                     deleted: role.role.deleted,
                     digest: record_digest(&role.role),
                     sig_tie: sig_tie_u64(&role.signature),
+                    signer_active: is_active_admin_signer(parent_state, parameters, &signer),
+                    owner_epoch: role_epoch_u32(parent_state, role),
                 },
             );
         }
         let mut assignments = BTreeMap::new();
         for assignment in &self.assignments {
+            let signer = assignment.signer_id(parameters);
             assignments.insert(
                 (
                     assignment.assignment.role_id,
@@ -961,6 +1055,8 @@ impl ComposableState for RolesV1 {
                     revoked: assignment.assignment.revoked,
                     digest: record_digest(&assignment.assignment),
                     sig_tie: sig_tie_u64(&assignment.signature),
+                    signer_active: is_active_manager_signer(parent_state, parameters, &signer),
+                    owner_epoch: assignment_epoch_u32(parent_state, assignment),
                 },
             );
         }
@@ -996,8 +1092,8 @@ impl ComposableState for RolesV1 {
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         let roles = self
@@ -1005,14 +1101,16 @@ impl ComposableState for RolesV1 {
             .iter()
             .filter(|r| match old_state_summary.roles.get(&r.role.id) {
                 Some(s) => {
-                    let digest = record_digest(&r.role);
-                    let tie = sig_tie_u64(&r.signature);
-                    s.generation < r.role.generation
-                        || (s.generation == r.role.generation
-                            && ((!s.deleted && r.role.deleted)
-                                || (s.deleted == r.role.deleted
-                                    && (digest < s.digest
-                                        || (digest == s.digest && tie < s.sig_tie)))))
+                    let my_rank = role_rank(parent_state, parameters, r);
+                    let peer_rank = (
+                        s.signer_active,
+                        s.owner_epoch,
+                        s.generation,
+                        s.deleted,
+                        Reverse(s.digest),
+                        Reverse(s.sig_tie),
+                    );
+                    my_rank > peer_rank
                 }
                 None => {
                     if let Some((floor_active, floor_id)) = old_state_summary.roles_retention_floor
@@ -1035,14 +1133,16 @@ impl ComposableState for RolesV1 {
                     .get(&(a.assignment.role_id, a.assignment.member_id))
                 {
                     Some(s) => {
-                        let digest = record_digest(&a.assignment);
-                        let tie = sig_tie_u64(&a.signature);
-                        s.generation < a.assignment.generation
-                            || (s.generation == a.assignment.generation
-                                && ((!s.revoked && a.assignment.revoked)
-                                    || (s.revoked == a.assignment.revoked
-                                        && (digest < s.digest
-                                            || (digest == s.digest && tie < s.sig_tie)))))
+                        let my_rank = assignment_rank(parent_state, parameters, a);
+                        let peer_rank = (
+                            s.signer_active,
+                            s.owner_epoch,
+                            s.generation,
+                            s.revoked,
+                            Reverse(s.digest),
+                            Reverse(s.sig_tie),
+                        );
+                        my_rank > peer_rank
                     }
                     None => {
                         if let Some((floor_active, floor_role, floor_member)) =
@@ -1082,19 +1182,10 @@ impl ComposableState for RolesV1 {
 
             let mut combined = self.clone();
             for role in &delta.roles {
+                let incoming_rank = role_rank(parent_state, parameters, role);
                 match combined.roles.iter().find(|r| r.role.id == role.role.id) {
                     Some(existing)
-                        if existing.role.generation > role.role.generation
-                            || (existing.role.generation == role.role.generation
-                                && ((existing.role.deleted && !role.role.deleted)
-                                    || (existing.role.deleted == role.role.deleted
-                                        && (
-                                            record_digest(&existing.role),
-                                            sig_tie_hash(&existing.signature),
-                                        ) <= (
-                                            record_digest(&role.role),
-                                            sig_tie_hash(&role.signature),
-                                        )))) => {}
+                        if role_rank(parent_state, parameters, existing) >= incoming_rank => {}
                     _ => {
                         combined.roles.retain(|r| r.role.id != role.role.id);
                         combined.roles.push(role.clone());
@@ -1114,30 +1205,50 @@ impl ComposableState for RolesV1 {
                 verify_assignment_record(&parent_with_roles, parameters, assignment)?;
             }
 
+            // Incorporate verified revocations into a ranking view so a manager
+            // revoked in this delta immediately drops to inactive tier when
+            // resolving conflicts in the same delta.
+            let mut ranking_view = parent_with_roles.clone();
+            for assignment in &delta.assignments {
+                if !assignment.assignment.revoked {
+                    continue;
+                }
+                let key = (
+                    assignment.assignment.role_id,
+                    assignment.assignment.member_id,
+                );
+                let incoming_rank = assignment_rank(&parent_with_roles, parameters, assignment);
+                let beats = ranking_view
+                    .roles
+                    .assignments
+                    .iter()
+                    .find(|a| (a.assignment.role_id, a.assignment.member_id) == key)
+                    .is_none_or(|existing| {
+                        incoming_rank > assignment_rank(&parent_with_roles, parameters, existing)
+                    });
+                if beats {
+                    ranking_view
+                        .roles
+                        .assignments
+                        .retain(|a| (a.assignment.role_id, a.assignment.member_id) != key);
+                    ranking_view.roles.assignments.push(assignment.clone());
+                }
+            }
+
             for assignment in &delta.assignments {
                 let key = (
                     assignment.assignment.role_id,
                     assignment.assignment.member_id,
                 );
+                let incoming_rank = assignment_rank(&ranking_view, parameters, assignment);
                 match combined
                     .assignments
                     .iter()
                     .find(|a| (a.assignment.role_id, a.assignment.member_id) == key)
                 {
                     Some(existing)
-                        if existing.assignment.generation > assignment.assignment.generation
-                            || (existing.assignment.generation
-                                == assignment.assignment.generation
-                                && ((existing.assignment.revoked && !assignment.assignment.revoked)
-                                    || (existing.assignment.revoked
-                                        == assignment.assignment.revoked
-                                        && (
-                                            record_digest(&existing.assignment),
-                                            sig_tie_hash(&existing.signature),
-                                        ) <= (
-                                            record_digest(&assignment.assignment),
-                                            sig_tie_hash(&assignment.signature),
-                                        )))) => {}
+                        if assignment_rank(&ranking_view, parameters, existing)
+                            >= incoming_rank => {}
                     _ => {
                         combined
                             .assignments
@@ -1191,7 +1302,7 @@ impl RolesV1 {
         self.roles
             .iter()
             .find(|r| r.role.id == *id)
-            .map(|r| r.role.generation + 1)
+            .map(|r| r.role.generation.checked_add(1).unwrap_or(u64::MAX - 1))
             .unwrap_or(1)
     }
 
@@ -1199,7 +1310,12 @@ impl RolesV1 {
         self.assignments
             .iter()
             .find(|a| a.assignment.role_id == *role_id && a.assignment.member_id == *member_id)
-            .map(|a| a.assignment.generation + 1)
+            .map(|a| {
+                a.assignment
+                    .generation
+                    .checked_add(1)
+                    .unwrap_or(u64::MAX - 1)
+            })
             .unwrap_or(1)
     }
 
@@ -1317,6 +1433,10 @@ pub struct RoleState {
     pub digest: i64,
     #[serde(default)]
     pub sig_tie: u64,
+    #[serde(default)]
+    pub signer_active: bool,
+    #[serde(default)]
+    pub owner_epoch: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1327,6 +1447,10 @@ pub struct AssignmentState {
     pub digest: i64,
     #[serde(default)]
     pub sig_tie: u64,
+    #[serde(default)]
+    pub signer_active: bool,
+    #[serde(default)]
+    pub owner_epoch: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -1640,6 +1764,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -1698,6 +1823,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -1833,6 +1959,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -1883,6 +2010,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -1911,6 +2039,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 3,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,

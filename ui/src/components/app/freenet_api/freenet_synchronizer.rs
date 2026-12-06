@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use super::board_synchronizer::BoardSynchronizer;
 use super::connection_manager::ConnectionManager;
 use super::error::SynchronizerError;
@@ -14,13 +12,31 @@ use freenet_stdlib::client_api::{ContractResponse, HostResponse};
 use freenet_stdlib::prelude::OutboundDelegateMsg;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
-use fora_core::board_state::member::AuthorizedMember;
 use fora_core::board_state::member::MemberId;
-use fora_core::crypto::{ForaSigningKey, KeySetId};
+use fora_core::crypto::KeySetId;
 use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
+
+/// Extract the first valid 32-byte base58 contract instance ID token from a
+/// Freenet text error message (resilient to colons, parentheses, quotes, commas).
+fn extract_contract_id_from_error(err_str: &str) -> Option<&str> {
+    for part in err_str.split(|c: char| {
+        c.is_whitespace() || matches!(c, ':' | '=' | ',' | '(' | ')' | '[' | ']' | '"' | '\'')
+    }) {
+        let token = part.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if (32..=50).contains(&token.len())
+            && bs58::decode(token)
+                .into_vec()
+                .ok()
+                .is_some_and(|bytes| bytes.len() == 32)
+        {
+            return Some(token);
+        }
+    }
+    None
+}
 
 /// Compute reconnection delay with exponential backoff and ±20% jitter.
 /// `consecutive_failures` is the number of failed attempts so far (0-indexed).
@@ -60,13 +76,9 @@ pub enum SynchronizerMessage {
     /// Sent to refresh all board states after reconnection (e.g., after sleep/wake)
     /// This fetches current state for all boards to catch any updates missed during suspension
     RefreshAllBoards,
-    ApiResponse(Result<HostResponse, SynchronizerError>),
-    AcceptInvitation {
-        owner_vk: KeySetId,
-        authorized_member: Box<AuthorizedMember>,
-        invitee_signing_key: Box<ForaSigningKey>,
-        nickname: String,
-    },
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    ApiResponse(Box<Result<HostResponse, SynchronizerError>>),
+    AcceptInvitation,
 }
 
 /// Manages synchronization between local board state and Freenet network
@@ -80,6 +92,7 @@ pub struct FreenetSynchronizer {
 pub enum SynchronizerStatus {
     Disconnected,
     Connecting,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Connected,
     Error(String),
 }
@@ -216,8 +229,10 @@ impl FreenetSynchronizer {
                         {
                             error!("Error processing boards: {}", e);
                             // Check if this is a WebSocket error that needs reconnection
-                            let error_str = e.to_string();
-                            if error_str.contains("WebSocket") || error_str.contains("not open") {
+                            let error_lower = e.to_string().to_ascii_lowercase();
+                            if error_lower.contains("websocket")
+                                || error_lower.contains("not open")
+                            {
                                 warn!("WebSocket error during board processing, triggering reconnection");
                                 if let Err(e) =
                                     message_tx.unbounded_send(SynchronizerMessage::ConnectionLost)
@@ -228,7 +243,7 @@ impl FreenetSynchronizer {
                         } else {
                             info!("Successfully processed boards");
                             if crate::components::app::sync_info::SYNC_INFO
-                                .read()
+                                .peek()
                                 .has_subscribing_boards()
                             {
                                 static REPUT_CHECK_SCHEDULED: std::sync::atomic::AtomicBool =
@@ -245,7 +260,7 @@ impl FreenetSynchronizer {
                                         REPUT_CHECK_SCHEDULED
                                             .store(false, std::sync::atomic::Ordering::SeqCst);
                                         if crate::components::app::sync_info::SYNC_INFO
-                                            .read()
+                                            .peek()
                                             .has_subscribing_boards()
                                         {
                                             info!("Board still in Subscribing after timeout window, scheduling ProcessBoards retry");
@@ -297,8 +312,8 @@ impl FreenetSynchronizer {
                         crate::components::app::vault_contract::reset_sync_state_on_disconnect();
                         crate::components::app::contract_migration::reset_on_disconnect();
 
-                        // Immediately fail in-flight delegate waiters so callers do not
-                        // stall until their 30s timeout expires after a disconnect.
+                        // Immediately fail in-flight delegate & Viso waiters so callers do not
+                        // stall until their timeout expires after a disconnect.
                         crate::components::app::chat_delegate::fail_all_pending(
                             "WebSocket disconnected",
                         );
@@ -306,6 +321,9 @@ impl FreenetSynchronizer {
                             "WebSocket disconnected",
                         );
                         crate::components::app::ghostkey::fail_all_pending(
+                            "WebSocket disconnected",
+                        );
+                        crate::components::app::viso_client::fail_all_pending(
                             "WebSocket disconnected",
                         );
 
@@ -362,8 +380,10 @@ impl FreenetSynchronizer {
                         {
                             error!("Error refreshing boards: {}", e);
                             // Check if this is a WebSocket error that needs reconnection
-                            let error_str = e.to_string();
-                            if error_str.contains("WebSocket") || error_str.contains("not open") {
+                            let error_lower = e.to_string().to_ascii_lowercase();
+                            if error_lower.contains("websocket")
+                                || error_lower.contains("not open")
+                            {
                                 warn!(
                                     "WebSocket error during board refresh, triggering reconnection"
                                 );
@@ -387,7 +407,7 @@ impl FreenetSynchronizer {
                                 continue;
                             }
                         }
-                        if connection_manager.is_connected() && WEB_API.read().is_some() {
+                        if connection_manager.is_connected() && WEB_API.peek().is_some() {
                             info!("Already connected to Freenet, skipping duplicate Connect");
                             continue;
                         }
@@ -403,7 +423,7 @@ impl FreenetSynchronizer {
                                 consecutive_failures = 0;
                                 // Check if web API is available without holding the lock
                                 // during process_boards() call
-                                let api_available = WEB_API.read().is_some();
+                                let api_available = WEB_API.peek().is_some();
                                 if api_available {
                                     // Set up the chat delegate to load boards from storage
                                     if let Err(e) = set_up_chat_delegate().await {
@@ -543,7 +563,7 @@ impl FreenetSynchronizer {
                     }
                     SynchronizerMessage::ApiResponse(response) => {
                         debug!("Received API response");
-                        match response {
+                        match *response {
                             Ok(host_response) => {
                                 let is_not_found = matches!(
                                     &host_response,
@@ -637,16 +657,17 @@ impl FreenetSynchronizer {
                                 // errors referencing a known legacy delegate key so DM or current
                                 // chat delegate errors do not suppress migration.
                                 let err_str = e.to_string();
-                                if err_str.contains("delegate")
-                                    && err_str.contains("not found")
+                                let err_lower = err_str.to_ascii_lowercase();
+                                if err_lower.contains("delegate")
+                                    && err_lower.contains("not found")
                                     && crate::components::app::chat_delegate::is_legacy_delegate_error(
                                         &err_str,
                                     )
                                 {
                                     info!("Legacy delegate not found error - woke pending migration waiter");
                                 }
-                                if err_str.contains("delegate")
-                                    && err_str.contains("not found")
+                                if err_lower.contains("delegate")
+                                    && err_lower.contains("not found")
                                     && crate::components::app::dm_delegate::fail_pending_for_legacy_dm_error(
                                         &err_str,
                                     )
@@ -660,7 +681,7 @@ impl FreenetSynchronizer {
                                 }
 
                                 // Special handling for "not supported" errors
-                                if err_str.contains("not supported") {
+                                if err_lower.contains("not supported") {
                                     warn!("Detected 'not supported' WebSocket operation. This may indicate API version mismatch.");
                                     // Don't immediately reconnect for this specific error as it's likely to recur
                                     crate::util::defer(|| {
@@ -703,15 +724,10 @@ impl FreenetSynchronizer {
                                 }
 
                                 // Log more details about the error
-                                if err_str.contains("contract") && err_str.contains("not found") {
-                                    let error_msg = err_str;
-                                    if let Some(raw_contract_id) = error_msg
-                                        .split_whitespace()
-                                        .find(|&word| word.len() > 30 && !word.contains(':'))
+                                if err_lower.contains("contract") && err_lower.contains("not found") {
+                                    if let Some(contract_id) =
+                                        extract_contract_id_from_error(&err_str)
                                     {
-                                        let contract_id = raw_contract_id.trim_matches(|c: char| {
-                                            !c.is_ascii_alphanumeric()
-                                        });
                                         info!(
                                             "Contract not found error for contract ID: {}",
                                             contract_id
@@ -728,7 +744,7 @@ impl FreenetSynchronizer {
                                         // Check if this contract ID exists in our boards
                                         // Collect board information first to avoid nested borrows
                                         let board_matches: Vec<(KeySetId, String)> = {
-                                            let boards = BOARDS.read();
+                                            let boards = BOARDS.peek();
                                             boards
                                                 .map
                                                 .keys()
@@ -782,7 +798,7 @@ impl FreenetSynchronizer {
                                             let mut spectator_not_found = Vec::new();
                                             let mut boards_to_reset = Vec::new();
                                             {
-                                                let boards = BOARDS.read();
+                                                let boards = BOARDS.peek();
                                                 for bk in unmigrated_boards {
                                                     if boards
                                                         .map
@@ -864,6 +880,13 @@ impl FreenetSynchronizer {
                                                 "Contract ID {} not found on Freenet; failed pending image blob GET",
                                                 contract_id
                                             );
+                                        } else if crate::components::app::viso_client::fail_persona_not_found(
+                                            contract_id,
+                                        ) {
+                                            info!(
+                                                "Contract ID {} not found on Freenet; failed pending Viso persona GET",
+                                                contract_id
+                                            );
                                         } else {
                                             info!(
                                                 "Contract ID {} not found in any of our boards",
@@ -876,7 +899,7 @@ impl FreenetSynchronizer {
                                     // validation failures or operation errors) immediately on
                                     // the sync chip instead of leaving "Syncing…" spinning for 60s.
                                     let matching_boards: Vec<KeySetId> = {
-                                        let boards = BOARDS.read();
+                                        let boards = BOARDS.peek();
                                         boards
                                             .map
                                             .keys()
@@ -905,12 +928,7 @@ impl FreenetSynchronizer {
                             }
                         }
                     }
-                    SynchronizerMessage::AcceptInvitation {
-                        owner_vk: _,
-                        authorized_member: _,
-                        invitee_signing_key: _,
-                        nickname: _,
-                    } => {
+                    SynchronizerMessage::AcceptInvitation => {
                         info!("Processing invitation acceptance");
                         // Instead of creating the board immediately, we'll process it through
                         // the regular board processing flow which will subscribe to the board
@@ -930,18 +948,30 @@ impl FreenetSynchronizer {
             warn!("Synchronizer message loop ended");
         });
     }
+}
 
-    pub fn connect(&self) {
-        if let Err(e) = self.message_tx.unbounded_send(SynchronizerMessage::Connect) {
-            error!("Failed to send Connect message: {}", e);
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::extract_contract_id_from_error;
 
-    pub fn is_running(&self) -> bool {
-        self.message_rx.is_none()
-    }
-
-    pub fn is_connected(&self) -> bool {
-        matches!(*SYNC_STATUS.read(), SynchronizerStatus::Connected)
+    #[test]
+    fn extract_contract_id_handles_punctuation_and_validates_bs58_len() {
+        let valid = bs58::encode([7u8; 32]).into_string();
+        assert_eq!(
+            extract_contract_id_from_error(&format!("Contract {valid} not found")),
+            Some(valid.as_str())
+        );
+        assert_eq!(
+            extract_contract_id_from_error(&format!("error: contract({valid}), not found!")),
+            Some(valid.as_str())
+        );
+        assert_eq!(
+            extract_contract_id_from_error(&format!("host_error: id=\"{valid}\" not found")),
+            Some(valid.as_str())
+        );
+        assert_eq!(
+            extract_contract_id_from_error("contract not_a_valid_bs58_string_0OIl not found"),
+            None
+        );
     }
 }

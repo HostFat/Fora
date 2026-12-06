@@ -178,9 +178,7 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
             let unread_count = if board_data.spectator || awaiting_sync {
                 0
             } else {
-                crate::util::notifications::count_unread_topics(
-                    &board_data.clone().with_merged_topics(),
-                )
+                crate::util::notifications::count_unread_topics_live(board_data)
             };
             Some(BoardListEntry {
                 board_key,
@@ -340,6 +338,7 @@ pub(super) fn BoardAliasEditor(
                     r#type: "button",
                     class: "p-1 rounded bg-panel border border-border text-text-muted hover:text-text",
                     title: t("Cancel"),
+                    aria_label: t("Cancel"),
                     onclick: move |_| editing_alias_board.set(None),
                     Ld { icon: LdX, size: 13 }
                 }
@@ -465,6 +464,7 @@ pub(crate) fn remove_board_from_device(board_key: KeySetId) {
     BOARDS.with_mut(|boards| {
         boards.mark_board_removed(board_key, removed_now);
     });
+    crate::components::app::topic_contract::discard_pending_deltas_for_board(board_key);
     crate::util::spectator::reset_spectator_fetch(&board_key);
     crate::components::app::vault_contract::schedule_vault_publish();
     let was_current = CURRENT_BOARD.read().owner_key == Some(board_key);
@@ -507,6 +507,9 @@ pub(super) fn board_drop_index_from_y(client_y: f64, active_count: usize) -> Opt
             continue;
         };
         let rect = el.get_bounding_client_rect();
+        if rect.height() <= 0.0 || rect.width() <= 0.0 {
+            continue;
+        }
         let mid_y = rect.top() + rect.height() / 2.0;
         if let Some(idx) = el
             .get_attribute("data-board-drag-idx")
@@ -538,6 +541,7 @@ pub(super) fn finish_board_drag(
     mut dragging_key: Signal<Option<KeySetId>>,
     mut drag_over_index: Signal<Option<usize>>,
     mut drag_origin_index: Signal<Option<usize>>,
+    mut suppress_next_click: Signal<bool>,
 ) {
     bump_signal_u64(hold_seq);
     let dragged = *dragging_key.peek();
@@ -546,6 +550,14 @@ pub(super) fn finish_board_drag(
     dragging_key.set(None);
     drag_over_index.set(None);
     drag_origin_index.set(None);
+    // Defer clearing `suppress_next_click` until after the browser dispatches
+    // any trailing click event from this pointerup, so drags released outside
+    // the originating button never leave the flag stuck on `true`.
+    crate::util::defer(move || {
+        if let Ok(mut w) = suppress_next_click.try_write() {
+            *w = false;
+        }
+    });
     if let (Some(key), Some(target_idx)) = (dragged, target) {
         if origin != Some(target_idx) {
             BOARDS.with_mut(|boards| boards.reorder_board(key, target_idx));
@@ -700,7 +712,8 @@ pub fn BoardList() -> Element {
         }
     });
 
-    let items = collect_board_entries();
+    let items_memo = use_memo(collect_board_entries);
+    let items = items_memo.read();
     let current_entry = items.iter().find(|e| e.is_current).cloned();
     let current_board_name = current_entry
         .as_ref()
@@ -720,19 +733,14 @@ pub fn BoardList() -> Element {
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
     // Active identity info for the mobile top-right avatar/syncing menu.
+    let current_unread = current_entry.as_ref().map(|e| e.unread_count).unwrap_or(0);
     let active_identity = CURRENT_BOARD.read().owner_key.and_then(|owner_vk| {
-        let board = BOARDS.read().map.get(&owner_vk)?.clone().with_merged_topics();
+        let boards = BOARDS.read();
+        let board = boards.map.get(&owner_vk)?;
         let self_member_id = MemberId::from(&board.self_sk.verifying_key());
         let as_member = crate::components::app::view_as_member();
         let is_owner = !as_member && !board.spectator && board.is_active_owner();
-        let is_admin = !as_member
-            && !board.spectator
-            && board
-                .board_state
-                .admin
-                .admins
-                .iter()
-                .any(|a| a.admin.id() == self_member_id);
+        let is_admin = !as_member && !board.spectator && board.is_active_admin();
         let can_open_manage = is_owner || is_admin;
         let nickname = if board.spectator {
             t("Spectator")
@@ -742,7 +750,7 @@ pub fn BoardList() -> Element {
                 .unwrap_or_else(|| t("You"))
         };
         let avatar = get_avatar(&self_member_id);
-        let unread_count = crate::util::notifications::count_unread_topics(&board);
+        let unread_count = current_unread;
         let board_id = bs58::encode(owner_vk.as_bytes()).into_string();
         Some((
             owner_vk,
@@ -1057,7 +1065,13 @@ pub fn BoardList() -> Element {
                     },
                     onpointerup: move |_| {
                         if dragging_key.peek().is_some() {
-                            finish_board_drag(hold_seq, dragging_key, drag_over_index, drag_origin_index);
+                            finish_board_drag(
+                                hold_seq,
+                                dragging_key,
+                                drag_over_index,
+                                drag_origin_index,
+                                suppress_next_click,
+                            );
                         }
                     },
                     onclick: move |_| {
@@ -1086,13 +1100,20 @@ pub fn BoardList() -> Element {
                             }
                         },
                         onpointerup: move |_| {
-                            finish_board_drag(hold_seq, dragging_key, drag_over_index, drag_origin_index);
+                            finish_board_drag(
+                                hold_seq,
+                                dragging_key,
+                                drag_over_index,
+                                drag_origin_index,
+                                suppress_next_click,
+                            );
                         },
                         onpointercancel: move |_| {
                             bump_signal_u64(hold_seq);
                             dragging_key.set(None);
                             drag_over_index.set(None);
                             drag_origin_index.set(None);
+                            suppress_next_click.set(false);
                         },
 
                         // Compact dropdown header with desktop Sidebar switcher toggle
@@ -1194,6 +1215,7 @@ pub fn BoardList() -> Element {
                                                         "flex-1 min-w-0 overflow-hidden flex items-center gap-2.5 {} py-2 sm:py-2.5 text-left transition-colors",
                                                         if can_drag { "pl-1 pr-1.5" } else { "px-3 sm:px-4" }
                                                     ),
+                                                    aria_label: "{entry.display_name}",
                                                     title: "{entry.original_name} ({entry.short_id})",
                                                     onpointerdown: move |event| {
                                                         if !can_drag {
@@ -1415,6 +1437,8 @@ pub fn BoardList() -> Element {
                                                                     "text-text-muted"
                                                                 }
                                                             ),
+                                                            aria_label: "{entry.display_name}",
+                                                            title: "{entry.original_name} ({entry.short_id})",
                                                             onclick: move |_| {
                                                                 navigate_to_board(board_key);
                                                                 is_open.set(false);

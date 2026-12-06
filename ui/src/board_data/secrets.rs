@@ -522,7 +522,8 @@ impl BoardData {
 
         let member_id = MemberId::from(&self.self_sk.verifying_key());
         let current_version = self.board_state.secrets.current_version;
-        let member_secrets: Vec<(u32, Vec<u8>, [u8; 12], [u8; 32])> = self
+        type EncryptedMemberSecretTuple = (u32, Vec<u8>, [u8; 12], [u8; 32]);
+        let member_secrets: Vec<EncryptedMemberSecretTuple> = self
             .board_state
             .secrets
             .encrypted_secrets
@@ -591,9 +592,10 @@ impl BoardData {
         }
 
         let current_version = self.board_state.secrets.current_version;
+        type EncryptedMemberSecretTuple = (u32, Vec<u8>, [u8; 12], [u8; 32]);
         for key in &candidates {
             let member_id = key.member_id();
-            let member_secrets: Vec<(u32, Vec<u8>, [u8; 12], [u8; 32])> = self
+            let member_secrets: Vec<EncryptedMemberSecretTuple> = self
                 .board_state
                 .secrets
                 .encrypted_secrets

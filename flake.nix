@@ -49,7 +49,6 @@
             nodejs
 
             # For WASM
-            wasm-pack
             wasm-bindgen-cli_0_2_114
             binaryen  # wasm-opt
 
@@ -68,7 +67,7 @@
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
 
           # Use system jemalloc instead of building from source
-          JEMALLOC_OVERRIDE = "${pkgs.jemalloc}/lib/libjemalloc.so";
+          JEMALLOC_OVERRIDE = "${pkgs.jemalloc}/lib/libjemalloc${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}";
 
           shellHook = ''
             echo "Fora Environment"

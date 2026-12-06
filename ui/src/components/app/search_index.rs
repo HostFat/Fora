@@ -52,12 +52,41 @@ pub static SEARCH_INDEX: GlobalSignal<HashMap<KeySetId, HashMap<MessageId, Index
 static SEARCH_SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
 static SEARCH_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
 static SEARCH_LOAD_STARTED: AtomicBool = AtomicBool::new(false);
+static SEARCH_LOAD_COMPLETE: AtomicBool = AtomicBool::new(cfg!(feature = "no-sync"));
+
+fn prune_search_index_ram(
+    index: &mut HashMap<KeySetId, HashMap<MessageId, IndexedTopicSummary>>,
+) {
+    let total: usize = index.values().map(HashMap::len).sum();
+    if total <= MAX_INDEXED_TOPICS_TOTAL {
+        return;
+    }
+    let mut keys: Vec<(KeySetId, MessageId, i64)> = Vec::with_capacity(total);
+    for (owner, map) in index.iter() {
+        for (topic_id, summary) in map.iter() {
+            keys.push((*owner, *topic_id, summary.last_activity));
+        }
+    }
+    keys.sort_by_key(|(_, _, last_activity)| *last_activity);
+    let to_drop = total.saturating_sub(MAX_INDEXED_TOPICS_TOTAL);
+    for (owner, topic_id, _) in keys.into_iter().take(to_drop) {
+        if let Some(map) = index.get_mut(&owner) {
+            map.remove(&topic_id);
+            if map.is_empty() {
+                index.remove(&owner);
+            }
+        }
+    }
+}
 
 fn schedule_search_index_save() {
     if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
         return;
     }
     SEARCH_SAVE_DIRTY.store(true, Ordering::SeqCst);
+    if !SEARCH_LOAD_COMPLETE.load(Ordering::SeqCst) {
+        return;
+    }
     if SEARCH_SAVE_SCHEDULED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -71,6 +100,9 @@ fn schedule_search_index_save() {
         let mut _guard = Some(SaveGuard);
         loop {
             crate::util::sleep(std::time::Duration::from_millis(1_500)).await;
+            if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
+                return;
+            }
             SEARCH_SAVE_DIRTY.store(false, Ordering::SeqCst);
             drop(_guard.take());
             if let Err(error) = save_search_index_now().await {
@@ -88,8 +120,11 @@ fn schedule_search_index_save() {
 }
 
 async fn save_search_index_now() -> Result<(), String> {
+    if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let mut flat: Vec<(KeySetId, IndexedTopicSummary)> = {
-        let index = SEARCH_INDEX.read();
+        let index = SEARCH_INDEX.peek();
         let mut items = Vec::new();
         for (owner, map) in index.iter() {
             for summary in map.values() {
@@ -143,28 +178,44 @@ pub async fn load_persisted_search_index() {
         key: ChatDelegateKey::new(SEARCH_INDEX_STORAGE_KEY.to_vec()),
     })
     .await;
-    let bytes = match response {
+    match response {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
-        }) => bytes,
-        _ => return,
-    };
-    let persisted: Vec<PersistedBoardSearchIndex> =
-        match ciborium::de::from_reader(bytes.as_slice()) {
-            Ok(entries) => entries,
-            Err(error) => {
-                dioxus::logger::tracing::warn!("could not decode persisted search index: {error}");
-                return;
+        }) => {
+            match ciborium::de::from_reader::<Vec<PersistedBoardSearchIndex>, _>(bytes.as_slice()) {
+                Ok(persisted) => {
+                    SEARCH_INDEX.with_mut(|index| {
+                        for board in persisted {
+                            let map = index.entry(board.owner).or_default();
+                            for summary in board.topics {
+                                map.entry(summary.topic_id).or_insert(summary);
+                            }
+                        }
+                        prune_search_index_ram(index);
+                    });
+                }
+                Err(error) => {
+                    dioxus::logger::tracing::warn!(
+                        "could not decode persisted search index: {error}"
+                    );
+                }
             }
-        };
-    SEARCH_INDEX.with_mut(|index| {
-        for board in persisted {
-            let map = index.entry(board.owner).or_default();
-            for summary in board.topics {
-                map.entry(summary.topic_id).or_insert(summary);
+            SEARCH_LOAD_COMPLETE.store(true, Ordering::SeqCst);
+            if SEARCH_SAVE_DIRTY.load(Ordering::SeqCst) {
+                schedule_search_index_save();
             }
         }
-    });
+        Ok(ChatDelegateResponseMsg::GetResponse { value: None, .. }) => {
+            SEARCH_LOAD_COMPLETE.store(true, Ordering::SeqCst);
+            if SEARCH_SAVE_DIRTY.load(Ordering::SeqCst) {
+                schedule_search_index_save();
+            }
+        }
+        _ => {
+            // Allow a subsequent retry on reconnect without clobbering delegate storage.
+            SEARCH_LOAD_STARTED.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 /// Update the local full-archive search index from all currently loaded topic
@@ -226,6 +277,7 @@ pub fn record_board_topics(board: &BoardData) {
                 map.insert(summary.topic_id, summary);
             }
         }
+        prune_search_index_ram(index);
     });
     schedule_search_index_save();
 }

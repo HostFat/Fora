@@ -562,8 +562,6 @@ pub struct VaultPayloadV1 {
     pub removed_board_timestamps: BTreeMap<KeySetId, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_backup: Option<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_prefs_json: Option<String>,
 }
 
 fn default_payload_version() -> u16 {
@@ -583,7 +581,6 @@ impl Default for VaultPayloadV1 {
             removed_boards: Vec::new(),
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
-            ui_prefs_json: None,
         }
     }
 }
@@ -595,7 +592,6 @@ pub fn build_vault_payload(
     boards: &Boards,
     store: &MasterSeedStoreV1,
     dm_backup: Option<Vec<u8>>,
-    ui_prefs_json: Option<String>,
 ) -> VaultPayloadV1 {
     let mut profile_index_by_id: HashMap<String, u32> = HashMap::new();
     let mut profiles = Vec::new();
@@ -668,12 +664,12 @@ pub fn build_vault_payload(
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
         .filter(|name| {
-            !name.is_empty()
-                && !(name == "Default Board Name"
-                    && bd.board_state.configuration.configuration.owner_member_id
-                        != fora_core::board_state::member::MemberId::from(&owner_vk)
-                    && bd.board_state.sections.sections.is_empty()
-                    && bd.board_state.topics.entries.is_empty())
+            let is_unsynced_default_name = name == "Default Board Name"
+                && bd.board_state.configuration.configuration.owner_member_id
+                    != fora_core::board_state::member::MemberId::from(&owner_vk)
+                && bd.board_state.sections.sections.is_empty()
+                && bd.board_state.topics.entries.is_empty();
+            !(name.is_empty() || is_unsynced_default_name)
         });
         let updated_at_ms = boards.joined_at.get(&owner_vk).copied().unwrap_or(0);
         vault_boards.push(VaultBoardEntry {
@@ -734,7 +730,6 @@ pub fn build_vault_payload(
         removed_boards: removed_board_timestamps.keys().copied().collect(),
         removed_board_timestamps,
         dm_backup: bounded_dm,
-        ui_prefs_json,
     }
 }
 
@@ -792,25 +787,62 @@ pub fn open_vault_payload(
 
 /// Deterministic additive merge between a local and remote [`VaultPayloadV1`]
 /// so multi-device usage never drops profiles, boards, secrets, or proofs.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> VaultPayloadV1 {
+    merge_vault_payloads_with_seed(local, remote, None)
+}
+
+/// Same as [`merge_vault_payloads`], optionally using `master_seed` to compare
+/// `IdentityPowV1` difficulty bits accurately when both devices hold a PoW nonce.
+pub fn merge_vault_payloads_with_seed(
+    local: &VaultPayloadV1,
+    remote: &VaultPayloadV1,
+    master_seed: Option<&[u8; 32]>,
+) -> VaultPayloadV1 {
     let mut profiles_by_idx: BTreeMap<u32, VaultProfileEntry> = BTreeMap::new();
     for p in local.profiles.iter().chain(remote.profiles.iter()) {
         profiles_by_idx
             .entry(p.hd_index)
             .and_modify(|ex| {
-                if p.updated_at > ex.updated_at || (p.updated_at == ex.updated_at && p.name > ex.name)
-                {
+                let p_is_newer =
+                    p.updated_at > ex.updated_at || (p.updated_at == ex.updated_at && p.name > ex.name);
+                if p_is_newer {
                     ex.name = p.name.clone();
                     ex.updated_at = p.updated_at;
                     ex.directory_ping_ghostkey = p.directory_ping_ghostkey;
-                    if p.mail_address.is_some() {
-                        ex.mail_address = p.mail_address.clone();
-                    }
-                } else if ex.mail_address.is_none() && p.mail_address.is_some() {
+                    // Allow newer edits to clear `mail_address` (`None`).
+                    ex.mail_address = p.mail_address.clone();
+                } else if ex.mail_address.is_none() && p.mail_address.is_some() && p.updated_at == ex.updated_at {
                     ex.mail_address = p.mail_address.clone();
                 }
-                if ex.identity_pow.is_none() && p.identity_pow.is_some() {
-                    ex.identity_pow = p.identity_pow.clone();
+                if let Some(ref incoming_pow) = p.identity_pow {
+                    let upgrade_pow = match &ex.identity_pow {
+                        None => true,
+                        Some(existing_pow) if existing_pow == incoming_pow => false,
+                        Some(existing_pow) => {
+                            if let Some(seed) = master_seed {
+                                let mut p_seed = derive_profile_seed(seed, p.hd_index);
+                                let member_id = ForaSigningKey::from_bytes(&p_seed).member_id();
+                                p_seed.zeroize();
+                                let in_bits =
+                                    fora_core::board_state::identity_proof::identity_pow_bits(
+                                        &member_id,
+                                        incoming_pow.nonce,
+                                    );
+                                let ex_bits =
+                                    fora_core::board_state::identity_proof::identity_pow_bits(
+                                        &member_id,
+                                        existing_pow.nonce,
+                                    );
+                                in_bits > ex_bits
+                            } else {
+                                p_is_newer
+                            }
+                        }
+                    };
+                    if upgrade_pow {
+                        ex.identity_pow = Some(incoming_pow.clone());
+                    }
                 }
                 if ex.viso_pk.is_none() && p.viso_pk.is_some() {
                     ex.viso_pk = p.viso_pk;
@@ -883,9 +915,10 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                     ex.self_member_info = b.self_member_info.clone();
                 }
                 if (ex.cached_name.is_none() || (b.cached_name.is_some() && b_is_newer))
-                    && b.cached_name.is_some() {
-                        ex.cached_name = b.cached_name.clone();
-                    }
+                    && b.cached_name.is_some()
+                {
+                    ex.cached_name = b.cached_name.clone();
+                }
             })
             .or_insert_with(|| b.clone());
     }
@@ -1062,10 +1095,6 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
         removed_boards: removed,
         removed_board_timestamps: surviving_removed_ts,
         dm_backup: local.dm_backup.clone().or_else(|| remote.dm_backup.clone()),
-        ui_prefs_json: local
-            .ui_prefs_json
-            .clone()
-            .or_else(|| remote.ui_prefs_json.clone()),
     }
 }
 
@@ -1089,14 +1118,15 @@ impl RestoreStats {
 /// Detach HD indices and HD tombstones belonging to a *different* Master Seed
 /// before switching this device to `new_master_seed`.
 ///
-/// Local identities and forums derived from the previous Master Seed remain
-/// usable on this device as standalone local items instead of colliding with
-/// `new_master_seed`'s HD indices or being deleted by `new_master_seed`'s
-/// Personal Vault tombstones.
+/// Local identities and forums (both owned and joined via a foreign HD profile)
+/// derived from the previous Master Seed remain usable on this device as
+/// standalone local items instead of colliding with `new_master_seed`'s HD
+/// indices or being deleted by `new_master_seed`'s Personal Vault tombstones.
 pub fn detach_foreign_hd_links(
     boards: &mut crate::board_data::Boards,
     new_master_seed: &[u8; 32],
 ) {
+    let mut detached_profile_ids = std::collections::HashSet::new();
     for profile in &mut boards.profiles {
         if let Some(idx) = profile.hd_index {
             let mut derived_seed = derive_profile_seed(new_master_seed, idx);
@@ -1106,18 +1136,34 @@ pub fn detach_foreign_hd_links(
             derived_seed.zeroize();
             if profile.id != derived_id {
                 profile.hd_index = None;
+                detached_profile_ids.insert(profile.id.clone());
             }
         }
     }
     for board in boards.map.values_mut() {
+        let mut is_foreign = false;
         if let Some(j) = board.owner_hd_index {
             let mut derived_seed = derive_board_owner_seed(new_master_seed, j);
             let derived_vk = ForaSigningKey::from_bytes(&derived_seed).key_set_id();
             derived_seed.zeroize();
             if board.owner_vk != derived_vk {
                 board.owner_hd_index = None;
-                board.standalone = true;
+                is_foreign = true;
             }
+        }
+        if board
+            .profile_id
+            .as_ref()
+            .is_some_and(|pid| detached_profile_ids.contains(pid))
+            || board
+                .owner_profile_id
+                .as_ref()
+                .is_some_and(|pid| detached_profile_ids.contains(pid))
+        {
+            is_foreign = true;
+        }
+        if is_foreign {
+            board.standalone = true;
         }
     }
     boards.forgotten_hd_profiles.clear();
@@ -1255,7 +1301,9 @@ fn apply_vault_payload_to_local_inner(
         }
 
         // Apply remote board removals when they are at least as recent as our
-        // local join timestamp (and never touch standalone local boards).
+        // local join timestamp (and never touch standalone local boards), and
+        // record tombstones even for boards absent locally so older tabs/backups
+        // cannot resurrect them later.
         let active_in_payload: std::collections::HashSet<KeySetId> =
             payload.boards.iter().map(|b| b.owner_vk).collect();
         for vk in &payload.removed_boards {
@@ -1263,22 +1311,37 @@ fn apply_vault_payload_to_local_inner(
                 continue;
             }
             let rem_ts = payload.removed_board_timestamps.get(vk).copied().unwrap_or(0);
-            let should_remove = match boards.map.get(vk) {
+            match boards.map.get(vk) {
                 Some(bd) if !bd.standalone => {
                     let local_joined = boards.joined_at.get(vk).copied().unwrap_or(0);
-                    rem_ts >= local_joined
+                    if rem_ts >= local_joined {
+                        boards.mark_board_removed(*vk, rem_ts);
+                        crate::components::app::topic_contract::discard_pending_deltas_for_board(
+                            *vk,
+                        );
+                        stats.changed = true;
+                        if current_board_vk == Some(*vk) {
+                            removed_current_board = true;
+                        }
+                    }
                 }
-                _ => false,
-            };
-            if should_remove {
-                boards.mark_board_removed(*vk, rem_ts);
-                stats.changed = true;
-                if current_board_vk == Some(*vk) {
-                    removed_current_board = true;
+                Some(_) => {}
+                None => {
+                    let existing_ts = boards.removed_at.get(vk).copied().unwrap_or(i64::MIN);
+                    if !boards.removed.contains(vk) || rem_ts > existing_ts {
+                        if !boards.removed.contains(vk) {
+                            boards.removed.push(*vk);
+                        }
+                        if rem_ts > existing_ts {
+                            boards.removed_at.insert(*vk, rem_ts);
+                        }
+                        stats.changed = true;
+                    }
                 }
             }
         }
 
+        let mut vault_order_hints: Vec<(u32, KeySetId)> = Vec::new();
         for vb in &payload.boards {
             // Respect a deliberate local removal unless the vault entry was
             // explicitly re-joined after the local removal timestamp.
@@ -1391,6 +1454,17 @@ fn apply_vault_payload_to_local_inner(
                     existing.self_member_info = vb.self_member_info.clone();
                     stats.changed = true;
                 }
+                // Apply archived flag and board order when vault metadata is newer.
+                let local_updated = boards.joined_at.get(&vb.owner_vk).copied().unwrap_or(0);
+                if vb.updated_at_ms > local_updated {
+                    if boards.is_archived(vb.owner_vk) != vb.archived {
+                        boards.set_archived(vb.owner_vk, vb.archived);
+                        stats.changed = true;
+                    }
+                    if let Some(idx) = vb.order_index {
+                        vault_order_hints.push((idx, vb.owner_vk));
+                    }
+                }
             } else {
                 let secrets: HashMap<u32, [u8; 32]> =
                     vb.secrets.iter().map(|(&k, &v)| (k, v)).collect();
@@ -1448,8 +1522,27 @@ fn apply_vault_payload_to_local_inner(
                 if vb.archived {
                     boards.set_archived(vb.owner_vk, true);
                 }
+                if let Some(idx) = vb.order_index {
+                    vault_order_hints.push((idx, vb.owner_vk));
+                }
                 newly_added_boards.push(vb.owner_vk);
                 stats.boards_restored += 1;
+                stats.changed = true;
+            }
+        }
+        if !vault_order_hints.is_empty() {
+            vault_order_hints.sort_by_key(|(idx, vk)| (*idx, *vk.as_bytes()));
+            let hinted: std::collections::HashSet<KeySetId> =
+                vault_order_hints.iter().map(|(_, vk)| *vk).collect();
+            let mut next_order: Vec<KeySetId> =
+                vault_order_hints.into_iter().map(|(_, vk)| vk).collect();
+            for vk in &boards.board_order {
+                if !hinted.contains(vk) && boards.map.contains_key(vk) {
+                    next_order.push(*vk);
+                }
+            }
+            if boards.board_order != next_order {
+                boards.board_order = next_order;
                 stats.changed = true;
             }
         }
@@ -1551,7 +1644,6 @@ mod tests {
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
-            ui_prefs_json: Some("{\"theme\":\"dark\"}".to_string()),
         };
 
         let (nonce, ct) = seal_vault_payload(&master, &payload).expect("seal");
@@ -1624,7 +1716,7 @@ mod tests {
         );
         boards.map.get_mut(&standalone_vk).unwrap().standalone = true;
 
-        let payload = build_vault_payload(&boards, &store, None, None);
+        let payload = build_vault_payload(&boards, &store, None);
         assert_eq!(payload.profiles.len(), 1);
         assert_eq!(payload.profiles[0].name, "HD Alice");
         assert_eq!(payload.boards.len(), 1);
@@ -1675,7 +1767,6 @@ mod tests {
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
-            ui_prefs_json: None,
         };
         let dev_b = VaultPayloadV1 {
             format_version: VAULT_PAYLOAD_VERSION,
@@ -1717,7 +1808,6 @@ mod tests {
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
-            ui_prefs_json: None,
         };
 
         let merged = merge_vault_payloads(&dev_a, &dev_b);
@@ -1727,6 +1817,13 @@ mod tests {
         assert_eq!(merged.profiles[0].name, "NewName");
         assert_eq!(merged.profiles[0].mail_address.as_deref(), Some("alice@mail"));
         assert_eq!(merged.boards.len(), 2);
+
+        // Newer profile update clearing mail_address (`None`) must win.
+        let mut dev_c = dev_b.clone();
+        dev_c.profiles[0].updated_at = 300;
+        dev_c.profiles[0].mail_address = None;
+        let cleared = merge_vault_payloads(&merged, &dev_c);
+        assert_eq!(cleared.profiles[0].mail_address, None);
     }
 
     #[test]
@@ -1826,7 +1923,7 @@ mod tests {
         // Vault merge: remote still holds hd_index=1 (updated_at=100), local forgot it at t=200.
         let mut store = MasterSeedStoreV1::from_seed(master);
         store.next_profile_index = 2;
-        let local_payload = build_vault_payload(&local_boards, &store, None, None);
+        let local_payload = build_vault_payload(&local_boards, &store, None);
         assert_eq!(local_payload.profiles.len(), 1);
         assert_eq!(local_payload.removed_profiles.get(&1), Some(&200));
 
@@ -1881,7 +1978,7 @@ mod tests {
         let mut restored_p1 = p1.clone();
         restored_p1.updated_at = 500;
         local_boards.remember_profile(restored_p1);
-        let restored_payload = build_vault_payload(&local_boards, &store, None, None);
+        let restored_payload = build_vault_payload(&local_boards, &store, None);
         let merged_restored = merge_vault_payloads(&restored_payload, &merged);
         assert_eq!(merged_restored.profiles.len(), 2);
         assert!(merged_restored.removed_profiles.is_empty());

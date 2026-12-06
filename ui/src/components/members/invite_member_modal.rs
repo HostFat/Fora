@@ -189,6 +189,9 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                 div { class: "px-6 py-4 border-b border-border flex items-center justify-between",
                     h2 { class: "text-lg font-semibold text-text", {t("Personal Invite")} }
                     button {
+                        r#type: "button",
+                        title: t("Close"),
+                        aria_label: t("Close"),
                         class: "p-1 text-text-muted hover:text-text transition-colors",
                         onclick: move |_| is_active.set(false),
                         Ld { icon: LdX, size: 16 }

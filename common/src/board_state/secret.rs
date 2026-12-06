@@ -20,30 +20,63 @@ pub struct BoardSecretsV1 {
     pub encrypted_secrets: Vec<AuthorizedEncryptedSecretForMember>,
 }
 
-pub(crate) fn verify_owner_signature_any_epoch<F>(
+pub(crate) fn verify_owner_signature_at<F>(
     parent_state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
+    at: SystemTime,
     verify: F,
 ) -> Result<(), String>
 where
     F: Fn(&VerifyingKeySet) -> Result<(), String>,
 {
-    let current_key = parent_state
+    let owner_id = parent_state.ownership.owner_at(parameters, at);
+    if parent_state.ownership.is_deactivated_at(&owner_id, at) {
+        return Err("Owner key was deactivated before this record".to_string());
+    }
+    let owner_key = parent_state
         .ownership
-        .current_owner_key(parent_state, parameters)?;
-    if verify(&current_key).is_ok() {
-        return Ok(());
-    }
-    let founding_key = parent_state.founding_owner_keys(parameters)?.clone();
-    if current_key != founding_key && verify(&founding_key).is_ok() {
-        return Ok(());
-    }
-    for transfer in &parent_state.ownership.transfers {
-        if verify(&transfer.transfer.to_key).is_ok() {
+        .owner_key_at(parent_state, parameters, at)?;
+    verify(&owner_key)
+}
+
+fn verify_board_blob_owner_signature(
+    parent_state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    encrypted_secret: &AuthorizedEncryptedSecretForMember,
+    version_created_at: SystemTime,
+    required_algs: &[AlgId],
+) -> Result<(), String> {
+    let current_owner_id = parent_state.ownership.current_owner(parameters);
+    if !parent_state.ownership.is_deactivated_now(&current_owner_id) {
+        let current_key = parent_state
+            .ownership
+            .current_owner_key(parent_state, parameters)?;
+        if encrypted_secret
+            .verify_signature_with_algs(&current_key, required_algs)
+            .is_ok()
+        {
             return Ok(());
         }
     }
-    verify(&current_key)
+    verify_owner_signature_at(parent_state, parameters, version_created_at, |key| {
+        encrypted_secret
+            .verify_signature_with_algs(key, required_algs)
+            .map_err(|e| format!("Invalid encrypted secret signature: {}", e))
+    })
+}
+
+fn version_epoch_u32(parent_state: &ChatBoardStateV1, v: &AuthorizedSecretVersionRecord) -> u32 {
+    u32::try_from(parent_state.ownership.epoch_at(v.record.created_at)).unwrap_or(u32::MAX)
+}
+
+fn version_rank(
+    parent_state: &ChatBoardStateV1,
+    v: &AuthorizedSecretVersionRecord,
+) -> (u32, std::cmp::Reverse<[u8; 32]>) {
+    (
+        version_epoch_u32(parent_state, v),
+        std::cmp::Reverse(sig_tie_hash(&v.owner_signature)),
+    )
 }
 
 impl ComposableState for BoardSecretsV1 {
@@ -57,26 +90,72 @@ impl ComposableState for BoardSecretsV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        let mut version_times: HashMap<SecretVersion, SystemTime> = HashMap::new();
         if !self.versions.is_empty() || !self.encrypted_secrets.is_empty() {
             let required_algs = parent_state.required_sig_algs()?;
-            // Verify all secret version records are signed by an owner key along the
-            // ownership chain (supporting post-transfer owners while keeping prior
-            // rotated versions verifiable).
             for version_record in &self.versions {
-                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
-                    version_record
-                        .verify_signature_with_algs(key, &required_algs)
-                        .map_err(|e| format!("Invalid version record signature: {}", e))
-                })?;
+                if version_record.record.category_id.is_some() {
+                    return Err(
+                        "Board secret version record cannot specify a category_id".to_string()
+                    );
+                }
+                if version_times
+                    .insert(version_record.record.version, version_record.record.created_at)
+                    .is_some()
+                {
+                    return Err(format!(
+                        "Duplicate secret version record: {}",
+                        version_record.record.version
+                    ));
+                }
+                verify_owner_signature_at(
+                    parent_state,
+                    parameters,
+                    version_record.record.created_at,
+                    |key| {
+                        version_record
+                            .verify_signature_with_algs(key, &required_algs)
+                            .map_err(|e| format!("Invalid version record signature: {}", e))
+                    },
+                )?;
             }
 
-            // Verify all encrypted secrets are signed by an owner key along the chain.
+            let mut seen_blobs: HashSet<(SecretVersion, MemberId)> = HashSet::new();
             for encrypted_secret in &self.encrypted_secrets {
-                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
-                    encrypted_secret
-                        .verify_signature_with_algs(key, &required_algs)
-                        .map_err(|e| format!("Invalid encrypted secret signature: {}", e))
-                })?;
+                if encrypted_secret.secret.category_id.is_some() {
+                    return Err("Board encrypted secret cannot specify a category_id".to_string());
+                }
+                if encrypted_secret.secret.ciphertext.is_empty()
+                    || encrypted_secret.secret.ciphertext.len() > 4096
+                {
+                    return Err("Board encrypted secret has invalid ciphertext length".to_string());
+                }
+                let key_pair = (
+                    encrypted_secret.secret.secret_version,
+                    encrypted_secret.secret.member_id,
+                );
+                if !seen_blobs.insert(key_pair) {
+                    return Err(format!(
+                        "Duplicate encrypted secret for version {} and member {:?}",
+                        encrypted_secret.secret.secret_version, encrypted_secret.secret.member_id
+                    ));
+                }
+                let created_at = version_times
+                    .get(&encrypted_secret.secret.secret_version)
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "Encrypted secret references non-existent version: {}",
+                            encrypted_secret.secret.secret_version
+                        )
+                    })?;
+                verify_board_blob_owner_signature(
+                    parent_state,
+                    parameters,
+                    encrypted_secret,
+                    created_at,
+                    &required_algs,
+                )?;
             }
         }
 
@@ -97,7 +176,7 @@ impl ComposableState for BoardSecretsV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
         let version_ids: BTreeSet<SecretVersion> =
@@ -109,23 +188,63 @@ impl ComposableState for BoardSecretsV1 {
             .map(|s| (s.secret.secret_version, s.secret.member_id))
             .collect();
 
+        let version_ranks = self
+            .versions
+            .iter()
+            .map(|v| {
+                (
+                    v.record.version,
+                    (
+                        version_epoch_u32(parent_state, v),
+                        crate::crypto::sig_tie_u64(&v.owner_signature),
+                    ),
+                )
+            })
+            .collect();
+
+        let secret_ties = self
+            .encrypted_secrets
+            .iter()
+            .map(|s| {
+                (
+                    (s.secret.secret_version, s.secret.member_id),
+                    crate::crypto::sig_tie_u64(&s.owner_signature),
+                )
+            })
+            .collect();
+
         SecretsSummary {
             current_version: self.current_version,
             version_ids,
             member_secrets,
+            version_ranks,
+            secret_ties,
         }
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         let new_versions: Vec<AuthorizedSecretVersionRecord> = self
             .versions
             .iter()
-            .filter(|v| !old_state_summary.version_ids.contains(&v.record.version))
+            .filter(|v| {
+                if !old_state_summary.version_ids.contains(&v.record.version) {
+                    return true;
+                }
+                if let Some(&(peer_ep, peer_tie)) =
+                    old_state_summary.version_ranks.get(&v.record.version)
+                {
+                    let my_ep = version_epoch_u32(parent_state, v);
+                    let my_tie = crate::crypto::sig_tie_u64(&v.owner_signature);
+                    (my_ep, std::cmp::Reverse(my_tie)) > (peer_ep, std::cmp::Reverse(peer_tie))
+                } else {
+                    false
+                }
+            })
             .cloned()
             .collect();
 
@@ -133,16 +252,23 @@ impl ComposableState for BoardSecretsV1 {
             .encrypted_secrets
             .iter()
             .filter(|s| {
-                !old_state_summary
-                    .member_secrets
-                    .contains(&(s.secret.secret_version, s.secret.member_id))
+                let key = (s.secret.secret_version, s.secret.member_id);
+                if !old_state_summary.member_secrets.contains(&key) {
+                    return true;
+                }
+                old_state_summary
+                    .secret_ties
+                    .get(&key)
+                    .is_some_and(|&peer_tie| {
+                        crate::crypto::sig_tie_u64(&s.owner_signature) < peer_tie
+                    })
             })
             .cloned()
             .collect();
 
         if new_versions.is_empty()
             && new_encrypted_secrets.is_empty()
-            && self.current_version == old_state_summary.current_version
+            && self.current_version <= old_state_summary.current_version
         {
             None
         } else {
@@ -169,13 +295,25 @@ impl ComposableState for BoardSecretsV1 {
             let current_owner_id = parent_state.ownership.current_owner(parameters);
             let mut next = self.clone();
 
-            // Verify and merge new version records (signed by an owner along the chain).
+            // Verify and merge new version records bound to their owner epoch.
             for version_record in &delta.new_versions {
-                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
-                    version_record
-                        .verify_signature_with_algs(key, &required_algs)
-                        .map_err(|e| format!("Invalid version record signature in delta: {}", e))
-                })?;
+                if version_record.record.category_id.is_some() {
+                    return Err(
+                        "Board secret version record cannot specify a category_id".to_string()
+                    );
+                }
+                verify_owner_signature_at(
+                    parent_state,
+                    parameters,
+                    version_record.record.created_at,
+                    |key| {
+                        version_record
+                            .verify_signature_with_algs(key, &required_algs)
+                            .map_err(|e| {
+                                format!("Invalid version record signature in delta: {}", e)
+                            })
+                    },
+                )?;
 
                 match next
                     .versions
@@ -183,8 +321,8 @@ impl ComposableState for BoardSecretsV1 {
                     .find(|v| v.record.version == version_record.record.version)
                 {
                     Some(existing) => {
-                        if sig_tie_hash(&version_record.owner_signature)
-                            < sig_tie_hash(&existing.owner_signature)
+                        if version_rank(parent_state, version_record)
+                            > version_rank(parent_state, existing)
                         {
                             *existing = version_record.clone();
                         }
@@ -193,14 +331,40 @@ impl ComposableState for BoardSecretsV1 {
                 }
             }
 
-            // Verify and merge new encrypted secrets (signed by an owner along the chain).
+            let version_times: HashMap<SecretVersion, SystemTime> = next
+                .versions
+                .iter()
+                .map(|v| (v.record.version, v.record.created_at))
+                .collect();
+
+            // Verify and merge new encrypted secrets.
             let members_by_id = parent_state.members.members_by_member_id();
             for encrypted_secret in &delta.new_encrypted_secrets {
-                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
-                    encrypted_secret
-                        .verify_signature_with_algs(key, &required_algs)
-                        .map_err(|e| format!("Invalid encrypted secret signature in delta: {}", e))
-                })?;
+                if encrypted_secret.secret.category_id.is_some() {
+                    return Err("Board encrypted secret cannot specify a category_id".to_string());
+                }
+                if encrypted_secret.secret.ciphertext.is_empty()
+                    || encrypted_secret.secret.ciphertext.len() > 4096
+                {
+                    return Err("Board encrypted secret has invalid ciphertext length".to_string());
+                }
+                let created_at = version_times
+                    .get(&encrypted_secret.secret.secret_version)
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "Encrypted secret references non-existent version: {}",
+                            encrypted_secret.secret.secret_version
+                        )
+                    })?;
+                verify_board_blob_owner_signature(
+                    parent_state,
+                    parameters,
+                    encrypted_secret,
+                    created_at,
+                    &required_algs,
+                )
+                .map_err(|e| format!("Invalid encrypted secret signature in delta: {}", e))?;
 
                 let member_id = encrypted_secret.secret.member_id;
 
@@ -210,18 +374,6 @@ impl ComposableState for BoardSecretsV1 {
                     && !members_by_id.contains_key(&member_id)
                 {
                     continue;
-                }
-
-                // Verify secret version exists
-                if !next
-                    .versions
-                    .iter()
-                    .any(|v| v.record.version == encrypted_secret.secret.secret_version)
-                {
-                    return Err(format!(
-                        "Encrypted secret references non-existent version: {}",
-                        encrypted_secret.secret.secret_version
-                    ));
                 }
 
                 match next.encrypted_secrets.iter_mut().find(|s| {
@@ -239,22 +391,24 @@ impl ComposableState for BoardSecretsV1 {
                 }
             }
 
-            // Update current version monotonically (idempotent for stale/equal versions).
+            // Validate explicit delta.current_version if higher than known versions,
+            // then always derive current_version canonically from max(versions).
             if let Some(new_version) = delta.current_version {
-                if new_version > next.current_version {
-                    if !next
-                        .versions
-                        .iter()
-                        .any(|v| v.record.version == new_version)
-                    {
-                        return Err(format!(
-                            "Cannot set current version to non-existent version: {}",
-                            new_version
-                        ));
-                    }
-                    next.current_version = new_version;
+                if new_version > next.current_version
+                    && !version_times.contains_key(&new_version)
+                {
+                    return Err(format!(
+                        "Cannot set current version to non-existent version: {}",
+                        new_version
+                    ));
                 }
             }
+            next.current_version = next
+                .versions
+                .iter()
+                .map(|v| v.record.version)
+                .max()
+                .unwrap_or(0);
 
             // Prune encrypted secrets for removed members (keep founding & current owner).
             let owner_id = parameters.owner_id();
@@ -277,11 +431,15 @@ impl ComposableState for BoardSecretsV1 {
 }
 
 /// Summary of board secrets state for delta calculation
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct SecretsSummary {
     pub current_version: SecretVersion,
     pub version_ids: BTreeSet<SecretVersion>,
     pub member_secrets: BTreeSet<(SecretVersion, MemberId)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub version_ranks: std::collections::BTreeMap<SecretVersion, (u32, u64)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secret_ties: std::collections::BTreeMap<(SecretVersion, MemberId), u64>,
 }
 
 /// Delta for board secrets state
@@ -771,6 +929,7 @@ mod tests {
             current_version: 0,
             version_ids: BTreeSet::new(),
             member_secrets: BTreeSet::new(),
+            ..Default::default()
         };
 
         let delta = secrets.delta(&state, &params, &old_summary).unwrap();
@@ -801,6 +960,7 @@ mod tests {
             current_version: 1,
             version_ids: BTreeSet::new(),
             member_secrets: BTreeSet::new(),
+            ..Default::default()
         };
         old_summary.version_ids.insert(1);
         old_summary.member_secrets.insert((1, owner_id));
@@ -1035,11 +1195,13 @@ mod tests {
             current_version: 2,
             version_ids: first,
             member_secrets: BTreeSet::new(),
+            ..Default::default()
         };
         let right = SecretsSummary {
             current_version: 2,
             version_ids: second,
             member_secrets: BTreeSet::new(),
+            ..Default::default()
         };
         let mut left_bytes = Vec::new();
         let mut right_bytes = Vec::new();

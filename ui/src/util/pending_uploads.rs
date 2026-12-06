@@ -15,15 +15,18 @@ use fora_core::chat_delegate::{
 };
 use fora_core::crypto::KeySetId;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+/// Maximum deleted-upload tombstones kept per board (FIFO evicted).
+const MAX_TOMBSTONES_PER_BOARD: usize = 256;
 
 /// The stored value of `pending_uploads_data`.
 ///
 /// `removed` are tombstones: the cross-tab merge must not re-add an upload a
-/// tab deleted. They are cheap and kept, so a tab that still has the record in
-/// memory cannot put it back after another tab removed it.
+/// tab deleted. They are cheap and bounded per board so a tab that still has
+/// the record in memory cannot put it back after another tab removed it.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PendingUploadsStoreV1 {
     #[serde(default)]
@@ -32,18 +35,29 @@ pub struct PendingUploadsStoreV1 {
     pub removed: HashMap<KeySetId, Vec<String>>,
 }
 
-/// Deleted ids, in memory, until they are written with the rest of the store.
-static REMOVED: LazyLock<Mutex<HashMap<KeySetId, HashSet<String>>>> =
+/// Deleted ids, in memory, in insertion order so oldest tombstones are evicted
+/// once `MAX_TOMBSTONES_PER_BOARD` is exceeded.
+static REMOVED: LazyLock<Mutex<HashMap<KeySetId, VecDeque<String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn lock_removed() -> std::sync::MutexGuard<'static, HashMap<KeySetId, HashSet<String>>> {
+fn lock_removed() -> std::sync::MutexGuard<'static, HashMap<KeySetId, VecDeque<String>>> {
     REMOVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn record_tombstone(queue: &mut VecDeque<String>, id: String) {
+    if queue.iter().any(|existing| existing == &id) {
+        return;
+    }
+    while queue.len() >= MAX_TOMBSTONES_PER_BOARD {
+        queue.pop_front();
+    }
+    queue.push_back(id);
 }
 
 fn is_removed(board: &KeySetId, id: &str) -> bool {
     lock_removed()
         .get(board)
-        .is_some_and(|ids| ids.contains(id))
+        .is_some_and(|ids| ids.iter().any(|existing| existing == id))
 }
 
 /// Decode the current envelope, or the raw map written before tombstones.
@@ -73,6 +87,9 @@ pub const MAX_PENDING_BYTES: usize = 24 * 1024 * 1024;
 
 /// The queue changed and `pending_uploads_data` has to be rewritten.
 static PENDING_UPLOADS_DIRTY: AtomicBool = AtomicBool::new(false);
+/// Serializes overlapping `save_if_dirty()` calls so cross-tab read-modify-writes
+/// never race or overwrite newer mutations.
+static SAVE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 /// The board map still carried the queue when it was loaded.
 static LEGACY_PENDING: AtomicBool = AtomicBool::new(false);
 
@@ -103,8 +120,8 @@ pub fn list_for(board: KeySetId) -> Vec<PendingUpload> {
 pub fn upsert(board: KeySetId, record: PendingUpload) {
     {
         let mut removed = lock_removed();
-        if let Some(set) = removed.get_mut(&board) {
-            set.remove(&record.id);
+        if let Some(queue) = removed.get_mut(&board) {
+            queue.retain(|existing| existing != &record.id);
         }
     }
     BOARDS.with_mut(|boards| {
@@ -140,7 +157,7 @@ pub fn mark_uploaded(board: KeySetId, id: &str, image: fora_core::board_state::i
 pub fn remove(board: KeySetId, id: &str) {
     {
         let mut removed = lock_removed();
-        removed.entry(board).or_default().insert(id.to_string());
+        record_tombstone(removed.entry(board).or_default(), id.to_string());
     }
     BOARDS.with_mut(|boards| {
         if let Some(b) = boards.map.get_mut(&board) {
@@ -157,9 +174,9 @@ pub fn remove_many(board: KeySetId, ids: &[String]) {
     }
     {
         let mut removed = lock_removed();
-        let set = removed.entry(board).or_default();
+        let queue = removed.entry(board).or_default();
         for id in ids {
-            set.insert(id.clone());
+            record_tombstone(queue, id.clone());
         }
     }
     BOARDS.with_mut(|boards| {
@@ -196,9 +213,9 @@ pub fn apply_store(store: Option<PendingUploadsStoreV1>) {
     {
         let mut removed = lock_removed();
         for (key, ids) in &store.removed {
-            let set = removed.entry(*key).or_default();
+            let queue = removed.entry(*key).or_default();
             for id in ids {
-                set.insert(id.clone());
+                record_tombstone(queue, id.clone());
             }
         }
     }
@@ -229,7 +246,7 @@ pub fn apply_store(store: Option<PendingUploadsStoreV1>) {
         }
     });
     let total: usize = BOARDS
-        .read()
+        .peek()
         .map
         .values()
         .map(|board| board.pending_uploads.len())
@@ -240,79 +257,95 @@ pub fn apply_store(store: Option<PendingUploadsStoreV1>) {
 /// Write the composer queues to their own key when they changed. The caller
 /// saves the board map separately.
 pub async fn save_if_dirty() -> Result<(), String> {
-    if !*BOARDS_LOADED.read() {
+    if !*BOARDS_LOADED.peek() || crate::components::app::chat_delegate::is_local_reset() {
         return Ok(());
     }
-    if !PENDING_UPLOADS_DIRTY.swap(false, Ordering::SeqCst) {
+    if SAVE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        // Another save is already in progress; it will loop while dirty.
         return Ok(());
     }
-    // Another tab may have queued an image since this one loaded the store.
-    let stored = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
-        key: ChatDelegateKey::new(PENDING_UPLOADS_STORAGE_KEY.to_vec()),
-    })
-    .await
-    {
-        Ok(ChatDelegateResponseMsg::GetResponse {
-            value: Some(bytes), ..
-        }) => decode_store(&bytes),
-        _ => None,
-    };
-    if stored.is_some() {
-        apply_store(stored);
+    struct SaveInFlightGuard;
+    impl Drop for SaveInFlightGuard {
+        fn drop(&mut self) {
+            SAVE_IN_FLIGHT.store(false, Ordering::SeqCst);
+        }
     }
+    let _guard = SaveInFlightGuard;
 
-    let value = {
-        let removed: HashMap<KeySetId, Vec<String>> = lock_removed()
-            .iter()
-            .map(|(key, ids)| (*key, ids.iter().cloned().collect()))
-            .collect();
-        let queues: HashMap<KeySetId, Vec<PendingUpload>> = BOARDS
-            .read()
-            .map
-            .iter()
-            .filter_map(|(key, board)| {
-                let gone = removed.get(key);
-                let entries: Vec<PendingUpload> = board
-                    .pending_uploads
-                    .iter()
-                    .filter(|pending| gone.is_none_or(|ids| !ids.contains(&pending.id)))
-                    .cloned()
-                    .collect();
-                if entries.is_empty() {
-                    None
-                } else {
-                    Some((*key, entries))
-                }
-            })
-            .collect();
-        let store = PendingUploadsStoreV1 { queues, removed };
-        let mut buffer = Vec::new();
-        if let Err(error) = ciborium::ser::into_writer(&store, &mut buffer) {
-            mark_dirty();
-            return Err(format!("Failed to serialize pending uploads: {error}"));
+    while PENDING_UPLOADS_DIRTY.swap(false, Ordering::SeqCst) {
+        if crate::components::app::chat_delegate::is_local_reset() {
+            return Ok(());
         }
-        buffer
-    };
-    let request = ChatDelegateRequestMsg::StoreRequest {
-        key: ChatDelegateKey::new(PENDING_UPLOADS_STORAGE_KEY.to_vec()),
-        value,
-    };
-    match send_delegate_request(request).await {
-        Ok(ChatDelegateResponseMsg::StoreResponse { result, .. }) => {
-            if result.is_err() {
+        // Another tab may have queued an image since this one loaded the store.
+        let stored = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+            key: ChatDelegateKey::new(PENDING_UPLOADS_STORAGE_KEY.to_vec()),
+        })
+        .await
+        {
+            Ok(ChatDelegateResponseMsg::GetResponse {
+                value: Some(bytes), ..
+            }) => decode_store(&bytes),
+            _ => None,
+        };
+        if stored.is_some() {
+            apply_store(stored);
+        }
+
+        let value = {
+            let removed: HashMap<KeySetId, Vec<String>> = lock_removed()
+                .iter()
+                .filter(|(_, ids)| !ids.is_empty())
+                .map(|(key, ids)| (*key, ids.iter().cloned().collect()))
+                .collect();
+            let queues: HashMap<KeySetId, Vec<PendingUpload>> = BOARDS
+                .peek()
+                .map
+                .iter()
+                .filter_map(|(key, board)| {
+                    let gone = removed.get(key);
+                    let entries: Vec<PendingUpload> = board
+                        .pending_uploads
+                        .iter()
+                        .filter(|pending| gone.is_none_or(|ids| !ids.contains(&pending.id)))
+                        .cloned()
+                        .collect();
+                    if entries.is_empty() {
+                        None
+                    } else {
+                        Some((*key, entries))
+                    }
+                })
+                .collect();
+            let store = PendingUploadsStoreV1 { queues, removed };
+            let mut buffer = Vec::new();
+            if let Err(error) = ciborium::ser::into_writer(&store, &mut buffer) {
                 mark_dirty();
+                return Err(format!("Failed to serialize pending uploads: {error}"));
             }
-            result
-        }
-        Ok(other) => {
-            mark_dirty();
-            Err(format!("Unexpected response: {other:?}"))
-        }
-        Err(error) => {
-            mark_dirty();
-            Err(error)
+            buffer
+        };
+        let request = ChatDelegateRequestMsg::StoreRequest {
+            key: ChatDelegateKey::new(PENDING_UPLOADS_STORAGE_KEY.to_vec()),
+            value,
+        };
+        match send_delegate_request(request).await {
+            Ok(ChatDelegateResponseMsg::StoreResponse { result, .. }) => {
+                if result.is_err() {
+                    mark_dirty();
+                    return result;
+                }
+            }
+            Ok(other) => {
+                mark_dirty();
+                return Err(format!("Unexpected response: {other:?}"));
+            }
+            Err(error) => {
+                mark_dirty();
+                return Err(error);
+            }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -357,5 +390,21 @@ mod tests {
         let decoded = decode_store(&raw_buffer).expect("old map decodes");
         assert_eq!(decoded.queues[&board].len(), 1);
         assert!(decoded.removed.is_empty());
+    }
+
+    #[test]
+    fn tombstone_list_caps_at_max_tombstones_per_board_fifo() {
+        let mut queue = VecDeque::new();
+        for i in 0..(MAX_TOMBSTONES_PER_BOARD + 10) {
+            record_tombstone(&mut queue, format!("id-{i}"));
+        }
+        // Duplicate insert must not evict an existing entry.
+        record_tombstone(&mut queue, "id-10".to_string());
+        assert_eq!(queue.len(), MAX_TOMBSTONES_PER_BOARD);
+        assert_eq!(queue.front().map(String::as_str), Some("id-10"));
+        assert_eq!(
+            queue.back().map(String::as_str),
+            Some(format!("id-{}", MAX_TOMBSTONES_PER_BOARD + 9).as_str())
+        );
     }
 }

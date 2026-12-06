@@ -539,6 +539,24 @@ impl TopicAuthorityV1 {
     pub fn merged_with(&self, other: &TopicAuthorityV1) -> TopicAuthorityV1 {
         merge_authority(self, other)
     }
+
+    /// Returns true when no authority records, policies, configs, or proofs are present.
+    pub fn is_empty(&self) -> bool {
+        self.ownership.transfers.is_empty()
+            && self.ownership.deactivations.is_empty()
+            && self.ownership.succession_votes.is_empty()
+            && self.admins.admins.is_empty()
+            && self.admins.revoked.is_empty()
+            && self.roles.roles.is_empty()
+            && self.roles.assignments.is_empty()
+            && self.bans.0.is_empty()
+            && self.ban_revocations.revocations.is_empty()
+            && self.suspensions.suspensions.is_empty()
+            && self.policy.is_none()
+            && self.source_configuration.is_none()
+            && self.root.is_none()
+            && self.member_proofs.is_empty()
+    }
 }
 
 pub(crate) fn policy_from_configuration(configuration: &Configuration) -> TopicPolicyV1 {
@@ -667,6 +685,7 @@ pub struct PostEditV1 {
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum TopicPostContentV1 {
     Text(String),
     Poll(PollContentV1),
@@ -761,7 +780,7 @@ impl AuthorizedTopicPostV1 {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum TopicActionKind {
     Edit,
     Delete,
@@ -1004,6 +1023,13 @@ impl TopicGenerationV1 {
             previous_hash: None,
             close_proof: None,
         }
+    }
+
+    pub fn has_close_or_link(&self) -> bool {
+        self.closed_at.is_some()
+            || self.next_part.is_some()
+            || self.previous_hash.is_some()
+            || self.close_proof.is_some()
     }
 }
 

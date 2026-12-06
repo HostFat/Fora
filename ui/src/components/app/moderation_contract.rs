@@ -12,8 +12,10 @@ use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-    UpdateData, WrappedContract, WrappedState,
+    UpdateData, WrappedContract,
 };
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::prelude::WrappedState;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::member_shards::verify_member_proof;
 use fora_core::board_state::report_feed::{
@@ -109,7 +111,7 @@ async fn moderation_contract(
 }
 
 pub fn is_known_moderation_contract(key: &ContractInstanceId) -> bool {
-    MODERATION_BOARDS.read().contains_key(key)
+    MODERATION_BOARDS.peek().contains_key(key)
 }
 
 pub fn is_moderation_contract_response(response: &ContractResponse) -> bool {
@@ -130,44 +132,60 @@ pub async fn load_moderation(
     owner: KeySetId,
     section: Option<SectionId>,
 ) -> Result<(), String> {
-    let key = moderation_key(owner, section);
-    let contract_id = *key.id();
-    let now = now_ms();
-    // Read-only loads never PUT an empty feed; `record_report`/`record_resolution`
-    // create it on first write. Unsynced feeds retry after the cooldown.
-    let should_skip = MODERATION_BOARDS.read().get(&contract_id).is_some_and(|board| {
-        board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
-    });
-    if should_skip {
-        return Ok(());
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = (owner, section);
+        Ok(())
     }
-    let params = ModerationParametersV1 { owner, section };
-    MODERATION_BOARDS.with_mut(|boards| {
-        let entry = boards.entry(contract_id).or_insert(ModerationBoard {
-            params,
-            state: ReportFeedStateV1::default(),
-            synced: false,
-            dirty: false,
-            last_fetch: now,
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let key = moderation_key(owner, section);
+        let contract_id = *key.id();
+        let now = now_ms();
+        // Read-only loads never PUT an empty feed; `record_report`/`record_resolution`
+        // create it on first write. Unsynced feeds retry after the cooldown.
+        let should_skip = MODERATION_BOARDS.peek().get(&contract_id).is_some_and(|board| {
+            board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
         });
-        entry.last_fetch = now;
-    });
-    evict_moderation_boards(contract_id);
-    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
-        key: contract_id,
-        return_contract_code: false,
-        subscribe: true,
-        blocking_subscribe: false,
-    }))
-    .await
-    .map_err(|error| format!("get moderation contract: {error}"))
+        if should_skip {
+            return Ok(());
+        }
+        let params = ModerationParametersV1 { owner, section };
+        MODERATION_BOARDS.with_mut(|boards| {
+            let entry = boards.entry(contract_id).or_insert(ModerationBoard {
+                params,
+                state: ReportFeedStateV1::default(),
+                synced: false,
+                dirty: false,
+                last_fetch: now,
+            });
+            entry.last_fetch = now;
+        });
+        evict_moderation_boards(contract_id);
+        if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+            key: contract_id,
+            return_contract_code: false,
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        {
+            MODERATION_BOARDS.with_mut(|boards| {
+                if let Some(board) = boards.get_mut(&contract_id) {
+                    board.last_fetch = 0;
+                }
+            });
+            return Err(format!("get moderation contract: {error}"));
+        }
+        Ok(())
+    }
 }
 
 /// Load the board-wide moderation feed (`section: None`) and, for
 /// `SectionedTopicIndex` boards, one feed per active section.
 pub async fn load_moderation_for_board(owner: KeySetId) {
     let targets: Vec<Option<SectionId>> = {
-        let boards = crate::components::app::BOARDS.read();
+        let boards = crate::components::app::BOARDS.peek();
         let Some(board) = boards.map.get(&owner) else {
             return;
         };
@@ -230,7 +248,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             let Some(params) = MODERATION_BOARDS
-                .read()
+                .peek()
                 .get(key.id())
                 .map(|board| board.params.clone())
             else {
@@ -283,8 +301,28 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 });
             }
         }
-        ContractResponse::PutResponse { key }
-        | ContractResponse::UpdateResponse { key, .. } => {
+        ContractResponse::PutResponse { key } => {
+            MODERATION_BOARDS.with_mut(|boards| {
+                if let Some(board) = boards.get_mut(key.id()) {
+                    board.synced = true;
+                    board.dirty = false;
+                }
+            });
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: *key.id(),
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to moderation feed {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
+        }
+        ContractResponse::UpdateResponse { key, .. } => {
             MODERATION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.synced = true;
@@ -313,7 +351,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::UpdateNotification { key, update } => {
             let Some((params, mut state)) = MODERATION_BOARDS
-                .read()
+                .peek()
                 .get(key.id())
                 .map(|board| (board.params.clone(), board.state.clone()))
             else {
@@ -439,6 +477,35 @@ pub fn apply_to_index(
         }
         (reports, resolutions)
     };
+    apply_reports_to_index(owner, state, index, all_reports, all_resolutions);
+}
+
+/// Non-reactive variant of `apply_to_index` for async callers.
+pub(crate) fn apply_to_index_peek(
+    owner: KeySetId,
+    state: &ChatBoardStateV1,
+    index: &mut TopicIndexV1,
+) {
+    let (all_reports, all_resolutions) = {
+        let boards = MODERATION_BOARDS.peek();
+        let mut reports = Vec::new();
+        let mut resolutions = Vec::new();
+        for board in boards.values().filter(|board| board.params.owner == owner) {
+            reports.extend(board.state.reports.iter().cloned());
+            resolutions.extend(board.state.resolutions.iter().cloned());
+        }
+        (reports, resolutions)
+    };
+    apply_reports_to_index(owner, state, index, all_reports, all_resolutions);
+}
+
+fn apply_reports_to_index(
+    owner: KeySetId,
+    state: &ChatBoardStateV1,
+    index: &mut TopicIndexV1,
+    all_reports: Vec<AuthorizedTopicReportV1>,
+    all_resolutions: Vec<AuthorizedTopicReportResolutionV1>,
+) {
     if all_reports.is_empty() && all_resolutions.is_empty() {
         return;
     }
@@ -552,30 +619,40 @@ async fn send_delta(
                     .and_then(|board| board.state.owner_keys.clone())
             });
     }
-    let already_synced = MODERATION_BOARDS
-        .read()
+    let (already_synced, mut next_state) = MODERATION_BOARDS
+        .peek()
         .get(&contract_id)
-        .map(|board| board.synced)
-        .unwrap_or(false);
+        .map(|board| (board.synced, board.state.clone()))
+        .unwrap_or_else(|| (false, ReportFeedStateV1::default()));
+    next_state
+        .apply_delta(&params, &delta)
+        .map_err(|err| format!("moderation delta failed local verification: {err}"))?;
     let now = now_ms();
-    let mut apply_err = None;
     MODERATION_BOARDS.with_mut(|boards| {
         let board = boards.entry(contract_id).or_insert(ModerationBoard {
             params: params.clone(),
             state: ReportFeedStateV1::default(),
             synced: false,
-            dirty: true,
+            dirty: false,
             last_fetch: now,
         });
-        if let Err(err) = board.state.apply_delta(&params, &delta) {
-            apply_err = Some(err);
-        } else {
-            board.dirty = true;
-        }
+        board.state = next_state.clone();
+        board.dirty = true;
+        board.last_fetch = now;
     });
-    if let Some(err) = apply_err {
-        return Err(format!("moderation delta failed local verification: {err}"));
+    evict_moderation_boards(contract_id);
+    #[cfg(feature = "no-sync")]
+    {
+        MODERATION_BOARDS.with_mut(|boards| {
+            if let Some(board) = boards.get_mut(&contract_id) {
+                board.synced = true;
+                board.dirty = false;
+            }
+        });
+        let _ = (already_synced, key, owner, section, next_state);
+        Ok(())
     }
+    #[cfg(not(feature = "no-sync"))]
     if already_synced {
         send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
             key,
@@ -587,17 +664,12 @@ async fn send_delta(
         // The feed contract has not been confirmed on the node yet (`load_moderation`
         // is GET-only and never PUTs empty feeds). PUT creates it on first write
         // and merges additively if another peer already created it.
-        let state = MODERATION_BOARDS
-            .read()
-            .get(&contract_id)
-            .map(|board| board.state.clone())
-            .unwrap_or_default();
         let contract = moderation_contract(owner, section).await?;
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
             contract,
-            state: WrappedState::new(to_cbor_vec(&state)),
+            state: WrappedState::new(to_cbor_vec(&next_state)),
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         }))
         .await

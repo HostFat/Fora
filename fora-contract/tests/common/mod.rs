@@ -126,8 +126,7 @@ pub async fn deploy_fora_contract(
     subscribe: bool,
 ) -> Result<ContractKey> {
     let mut path_to_code = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path_to_code.pop(); // go up from fora-contract
-    path_to_code.pop(); // go up from contracts to river root
+    path_to_code.pop(); // go up from fora-contract to repo root
 
     println!(
         "Loading River board contract from project root: {:?}",
@@ -218,7 +217,7 @@ pub async fn subscribe_to_contract(client: &mut WebApi, key: ContractKey) -> Res
 
 // Contract compilation constants
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
-const PATH_TO_CONTRACT: &str = "contracts/fora-contract";
+const PATH_TO_CONTRACT: &str = "fora-contract";
 const WASM_FILE_NAME: &str = "fora-contract";
 const CONTRACT_FEATURES: &str = "contract,freenet-main-contract";
 

@@ -1,4 +1,4 @@
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::*;
 
 use freenet_scaffold::ComposableState;
@@ -6,6 +6,7 @@ use freenet_stdlib::prelude::ContractError;
 use fora_core::board_state::{
     ChatBoardParametersV1, ChatBoardStateV1Delta, ChatBoardStateV1Summary,
 };
+use fora_core::util::decode_cbor_exact;
 use fora_core::ChatBoardStateV1;
 
 // NOTE: Crypto helper modules intentionally not compiled by default.
@@ -14,7 +15,7 @@ use fora_core::ChatBoardStateV1;
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 /// Root board governance state cap (1 MiB). Members, profiles, mail addresses,
 /// secrets, moderation feeds, and topics live in dedicated sharded contracts.
-const MAX_STATE_BYTES: usize = 1 * 1024 * 1024;
+const MAX_STATE_BYTES: usize = 1024 * 1024;
 
 fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
     if bytes.len() > max {
@@ -24,6 +25,12 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
         )));
     }
     Ok(())
+}
+
+macro_rules! decode_exact {
+    ($ty:ty, $bytes:expr) => {
+        decode_cbor_exact::<$ty>($bytes).map_err(ContractError::Deser)
+    };
 }
 
 #[allow(dead_code)]
@@ -37,16 +44,14 @@ impl ContractInterface for Contract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, freenet_stdlib::prelude::ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters = decode_exact!(ChatBoardParametersV1, parameters.as_ref())?;
         let bytes = state.as_ref();
         // allow empty board_state
         if bytes.is_empty() {
             return Ok(ValidateResult::Valid);
         }
         check_size(bytes, MAX_STATE_BYTES, "state")?;
-        let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(bytes)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let chat_state = decode_exact!(ChatBoardStateV1, bytes)?;
 
         chat_state
             .verify_slim_root()
@@ -55,7 +60,6 @@ impl ContractInterface for Contract {
             })?;
         chat_state
             .verify_with_section(&parameters, None)
-            .map(|_| ValidateResult::Valid)
             .map_err(|e| ContractError::InvalidUpdateWithInfo {
                 reason: format!("State verification failed: {}", e),
             })?;
@@ -75,6 +79,11 @@ impl ContractInterface for Contract {
             });
         }
 
+        let mut canonical = Vec::new();
+        into_writer(&chat_state, &mut canonical)
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&canonical, MAX_STATE_BYTES, "canonical state")?;
+
         Ok(ValidateResult::Valid)
     }
 
@@ -84,18 +93,17 @@ impl ContractInterface for Contract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, freenet_stdlib::prelude::ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters = decode_exact!(ChatBoardParametersV1, parameters.as_ref())?;
         let mut initialized = !state.as_ref().is_empty();
         let mut chat_state = if initialized {
             check_size(state.as_ref(), MAX_STATE_BYTES, "state")?;
-            from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-                .map_err(|e| ContractError::Deser(e.to_string()))?
+            decode_exact!(ChatBoardStateV1, state.as_ref())?
         } else {
             ChatBoardStateV1::default()
         };
 
         let mut full_verify = false;
+        let mut any_applied = false;
         for update in data {
             match update {
                 UpdateData::State(new_state) => {
@@ -103,9 +111,20 @@ impl ContractInterface for Contract {
                         continue;
                     }
                     check_size(new_state.as_ref(), MAX_STATE_BYTES, "incoming state")?;
-                    let new_state = from_reader::<ChatBoardStateV1, &[u8]>(new_state.as_ref())
-                        .map_err(|e| ContractError::Deser(e.to_string()))?;
+                    let new_state = decode_exact!(ChatBoardStateV1, new_state.as_ref())?;
                     if !initialized {
+                        // Verify incoming initial state BEFORE normalization so
+                        // forged/invalid entries cannot be silently stripped.
+                        new_state.verify_slim_root().map_err(|e| {
+                            ContractError::InvalidUpdateWithInfo {
+                                reason: format!("Initial slim root invariant failed: {}", e),
+                            }
+                        })?;
+                        new_state
+                            .verify_with_section(&parameters, None)
+                            .map_err(|e| ContractError::InvalidUpdateWithInfo {
+                                reason: format!("Initial state verification failed: {}", e),
+                            })?;
                         chat_state = new_state;
                         chat_state.normalize(&parameters).map_err(|e| {
                             ContractError::InvalidUpdateWithInfo {
@@ -120,6 +139,7 @@ impl ContractInterface for Contract {
                                 reason: e.to_string(),
                             })?;
                     }
+                    any_applied = true;
                     full_verify = true;
                 }
                 UpdateData::Delta(d) => {
@@ -127,8 +147,7 @@ impl ContractInterface for Contract {
                         continue;
                     }
                     check_size(d.as_ref(), MAX_STATE_BYTES, "delta")?;
-                    let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(d.as_ref())
-                        .map_err(|e| ContractError::Deser(e.to_string()))?;
+                    let delta = decode_exact!(ChatBoardStateV1Delta, d.as_ref())?;
                     let delta_verify = initialized
                         && matches!(
                             chat_state.mode,
@@ -143,6 +162,7 @@ impl ContractInterface for Contract {
                             reason: e.to_string(),
                         })?;
                     initialized = true;
+                    any_applied = true;
                     if delta_verify {
                         chat_state
                             .verify_delta(&delta, &parameters)
@@ -161,9 +181,18 @@ impl ContractInterface for Contract {
                 UpdateData::StateAndDelta { state, delta } => {
                     if !state.as_ref().is_empty() {
                         check_size(state.as_ref(), MAX_STATE_BYTES, "incoming state")?;
-                        let new_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-                            .map_err(|e| ContractError::Deser(e.to_string()))?;
+                        let new_state = decode_exact!(ChatBoardStateV1, state.as_ref())?;
                         if !initialized {
+                            new_state.verify_slim_root().map_err(|e| {
+                                ContractError::InvalidUpdateWithInfo {
+                                    reason: format!("Initial slim root invariant failed: {}", e),
+                                }
+                            })?;
+                            new_state
+                                .verify_with_section(&parameters, None)
+                                .map_err(|e| ContractError::InvalidUpdateWithInfo {
+                                    reason: format!("Initial state verification failed: {}", e),
+                                })?;
                             chat_state = new_state;
                             chat_state.normalize(&parameters).map_err(|e| {
                                 ContractError::InvalidUpdateWithInfo {
@@ -178,18 +207,19 @@ impl ContractInterface for Contract {
                                     reason: e.to_string(),
                                 })?;
                         }
+                        any_applied = true;
                         full_verify = true;
                     }
                     if !delta.as_ref().is_empty() {
                         check_size(delta.as_ref(), MAX_STATE_BYTES, "delta")?;
-                        let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(delta.as_ref())
-                            .map_err(|e| ContractError::Deser(e.to_string()))?;
+                        let delta = decode_exact!(ChatBoardStateV1Delta, delta.as_ref())?;
                         chat_state
                             .apply_delta(&chat_state.clone(), &parameters, &Some(delta))
                             .map_err(|e| ContractError::InvalidUpdateWithInfo {
                                 reason: e.to_string(),
                             })?;
                         initialized = true;
+                        any_applied = true;
                         full_verify = true;
                     }
                 }
@@ -201,16 +231,16 @@ impl ContractInterface for Contract {
             return Ok(UpdateModification::valid(Vec::new().into()));
         }
 
-        // State merges and deltas that touch authority, members or messages
-        // can invalidate cross-part invariants; only a topic-index delta on an
-        // index board can skip the full verification. The topic part already
-        // validated every record it applied.
+        // State merges, deltas that touch authority/config/ownership, and
+        // empty/no-op updates against an existing state all undergo full
+        // verification. Only a topic-index delta on an already-initialized
+        // index board can use the incremental fast path.
         chat_state
             .verify_slim_root()
             .map_err(|e| ContractError::InvalidUpdateWithInfo {
                 reason: format!("Slim root invariant failed: {}", e),
             })?;
-        if full_verify {
+        if full_verify || !any_applied {
             chat_state
                 .verify_with_section(&parameters, None)
                 .map_err(|e| ContractError::InvalidUpdateWithInfo {
@@ -231,15 +261,13 @@ impl ContractInterface for Contract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, freenet_stdlib::prelude::ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters = decode_exact!(ChatBoardParametersV1, parameters.as_ref())?;
         let state = state.as_ref();
         if state.is_empty() {
             return Ok(StateSummary::from(vec![]));
         }
         check_size(state, MAX_STATE_BYTES, "state")?;
-        let state = from_reader::<ChatBoardStateV1, &[u8]>(state)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let state = decode_exact!(ChatBoardStateV1, state)?;
         let summary = state.summarize(&state, &parameters);
         let mut summary_bytes = vec![];
         into_writer(&summary, &mut summary_bytes)
@@ -253,21 +281,18 @@ impl ContractInterface for Contract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, freenet_stdlib::prelude::ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters = decode_exact!(ChatBoardParametersV1, parameters.as_ref())?;
+        check_size(state.as_ref(), MAX_STATE_BYTES, "state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(vec![]));
         }
-        check_size(state.as_ref(), MAX_STATE_BYTES, "state")?;
-        check_size(summary.as_ref(), MAX_STATE_BYTES, "summary")?;
-        let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let chat_state = decode_exact!(ChatBoardStateV1, state.as_ref())?;
         let summary = if summary.as_ref().is_empty() {
             let empty = ChatBoardStateV1::default();
             empty.summarize(&empty, &parameters)
         } else {
-            from_reader::<ChatBoardStateV1Summary, &[u8]>(summary.as_ref())
-                .map_err(|e| ContractError::Deser(e.to_string()))?
+            decode_exact!(ChatBoardStateV1Summary, summary.as_ref())?
         };
         let delta = chat_state.delta(&chat_state, &parameters, &summary);
         match delta {

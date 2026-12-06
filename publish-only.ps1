@@ -10,7 +10,10 @@
 [CmdletBinding()]
 param(
     # Directory with web.contract.wasm, webapp.parameters, webapp.state.
-    [string]$StateDir = (Join-Path $env:APPDATA 'fora'),
+    [string]$StateDir = $(
+        $cfgRoot = if ($env:APPDATA) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
+        Join-Path $cfgRoot 'fora'
+    ),
     # Optional explicit path to fdev(.exe).
     [string]$Fdev,
     # WebSocket API port of another node (for example the Oracle tunnel on
@@ -20,34 +23,39 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
+$isWin = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$localAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $homeDir '.local/share' }
+$tempDir = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
 
 function Find-Fdev {
     param([string]$Explicit)
 
+    $path = $null
     if ($Explicit) {
         if (-not (Test-Path $Explicit)) {
             throw "fdev not found at $Explicit"
         }
-        return $Explicit
+        $path = (Resolve-Path $Explicit).Path
+    } else {
+        $candidates = @(
+            (Get-Command fdev -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+            (Join-Path $localAppDataDir 'freenet/bin/fdev.exe'),
+            (Join-Path $homeDir '.cargo/bin/fdev.exe'),
+            (Join-Path $homeDir '.cargo/bin/fdev'),
+            (Join-Path $homeDir 'code/freenet/bin/fdev')
+        ) | Where-Object { $_ -and (Test-Path $_) }
+
+        if (-not $candidates) {
+            throw "fdev not found. Install it or pass -Fdev <path>."
+        }
+        $path = $candidates | Select-Object -First 1
     }
 
-    $candidates = @(
-        (Get-Command fdev -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
-        (Join-Path $env:LOCALAPPDATA 'freenet\bin\fdev.exe'),
-        (Join-Path $env:USERPROFILE '.cargo\bin\fdev.exe'),
-        (Join-Path $env:USERPROFILE '.cargo\bin\fdev')
-    ) | Where-Object { $_ -and (Test-Path $_) }
-
-    if (-not $candidates) {
-        throw "fdev not found. Install it or pass -Fdev <path>."
-    }
-
-    $path = $candidates | Select-Object -First 1
-
-    # PowerShell can treat an extensionless binary as a document. Copy it to a
-    # .exe so Start-Process sees a native executable.
-    if ($path -notmatch '\.exe$') {
-        $copy = Join-Path $env:TEMP 'fdev-publish-only.exe'
+    # PowerShell on Windows can treat an extensionless binary as a document.
+    # Copy it to a .exe so it invokes as a native executable.
+    if ($isWin -and $path -notmatch '\.exe$') {
+        $copy = Join-Path $tempDir 'fdev-publish-only.exe'
         Copy-Item $path $copy -Force
         return $copy
     }
@@ -61,7 +69,7 @@ $metadata = Join-Path $StateDir 'webapp.metadata'
 
 foreach ($file in @($code, $parameters, $state)) {
     if (-not (Test-Path $file)) {
-        throw "Missing $file. Run ``deploy-tool deploy`` first."
+        throw "Missing $file. Run ``pwsh ./deploy-fast.ps1`` first."
     }
 }
 
@@ -91,7 +99,7 @@ $newestSource = $sourceRoots |
     ForEach-Object {
         Get-ChildItem $_ -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object {
-                $_.FullName -notmatch '[\\/](node_modules|target|dist|\.git)[\\/]'
+                $_.FullName -notmatch '[\\/](node_modules|target|dist|\.git|\.dioxus|test-results|playwright-report|blob-report)[\\/]'
             }
     } |
     Sort-Object LastWriteTime -Descending |
@@ -101,7 +109,7 @@ if ($newestSource -and (Test-Path $metadata)) {
     $meta = Get-Item $metadata
     if ($newestSource.LastWriteTime -gt $meta.LastWriteTime.AddSeconds(2)) {
         Write-Warning (("Sources changed after the last build ({0}: {1}). " +
-            "Run ``deploy-tool deploy`` instead.") -f `
+            "Run ``pwsh ./deploy-fast.ps1`` instead.") -f `
             $newestSource.FullName, $newestSource.LastWriteTime)
     }
 }

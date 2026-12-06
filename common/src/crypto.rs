@@ -180,6 +180,9 @@ pub struct ForaSigningKey {
     seed: [u8; 32],
     cached_vks: OnceLock<VerifyingKeySet>,
     cached_id: OnceLock<KeySetId>,
+    cached_default_sks: OnceLock<SigningKeySet>,
+    cached_gov_sks: OnceLock<SigningKeySet>,
+    cached_kem_pk: OnceLock<KemPublicKey>,
 }
 
 impl ForaSigningKey {
@@ -188,6 +191,9 @@ impl ForaSigningKey {
             seed: *seed,
             cached_vks: OnceLock::new(),
             cached_id: OnceLock::new(),
+            cached_default_sks: OnceLock::new(),
+            cached_gov_sks: OnceLock::new(),
+            cached_kem_pk: OnceLock::new(),
         }
     }
 
@@ -199,17 +205,27 @@ impl ForaSigningKey {
         &self.seed
     }
 
+    fn default_signing_key_set(&self) -> &SigningKeySet {
+        self.cached_default_sks
+            .get_or_init(|| signing_key_set_from_seed(&self.seed, REQUIRED_DEFAULT))
+    }
+
+    fn governance_signing_key_set(&self) -> &SigningKeySet {
+        self.cached_gov_sks
+            .get_or_init(|| signing_key_set_from_seed(&self.seed, REQUIRED_GOVERNANCE))
+    }
+
     /// Canonical 3-algorithm verifying key set (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
     pub fn verifying_key(&self) -> VerifyingKeySet {
         self.cached_vks
-            .get_or_init(|| signing_key_set_from_seed(&self.seed, IDENTITY_KEY_ALGS).verifying_keys())
+            .get_or_init(|| self.governance_signing_key_set().verifying_keys())
             .clone()
     }
 
     /// 2-algorithm verifying key set (`Ed25519 + ML-DSA-65`) for ephemeral
     /// invite tokens (fast keygen, never needs SLH-DSA).
     pub fn token_verifying_key(&self) -> VerifyingKeySet {
-        signing_key_set_from_seed(&self.seed, TOKEN_KEY_ALGS).verifying_keys()
+        self.default_signing_key_set().verifying_keys()
     }
 
     /// 32-byte [`KeySetId`] committing to all algorithms in [`Self::verifying_key`].
@@ -226,7 +242,7 @@ impl ForaSigningKey {
 
     /// Sign a CBOR-serializable payload with `HYBRID_DEFAULT` (`Ed25519 + ML-DSA-65`).
     pub fn sign_cbor<T: Serialize>(&self, domain: &[u8], value: &T) -> SignatureSet {
-        sign_cbor_with_seed(domain, value, &self.seed, REQUIRED_DEFAULT)
+        sign_cbor(domain, value, self.default_signing_key_set())
     }
 
     /// Sign a CBOR-serializable payload with an explicit algorithm list.
@@ -236,20 +252,36 @@ impl ForaSigningKey {
         value: &T,
         algs: &[AlgId],
     ) -> SignatureSet {
-        sign_cbor_with_seed(domain, value, &self.seed, algs)
+        if algs == REQUIRED_DEFAULT {
+            sign_cbor(domain, value, self.default_signing_key_set())
+        } else if algs == REQUIRED_GOVERNANCE {
+            sign_cbor(domain, value, self.governance_signing_key_set())
+        } else {
+            sign_cbor_with_seed(domain, value, &self.seed, algs)
+        }
     }
 
     /// Sign an irreversible governance payload with `REQUIRED_GOVERNANCE`
     /// (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
     pub fn sign_governance_cbor<T: Serialize>(&self, domain: &[u8], value: &T) -> SignatureSet {
-        sign_cbor_with_seed(domain, value, &self.seed, REQUIRED_GOVERNANCE)
+        sign_cbor(domain, value, self.governance_signing_key_set())
     }
 
     /// Sign raw bytes with an explicit algorithm list.
     pub fn sign_raw(&self, domain: &[u8], payload: &[u8], algs: &[AlgId]) -> SignatureSet {
-        signing_key_set_from_seed(&self.seed, algs)
-            .sign(domain, payload)
-            .expect("signing with valid SigningKeySet should not fail")
+        if algs == REQUIRED_DEFAULT {
+            self.default_signing_key_set()
+                .sign(domain, payload)
+                .expect("signing with valid SigningKeySet should not fail")
+        } else if algs == REQUIRED_GOVERNANCE {
+            self.governance_signing_key_set()
+                .sign(domain, payload)
+                .expect("signing with valid SigningKeySet should not fail")
+        } else {
+            signing_key_set_from_seed(&self.seed, algs)
+                .sign(domain, payload)
+                .expect("signing with valid SigningKeySet should not fail")
+        }
     }
 
     /// Derive the hybrid `X25519 + ML-KEM-768` [`KemSecretKey`] from this seed.
@@ -259,7 +291,9 @@ impl ForaSigningKey {
 
     /// Derive the hybrid `X25519 + ML-KEM-768` [`KemPublicKey`] from this seed.
     pub fn kem_public_key(&self) -> KemPublicKey {
-        self.kem_secret_key().public_key().clone()
+        self.cached_kem_pk
+            .get_or_init(|| self.kem_secret_key().public_key().clone())
+            .clone()
     }
 }
 
@@ -271,6 +305,9 @@ impl Clone for ForaSigningKey {
         }
         if let Some(id) = self.cached_id.get() {
             let _ = cloned.cached_id.set(*id);
+        }
+        if let Some(kem_pk) = self.cached_kem_pk.get() {
+            let _ = cloned.cached_kem_pk.set(kem_pk.clone());
         }
         cloned
     }

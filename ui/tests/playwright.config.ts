@@ -8,9 +8,9 @@ import { defineConfig, devices } from "@playwright/test";
 //
 // Then: cd ui/tests && npm test
 //
-// `example-data` seeds five boards; `no-sync` keeps the tests off the node.
-// Playwright starts the server itself unless one is already listening
-// (test-e2e.ps1 starts one locally). On CI, `dx` comes from the Nix shell.
+// `example-data` seeds fixture boards; `no-sync` keeps the tests off the node.
+// Playwright builds and serves the static bundle via serve-example.mjs unless
+// one is already listening (or SKIP_DX_BUILD=1 reuses an existing bundle).
 const webServerCommand =
   process.env.PLAYWRIGHT_WEB_SERVER_COMMAND ??
   "node ./tests/serve-example.mjs";

@@ -50,3 +50,30 @@ if echo "$WASM_FILES" | grep -qx 'ui/public/contracts/fora_dm_delegate.wasm'; th
         exit 1
     fi
 fi
+
+# Guard the 8 forum-family contracts tracked in legacy_contracts.toml.
+FORUM_WASMS=$(echo "$WASM_FILES" | grep -E '^ui/public/contracts/fora_(contract|section_contract|topic_contract|member_contract|profile_contract|secret_contract|moderation_contract|activity_contract)\.wasm$' || true)
+if [ -n "$FORUM_WASMS" ] && [ "${FORA_ALLOW_WASM_COMMIT:-0}" != "1" ]; then
+    if ! git diff --cached --name-only -- 'legacy_contracts.toml' | grep -q .; then
+        echo ""
+        echo "BLOCKED: Forum contract WASM(s) staged without staging legacy_contracts.toml:"
+        echo "$FORUM_WASMS" | sed 's/^/  /'
+        echo ""
+        echo "If intentional: run \`cargo make add-contracts <ver> \"<desc>\"\` BEFORE rebuilding and stage legacy_contracts.toml,"
+        echo "or re-run with FORA_ALLOW_WASM_COMMIT=1 if no legacy carry-forward entry is required."
+        echo "If accidental: git restore --staged ui/public/contracts/ && git checkout HEAD -- ui/public/contracts/"
+        exit 1
+    fi
+fi
+
+# Guard the 5 standalone contracts that are not tracked in legacy_contracts.toml (rebuilding re-keys them).
+STANDALONE_WASMS=$(echo "$WASM_FILES" | grep -E '^ui/public/contracts/fora_(blob|dm_contract|dm_inbox_contract|directory_contract|vault_contract)\.wasm$' || true)
+if [ -n "$STANDALONE_WASMS" ] && [ "${FORA_ALLOW_WASM_COMMIT:-0}" != "1" ]; then
+    echo ""
+    echo "BLOCKED: Standalone contract WASM(s) staged (changing bytes re-keys the contract on Freenet):"
+    echo "$STANDALONE_WASMS" | sed 's/^/  /'
+    echo ""
+    echo "If this re-key is intentional, commit with: FORA_ALLOW_WASM_COMMIT=1 git commit ..."
+    echo "If accidental: git restore --staged ui/public/contracts/ && git checkout HEAD -- ui/public/contracts/"
+    exit 1
+fi

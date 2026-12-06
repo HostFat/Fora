@@ -1,7 +1,6 @@
 use crate::board_data::BoardData;
 use crate::components::app::freenet_api::board_synchronizer::BoardSynchronizer;
 use crate::components::app::freenet_api::error::SynchronizerError;
-use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, PENDING_INVITES, WEB_API};
 use crate::constants::{load_contract_code, WasmAsset};
@@ -44,7 +43,7 @@ pub async fn handle_get_response(
     }
 
     // First try to find the owner_vk from SYNC_INFO
-    let owner_vk = SYNC_INFO.read().get_owner_vk_for_instance_id(key.id());
+    let owner_vk = SYNC_INFO.peek().get_owner_vk_for_instance_id(key.id());
 
     // If we couldn't find it in SYNC_INFO, try fallback mechanisms
     let owner_vk = if owner_vk.is_none() {
@@ -55,7 +54,7 @@ pub async fn handle_get_response(
         );
 
         // First try PENDING_INVITES
-        let pending_invites = PENDING_INVITES.read();
+        let pending_invites = PENDING_INVITES.peek();
         let mut found_owner_vk = None;
 
         for (owner_key, _) in pending_invites.map.iter() {
@@ -73,7 +72,7 @@ pub async fn handle_get_response(
 
         // If not in pending invites, try boards (for refresh after suspension)
         if found_owner_vk.is_none() {
-            let boards = BOARDS.read();
+            let boards = BOARDS.peek();
             for (owner_key, board_data) in boards.map.iter() {
                 if board_data.contract_key.id() == key.id() {
                     info!(
@@ -94,7 +93,7 @@ pub async fn handle_get_response(
     // Now check if this is for a pending invitation or an existing board needing refresh
     if let Some(owner_vk) = owner_vk {
         let is_pending_invite = PENDING_INVITES
-            .read()
+            .peek()
             .map
             .get(&owner_vk)
             .is_some_and(|join| !matches!(join.status, PendingBoardStatus::Subscribed))
@@ -102,7 +101,7 @@ pub async fn handle_get_response(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&owner_vk);
-        let is_existing_board = BOARDS.read().map.contains_key(&owner_vk);
+        let is_existing_board = BOARDS.peek().map.contains_key(&owner_vk);
 
         if is_pending_invite {
             info!("This is a subscription for a pending invitation, adding state");
@@ -133,7 +132,7 @@ pub async fn handle_get_response(
                 }
             }
             let Some(invite_snapshot) = PENDING_INVITES
-                .read()
+                .peek()
                 .map
                 .get(&owner_vk)
                 .filter(|join| !matches!(join.status, PendingBoardStatus::Subscribed))
@@ -546,11 +545,6 @@ pub async fn handle_get_response(
                 // Subscription confirmation happens when handle_put_response() in
                 // put_response.rs processes the reply from the node.
 
-                // Mark initial sync complete for notifications
-                crate::util::defer(move || {
-                    mark_initial_sync_complete(&owner_vk);
-                });
-
                 // Load our secret shard (for private/restricted boards) and the
                 // board-wide moderation shard immediately once the invite join succeeds.
                 wasm_bindgen_futures::spawn_local(async move {
@@ -625,10 +619,10 @@ pub async fn handle_get_response(
 
                     // If the initial delegate load hasn't finished yet, mark_needs_sync's
                     // immediate save will skip; wait for BOARDS_LOADED and persist once.
-                    if !*crate::components::app::BOARDS_LOADED.read() {
+                    if !*crate::components::app::BOARDS_LOADED.peek() {
                         wasm_bindgen_futures::spawn_local(async move {
                             for _ in 0..40 {
-                                if *crate::components::app::BOARDS_LOADED.read() {
+                                if *crate::components::app::BOARDS_LOADED.peek() {
                                     break;
                                 }
                                 futures_timer::Delay::new(std::time::Duration::from_millis(250))
@@ -669,7 +663,6 @@ pub async fn handle_get_response(
             crate::util::defer(move || {
                 let mut merged_ok = false;
                 let mut distributed_secrets = false;
-                let mut synced_state_snapshot: Option<ChatBoardStateV1> = None;
                 BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner_vk) {
                         // Create parameters for merge
@@ -693,7 +686,6 @@ pub async fn handle_get_response(
                             board_data.decrypt_pq_board_secrets();
                             board_data.decrypt_category_secrets();
                             merged_ok = true;
-                            synced_state_snapshot = Some(board_data.board_state.clone());
                         } else {
                             // An HD-vault restored or backup-imported board starts from
                             // an unsigned placeholder (`owner_member_id == [0; 32]`).
@@ -785,7 +777,6 @@ pub async fn handle_get_response(
                                     }
 
                                     merged_ok = true;
-                                    synced_state_snapshot = Some(board_data.board_state.clone());
                                 }
                                 Err(e) => {
                                     error!(
@@ -799,21 +790,14 @@ pub async fn handle_get_response(
                     }
                 });
 
-                // Update sync info and document title after BOARDS.with_mut completes.
-                // Advance last_synced_state when no local unacked delta is pending so
-                // ProcessBoards does not send a redundant echo Update for remote state.
-                let has_pending_local_sync =
-                    crate::components::app::NEEDS_SYNC.peek().contains(&owner_vk);
+                // Record the actual network snapshot (`retrieved_state`, NOT the
+                // merged local+remote state) as `last_synced_state` so any unpushed
+                // local edits or newly distributed secrets still diff cleanly and
+                // get published on the next sync tick without echoing remote data.
                 SYNC_INFO.with_mut(|sync_info| {
                     sync_info.update_sync_status(&owner_vk, BoardSyncStatus::Subscribed);
-                    if merged_ok
-                        && !distributed_secrets
-                        && !has_pending_local_sync
-                        && !sync_info.has_unacked(&owner_vk)
-                    {
-                        if let Some(ref synced_state) = synced_state_snapshot {
-                            sync_info.update_last_synced_state(&owner_vk, synced_state);
-                        }
+                    if merged_ok {
+                        sync_info.update_last_synced_state(&owner_vk, &retrieved_state);
                     }
                 });
                 crate::components::app::document_title::update_document_title();
