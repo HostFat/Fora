@@ -1539,26 +1539,8 @@ impl Boards {
                     .as_ref()
                     .is_some_and(is_scrubbed_signing_key);
 
-                let self_is_placeholder = self_board_data.spectator
-                    && self_board_data.board_state.members.members.is_empty()
-                    && self_board_data.board_state.topics.entries.is_empty()
-                    && self_board_data.board_state.sections.sections.is_empty()
-                    && self_board_data
-                        .board_state
-                        .configuration
-                        .configuration
-                        .configuration_version
-                        == 0;
-                let incoming_is_placeholder = board_data.spectator
-                    && board_data.board_state.members.members.is_empty()
-                    && board_data.board_state.topics.entries.is_empty()
-                    && board_data.board_state.sections.sections.is_empty()
-                    && board_data
-                        .board_state
-                        .configuration
-                        .configuration
-                        .configuration_version
-                        == 0;
+                let self_is_placeholder = self_board_data.is_placeholder_state();
+                let incoming_is_placeholder = board_data.is_placeholder_state();
 
                 if self_board_data.spectator && !board_data.spectator {
                     // Upgrading a read-only preview into a real joined board.
@@ -1579,28 +1561,41 @@ impl Boards {
                         }
                     }
                     merge_local_board_fields(self_board_data, &board_data, true, !incoming_self_scrubbed);
-                    if self_is_placeholder {
+                    if self_is_placeholder && !incoming_is_placeholder {
                         self_board_data.board_state = board_data.board_state;
-                    } else if let Err(e) = self_board_data.board_state.merge(
-                        &self_board_data.board_state.clone(),
-                        &ChatBoardParametersV1 { owner: vk },
-                        &board_data.board_state,
-                    ) {
-                        dioxus::logger::tracing::warn!(
-                            "Replacing spectator board state after merge error for {:?}: {e}",
-                            MemberId::from(&vk)
-                        );
-                        self_board_data.board_state = board_data.board_state;
+                    } else if !self_is_placeholder && !incoming_is_placeholder {
+                        let mut candidate = self_board_data.board_state.clone();
+                        if let Err(e) = candidate.merge(
+                            &self_board_data.board_state,
+                            &ChatBoardParametersV1 { owner: vk },
+                            &board_data.board_state,
+                        ) {
+                            dioxus::logger::tracing::warn!(
+                                "Replacing spectator board state after merge error for {:?}: {e}",
+                                MemberId::from(&vk)
+                            );
+                            self_board_data.board_state = board_data.board_state;
+                        } else {
+                            self_board_data.board_state = candidate;
+                        }
                     }
                 } else if !self_board_data.spectator && board_data.spectator {
                     // Never downgrade a joined board to spectator or overwrite its
                     // signing key with an ephemeral preview key.
-                    if !incoming_is_placeholder {
-                        let _ = self_board_data.board_state.merge(
-                            &self_board_data.board_state.clone(),
-                            &ChatBoardParametersV1 { owner: vk },
-                            &board_data.board_state,
-                        );
+                    if self_is_placeholder && !incoming_is_placeholder {
+                        self_board_data.board_state = board_data.board_state;
+                    } else if !self_is_placeholder && !incoming_is_placeholder {
+                        let mut candidate = self_board_data.board_state.clone();
+                        if candidate
+                            .merge(
+                                &self_board_data.board_state,
+                                &ChatBoardParametersV1 { owner: vk },
+                                &board_data.board_state,
+                            )
+                            .is_ok()
+                        {
+                            self_board_data.board_state = candidate;
+                        }
                     }
                 } else {
                     let switched_identity =
@@ -1625,14 +1620,16 @@ impl Boards {
                         }
                     }
                     merge_local_board_fields(self_board_data, &board_data, false, switched_identity);
-                    if self_is_placeholder {
+                    if self_is_placeholder && !incoming_is_placeholder {
                         self_board_data.board_state = board_data.board_state;
-                    } else if !incoming_is_placeholder {
-                        self_board_data.board_state.merge(
-                            &self_board_data.board_state.clone(),
+                    } else if !self_is_placeholder && !incoming_is_placeholder {
+                        let mut candidate = self_board_data.board_state.clone();
+                        candidate.merge(
+                            &self_board_data.board_state,
                             &ChatBoardParametersV1 { owner: vk },
                             &board_data.board_state,
                         )?;
+                        self_board_data.board_state = candidate;
                     }
                 }
             }
@@ -2888,5 +2885,58 @@ mod key_vault_tests {
             .forgotten_profiles
             .insert("p1".to_string(), 10);
         assert!(base != changed_forgotten);
+    }
+
+    #[test]
+    fn merge_replaces_non_spectator_vault_placeholder_and_preserves_real_state() {
+        let owner_sk = make_signing_key(111);
+
+        let mut real_boards = empty_boards();
+        let vk = real_boards.create_new_board_with_name(
+            owner_sk,
+            "Real Forum".to_string(),
+            "Alice".to_string(),
+            false,
+        );
+        let real_board = real_boards.map.get(&vk).unwrap().clone();
+        assert!(!real_board.is_placeholder_state());
+
+        // Construct an HD-vault placeholder (spectator = false, default unsigned
+        // configuration with owner_member_id = [0; 32], plus cached_name and
+        // even partially populated owner_keys as observed after a failed merge).
+        let mut placeholder_board = real_board.clone();
+        let mut placeholder_state = ChatBoardStateV1::default();
+        placeholder_state.owner_keys = real_board.board_state.owner_keys.clone();
+        placeholder_state.configuration.configuration.display.name =
+            fora_core::board_state::privacy::SealedBytes::public(b"Real Forum".to_vec());
+        placeholder_board.board_state = placeholder_state;
+        assert!(placeholder_board.is_placeholder_state());
+
+        // Merging a real board into a non-spectator placeholder replaces the state cleanly.
+        let mut target_placeholder = empty_boards();
+        target_placeholder.map.insert(vk, placeholder_board.clone());
+        target_placeholder
+            .merge(real_boards.clone())
+            .expect("real board must replace non-spectator placeholder cleanly");
+        let healed = target_placeholder.map.get(&vk).unwrap();
+        assert!(!healed.is_placeholder_state());
+        assert_eq!(
+            healed.board_state.configuration.configuration.owner_member_id,
+            MemberId::from(&vk)
+        );
+
+        // Merging a placeholder into a real board must never overwrite the real state.
+        let mut incoming_placeholder = empty_boards();
+        incoming_placeholder.map.insert(vk, placeholder_board);
+        let mut target_real = real_boards.clone();
+        target_real
+            .merge(incoming_placeholder)
+            .expect("placeholder must not break or overwrite real board");
+        let preserved = target_real.map.get(&vk).unwrap();
+        assert!(!preserved.is_placeholder_state());
+        assert_eq!(
+            preserved.board_state.configuration,
+            real_board.board_state.configuration
+        );
     }
 }

@@ -693,17 +693,50 @@ pub async fn handle_get_response(
                             merged_ok = true;
                             synced_state_snapshot = Some(board_data.board_state.clone());
                         } else {
-                            // Merge the retrieved state into the existing state
-                            match board_data.board_state.merge(
-                                &current_state,
-                                &params,
-                                &retrieved_state,
-                            ) {
-                                Ok(_) => {
-                                    info!(
-                                        "Successfully merged refreshed state for board {:?}",
-                                        MemberId::from(owner_vk)
-                                    );
+                            // An HD-vault restored or backup-imported board starts from
+                            // an unsigned placeholder (`owner_member_id == [0; 32]`).
+                            // Merging into it would populate `owner_keys` and then fail
+                            // on `configuration` with "Cannot change the owner_member_id",
+                            // leaving a half-mutated unpublishable state. Replace it
+                            // atomically once the fetched state verifies, and for normal
+                            // boards merge into a scratch clone so failed merges never
+                            // partially mutate `board_data.board_state`.
+                            let apply_result: Result<ChatBoardStateV1, String> =
+                                if board_data.is_placeholder_state() {
+                                    if crate::board_data::is_placeholder_board_state(
+                                        &retrieved_state,
+                                        &owner_vk,
+                                    ) {
+                                        Err(
+                                            "Ignoring uninitialized placeholder state from GET"
+                                                .to_string(),
+                                        )
+                                    } else {
+                                        retrieved_state
+                                            .verify_with_section(&params, None)
+                                            .map(|()| retrieved_state.clone())
+                                    }
+                                } else {
+                                    let mut candidate = current_state.clone();
+                                    candidate
+                                        .merge(&current_state, &params, &retrieved_state)
+                                        .map(|()| candidate)
+                                };
+                            match apply_result {
+                                Ok(next_state) => {
+                                    let was_placeholder = board_data.is_placeholder_state();
+                                    board_data.board_state = next_state;
+                                    if was_placeholder {
+                                        info!(
+                                            "Replaced placeholder state with verified network state for board {:?}",
+                                            MemberId::from(owner_vk)
+                                        );
+                                    } else {
+                                        info!(
+                                            "Successfully merged refreshed state for board {:?}",
+                                            MemberId::from(owner_vk)
+                                        );
+                                    }
                                     // Migration: capture self membership data for old boards
                                     board_data.capture_self_membership_data(&params);
 

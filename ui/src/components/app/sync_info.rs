@@ -218,7 +218,10 @@ impl SyncInfo {
         for (key, board_data) in boards.map.iter() {
             // A read-only visitor never puts its empty state: the board is
             // fetched with a GET and the local identity is not published.
-            if board_data.spectator {
+            // Likewise, an HD-vault restored or backup-imported placeholder
+            // (`owner_member_id == [0; 32]`) must NEVER be PUT; it is fetched
+            // via `placeholder_boards_awaiting_fetch()`.
+            if board_data.spectator || board_data.is_placeholder_state() {
                 if !self.map.contains_key(key) {
                     self.register_new_board(*key);
                 }
@@ -272,6 +275,50 @@ impl SyncInfo {
         boards_awaiting_subscription
     }
 
+    /// Returns non-spectator placeholder boards (e.g. restored from HD vault or
+    /// imported from a backup) that are disconnected or timed out waiting for
+    /// their first verified `GET` response. These boards MUST be fetched via
+    /// `ContractRequest::Get` (never `ContractRequest::Put`).
+    pub fn placeholder_boards_awaiting_fetch(&mut self) -> Vec<KeySetId> {
+        let mut placeholders = Vec::new();
+        let boards = BOARDS.read();
+        let current_time = now_ms();
+
+        for (key, board_data) in boards.map.iter() {
+            if board_data.spectator || !board_data.is_placeholder_state() {
+                continue;
+            }
+            if !self.map.contains_key(key) {
+                self.register_new_board(*key);
+            }
+            let sync_info = self.map.get(key).unwrap();
+            if sync_info.sync_status == BoardSyncStatus::Disconnected {
+                placeholders.push(*key);
+            } else if sync_info.sync_status == BoardSyncStatus::Subscribing {
+                if let Some(started_at) = sync_info.subscribing_since {
+                    let elapsed_ms = current_time - started_at;
+                    if elapsed_ms >= REPUT_DELAY_MS as f64 {
+                        warn!(
+                            "Placeholder fetch timeout for board {:?} after {:.1}s - will retry GET",
+                            MemberId::from(*key),
+                            elapsed_ms / 1000.0
+                        );
+                        placeholders.push(*key);
+                    }
+                }
+            }
+        }
+
+        for key in &placeholders {
+            if let Some(sync_info) = self.map.get_mut(key) {
+                sync_info.sync_status = BoardSyncStatus::Disconnected;
+                sync_info.subscribing_since = None;
+            }
+        }
+
+        placeholders
+    }
+
     /// Returns a list of boards for which an update should be sent to the network,
     /// automatically updates the last_synced_state for each board
     pub fn needs_to_send_update(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
@@ -310,8 +357,8 @@ impl SyncInfo {
         );
 
         for (key, board_data) in boards.map.iter() {
-            // A read-only visitor has nothing to publish.
-            if board_data.spectator {
+            // A read-only visitor or unhydrated placeholder has nothing to publish.
+            if board_data.spectator || board_data.is_placeholder_state() {
                 continue;
             }
             // Register new boards automatically

@@ -980,39 +980,51 @@ impl ResponseHandler {
             // A board loaded from the delegate may have been created with an
             // older contract build. Put the state back first: the node must
             // cache the WASM and parameters before a subscribe can succeed.
+            // Do NOT send Subscribe immediately after Put — `handle_put_response`
+            // subscribes once the node confirms the Put and caches the contract
+            // (avoiding "contract WASM/parameters not cached locally" races).
+            // For placeholder states, `republish_board` sends a subscribing GET
+            // instead of a PUT.
             if let Some((_, state)) = states_for_put.iter().find(|(key, _)| key == &board_key) {
                 match republish_board(board_key, state).await {
-                    Ok(()) => info!(
-                        "Re-published board state for {:?}",
-                        owner_vk_to_contract_key(&board_key).id()
-                    ),
-                    Err(e) => error!(
-                        "Failed to re-publish board {:?}: {}",
-                        owner_vk_to_contract_key(&board_key).id(),
-                        e
-                    ),
+                    Ok(()) => {
+                        info!(
+                            "Initiated sync for loaded board {:?}",
+                            owner_vk_to_contract_key(&board_key).id()
+                        );
+                        flags.subscriptions_initiated = true;
+                    }
+                    Err(e) => {
+                        error!(
+                            "Failed to re-publish board {:?}: {}",
+                            owner_vk_to_contract_key(&board_key).id(),
+                            e
+                        );
+                        let err_msg = e.clone();
+                        crate::util::defer(move || {
+                            SYNC_INFO.write().update_sync_status(
+                                &board_key,
+                                BoardSyncStatus::Error(err_msg),
+                            );
+                        });
+                    }
                 }
-            }
-
-            // Get contract key and subscribe
-            let contract_key = owner_vk_to_contract_key(&board_key);
-            if let Err(e) = self
-                .board_synchronizer
-                .subscribe_to_contract(&contract_key)
-                .await
-            {
-                error!(
-                    "Failed to subscribe to loaded board {:?}: {}",
-                    contract_key.id(),
-                    e
-                );
             } else {
-                info!(
-                    "Successfully sent subscribe request for loaded board {:?}",
-                    contract_key.id()
-                );
-                // Mark that subscriptions were initiated so timeout monitoring can be scheduled
-                flags.subscriptions_initiated = true;
+                // Defensive fallback if no state snapshot was collected.
+                let contract_key = owner_vk_to_contract_key(&board_key);
+                if let Err(e) = self
+                    .board_synchronizer
+                    .subscribe_to_contract(&contract_key)
+                    .await
+                {
+                    error!(
+                        "Failed to subscribe to loaded board {:?}: {}",
+                        contract_key.id(),
+                        e
+                    );
+                } else {
+                    flags.subscriptions_initiated = true;
+                }
             }
         }
 
@@ -1040,6 +1052,12 @@ impl ResponseHandler {
 /// Put a board state to the node with the bundled contract. Used after a
 /// contract re-key so a board loaded from the delegate has a contract the
 /// node can update.
+///
+/// If `state` is still an unsigned local placeholder (e.g. restored from the
+/// HD vault or imported from a backup before its first network `GET`), this
+/// sends a subscribing `ContractRequest::Get` instead of a `Put` — preventing
+/// `InvalidSignature` rejections and letting legacy contract migration recover
+/// the board if needed.
 pub(crate) async fn republish_board(
     owner: KeySetId,
     state: &fora_core::ChatBoardStateV1,
@@ -1048,6 +1066,23 @@ pub(crate) async fn republish_board(
     use freenet_stdlib::prelude::{
         ContractContainer, ContractWasmAPIVersion, Parameters, WrappedContract, WrappedState,
     };
+    if crate::board_data::is_placeholder_board_state(state, &owner) {
+        let contract_key = owner_vk_to_contract_key(&owner);
+        info!(
+            "Board {:?} holds a placeholder state; fetching via GET instead of PUT ({})",
+            fora_core::board_state::member::MemberId::from(owner),
+            contract_key.id()
+        );
+        let request = ContractRequest::Get {
+            key: *contract_key.id(),
+            return_contract_code: true,
+            subscribe: true,
+            blocking_subscribe: false,
+        };
+        return crate::components::app::send_client_request(ClientRequest::ContractOp(request))
+            .await
+            .map_err(|error| error.to_string());
+    }
     let parameters = ChatBoardParametersV1 { owner };
     let code =
         crate::constants::load_contract_code(crate::constants::WasmAsset::BoardContract).await?;

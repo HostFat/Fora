@@ -334,7 +334,24 @@ pub struct BoardData {
     pub standalone: bool,
 }
 
+/// True when `state` is an uninitialized/unsigned local placeholder (such as a
+/// spectator preview stub, an HD-vault restored board, or a backup import
+/// waiting for its first network `GET`) rather than a signed board state whose
+/// configuration belongs to `owner_vk`.
+///
+/// Such a state MUST NEVER be `PUT` to Freenet and MUST be replaced outright
+/// (after verification) instead of `merge()`d when the real state arrives.
+pub fn is_placeholder_board_state(state: &ChatBoardStateV1, owner_vk: &KeySetId) -> bool {
+    state.configuration.configuration.owner_member_id != MemberId::from(owner_vk)
+}
+
 impl BoardData {
+    /// True when this board only holds an uninitialized local placeholder state
+    /// waiting for its first network `GET`.
+    pub fn is_placeholder_state(&self) -> bool {
+        is_placeholder_board_state(&self.board_state, &self.owner_vk)
+    }
+
     /// For a sectioned board, present the union of the parent and child topic
     /// indexes as one index for the read-only UI.
     pub fn with_merged_topics(mut self) -> Self {

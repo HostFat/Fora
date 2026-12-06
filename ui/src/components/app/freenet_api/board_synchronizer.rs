@@ -364,6 +364,57 @@ impl BoardSynchronizer {
 
         info!("Checking for boards that need to be subscribed");
 
+        // Fetch non-spectator placeholder boards (HD-vault restored / imported)
+        // via GET (never PUT) so they retrieve their real signed state and
+        // trigger legacy contract migration if needed.
+        let placeholders_to_fetch = if web_api_available {
+            SYNC_INFO.with_mut(|sync_info| sync_info.placeholder_boards_awaiting_fetch())
+        } else {
+            Vec::new()
+        };
+
+        for owner_vk in placeholders_to_fetch {
+            let contract_key = owner_vk_to_contract_key(&owner_vk);
+            info!(
+                "Fetching placeholder board {:?} via GET (contract ID: {})",
+                MemberId::from(owner_vk),
+                contract_key.id()
+            );
+            let get_request = ContractRequest::Get {
+                key: *contract_key.id(),
+                return_contract_code: true,
+                subscribe: true,
+                blocking_subscribe: false,
+            };
+            if WEB_API.read().is_some() {
+                match crate::components::app::send_client_request(ClientRequest::ContractOp(
+                    get_request,
+                ))
+                .await
+                {
+                    Ok(_) => {
+                        SYNC_INFO.with_mut(|sync_info| {
+                            sync_info
+                                .update_sync_status(&owner_vk, BoardSyncStatus::Subscribing);
+                        });
+                    }
+                    Err(e) => {
+                        error!(
+                            "Error sending GetRequest for placeholder board {:?}: {}",
+                            MemberId::from(owner_vk),
+                            e
+                        );
+                        SYNC_INFO.with_mut(|sync_info| {
+                            sync_info.update_sync_status(
+                                &owner_vk,
+                                BoardSyncStatus::Error(e.to_string()),
+                            );
+                        });
+                    }
+                }
+            }
+        }
+
         // Only check boards_awaiting_subscription if WebAPI is available
         let boards_to_subscribe = if web_api_available {
             SYNC_INFO.with_mut(|sync_info| sync_info.boards_awaiting_subscription())
@@ -617,18 +668,33 @@ impl BoardSynchronizer {
 
         BOARDS.with_mut(|boards| {
             if let Some(board_data) = boards.map.get_mut(&board_owner_vk) {
-                // Update the board state by merging the new state with the existing one
-                match board_data.board_state.merge(
-                    &board_data.board_state.clone(),
-                    &ChatBoardParametersV1 {
-                        owner: board_owner_vk,
-                    },
-                    &state,
-                ) {
-                    Ok(_) => {
-                        let params = ChatBoardParametersV1 {
-                            owner: board_owner_vk,
-                        };
+                let params = ChatBoardParametersV1 {
+                    owner: board_owner_vk,
+                };
+                // Replace unsigned placeholder states atomically (after verifying the
+                // incoming state), and merge normal states into a scratch clone so a
+                // failed merge never leaves `board_data.board_state` half-mutated.
+                let apply_result: Result<ChatBoardStateV1, String> =
+                    if board_data.is_placeholder_state() {
+                        if crate::board_data::is_placeholder_board_state(&state, &board_owner_vk) {
+                            Err(
+                                "Ignoring uninitialized placeholder state in UpdateNotification"
+                                    .to_string(),
+                            )
+                        } else {
+                            state
+                                .verify_with_section(&params, None)
+                                .map(|()| state.clone())
+                        }
+                    } else {
+                        let mut candidate = board_data.board_state.clone();
+                        candidate
+                            .merge(&board_data.board_state, &params, &state)
+                            .map(|()| candidate)
+                    };
+                match apply_result {
+                    Ok(next_state) => {
+                        board_data.board_state = next_state;
                         board_data.decrypt_board_secrets();
                         board_data.decrypt_pq_board_secrets();
                         board_data.decrypt_category_secrets();
@@ -898,9 +964,7 @@ struct UpgradePointerStats {
 }
 
 async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerStats {
-    use fora_core::board_state::upgrade::{
-        AuthorizedUpgradeV1, OptionalUpgradeV1, UpgradeV1,
-    };
+    use fora_core::board_state::upgrade::{AuthorizedUpgradeV1, UpgradeV1};
 
     let migrated_boards: Vec<(KeySetId, ContractKey)> =
         BOARDS.with_mut(|boards| std::mem::take(&mut boards.migrated_boards));
@@ -915,20 +979,23 @@ async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerSt
         let snapshot = {
             let boards = BOARDS.read();
             match boards.map.get(&owner_vk) {
-                Some(board) if board.is_current_owner() => {
+                Some(board) if board.is_current_owner() && !board.is_placeholder_state() => {
                     let new_id = board.contract_key.id().as_bytes().to_vec();
                     let owner_id = board.owner_id();
                     let owner_key = board.owner_key().clone();
-                    let owner_keys = board.board_state.owner_keys.clone();
                     let ownership = board.board_state.ownership.clone();
-                    Some((new_id, owner_id, owner_key, owner_keys, ownership))
+                    let gov_algs = board
+                        .board_state
+                        .governance_sig_algs()
+                        .unwrap_or_else(|_| fora_core::crypto::REQUIRED_GOVERNANCE.to_vec());
+                    Some((new_id, owner_id, owner_key, ownership, gov_algs))
                 }
                 _ => None,
             }
         };
-        let Some((new_id, owner_id, owner_key, owner_keys, ownership)) = snapshot else {
-            // Only the owner can sign the pointer. Other clients should not
-            // report this as a failure.
+        let Some((new_id, owner_id, owner_key, ownership, gov_algs)) = snapshot else {
+            // Only the owner of a synced (non-placeholder) board can sign the
+            // pointer. Other clients should not report this as a failure.
             stats.skipped += 1;
             continue;
         };
@@ -951,16 +1018,29 @@ async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerSt
             new_revision: fora_core::CONTRACT_REVISION,
             created_at: now_ms,
         };
-        let authorized = AuthorizedUpgradeV1::new(upgrade, &owner_key);
-        let upgrade_state = ChatBoardStateV1 {
-            owner_keys,
-            ownership,
-            upgrade: OptionalUpgradeV1(Some(authorized)),
+        let authorized = AuthorizedUpgradeV1::new_with_algs(upgrade, &owner_key, &gov_algs);
+        // Send an `UpdateData::Delta` containing only the upgrade pointer (plus
+        // any ownership chain needed to authenticate a post-transfer owner).
+        // Sending a partial `ChatBoardStateV1 { ..Default::default() }` as
+        // `UpdateData::State` embeds an unsigned default configuration that the
+        // old contract rejects.
+        let ownership_delta = if ownership.is_empty() {
+            None
+        } else {
+            Some(fora_core::board_state::ownership::OwnershipDelta {
+                transfers: ownership.transfers,
+                deactivations: ownership.deactivations,
+                succession_votes: ownership.succession_votes,
+            })
+        };
+        let upgrade_delta = ChatBoardStateV1Delta {
+            ownership: ownership_delta,
+            upgrade: Some(authorized),
             ..Default::default()
         };
         let update_request = ContractRequest::Update {
             key: old_contract_key,
-            data: UpdateData::State(to_cbor_vec(&upgrade_state).into()),
+            data: UpdateData::Delta(to_cbor_vec(&upgrade_delta).into()),
         };
 
         match crate::components::app::send_client_request(ClientRequest::ContractOp(update_request))

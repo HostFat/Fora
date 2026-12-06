@@ -1241,6 +1241,9 @@ pub async fn load_boards_direct() -> Result<usize, String> {
                 crate::components::app::sync_info::BoardSyncStatus::Subscribing,
             );
         });
+        // `republish_board` sends Put for real states (`handle_put_response`
+        // subscribes once the node confirms and caches the contract) or a
+        // subscribing GET for unsigned placeholder states.
         if let Some((_, state)) = states_for_put.iter().find(|(key, _)| key == &board_key) {
             if let Err(e) =
                 crate::components::app::freenet_api::response_handler::republish_board(
@@ -1254,20 +1257,21 @@ pub async fn load_boards_direct() -> Result<usize, String> {
                     e
                 );
             }
-        }
-        let contract_key = crate::util::owner_vk_to_contract_key(&board_key);
-        let subscribe_req = freenet_stdlib::client_api::ClientRequest::ContractOp(
-            freenet_stdlib::client_api::ContractRequest::Subscribe {
-                key: *contract_key.id(),
-                summary: None,
-            },
-        );
-        if let Err(e) = crate::components::app::send_client_request(subscribe_req).await {
-            warn!(
-                "Direct load: failed to subscribe to board {:?}: {}",
-                contract_key.id(),
-                e
+        } else {
+            let contract_key = crate::util::owner_vk_to_contract_key(&board_key);
+            let subscribe_req = freenet_stdlib::client_api::ClientRequest::ContractOp(
+                freenet_stdlib::client_api::ContractRequest::Subscribe {
+                    key: *contract_key.id(),
+                    summary: None,
+                },
             );
+            if let Err(e) = crate::components::app::send_client_request(subscribe_req).await {
+                warn!(
+                    "Direct load: failed to subscribe to board {:?}: {}",
+                    contract_key.id(),
+                    e
+                );
+            }
         }
     }
 
@@ -2230,6 +2234,9 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
                 crate::components::app::sync_info::BoardSyncStatus::Subscribing,
             );
         });
+        // `republish_board` sends Put for real states (`handle_put_response`
+        // subscribes once the node confirms and caches the contract) or a
+        // subscribing GET for unsigned placeholder states.
         if let Some((_, state)) = states_for_put.iter().find(|(key, _)| key == &board_key) {
             if let Err(e) =
                 crate::components::app::freenet_api::response_handler::republish_board(
@@ -2242,19 +2249,20 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
                     crate::util::owner_vk_to_contract_key(&board_key).id()
                 );
             }
-        }
-        let contract_key = crate::util::owner_vk_to_contract_key(&board_key);
-        let subscribe_req = freenet_stdlib::client_api::ClientRequest::ContractOp(
-            freenet_stdlib::client_api::ContractRequest::Subscribe {
-                key: *contract_key.id(),
-                summary: None,
-            },
-        );
-        if let Err(e) = crate::components::app::send_client_request(subscribe_req).await {
-            warn!(
-                "Legacy migration: failed to subscribe to board {:?}: {e}",
-                contract_key.id()
+        } else {
+            let contract_key = crate::util::owner_vk_to_contract_key(&board_key);
+            let subscribe_req = freenet_stdlib::client_api::ClientRequest::ContractOp(
+                freenet_stdlib::client_api::ContractRequest::Subscribe {
+                    key: *contract_key.id(),
+                    summary: None,
+                },
             );
+            if let Err(e) = crate::components::app::send_client_request(subscribe_req).await {
+                warn!(
+                    "Legacy migration: failed to subscribe to board {:?}: {e}",
+                    contract_key.id()
+                );
+            }
         }
     }
 
