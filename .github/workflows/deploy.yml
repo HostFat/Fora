@@ -1,0 +1,282 @@
+name: Deploy (Oracle Freenet Node)
+
+# Manual production deploy workflow.
+# Builds the Dioxus UI on ubuntu-latest using the already-committed reproducible
+# contract/delegate WASMs (never rebuilding contracts), signs the web-container
+# bundle with GitHub Environment `production` secrets, and publishes directly to
+# the Oracle Freenet node over a short-lived SSH tunnel.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Explicit web-container version (leave blank to auto-increment live /version.txt + 1)"
+        type: string
+        required: false
+        default: ""
+      profile:
+        description: "Dioxus Cargo build profile"
+        type: choice
+        default: "release"
+        options:
+          - release
+          - release-fast
+      fdev_version:
+        description: "Pinned freenet/freenet-core release tag for fdev"
+        type: string
+        required: false
+        default: "v0.2.172"
+      deploy_site:
+        description: "Also deploy the landing page (site/) to Cloudflare Workers"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build, sign, and pack without calling fdev publish or wrangler deploy"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deploy-freenet:
+    name: Build, Sign & Publish Web Container
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - name: Install Nix
+      uses: cachix/install-nix-action@v31
+      with:
+        nix_path: nixpkgs=channel:nixos-unstable
+        github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Cache Nix store
+      uses: nix-community/cache-nix-action@v7
+      with:
+        primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+        restore-prefixes-first-match: nix-${{ runner.os }}-
+        gc-max-store-size-linux: 2G
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: deploy-ui-${{ inputs.profile }}
+        cache-on-failure: true
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: ui/package-lock.json
+
+    - name: Cache fdev binary
+      id: cache-fdev
+      uses: actions/cache@v5
+      with:
+        path: ~/.local/share/fora-fdev
+        key: fdev-linux-x86_64-${{ inputs.fdev_version }}
+
+    - name: Download and verify fdev
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        FDEV_VERSION: ${{ inputs.fdev_version }}
+      run: |
+        set -euo pipefail
+        FDEV_DIR="$HOME/.local/share/fora-fdev"
+        mkdir -p "$FDEV_DIR"
+        if [[ ! -x "$FDEV_DIR/fdev" ]]; then
+          if [[ ! "$FDEV_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$ ]]; then
+            echo "Invalid fdev_version tag: '$FDEV_VERSION'" >&2
+            exit 1
+          fi
+          TMP_FDEV="$RUNNER_TEMP/fdev-dl"
+          mkdir -p "$TMP_FDEV"
+          gh release download "$FDEV_VERSION" -R freenet/freenet-core \
+            -p "fdev-x86_64-unknown-linux-musl.tar.gz" \
+            -p "SHA256SUMS.txt" \
+            -D "$TMP_FDEV"
+          (
+            cd "$TMP_FDEV"
+            grep '  fdev-x86_64-unknown-linux-musl\.tar\.gz$' SHA256SUMS.txt | sha256sum -c -
+          )
+          tar -xzf "$TMP_FDEV/fdev-x86_64-unknown-linux-musl.tar.gz" -C "$FDEV_DIR" fdev
+          chmod +x "$FDEV_DIR/fdev"
+          rm -rf "$TMP_FDEV"
+        fi
+        "$FDEV_DIR/fdev" --version
+        echo "fdev_bin=$FDEV_DIR/fdev" >> "$GITHUB_OUTPUT"
+      id: fdev
+
+    - name: Resolve Nix web-container-tool path
+      id: tools
+      run: |
+        set -euo pipefail
+        WCT_BIN="$(nix develop --command bash -c 'command -v web-container-tool')"
+        [[ -x "$WCT_BIN" ]] || { echo "web-container-tool not found in nix devShell" >&2; exit 1; }
+        echo "web_container_tool=$WCT_BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Verify committed WASMs and delegate registries (no contract rebuild)
+      run: |
+        set -euo pipefail
+        nix develop --command cargo run --locked --quiet \
+          --manifest-path tools/wasm-tool/Cargo.toml -- check
+        if ! git diff --exit-code -- ui/public/contracts/; then
+          echo "ERROR: ui/public/contracts/ is dirty before UI build." >&2
+          exit 1
+        fi
+
+    - name: Prepare SSH credentials for Oracle node
+      env:
+        WORK_DIR: ${{ runner.temp }}/fora-deploy
+        FORA_ORACLE_HOST: ${{ secrets.FORA_ORACLE_HOST }}
+        FORA_ORACLE_USER: ${{ secrets.FORA_ORACLE_USER }}
+        FORA_ORACLE_SSH_KEY: ${{ secrets.FORA_ORACLE_SSH_KEY }}
+        FORA_ORACLE_HOST_KEY: ${{ secrets.FORA_ORACLE_HOST_KEY }}
+        FORA_ORACLE_REMOTE_PORT: ${{ vars.FORA_ORACLE_REMOTE_PORT }}
+      run: bash ./scripts/ci-deploy-freenet.sh prepare-ssh
+
+    - name: Resolve ContractId and next web-container version
+      id: ctx
+      env:
+        WORK_DIR: ${{ runner.temp }}/fora-deploy
+        FDEV_BIN: ${{ steps.fdev.outputs.fdev_bin }}
+        WEB_CONTAINER_TOOL_BIN: ${{ steps.tools.outputs.web_container_tool }}
+        FORA_ORACLE_HOST: ${{ secrets.FORA_ORACLE_HOST }}
+        FORA_ORACLE_USER: ${{ secrets.FORA_ORACLE_USER }}
+        FORA_ORACLE_REMOTE_PORT: ${{ vars.FORA_ORACLE_REMOTE_PORT }}
+        FORA_ORACLE_CONTRACT_WASM_PATH: ${{ vars.FORA_ORACLE_CONTRACT_WASM_PATH }}
+        FORA_WEB_CONTRACT_WASM_URL: ${{ vars.FORA_WEB_CONTRACT_WASM_URL }}
+        FORA_WEB_CONTRACT_WASM_SHA256: ${{ vars.FORA_WEB_CONTRACT_WASM_SHA256 }}
+        FORA_EXPECTED_CONTRACT_ID: ${{ vars.FORA_EXPECTED_CONTRACT_ID }}
+        FORA_WEB_CONTAINER_KEYS_TOML: ${{ secrets.FORA_WEB_CONTAINER_KEYS_TOML }}
+        FORA_WEBAPP_PARAMETERS_B64: ${{ secrets.FORA_WEBAPP_PARAMETERS_B64 }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: bash ./scripts/ci-deploy-freenet.sh resolve-context
+
+    - name: Build Tailwind CSS
+      run: |
+        set -euo pipefail
+        npm --prefix ui ci --no-audit --no-fund
+        npm --prefix ui run build:css
+
+    - name: Build Dioxus UI bundle
+      env:
+        WEB_CONTAINER_VERSION: ${{ steps.ctx.outputs.version }}
+        CONTRACT_ID: ${{ steps.ctx.outputs.contract_id }}
+        BUILD_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        rm -rf target/dx/fora-ui
+        touch ui/build.rs
+        if [[ "$BUILD_PROFILE" == "release" ]]; then
+          nix develop --command dx build \
+            --package fora-ui \
+            --base-path "/v1/contract/web/${CONTRACT_ID}/" \
+            --release \
+            --debug-symbols false
+        else
+          nix develop --command dx build \
+            --package fora-ui \
+            --base-path "/v1/contract/web/${CONTRACT_ID}/" \
+            --profile release-fast \
+            --debug-symbols false
+        fi
+
+    - name: Package, sign, and pack webapp.state
+      id: pack
+      env:
+        WORK_DIR: ${{ runner.temp }}/fora-deploy
+        WEB_CONTAINER_TOOL_BIN: ${{ steps.tools.outputs.web_container_tool }}
+        VERSION: ${{ steps.ctx.outputs.version }}
+        BUILD_PROFILE: ${{ inputs.profile }}
+      run: bash ./scripts/ci-deploy-freenet.sh package-and-sign
+
+    - name: Publish to Oracle Freenet node and verify /version.txt
+      env:
+        WORK_DIR: ${{ runner.temp }}/fora-deploy
+        FDEV_BIN: ${{ steps.fdev.outputs.fdev_bin }}
+        FORA_ORACLE_HOST: ${{ secrets.FORA_ORACLE_HOST }}
+        FORA_ORACLE_USER: ${{ secrets.FORA_ORACLE_USER }}
+        FORA_ORACLE_REMOTE_PORT: ${{ vars.FORA_ORACLE_REMOTE_PORT }}
+        CONTRACT_ID: ${{ steps.ctx.outputs.contract_id }}
+        VERSION: ${{ steps.ctx.outputs.version }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: bash ./scripts/ci-deploy-freenet.sh publish-and-verify
+
+    - name: Write deploy summary
+      if: success()
+      env:
+        CONTRACT_ID: ${{ steps.ctx.outputs.contract_id }}
+        VERSION: ${{ steps.ctx.outputs.version }}
+        LIVE_BEFORE: ${{ steps.ctx.outputs.live_version }}
+        ARCHIVE_BYTES: ${{ steps.pack.outputs.archive_bytes }}
+        STATE_BYTES: ${{ steps.pack.outputs.state_bytes }}
+        BUILD_PROFILE: ${{ inputs.profile }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        {
+          echo "### Fora Freenet Deploy Summary"
+          echo ""
+          echo "| Field | Value |"
+          echo "|---|---|"
+          echo "| Mode | $([[ "$DRY_RUN" == "true" ]] && echo 'Dry run (not published)' || echo 'Published & verified') |"
+          echo "| Contract ID | \`${CONTRACT_ID}\` |"
+          echo "| Version | \`v${VERSION}\` (previous live: \`v${LIVE_BEFORE}\`) |"
+          echo "| Profile | \`${BUILD_PROFILE}\` |"
+          echo "| Commit | \`${GITHUB_SHA}\` |"
+          echo "| Archive size | \`${ARCHIVE_BYTES}\` bytes |"
+          echo "| State size | \`${STATE_BYTES}\` bytes |"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Clean up sensitive temporary files
+      if: always()
+      env:
+        WORK_DIR: ${{ runner.temp }}/fora-deploy
+      run: bash ./scripts/ci-deploy-freenet.sh cleanup
+
+  deploy-site:
+    name: Deploy Landing Site (Cloudflare)
+    if: inputs.deploy_site == true
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v6
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version: 22
+
+    - name: Deploy site/ with wrangler
+      env:
+        CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        if [[ "$DRY_RUN" == "true" ]]; then
+          npx --yes wrangler@4 deploy --dry-run
+          exit 0
+        fi
+        if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+          echo "ERROR: CLOUDFLARE_API_TOKEN secret is required when deploy_site is enabled." >&2
+          exit 1
+        fi
+        npx --yes wrangler@4 deploy
