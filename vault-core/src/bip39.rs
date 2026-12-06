@@ -89,8 +89,8 @@ pub fn normalize_mnemonic_words(input: &str) -> Vec<String> {
         if !trimmed_num.is_empty() && trimmed_num.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        // Strip inline prefix like "1.abandon" or "12)ability"
-        let cleaned = if let Some(pos) = token.find(['.', ')', ':']) {
+        // Strip inline prefix like "1.abandon", "12)ability", "03:able", or "4-about"
+        let cleaned = if let Some(pos) = token.find(['.', ')', ':', '-']) {
             let prefix = &token[..pos];
             if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) {
                 &token[pos + 1..]
@@ -108,6 +108,18 @@ pub fn normalize_mnemonic_words(input: &str) -> Vec<String> {
     words
 }
 
+struct ZeroizingWords(Vec<String>);
+
+impl Drop for ZeroizingWords {
+    fn drop(&mut self) {
+        for word in &mut self.0 {
+            // SAFETY: overwriting every byte with 0x00 preserves valid UTF-8.
+            crate::wipe_bytes(unsafe { word.as_bytes_mut() });
+            word.clear();
+        }
+    }
+}
+
 /// Decode 24 BIP-39 words using `wordlist`, verifying the 8-bit SHA-256 checksum.
 pub fn decode_24_words_with_wordlist(
     input: &str,
@@ -119,16 +131,16 @@ pub fn decode_24_words_with_wordlist(
             wordlist.len()
         ));
     }
-    let words = normalize_mnemonic_words(input);
-    if words.len() != WORD_COUNT_24 {
+    let words = ZeroizingWords(normalize_mnemonic_words(input));
+    if words.0.len() != WORD_COUNT_24 {
         return Err(format!(
             "Expected {WORD_COUNT_24} words, got {}",
-            words.len()
+            words.0.len()
         ));
     }
 
     let mut bits = crate::ZeroizeArray([0u8; 33]);
-    for (word_idx, word) in words.iter().enumerate() {
+    for (word_idx, word) in words.0.iter().enumerate() {
         let idx = wordlist
             .iter()
             .position(|&candidate| candidate == word.as_str())
@@ -225,6 +237,18 @@ mod tests {
             .join("\n");
         let decoded = decode_24_words(&formatted).expect("numbered multiline phrase must decode");
         assert_eq!(decoded, entropy);
+
+        // Inline separators including '-' ("1-hamster", "2:diagram", "3)private", "4.dutch")
+        let seps = ['-', ':', ')', '.'];
+        let inline: String = words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| format!("{}{}{}", i + 1, seps[i % seps.len()], w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let decoded_inline =
+            decode_24_words(&inline).expect("inline dash/colon/paren/dot prefixes must decode");
+        assert_eq!(decoded_inline, entropy);
     }
 
     #[test]

@@ -39,7 +39,8 @@ pub fn derive_vault_enc_key(master_seed: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Pad `plaintext` with a 4-byte little-endian length prefix and trailing zero
-/// bytes up to the next multiple of `VAULT_PAD_BLOCK_BYTES` (at least 1 block).
+/// bytes up to the next multiple of `VAULT_PAD_BLOCK_BYTES` (at least 1 block,
+/// capped at `MAX_VAULT_PADDED_PLAINTEXT_BYTES`).
 pub fn pad_vault_plaintext(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let len_u32 = u32::try_from(plaintext.len())
         .map_err(|_| "vault plaintext exceeds u32 length".to_string())?;
@@ -50,6 +51,12 @@ pub fn pad_vault_plaintext(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let padded_len = blocks
         .checked_mul(VAULT_PAD_BLOCK_BYTES)
         .ok_or_else(|| "vault padded length overflow".to_string())?;
+    if padded_len > crate::MAX_VAULT_PADDED_PLAINTEXT_BYTES {
+        return Err(format!(
+            "padded vault plaintext ({padded_len} bytes) exceeds {} bytes limit",
+            crate::MAX_VAULT_PADDED_PLAINTEXT_BYTES
+        ));
+    }
     let mut out = vec![0u8; padded_len];
     out[..4].copy_from_slice(&len_u32.to_le_bytes());
     out[4..total_needed].copy_from_slice(plaintext);
@@ -95,14 +102,30 @@ mod tests {
 
     #[test]
     fn padding_roundtrips_and_aligns_to_4kib() {
-        for &size in &[0usize, 1, 17, 4092, 4093, 4096, 9000] {
+        for &size in &[
+            0usize,
+            1,
+            17,
+            4092,
+            4093,
+            4096,
+            9000,
+            crate::MAX_VAULT_PADDED_PLAINTEXT_BYTES - 4,
+        ] {
             let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
             let padded = pad_vault_plaintext(&data).unwrap();
             assert_eq!(padded.len() % VAULT_PAD_BLOCK_BYTES, 0);
             assert!(padded.len() >= VAULT_PAD_BLOCK_BYTES);
+            assert!(padded.len() <= crate::MAX_VAULT_PADDED_PLAINTEXT_BYTES);
+            assert!(
+                padded.len() + crate::VAULT_AEAD_TAG_BYTES <= crate::MAX_VAULT_CIPHERTEXT_BYTES
+            );
             let unpadded = unpad_vault_plaintext(&padded).unwrap();
             assert_eq!(unpadded, data);
         }
+        // Exceeding 64 padded blocks fails cleanly before allocating.
+        let too_big = vec![0u8; crate::MAX_VAULT_PADDED_PLAINTEXT_BYTES - 3];
+        assert!(pad_vault_plaintext(&too_big).is_err());
     }
 
     #[test]

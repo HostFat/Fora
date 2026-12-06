@@ -15,11 +15,11 @@ pub mod bip39;
 pub mod hd;
 
 pub use freenet_crypto::{
-    key_set_id, signed_message, AlgId, Error as CryptoError, SignatureSet, SigningKeySet,
-    VerifyingKeySet, HYBRID_DEFAULT,
+    key_set_id, SignatureSet, SigningKeySet, VerifyingKeySet, HYBRID_DEFAULT,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{compiler_fence, Ordering};
+use std::cmp::Ordering;
+use std::sync::atomic::{compiler_fence, Ordering as AtomicOrdering};
 
 pub(crate) fn wipe_bytes(buf: &mut [u8]) {
     for byte in buf.iter_mut() {
@@ -27,7 +27,7 @@ pub(crate) fn wipe_bytes(buf: &mut [u8]) {
             core::ptr::write_volatile(byte, 0);
         }
     }
-    compiler_fence(Ordering::SeqCst);
+    compiler_fence(AtomicOrdering::SeqCst);
 }
 
 pub(crate) struct ZeroizeArray<const N: usize>(pub [u8; N]);
@@ -47,8 +47,16 @@ pub const VAULT_KEY_DOMAIN: &[u8] = b"fora-vault-v1-owner";
 /// Signing domain for `VaultStateV1` PQ signatures.
 pub const VAULT_SIG_DOMAIN: &[u8] = b"fora-vault-v1-state-sig";
 
-/// Hard cap on encrypted ciphertext bytes stored in a single vault (256 KiB).
-pub const MAX_VAULT_CIPHERTEXT_BYTES: usize = 256 * 1024;
+/// ChaCha20-Poly1305 AEAD authentication tag length in bytes.
+pub const VAULT_AEAD_TAG_BYTES: usize = 16;
+
+/// Maximum padded plaintext size stored in a single vault (64 × 4 KiB blocks = 256 KiB).
+pub const MAX_VAULT_PADDED_PLAINTEXT_BYTES: usize = 256 * 1024;
+
+/// Hard cap on encrypted ciphertext bytes stored in a single vault
+/// (`MAX_VAULT_PADDED_PLAINTEXT_BYTES` + 16-byte AEAD tag).
+pub const MAX_VAULT_CIPHERTEXT_BYTES: usize =
+    MAX_VAULT_PADDED_PLAINTEXT_BYTES + VAULT_AEAD_TAG_BYTES;
 
 /// Hard serialized CBOR byte cap on vault contract state, summaries, and deltas (300 KiB).
 pub const MAX_VAULT_STATE_BYTES: usize = 300 * 1024;
@@ -59,6 +67,21 @@ pub const MAX_TIMESTAMP_MS: i64 = 32_503_680_000_000;
 /// Derive the 32-byte `owner_key_id` for a vault's [`VerifyingKeySet`].
 pub fn vault_owner_key_id(keys: &VerifyingKeySet) -> [u8; 32] {
     key_set_id(VAULT_KEY_DOMAIN, keys).expect("non-empty static domain")
+}
+
+fn validate_vault_owner_keys(keys: &VerifyingKeySet) -> Result<(), String> {
+    let entries = keys.keys();
+    if entries.len() != HYBRID_DEFAULT.len() {
+        return Err("vault owner_keys must contain exact HYBRID_DEFAULT algorithm set".to_string());
+    }
+    for &alg in HYBRID_DEFAULT {
+        if keys.get(alg).is_none() {
+            return Err(format!(
+                "vault owner_keys missing required algorithm {alg:?}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Derive the canonical `HYBRID_DEFAULT` (`Ed25519 + ML-DSA-65`) signing key set
@@ -110,6 +133,14 @@ fn cbor_bytes<T: Serialize>(value: &T) -> Vec<u8> {
     let mut out = Vec::new();
     ciborium::ser::into_writer(value, &mut out).expect("CBOR serialization of vault data");
     out
+}
+
+fn tie_break_from_parts(nonce: &[u8; 12], sig_hash: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"fora-vault-v1-tiebreak\0");
+    hasher.update(nonce);
+    hasher.update(sig_hash);
+    *hasher.finalize().as_bytes()
 }
 
 /// Signed, encrypted Personal Vault snapshot stored on Freenet.
@@ -168,6 +199,7 @@ impl VaultStateV1 {
             return Err("vault updated_at_ms out of range".to_string());
         }
         let owner_keys = signing_keys.verifying_keys();
+        validate_vault_owner_keys(&owner_keys)?;
         let owner_key_id = vault_owner_key_id(&owner_keys);
         let ciphertext_hash = *blake3::hash(&ciphertext).as_bytes();
         let payload = Self::signable_bytes(
@@ -212,6 +244,7 @@ impl VaultStateV1 {
                 "vault ciphertext must be 1..={MAX_VAULT_CIPHERTEXT_BYTES} bytes"
             ));
         }
+        validate_vault_owner_keys(&self.owner_keys)?;
         let derived_id = vault_owner_key_id(&self.owner_keys);
         if derived_id != params.owner_key_id {
             return Err("vault owner_keys do not match parameters owner_key_id".to_string());
@@ -240,29 +273,35 @@ impl VaultStateV1 {
     /// so `VaultSummaryV1` and `supersedes()` share an exact total order.
     pub fn tie_break_digest(&self) -> [u8; 32] {
         let sig_hash = self.signature_hash();
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"fora-vault-v1-tiebreak\0");
-        hasher.update(&self.nonce);
-        hasher.update(&sig_hash);
-        *hasher.finalize().as_bytes()
+        tie_break_from_parts(&self.nonce, &sig_hash)
     }
 
     /// Strict total ordering key for CRDT merge: higher `revision` wins;
-    /// ties at equal `revision` break deterministically by `updated_at_ms`,
-    /// `ciphertext_hash`, `tie_break_digest`, `nonce`, and `signature_hash`
-    /// (ensuring commutativity, associativity, and idempotence).
+    /// ties at equal `revision` break lazily and deterministically by
+    /// `updated_at_ms`, `ciphertext_hash`, `tie_break_digest`, `nonce`,
+    /// and `signature_hash` (ensuring commutativity, associativity, and
+    /// idempotence without redundant hashing on non-tied comparisons).
     pub fn supersedes(&self, other: &Self) -> bool {
-        let key = |s: &Self| {
-            (
-                s.revision,
-                s.updated_at_ms,
-                s.ciphertext_hash(),
-                s.tie_break_digest(),
-                s.nonce,
-                s.signature_hash(),
-            )
-        };
-        key(self) > key(other)
+        match self.revision.cmp(&other.revision) {
+            Ordering::Greater => return true,
+            Ordering::Less => return false,
+            Ordering::Equal => {}
+        }
+        match self.updated_at_ms.cmp(&other.updated_at_ms) {
+            Ordering::Greater => return true,
+            Ordering::Less => return false,
+            Ordering::Equal => {}
+        }
+        match self.ciphertext_hash().cmp(&other.ciphertext_hash()) {
+            Ordering::Greater => return true,
+            Ordering::Less => return false,
+            Ordering::Equal => {}
+        }
+        let self_sig_hash = self.signature_hash();
+        let other_sig_hash = other.signature_hash();
+        let self_tie = tie_break_from_parts(&self.nonce, &self_sig_hash);
+        let other_tie = tie_break_from_parts(&other.nonce, &other_sig_hash);
+        (self_tie, self.nonce, self_sig_hash) > (other_tie, other.nonce, other_sig_hash)
     }
 
     pub fn summary(&self) -> VaultSummaryV1 {
@@ -340,19 +379,20 @@ impl VaultContractStateV1 {
 
     pub fn delta_against(&self, remote: &VaultSummaryV1) -> Option<VaultDeltaV1> {
         let snap = self.snapshot.as_ref()?;
-        let local_key = (
-            snap.revision,
-            snap.updated_at_ms,
-            snap.ciphertext_hash(),
-            snap.tie_break_digest(),
-        );
-        let remote_key = (
-            remote.revision,
-            remote.updated_at_ms,
-            remote.ciphertext_hash,
-            remote.tie_break_digest,
-        );
-        if local_key > remote_key {
+        let is_newer = match snap.revision.cmp(&remote.revision) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => match snap.updated_at_ms.cmp(&remote.updated_at_ms) {
+                Ordering::Greater => true,
+                Ordering::Less => false,
+                Ordering::Equal => match snap.ciphertext_hash().cmp(&remote.ciphertext_hash) {
+                    Ordering::Greater => true,
+                    Ordering::Less => false,
+                    Ordering::Equal => snap.tie_break_digest() > remote.tie_break_digest,
+                },
+            },
+        };
+        if is_newer {
             Some(VaultDeltaV1 {
                 snapshot: snap.clone(),
             })
@@ -405,6 +445,17 @@ mod tests {
         let other_params = VaultParametersV1::from_master_seed(&test_master(8));
         assert!(snap.verify(&other_params).is_err());
 
+        // Full 64-block padded payload + 16-byte AEAD tag fits inside MAX_VAULT_CIPHERTEXT_BYTES.
+        let max_valid = VaultStateV1::new_signed(
+            &sk,
+            2,
+            1_700_000_000_001,
+            [2u8; 12],
+            vec![0xAAu8; MAX_VAULT_CIPHERTEXT_BYTES],
+        )
+        .expect("max 64-block ciphertext + tag succeeds");
+        max_valid.verify(&params).expect("max ciphertext verifies");
+
         // Oversized ciphertext -> rejected
         let oversized = VaultStateV1::new_signed(
             &sk,
@@ -414,6 +465,13 @@ mod tests {
             vec![0u8; MAX_VAULT_CIPHERTEXT_BYTES + 1],
         );
         assert!(oversized.is_err());
+
+        // Non-HYBRID_DEFAULT key set (Ed25519-only) must be rejected by new_signed.
+        let ed_only =
+            SigningKeySet::from_seed(&[5u8; 32], &[freenet_crypto::AlgId::ED25519]).unwrap();
+        assert!(
+            VaultStateV1::new_signed(&ed_only, 1, 1_000, [1u8; 12], vec![1u8; 32]).is_err()
+        );
     }
 
     #[test]
