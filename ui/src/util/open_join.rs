@@ -31,7 +31,7 @@ pub async fn join_public_board_open(
     }
 
     let (parent_state, config) = {
-        let boards = BOARDS.read();
+        let boards = BOARDS.peek();
         let board = boards
             .map
             .get(&owner_vk)
@@ -105,24 +105,23 @@ pub async fn join_public_board_open(
     let profile_id = profile.id.clone();
     let mut apply_err = None;
     BOARDS.with_mut(|boards| {
-        boards.remember_profile(profile);
         let Some(board) = boards.map.get_mut(&owner_vk) else {
             apply_err = Some("Forum disappeared while joining.".to_string());
             return;
         };
-        if let Err(e) = board
-            .board_state
-            .apply_delta(&parent_state, &params, &Some(delta))
-        {
+        let mut candidate_state = board.board_state.clone();
+        if let Err(e) = candidate_state.apply_delta(&board.board_state, &params, &Some(delta)) {
             apply_err = Some(format!("Failed to join forum: {e}"));
             return;
         }
+        board.board_state = candidate_state;
         board.spectator = false;
         board.self_sk = member_sk.clone();
         board.profile_id = Some(profile_id);
         board.self_authorized_member = Some(authorized_member.clone());
         board.invite_chain.clear();
         board.self_member_info = Some(authorized_info.clone());
+        boards.remember_profile(profile);
         boards.mark_board_joined(owner_vk, joined_at);
     });
     if let Some(err) = apply_err {
@@ -147,7 +146,7 @@ pub async fn join_public_board_open(
             );
         }
     });
-    let shard_entry = BOARDS.read().map.get(&owner_vk).map(|board| {
+    let shard_entry = BOARDS.peek().map.get(&owner_vk).map(|board| {
         crate::components::app::member_contract::build_member_shard_entry(board, authorized_member)
     });
     if let Some(entry) = shard_entry {

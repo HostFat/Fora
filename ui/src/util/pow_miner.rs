@@ -42,16 +42,6 @@ pub const POST_POW_PRESETS: &[PowPreset] = &[
     PowPreset { bits: 22, label: "High (22 bits)", estimate: "~5–15s" },
 ];
 
-pub fn format_pow_label(bits: u8) -> String {
-    if bits == 0 {
-        return "Off (0 bits)".to_string();
-    }
-    if let Some(p) = IDENTITY_POW_PRESETS.iter().find(|p| p.bits == bits) {
-        return format!("{} ({})", p.label, p.estimate);
-    }
-    format!("{bits} bits")
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PowProgress {
     pub hashes_done: u64,

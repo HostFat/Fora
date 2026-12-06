@@ -31,6 +31,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use x25519_dalek::PublicKey as X25519PublicKey;
 
 const PEER_STORAGE_KEY: &str = "fora_dm_peers_v1";
@@ -41,6 +42,7 @@ const MUTED_DM_STORAGE_KEY: &str = "fora_dm_muted_v1";
 const ARCHIVED_DM_STORAGE_KEY: &str = "fora_dm_archived_v1";
 const BLOCKED_DM_STORAGE_KEY: &str = "fora_dm_blocked_v1";
 const PRIVATE_BOARDS_ONLY_STORAGE_KEY: &str = "fora_dm_inbox_private_only_v1";
+#[cfg(not(feature = "no-sync"))]
 const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 15_000;
 
 fn now_ms() -> i64 {
@@ -168,6 +170,32 @@ pub static DM_PRIVATE_BOARDS_ONLY: GlobalSignal<HashMap<String, bool>> =
 static DM_UI_STATE_LOADED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
 static DM_UI_STATE_DIRTY: GlobalSignal<bool> = Global::new(|| false);
 
+/// Session-local removal tombstones so unmute / unarchive / unblock actions taken
+/// before the chat delegate finishes hydrating `DM_UI_STATE_STORAGE_KEY` are never
+/// resurrected when `apply_persisted_ui_state` merges persisted state.
+static DM_UNMUTED_THIS_SESSION: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+static DM_UNARCHIVED_THIS_SESSION: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+static DM_UNBLOCKED_THIS_SESSION: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// In-flight guard preventing concurrent `maybe_refresh_policy_tags_for_inbox`
+/// tasks from signing duplicate policy generations for the same inbox contract.
+static POLICY_REFRESH_IN_FLIGHT: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct PolicyRefreshGuard(ContractInstanceId);
+
+impl Drop for PolicyRefreshGuard {
+    fn drop(&mut self) {
+        POLICY_REFRESH_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockedMemberRecord {
     pub member_id: String,
@@ -240,6 +268,18 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
         .and_then(|bytes| serde_json::from_slice::<PersistedDmUiState>(&bytes).ok())
         .unwrap_or_default();
     let mut needs_save = *DM_UI_STATE_DIRTY.peek();
+    let unmuted_this_session = DM_UNMUTED_THIS_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let unarchived_this_session = DM_UNARCHIVED_THIS_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let unblocked_this_session = DM_UNBLOCKED_THIS_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
 
     // Merge last_read taking the maximum timestamp per conversation so neither
     // stored history nor just-performed reads are ever lost.
@@ -270,6 +310,10 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
 
     DM_MUTED.with_mut(|set| {
         for cid in loaded.muted_conversations.iter() {
+            if unmuted_this_session.contains(cid) {
+                needs_save = true;
+                continue;
+            }
             set.insert(cid.clone());
         }
         if set.iter().any(|cid| !loaded.muted_conversations.contains(cid)) {
@@ -280,6 +324,10 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
 
     DM_ARCHIVED.with_mut(|set| {
         for cid in loaded.archived_conversations.iter() {
+            if unarchived_this_session.contains(cid) {
+                needs_save = true;
+                continue;
+            }
             set.insert(cid.clone());
         }
         if set
@@ -299,6 +347,10 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
 
     DM_BLOCKED_MEMBERS.with_mut(|map| {
         for (k, v) in loaded.blocked_members.iter() {
+            if unblocked_this_session.contains(k) {
+                needs_save = true;
+                continue;
+            }
             map.entry(k.clone()).or_insert_with(|| v.clone());
         }
         if map
@@ -370,6 +422,10 @@ pub fn is_conversation_muted(contract_id: ContractInstanceId) -> bool {
     DM_MUTED.read().contains(&contract_id.to_string())
 }
 
+pub fn is_conversation_muted_peek(contract_id: ContractInstanceId) -> bool {
+    DM_MUTED.peek().contains(&contract_id.to_string())
+}
+
 pub fn toggle_conversation_muted(contract_id: ContractInstanceId) -> bool {
     let cid = contract_id.to_string();
     let mut now_muted = false;
@@ -378,17 +434,31 @@ pub fn toggle_conversation_muted(contract_id: ContractInstanceId) -> bool {
             set.remove(&cid);
             now_muted = false;
         } else {
-            set.insert(cid);
+            set.insert(cid.clone());
             now_muted = true;
         }
         save_muted(set);
     });
+    {
+        let mut tombstones = DM_UNMUTED_THIS_SESSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if now_muted {
+            tombstones.remove(&cid);
+        } else {
+            tombstones.insert(cid);
+        }
+    }
     schedule_persist_ui_state();
     now_muted
 }
 
 pub fn is_conversation_archived(contract_id: ContractInstanceId) -> bool {
     DM_ARCHIVED.read().contains(&contract_id.to_string())
+}
+
+pub fn is_conversation_archived_peek(contract_id: ContractInstanceId) -> bool {
+    DM_ARCHIVED.peek().contains(&contract_id.to_string())
 }
 
 pub fn set_conversation_archived(contract_id: ContractInstanceId, archived: bool) {
@@ -404,6 +474,16 @@ pub fn set_conversation_archived(contract_id: ContractInstanceId, archived: bool
             save_archived(set);
         }
     });
+    {
+        let mut tombstones = DM_UNARCHIVED_THIS_SESSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if archived {
+            tombstones.remove(&cid);
+        } else {
+            tombstones.insert(cid);
+        }
+    }
     if archived {
         mark_conversation_read(contract_id);
         if *DM_SELECTED.peek() == Some(contract_id) {
@@ -458,6 +538,10 @@ pub fn clear_conversation(contract_id: ContractInstanceId) {
             save_archived(set);
         }
     });
+    DM_UNARCHIVED_THIS_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cid.clone());
     DM_UNOPENED.with_mut(|set| {
         if set.remove(&cid) {
             save_unopened(set);
@@ -517,6 +601,10 @@ pub fn is_member_blocked(member_id_str: &str) -> bool {
     DM_BLOCKED_MEMBERS.read().contains_key(member_id_str)
 }
 
+pub fn is_member_blocked_peek(member_id_str: &str) -> bool {
+    DM_BLOCKED_MEMBERS.peek().contains_key(member_id_str)
+}
+
 pub fn blocked_at_for_conversation(contract_id: ContractInstanceId) -> Option<i64> {
     let peer_mid = peer_member_id_for_conversation(contract_id)?;
     DM_BLOCKED_MEMBERS
@@ -552,12 +640,20 @@ pub fn is_conversation_peer_blocked(contract_id: ContractInstanceId) -> bool {
     blocked_at_for_conversation(contract_id).is_some()
 }
 
+pub fn is_conversation_peer_blocked_peek(contract_id: ContractInstanceId) -> bool {
+    blocked_at_for_conversation_peek(contract_id).is_some()
+}
+
 pub fn block_member(member_id_str: String, nickname: String) {
     let rec = BlockedMemberRecord {
         member_id: member_id_str.clone(),
         nickname,
         blocked_at: now_ms(),
     };
+    DM_UNBLOCKED_THIS_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&member_id_str);
     DM_BLOCKED_MEMBERS.with_mut(|map| {
         map.insert(member_id_str, rec);
         save_blocked(map);
@@ -566,6 +662,10 @@ pub fn block_member(member_id_str: String, nickname: String) {
 }
 
 pub fn unblock_member(member_id_str: &str) {
+    DM_UNBLOCKED_THIS_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(member_id_str.to_string());
     let mut removed = false;
     DM_BLOCKED_MEMBERS.with_mut(|map| {
         removed = map.remove(member_id_str).is_some();
@@ -949,15 +1049,16 @@ fn save_seen_ids(ids: &HashSet<String>) {
 static SEEN_INBOX_IDS: GlobalSignal<HashSet<String>> = Global::new(load_seen_ids);
 static IN_FLIGHT_INBOX_IDS: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
 
-fn resolve_nickname_in_board(
+fn resolve_nickname_in_board_inner(
     board: &crate::board_data::BoardData,
     target: MemberId,
+    reactive: bool,
 ) -> Option<String> {
     // Check both the deterministic profile shard and inline board_state.member_info,
     // picking whichever has the higher version without cloning the board or merging topics.
     let bucket = fora_core::board_state::profiles::profile_shard_bucket(&target);
     let shard_key = crate::components::app::profile_contract::profile_shard_key(board.owner_vk, bucket);
-    let shard_best: Option<(u32, fora_core::board_state::privacy::SealedBytes)> =
+    let shard_best: Option<(u32, fora_core::board_state::privacy::SealedBytes)> = if reactive {
         crate::components::app::profile_contract::PROFILE_SHARDS
             .read()
             .get(shard_key.id())
@@ -969,7 +1070,21 @@ fn resolve_nickname_in_board(
                     .filter(|e| e.member_id() == target)
                     .max_by_key(|e| e.info.version)
                     .map(|e| (e.info.version, e.info.preferred_nickname.clone()))
-            });
+            })
+    } else {
+        crate::components::app::profile_contract::PROFILE_SHARDS
+            .peek()
+            .get(shard_key.id())
+            .and_then(|shard| {
+                shard
+                    .state
+                    .entries
+                    .iter()
+                    .filter(|e| e.member_id() == target)
+                    .max_by_key(|e| e.info.version)
+                    .map(|e| (e.info.version, e.info.preferred_nickname.clone()))
+            })
+    };
     let state_best: Option<(u32, &fora_core::board_state::privacy::SealedBytes)> = board
         .board_state
         .member_info
@@ -1010,13 +1125,31 @@ fn live_nickname_for_member_id(member_id_str: &str) -> Option<String> {
     // Prefer active board first, then scan any loaded board.
     if let Some(owner) = CURRENT_BOARD.read().owner_key {
         if let Some(board) = boards.map.get(&owner) {
-            if let Some(nick) = resolve_nickname_in_board(board, target) {
+            if let Some(nick) = resolve_nickname_in_board_inner(board, target, true) {
                 return Some(nick);
             }
         }
     }
     for board in boards.map.values() {
-        if let Some(nick) = resolve_nickname_in_board(board, target) {
+        if let Some(nick) = resolve_nickname_in_board_inner(board, target, true) {
+            return Some(nick);
+        }
+    }
+    None
+}
+
+fn live_nickname_for_member_id_peek(member_id_str: &str) -> Option<String> {
+    let target = member_id_str.parse::<MemberId>().ok()?;
+    let boards = BOARDS.peek();
+    if let Some(owner) = CURRENT_BOARD.peek().owner_key {
+        if let Some(board) = boards.map.get(&owner) {
+            if let Some(nick) = resolve_nickname_in_board_inner(board, target, false) {
+                return Some(nick);
+            }
+        }
+    }
+    for board in boards.map.values() {
+        if let Some(nick) = resolve_nickname_in_board_inner(board, target, false) {
             return Some(nick);
         }
     }
@@ -1126,7 +1259,7 @@ fn find_peer_contract(
 ) -> Option<ContractInstanceId> {
     let key = DmPeerStore::peer_key(board_owner, self_id, peer_member_id);
     let contract_str = DM_PEERS
-        .read()
+        .peek()
         .by_peer
         .get(&key)
         .map(|rec| rec.contract_id.clone())?;
@@ -1162,7 +1295,7 @@ async fn inbox_contract(recipient_id: KeySetId) -> Result<ContractContainer, Str
 }
 
 pub fn is_known_dm_inbox_contract(id: &ContractInstanceId) -> bool {
-    DM_INBOXES.read().contains_key(id)
+    DM_INBOXES.peek().contains_key(id)
 }
 
 pub fn is_dm_inbox_contract_response(response: &ContractResponse) -> bool {
@@ -1395,7 +1528,7 @@ async fn publish_own_inbox_policy(
                 contract: container,
                 state: WrappedState::new(state_bytes),
                 related_contracts: Default::default(),
-                subscribe: true,
+                subscribe: false,
                 blocking_subscribe: false,
             }))
             .await
@@ -1433,6 +1566,15 @@ async fn maybe_refresh_policy_tags_for_inbox(
     board_owner: Option<KeySetId>,
     own_sk: ForaSigningKey,
 ) {
+    let acquired = POLICY_REFRESH_IN_FLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(contract_id);
+    if !acquired {
+        return;
+    }
+    let _guard = PolicyRefreshGuard(contract_id);
+
     let recipient_id = own_sk.key_set_id();
     let current_policy = DM_INBOXES
         .peek()
@@ -1478,8 +1620,8 @@ pub async fn ensure_own_inbox_loaded() {
     #[cfg(not(feature = "no-sync"))]
     {
         let identities: Vec<(KeySetId, ForaSigningKey)> = {
-            let boards = BOARDS.read();
-            let current = CURRENT_BOARD.read().owner_key;
+            let boards = BOARDS.peek();
+            let current = CURRENT_BOARD.peek().owner_key;
             let mut seen_identities: HashSet<KeySetId> = HashSet::new();
             let mut list = Vec::new();
             if let Some(owner) = current {
@@ -1507,7 +1649,7 @@ pub async fn ensure_own_inbox_loaded() {
             let key = inbox_key(recipient_id);
             let contract_id = *key.id();
             let (should_skip, is_synced) = DM_INBOXES
-                .read()
+                .peek()
                 .get(&contract_id)
                 .map(|rec| {
                     (
@@ -1553,28 +1695,35 @@ pub async fn ensure_own_inbox_loaded() {
             //   UpdateNotifications without risking Freenet's PUT+subscribe timeout
             //   or duplicating requests at startup.
             // - If it already exists, merges additively (keeping all entries).
-            match inbox_contract(recipient_id).await {
+            let send_res = match inbox_contract(recipient_id).await {
                 Ok(container) => {
                     let empty_bytes = to_cbor_vec(&DmInboxStateV1::default());
-                    let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                    send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
                         contract: container,
                         state: WrappedState::new(empty_bytes),
                         related_contracts: Default::default(),
                         subscribe: false,
                         blocking_subscribe: false,
                     }))
-                    .await;
+                    .await
                 }
                 Err(err) => {
                     warn!("Failed to load DM inbox contract WASM for personal inbox PUT: {err}");
-                    let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
                         key: contract_id,
                         return_contract_code: false,
                         subscribe: true,
                         blocking_subscribe: false,
                     }))
-                    .await;
+                    .await
                 }
+            };
+            if send_res.is_err() {
+                DM_INBOXES.with_mut(|map| {
+                    if let Some(rec) = map.get_mut(&contract_id) {
+                        rec.last_fetch = 0;
+                    }
+                });
             }
         }
     }
@@ -1604,7 +1753,7 @@ pub async fn resubscribe_after_reconnect() {
         reset_sync_state_on_disconnect();
         ensure_own_inbox_loaded().await;
         let ids: Vec<ContractInstanceId> = dm_contract::DM_CONVERSATIONS
-            .read()
+            .peek()
             .keys()
             .copied()
             .collect();
@@ -1623,7 +1772,7 @@ pub async fn refresh_own_inbox() {
     #[cfg(not(feature = "no-sync"))]
     {
         let own_ids: Vec<ContractInstanceId> = DM_INBOXES
-            .read()
+            .peek()
             .iter()
             .filter(|(_, rec)| rec.own_sk.is_some())
             .map(|(id, _)| *id)
@@ -1647,7 +1796,7 @@ pub async fn refresh_own_inbox() {
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
-            let Some(record) = DM_INBOXES.read().get(key.id()).cloned() else {
+            let Some(record) = DM_INBOXES.peek().get(key.id()).cloned() else {
                 return Ok(());
             };
             let network = if state.as_ref().is_empty() {
@@ -1700,7 +1849,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::PutResponse { key } => {
             let is_own = DM_INBOXES
-                .read()
+                .peek()
                 .get(key.id())
                 .is_some_and(|rec| rec.own_sk.is_some());
             DM_INBOXES.with_mut(|map| {
@@ -1727,7 +1876,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
             let already_synced = DM_INBOXES
-                .read()
+                .peek()
                 .get(key.id())
                 .is_some_and(|rec| rec.synced);
             if subscribed && is_known_dm_inbox_contract(key.id()) && !already_synced {
@@ -1741,7 +1890,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::UpdateNotification { key, update } => {
-            let Some(record) = DM_INBOXES.read().get(key.id()).cloned() else {
+            let Some(record) = DM_INBOXES.peek().get(key.id()).cloned() else {
                 return Ok(());
             };
             let mut next_state = record.state.clone();
@@ -1832,8 +1981,8 @@ async fn process_incoming_entries(
     let self_id = own_sk.key_set_id();
     for entry in entries {
         let entry_id_str = bs58::encode(entry.id).into_string();
-        if SEEN_INBOX_IDS.read().contains(&entry_id_str)
-            || IN_FLIGHT_INBOX_IDS.read().contains(&entry_id_str)
+        if SEEN_INBOX_IDS.peek().contains(&entry_id_str)
+            || IN_FLIGHT_INBOX_IDS.peek().contains(&entry_id_str)
         {
             continue;
         }
@@ -1861,7 +2010,7 @@ async fn process_incoming_entries(
         let sender_member_id = MemberId::from(&entry.sender_vk);
         // Reject/dismiss any new DM invite from a blocked member so they cannot
         // open new conversations after the previous chat was deleted.
-        if is_member_blocked(&sender_member_id.to_string()) {
+        if is_member_blocked_peek(&sender_member_id.to_string()) {
             SEEN_INBOX_IDS.with_mut(|seen| {
                 seen.insert(entry_id_str.clone());
                 save_seen_ids(seen);
@@ -1879,7 +2028,7 @@ async fn process_incoming_entries(
                     policy: None,
                 };
                 let key_opt = DM_INBOXES
-                    .read()
+                    .peek()
                     .get(&inbox_contract_id)
                     .map(|r| (r.key, r.params.clone()));
                 if let Some((contract_key, params)) = key_opt {
@@ -1900,49 +2049,61 @@ async fn process_incoming_entries(
             });
             continue;
         }
-        let sender_name = live_nickname_for_member_id(&sender_member_id.to_string())
+        // Verify that `payload.board_owner` refers to a real non-spectator board
+        // on this device owned/joined with `self_id`, falling back to this inbox's
+        // verified `board_owner` so a remote sender cannot spoof arbitrary board scopes.
+        let (verified_board_owner, dm_profile_seed) = {
+            let fallback_owner = DM_INBOXES
+                .peek()
+                .get(&inbox_contract_id)
+                .and_then(|rec| rec.board_owner);
+            let boards = BOARDS.peek();
+            let resolve_verified = |candidate: KeySetId| {
+                boards
+                    .map
+                    .get(&candidate)
+                    .filter(|b| !b.spectator && b.self_sk.key_set_id() == self_id)
+                    .map(|b| {
+                        let seed = boards
+                            .profile_for_board(b)
+                            .map(|p| p.signing_key.to_bytes())
+                            .unwrap_or_else(|| own_sk.to_bytes());
+                        (candidate, seed)
+                    })
+            };
+            let resolved = resolve_verified(payload.board_owner)
+                .or_else(|| fallback_owner.and_then(resolve_verified));
+            let Some(pair) = resolved else {
+                warn!(
+                    "Ignoring DM inbox entry {entry_id_str}: board_owner does not match any loaded board for this identity"
+                );
+                continue;
+            };
+            pair
+        };
+
+        let sender_name = live_nickname_for_member_id_peek(&sender_member_id.to_string())
             .or_else(|| {
                 let s = payload.sender_nickname.trim().to_string();
                 (!s.is_empty()).then_some(s)
             })
             .unwrap_or_else(|| crate::util::format_short_member_id(&sender_member_id.to_string()));
 
-        // Guard in-flight so concurrent responses do not race; ONLY mark seen
-        // and dismiss from the inbox AFTER `join_from_link_with_meta` succeeds!
+        // Guard in-flight so concurrent responses do not race; ONLY register peer,
+        // mark seen, and dismiss from the inbox AFTER `join_from_link_with_meta_for_seed` succeeds!
         IN_FLIGHT_INBOX_IDS.with_mut(|set| {
             set.insert(entry_id_str.clone());
         });
-
-        register_peer(
-            payload.board_owner,
-            self_id,
-            sender_member_id,
-            dm_contract_id,
-            sender_name.clone(),
-        );
 
         let token = payload.token;
         let key_version = payload.key_version;
         let conv_key = payload.key;
         let peer_vk_bytes = entry.sender_id().to_bytes();
         let name_for_toast = sender_name.clone();
-        let title_for_delegate = Some(sender_name.clone());
+        let name_for_peer = sender_name.clone();
+        let title_for_delegate = Some(sender_name);
         let entry_id_bytes = entry.id;
         let own_sk_for_dismiss = own_sk.clone();
-        // Resolve the DM profile seed for this inbox's exact board/identity
-        // (matching `dm_delegate::active_profile_seed()` for that board, while
-        // verifying `board.self_sk` matches `own_sk` so an invite payload can
-        // never pivot to a different identity).
-        let dm_profile_seed = {
-            let boards = BOARDS.read();
-            boards
-                .map
-                .get(&payload.board_owner)
-                .filter(|b| !b.spectator && b.self_sk.key_set_id() == self_id)
-                .and_then(|b| boards.profile_for_board(b))
-                .map(|p| p.signing_key.to_bytes())
-                .unwrap_or_else(|| own_sk.to_bytes())
-        };
         crate::util::safe_spawn_local(async move {
             let join_res = dm_contract::join_from_link_with_meta_for_seed(
                 dm_contract_id,
@@ -1959,6 +2120,13 @@ async fn process_incoming_entries(
             });
             match join_res {
                 Ok(joined_identity) => {
+                    register_peer(
+                        verified_board_owner,
+                        self_id,
+                        sender_member_id,
+                        dm_contract_id,
+                        name_for_peer,
+                    );
                     SEEN_INBOX_IDS.with_mut(|seen| {
                         seen.insert(entry_id_str.clone());
                         save_seen_ids(seen);
@@ -1991,7 +2159,7 @@ async fn process_incoming_entries(
                         policy: None,
                     };
                     let key_opt = DM_INBOXES
-                        .read()
+                        .peek()
                         .get(&inbox_contract_id)
                         .map(|r| (r.key, r.params.clone()));
                     if let Some((contract_key, params)) = key_opt {
@@ -2010,8 +2178,8 @@ async fn process_incoming_entries(
                         .await;
                     }
                     info!("Auto-joined DM conversation {dm_contract_id} from {name_for_toast}");
-                    if !is_conversation_muted(dm_contract_id)
-                        && !is_conversation_archived(dm_contract_id)
+                    if !is_conversation_muted_peek(dm_contract_id)
+                        && !is_conversation_archived_peek(dm_contract_id)
                     {
                         crate::components::app::toasts::show(format!(
                             "New DM from {name_for_toast}"
@@ -2123,16 +2291,15 @@ pub async fn ensure_dm_with_member(
 ) -> Result<ContractInstanceId, String> {
     let (board_owner, board_data) = {
         let owner = CURRENT_BOARD
-            .read()
+            .peek()
             .owner_key
             .ok_or_else(|| "No forum selected".to_string())?;
-        let boards = BOARDS.read();
+        let boards = BOARDS.peek();
         let data = boards
             .map
             .get(&owner)
             .ok_or_else(|| "Forum not found".to_string())?
-            .clone()
-            .with_merged_topics();
+            .clone();
         (owner, data)
     };
 
@@ -2142,7 +2309,7 @@ pub async fn ensure_dm_with_member(
         return Err("You cannot send a DM to yourself.".to_string());
     }
 
-    if is_member_blocked(&target_member_id.to_string()) {
+    if is_member_blocked_peek(&target_member_id.to_string()) {
         return Err(
             "You blocked this user. Unblock them from Messages → Blocked list first.".to_string(),
         );
@@ -2154,12 +2321,12 @@ pub async fn ensure_dm_with_member(
     // a clean working 1:1 conversation instead of failing with `member not found`.
     if let Some(existing_id) = find_peer_contract(board_owner, self_id, target_member_id) {
         let reusable = dm_contract::DM_CONVERSATIONS
-            .read()
+            .peek()
             .get(&existing_id)
             .is_some_and(|conv| {
                 !conv.synced
                     || conv.state.members.members.is_empty()
-                    || dm_contract::is_local_member_in_conversation(existing_id)
+                    || dm_contract::is_local_member_in_conversation_peek(existing_id)
             });
         if reusable {
             register_peer(
@@ -2285,7 +2452,7 @@ pub async fn send_or_recover_dm_with_reply(
     text: String,
     reply_to: Option<fora_dm_core::DmMessageId>,
 ) -> Result<ContractInstanceId, String> {
-    if is_conversation_peer_blocked(contract_id) {
+    if is_conversation_peer_blocked_peek(contract_id) {
         return Err("You blocked this user. Unblock them to send messages.".to_string());
     }
     match dm_contract::send_message_with_reply(contract_id, text.clone(), reply_to).await {
@@ -2317,7 +2484,7 @@ pub async fn send_or_recover_dm_with_reply(
 pub async fn open_dm_with_member(target_member_id: MemberId, target_nickname: String) {
     match ensure_dm_with_member(target_member_id, target_nickname).await {
         Ok(contract_id) => {
-            if is_conversation_archived(contract_id) {
+            if is_conversation_archived_peek(contract_id) {
                 set_conversation_archived(contract_id, false);
             }
             *DM_SELECTED.write() = Some(contract_id);

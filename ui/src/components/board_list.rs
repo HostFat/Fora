@@ -465,6 +465,7 @@ pub(crate) fn remove_board_from_device(board_key: KeySetId) {
     BOARDS.with_mut(|boards| {
         boards.mark_board_removed(board_key, removed_now);
     });
+    crate::components::app::topic_contract::discard_pending_deltas_for_board(board_key);
     crate::util::spectator::reset_spectator_fetch(&board_key);
     crate::components::app::vault_contract::schedule_vault_publish();
     let was_current = CURRENT_BOARD.read().owner_key == Some(board_key);

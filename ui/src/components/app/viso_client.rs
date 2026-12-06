@@ -48,6 +48,41 @@ fn remove_viso_waiter(instance_id: &ContractInstanceId, waiter_id: u64) {
     }
 }
 
+pub fn fail_all_pending(reason: &str) {
+    let drained: Vec<_> = {
+        let mut map = PENDING_VISO_FETCHES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.drain().flat_map(|(_, waiters)| waiters).collect()
+    };
+    for (_, tx) in drained {
+        let _ = tx.send(Err(reason.to_string()));
+    }
+}
+
+pub fn fail_persona_not_found(contract_id_str: &str) -> bool {
+    let matched_senders = {
+        let mut map = PENDING_VISO_FETCHES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let found = map
+            .keys()
+            .copied()
+            .find(|id| id.to_string() == contract_id_str);
+        found.and_then(|id| map.remove(&id))
+    };
+    if let Some(senders) = matched_senders {
+        for (_, tx) in senders {
+            let _ = tx.send(Err(
+                "Viso persona contract not found on Freenet.".to_string(),
+            ));
+        }
+        true
+    } else {
+        false
+    }
+}
+
 pub fn is_viso_persona_response(resp: &ContractResponse) -> bool {
     let instance_id = match resp {
         ContractResponse::GetResponse { key, .. } => key.id(),
@@ -171,12 +206,18 @@ fn current_location_bases() -> Result<(String, String, String, String), String> 
             "http://127.0.0.1:7509/v1/contract/web/{}/",
             crate::util::DEFAULT_SITE_CONTRACT_ID
         );
-        // Only pass canonical_base when pathname matches (per Viso spec).
-        let effective_canonical = if pathname
+        // Only pass canonical_base when pathname matches the default site contract (v1 or v2).
+        let is_default_contract_path = pathname
             == format!(
                 "/v1/contract/web/{}/",
                 crate::util::DEFAULT_SITE_CONTRACT_ID
-            ) {
+            )
+            || pathname
+                == format!(
+                    "/v2/contract/web/{}/",
+                    crate::util::DEFAULT_SITE_CONTRACT_ID
+                );
+        let effective_canonical = if is_default_contract_path {
             canonical_base
         } else {
             return_base.clone()
@@ -273,7 +314,9 @@ pub async fn refresh_viso_persona_for_profile(
             p.updated_at = now_ms_u64();
         }
     });
-    let _ = save_boards_and_wait().await;
+    save_boards_and_wait()
+        .await
+        .map_err(|e| format!("Failed to save refreshed Viso profile: {e}"))?;
     Ok(persona)
 }
 
@@ -332,13 +375,25 @@ pub async fn maybe_handle_viso_callback() {
                 );
                 return;
             };
-            let Ok(epk_pub_vec) =
-                data_encoding::HEXLOWER_PERMISSIVE.decode(epk_pub_hex.as_bytes())
-            else {
-                return;
+            let epk_pub_vec = match data_encoding::HEXLOWER_PERMISSIVE
+                .decode(epk_pub_hex.as_bytes())
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    crate::components::app::toasts::show_error(format!(
+                        "Corrupted Viso ephemeral public key: {err}"
+                    ));
+                    return;
+                }
             };
-            let Ok(epk_pub_arr) = <[u8; 32]>::try_from(epk_pub_vec.as_slice()) else {
-                return;
+            let epk_pub_arr = match <[u8; 32]>::try_from(epk_pub_vec.as_slice()) {
+                Ok(arr) => arr,
+                Err(_) => {
+                    crate::components::app::toasts::show_error(
+                        "Invalid Viso ephemeral public key length.",
+                    );
+                    return;
+                }
             };
 
             let app_secret = match decrypt_viso_esk(
@@ -394,7 +449,12 @@ pub async fn maybe_handle_viso_callback() {
                     boards.profiles.push(profile);
                 }
             });
-            let _ = save_boards_and_wait().await;
+            if let Err(e) = save_boards_and_wait().await {
+                crate::components::app::toasts::show_error(format!(
+                    "Imported Viso identity \"{display_name}\", but failed to save to local storage: {e}"
+                ));
+                return;
+            }
             let ante_note = persona
                 .as_ref()
                 .and_then(|p| p.ante_bits)
@@ -436,7 +496,12 @@ pub async fn maybe_handle_viso_callback() {
                         );
                         return;
                     }
-                    let _ = save_boards_and_wait().await;
+                    if let Err(e) = save_boards_and_wait().await {
+                        crate::components::app::toasts::show_error(format!(
+                            "Bound Viso certificate, but failed to save to local storage: {e}"
+                        ));
+                        return;
+                    }
                     let bits_label = ante_bits
                         .map(|b| format!(" with {b}-bit ante PoW"))
                         .unwrap_or_default();

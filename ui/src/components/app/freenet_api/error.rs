@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use freenet_stdlib::client_api;
 use thiserror::Error;
 
@@ -9,41 +7,15 @@ pub enum SynchronizerError {
     #[error("WebSocket connection error: {0}")]
     WebSocketError(String),
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("WebSocket operation not supported: {0}")]
     WebSocketNotSupported(String),
-
-    #[error("Connection timeout after {0}ms")]
-    ConnectionTimeout(u64),
 
     #[error("API not initialized")]
     ApiNotInitialized,
 
-    #[error("Board data not found for key: {0}")]
-    BoardNotFound(String),
-
-    #[error("Contract info not found for key: {0}")]
-    ContractInfoNotFound(String),
-
-    #[error("Failed to send message: {0}")]
-    MessageSendError(String),
-
-    #[error("Failed to merge board state: {0}")]
-    StateMergeError(String),
-
-    #[error("Failed to apply delta to board state: {0}")]
-    DeltaApplyError(String),
-
-    #[error("Failed to put contract state: {0}")]
-    PutContractError(String),
-
     #[error("Failed to subscribe to contract: {0}")]
     SubscribeError(String),
-
-    #[error("Serialization error: {0}")]
-    SerializationError(String),
-
-    #[error("Deserialization error: {0}")]
-    DeserializationError(String),
 
     #[error("Client API error: {0}")]
     ClientApiError(String),

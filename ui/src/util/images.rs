@@ -286,24 +286,22 @@ pub async fn upload_image(
     // Read the small manifest first: when it is already there, every chunk is
     // there too, and nothing is uploaded again.
     if secret.is_none() {
-        let refs: Vec<ChunkRef> = pieces
-            .iter()
-            .map(|piece| {
-                let chunk_sha = image_sha256(piece);
-                let parameters =
-                    blob_parameters(chunk_sha, uploader, owner_founding, owner_current);
-                let instance: [u8; 32] = blob_contract_key(&parameters)
-                    .id()
-                    .as_bytes()
-                    .try_into()
-                    .expect("32-byte contract id");
-                ChunkRef {
-                    instance,
-                    sha256: chunk_sha,
-                    bytes: piece.len() as u32,
-                }
-            })
-            .collect();
+        let mut refs: Vec<ChunkRef> = Vec::with_capacity(pieces.len());
+        for piece in &pieces {
+            let chunk_sha = image_sha256(piece);
+            let parameters =
+                blob_parameters(chunk_sha, uploader, owner_founding, owner_current);
+            let instance: [u8; 32] = blob_contract_key(&parameters)
+                .id()
+                .as_bytes()
+                .try_into()
+                .map_err(|_| "Unexpected contract id length".to_string())?;
+            refs.push(ChunkRef {
+                instance,
+                sha256: chunk_sha,
+                bytes: piece.len() as u32,
+            });
+        }
         let manifest_parameters = blob_parameters(
             manifest_sha256(&refs),
             uploader,
@@ -314,10 +312,13 @@ pub async fn upload_image(
             .id()
             .as_bytes()
             .try_into()
-            .expect("32-byte contract id");
+            .map_err(|_| "Unexpected contract id length".to_string())?;
         if let Ok(state) = fetch_blob_state(manifest_instance).await {
             if let Ok(blob) = ciborium::de::from_reader::<BlobStateV1, &[u8]>(&state[..]) {
-                if blob.is_manifest() && blob.chunks == refs {
+                if !blob.retired && blob.is_manifest() && blob.chunks == refs {
+                    if let Some(progress) = progress {
+                        progress(size as usize, size as usize);
+                    }
                     remember_upload(secret, cache_key, manifest_instance, size);
                     return Ok((manifest_instance, plaintext_sha, size, None));
                 }
@@ -354,15 +355,18 @@ pub async fn upload_image(
                     bytes: piece.len() as u32,
                 },
                 receiver,
-                BlobCopy {
-                    parameters: to_cbor_vec(&parameters),
-                    state: to_cbor_vec(&state),
-                    chunks: Vec::new(),
-                },
+                parameters,
+                state,
             ));
         }
-        for (chunk, receiver, copy) in in_flight {
-            await_blob_ack(chunk.instance, receiver).await?;
+        for (chunk, receiver, parameters, state) in in_flight {
+            if let Err(first_err) = await_blob_ack(chunk.instance, receiver).await {
+                warn!(
+                    "Image chunk {:?} ACK failed ({first_err}); retrying upload",
+                    chunk.instance
+                );
+                put_blob_with_retry(&parameters, &state).await?;
+            }
             info!(
                 "Uploaded image blob {:?} ({} bytes)",
                 chunk.instance, chunk.bytes
@@ -371,6 +375,11 @@ pub async fn upload_image(
             if let Some(progress) = progress {
                 progress(confirmed.min(total_bytes), total_bytes);
             }
+            let copy = BlobCopy {
+                parameters: to_cbor_vec(&parameters),
+                state: to_cbor_vec(&state),
+                chunks: Vec::new(),
+            };
             chunks.push(chunk);
             chunk_copies.push(copy);
         }
@@ -416,15 +425,32 @@ fn remember_upload(
     }
 }
 
-/// PUT with two retries and a short backoff. A transient rejection or a lost
-/// response costs a few seconds instead of the whole upload.
+/// PUT + ACK with two retries and short backoff. Retries both transient send
+/// errors and lost/timed-out node acknowledgements.
 async fn put_blob_with_retry(
     parameters: &BlobParametersV1,
     state: &BlobStateV1,
 ) -> Result<[u8; 32], String> {
-    let (instance, receiver) = send_blob_with_retry(parameters, state).await?;
-    await_blob_ack(instance, receiver).await?;
-    Ok(instance)
+    let mut delay = Duration::from_secs(1);
+    let mut last = String::new();
+    for attempt in 0..3 {
+        match send_blob_with_retry(parameters, state).await {
+            Ok((instance, receiver)) => match await_blob_ack(instance, receiver).await {
+                Ok(()) => return Ok(instance),
+                Err(error) => {
+                    last = error;
+                }
+            },
+            Err(error) => {
+                last = error;
+            }
+        }
+        if attempt < 2 {
+            crate::util::sleep(delay).await;
+            delay *= 2;
+        }
+    }
+    Err(last)
 }
 
 async fn send_blob_with_retry(
@@ -570,9 +596,17 @@ pub fn is_hash_blocked(hash: &[u8; 32]) -> bool {
         .any(|blocked| blocked == hash)
 }
 
+fn is_hash_blocked_peek(hash: &[u8; 32]) -> bool {
+    BOARDS
+        .peek()
+        .blocked_image_hashes
+        .iter()
+        .any(|blocked| blocked == hash)
+}
+
 /// Add a hash to the device denylist and persist it.
 pub fn block_hash(hash: [u8; 32]) {
-    let already = is_hash_blocked(&hash);
+    let already = is_hash_blocked_peek(&hash);
     if !already {
         BOARDS.with_mut(|boards| boards.blocked_image_hashes.push(hash));
     }
@@ -600,12 +634,12 @@ pub fn block_image(instance: [u8; 32], hash: [u8; 32]) {
 
 /// Ask for an image, unless it is already cached or being fetched.
 pub fn request_image(instance: [u8; 32], expected_sha256: [u8; 32]) {
-    if is_hash_blocked(&expected_sha256) {
+    if is_hash_blocked_peek(&expected_sha256) {
         fail_image(instance, "blocked on this device".to_string());
         return;
     }
     {
-        let images = IMAGES.read();
+        let images = IMAGES.peek();
         if let Some(existing) = images.get(&instance) {
             if matches!(existing.status, ImageStatus::Loading | ImageStatus::Ready(_)) {
                 return;
@@ -677,7 +711,7 @@ pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
         }
         if delivered {
             let also_loading_view = IMAGES
-                .read()
+                .peek()
                 .get(&instance)
                 .is_some_and(|entry| matches!(entry.status, ImageStatus::Loading));
             if !also_loading_view {
@@ -687,7 +721,7 @@ pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
     }
 
     let expected = {
-        let images = IMAGES.read();
+        let images = IMAGES.peek();
         match images.get(&instance) {
             Some(entry) => entry.expected,
             None => return false,
@@ -786,7 +820,7 @@ fn payload_status(
     if image_sha256(&data) != expected {
         return ImageStatus::Failed("hash mismatch".to_string());
     }
-    if is_hash_blocked(&expected) {
+    if is_hash_blocked_peek(&expected) {
         return ImageStatus::Failed("blocked on this device".to_string());
     }
     ImageStatus::Ready(data)
@@ -846,15 +880,30 @@ pub(crate) fn unlock_with_candidates(
 }
 
 fn candidate_secrets() -> Vec<([u8; 32], u32)> {
-    let Some(key) = CURRENT_BOARD.read().owner_key else {
-        return Vec::new();
-    };
-    BOARDS
-        .read()
-        .map
-        .get(&key)
-        .map(|board| board.image_secret_candidates())
-        .unwrap_or_default()
+    let current_key = CURRENT_BOARD.peek().owner_key;
+    let boards = BOARDS.peek();
+    let mut out = Vec::new();
+    let mut seen: HashSet<([u8; 32], u32)> = HashSet::new();
+    if let Some(key) = current_key {
+        if let Some(board) = boards.map.get(&key) {
+            for candidate in board.image_secret_candidates() {
+                if seen.insert(candidate) {
+                    out.push(candidate);
+                }
+            }
+        }
+    }
+    for (key, board) in &boards.map {
+        if current_key == Some(*key) {
+            continue;
+        }
+        for candidate in board.image_secret_candidates() {
+            if seen.insert(candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
 }
 
 /// Fetch the manifest's chunks one by one, verify each piece, then reassemble,
@@ -1220,7 +1269,7 @@ fn resolve_retirement_signer(
     sha256: [u8; 32],
     state_uploader: &[u8; 32],
 ) -> Result<(ForaSigningKey, RetirementRole, BlobParametersV1), String> {
-    let boards = BOARDS.read();
+    let boards = BOARDS.peek();
     let instance_bytes: [u8; 32] = instance
         .as_bytes()
         .try_into()
@@ -1241,7 +1290,7 @@ fn resolve_retirement_signer(
             ciborium::de::from_reader::<BlobParametersV1, &[u8]>(&entry.parameters[..]).ok()
         });
 
-    let current_board_key = CURRENT_BOARD.read().owner_key;
+    let current_board_key = CURRENT_BOARD.peek().owner_key;
     let mut sorted_keys: Vec<KeySetId> = boards.map.keys().copied().collect();
     sorted_keys.sort_by_key(|k| {
         let is_current = current_board_key == Some(*k);

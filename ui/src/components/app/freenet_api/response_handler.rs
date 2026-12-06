@@ -17,7 +17,6 @@ use crate::components::app::chat_delegate::{
 };
 use crate::components::app::dm_delegate::{complete_dm_pending, is_dm_delegate_key};
 use crate::components::app::document_title::update_document_title;
-use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, BOARDS_LOADED, DELEGATE_HAD_BOARDS};
 use crate::util::owner_vk_to_contract_key;
@@ -244,7 +243,7 @@ impl ResponseHandler {
                 }
                 ContractResponse::SubscribeResponse { key, subscribed } => {
                     let already_subscribed = {
-                        let sync_info = SYNC_INFO.read();
+                        let sync_info = SYNC_INFO.peek();
                         sync_info
                             .get_owner_vk_for_instance_id(key.id())
                             .and_then(|owner_vk| sync_info.sync_status_of(&owner_vk))
@@ -268,11 +267,11 @@ impl ResponseHandler {
                 ContractResponse::NotFound { instance_id } => {
                     debug!("Contract not found on network: {}", instance_id);
                     let owner_vk = SYNC_INFO
-                        .read()
+                        .peek()
                         .get_owner_vk_for_instance_id(&instance_id)
                         .or_else(|| {
                             crate::components::app::PENDING_INVITES
-                                .read()
+                                .peek()
                                 .map
                                 .keys()
                                 .copied()
@@ -280,7 +279,7 @@ impl ResponseHandler {
                         })
                         .or_else(|| {
                             BOARDS
-                                .read()
+                                .peek()
                                 .map
                                 .iter()
                                 .find(|(_, b)| *b.contract_key.id() == instance_id)
@@ -516,7 +515,12 @@ impl ResponseHandler {
                                                     "Hydrated {hydrated} signing key(s) for pending startup boards load"
                                                 );
                                                 if pending_boards.has_any_scrubbed_keys() {
-                                                    error!("Pending boards still contain scrubbed keys after vault load; refusing to apply");
+                                                    self.handle_unhydrated_scrubbed_boards(
+                                                        pending_boards,
+                                                        pending_is_legacy,
+                                                        &mut flags,
+                                                    )
+                                                    .await;
                                                 } else {
                                                     self.apply_loaded_boards_from_delegate(
                                                         pending_boards,
@@ -533,8 +537,7 @@ impl ResponseHandler {
                                         // Save-merge reads must not re-run startup; the RAII guard
                                         // in `merge_stored_boards()` owns clearing the flag.
                                         if key.as_bytes() == BOARDS_STORAGE_KEY {
-                                            if crate::components::app::chat_delegate::BOARDS_READ_FOR_MERGE
-                                                .load(std::sync::atomic::Ordering::SeqCst)
+                                            if crate::components::app::chat_delegate::is_boards_read_for_merge()
                                             {
                                                 info!(
                                                     "Ignoring unmatched boards_data GetResponse while save-merge is active"
@@ -555,7 +558,13 @@ impl ResponseHandler {
                                                                     "Hydrated {hydrated} signing key(s) from cached vault during startup load"
                                                                 );
                                                                 if loaded_boards.has_any_scrubbed_keys() {
-                                                                    error!("Startup boards still contain scrubbed keys after vault hydration; refusing to apply");
+                                                                    clear_pending_scrubbed_boards();
+                                                                    self.handle_unhydrated_scrubbed_boards(
+                                                                        loaded_boards,
+                                                                        is_legacy_delegate,
+                                                                        &mut flags,
+                                                                    )
+                                                                    .await;
                                                                 } else {
                                                                     clear_pending_scrubbed_boards();
                                                                     self.apply_loaded_boards_from_delegate(
@@ -608,6 +617,13 @@ impl ResponseHandler {
                                                             "Failed to deserialize boards data: {}",
                                                             e
                                                         );
+                                                        if !is_legacy_delegate {
+                                                            *DELEGATE_HAD_BOARDS.write() = true;
+                                                            *BOARDS_LOADED.write() = true;
+                                                            crate::components::app::toasts::show_error(
+                                                                "Could not decode saved board data from local storage. Restore from a backup or 24-word recovery phrase.",
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             } else if is_legacy_delegate {
@@ -642,7 +658,7 @@ impl ResponseHandler {
                                                 crate::util::owned_images::take_legacy();
                                             crate::util::defer(move || {
                                                 crate::util::owned_images::apply_loaded(loaded);
-                                                let has_any = !BOARDS.read().owned_images.is_empty();
+                                                let has_any = !BOARDS.peek().owned_images.is_empty();
                                                 // The board blob still carried entries:
                                                 // write them under the new key once. A
                                                 // missing key with no legacy entries has
@@ -676,7 +692,7 @@ impl ResponseHandler {
                                                     .await;
                                                 crate::util::pending_uploads::apply_store(store);
                                                 let has_any = BOARDS
-                                                    .read()
+                                                    .peek()
                                                     .map
                                                     .values()
                                                     .any(|board| !board.pending_uploads.is_empty());
@@ -821,6 +837,37 @@ impl ResponseHandler {
         &self.board_synchronizer
     }
 
+    /// Recover gracefully when `boards_data` still contains scrubbed keys after
+    /// signing-key vault hydration: drop only the unhydrated entries, preserve
+    /// `DELEGATE_HAD_BOARDS = true` so empty saves cannot overwrite stored data,
+    /// apply any valid remaining boards (or unblock `BOARDS_LOADED`), and show an
+    /// actionable error toast so startup never deadlocks.
+    async fn handle_unhydrated_scrubbed_boards(
+        &mut self,
+        mut loaded_boards: Boards,
+        is_legacy_delegate: bool,
+        flags: &mut ResponseFlags,
+    ) {
+        let had_any_boards = !loaded_boards.map.is_empty();
+        let (dropped_boards, dropped_profiles) = loaded_boards.strip_unhydrated_scrubbed_entries();
+        error!(
+            "Boards loaded from delegate still had unhydrated scrubbed keys after vault load (dropped {} board(s), {} profile(s))",
+            dropped_boards, dropped_profiles
+        );
+        if had_any_boards {
+            *DELEGATE_HAD_BOARDS.write() = true;
+        }
+        crate::components::app::toasts::show_error(format!(
+            "Some signing keys were missing from the local key vault ({dropped_boards} board(s), {dropped_profiles} profile(s) skipped). Restore from a backup or 24-word recovery phrase."
+        ));
+        if !loaded_boards.map.is_empty() || !loaded_boards.profiles.is_empty() {
+            self.apply_loaded_boards_from_delegate(loaded_boards, is_legacy_delegate, flags)
+                .await;
+        } else if !is_legacy_delegate {
+            *BOARDS_LOADED.write() = true;
+        }
+    }
+
     /// Merge a fully hydrated `Boards` snapshot loaded from delegate storage
     /// into runtime `BOARDS`, decrypt private/category secrets, republish and
     /// subscribe every board, and trigger legacy migration follow-up if needed.
@@ -873,7 +920,7 @@ impl ResponseHandler {
 
         // Merge the loaded boards with the current boards
         let loaded_is_empty = loaded_boards.map.is_empty();
-        let current_is_empty = BOARDS.read().map.is_empty();
+        let current_is_empty = BOARDS.peek().map.is_empty();
         crate::util::defer(move || {
             if loaded_is_empty && !current_is_empty {
                 info!("Ignoring an empty delegate board load over a non-empty map");
@@ -946,15 +993,6 @@ impl ResponseHandler {
             update_document_title();
         });
 
-        // Mark all loaded boards as having completed initial sync and subscribe
-        // to receive updates
-        for board_key in &board_keys {
-            let board_key_copy = *board_key;
-            crate::util::defer(move || {
-                mark_initial_sync_complete(&board_key_copy);
-            });
-        }
-
         // Subscribe to each loaded board's contract
         info!(
             "Subscribing to {} boards loaded from delegate",
@@ -972,12 +1010,12 @@ impl ResponseHandler {
                 );
                 continue;
             }
-            // Register the board in SYNC_INFO
-            crate::util::defer(move || {
-                SYNC_INFO.write().register_new_board(board_key);
-                SYNC_INFO
-                    .write()
-                    .update_sync_status(&board_key, BoardSyncStatus::Subscribing);
+            // Register the board synchronously BEFORE sending Put/Get so an immediate
+            // PutResponse / GetResponse always finds the mapping in SYNC_INFO.
+            let sent_revision = SYNC_INFO.with_mut(|sync_info| {
+                sync_info.register_new_board(board_key);
+                sync_info.update_sync_status(&board_key, BoardSyncStatus::Subscribing);
+                sync_info.local_revision_of(&board_key)
             });
 
             // A board loaded from the delegate may have been created with an
@@ -996,11 +1034,8 @@ impl ResponseHandler {
                             owner_vk_to_contract_key(&board_key).id()
                         );
                         if !crate::board_data::is_placeholder_board_state(state, &board_key) {
-                            let synced_snapshot = state.clone();
-                            crate::util::defer(move || {
-                                SYNC_INFO
-                                    .write()
-                                    .update_last_synced_state(&board_key, &synced_snapshot);
+                            SYNC_INFO.with_mut(|sync_info| {
+                                sync_info.mark_sent_revision(&board_key, sent_revision, state);
                             });
                         }
                         flags.subscriptions_initiated = true;
@@ -1011,12 +1046,8 @@ impl ResponseHandler {
                             owner_vk_to_contract_key(&board_key).id(),
                             e
                         );
-                        let err_msg = e.clone();
-                        crate::util::defer(move || {
-                            SYNC_INFO.write().update_sync_status(
-                                &board_key,
-                                BoardSyncStatus::Error(err_msg),
-                            );
+                        SYNC_INFO.with_mut(|sync_info| {
+                            sync_info.update_sync_status(&board_key, BoardSyncStatus::Error(e));
                         });
                     }
                 }

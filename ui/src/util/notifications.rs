@@ -99,6 +99,47 @@ pub fn count_unread_topics(board: &BoardData) -> usize {
         .count()
 }
 
+/// Count unread visible topics in `board` incorporating live section pages and
+/// activity feeds WITHOUT cloning `BoardData` or merging member/profile/moderation shards.
+pub fn count_unread_topics_live(board: &BoardData) -> usize {
+    if board.notification_mode == NotificationMode::Muted {
+        return 0;
+    }
+    let merged_owned = if board.board_state.mode
+        == fora_core::board_state::BoardModeV1::SectionedTopicIndex
+    {
+        Some(crate::components::app::section_contract::merged_index(
+            board.owner_vk,
+            &board.board_state.topics,
+        ))
+    } else {
+        None
+    };
+    let index = merged_owned.as_ref().unwrap_or(&board.board_state.topics);
+    let live_activity =
+        crate::components::app::activity_contract::latest_activity_map_for(board.owner_vk);
+    index
+        .entries
+        .iter()
+        .filter(|entry| {
+            !index.is_hidden(&entry.entry.topic_id)
+                && index.merged_into(&entry.entry.topic_id).is_none()
+        })
+        .filter(|entry| {
+            let tid = &entry.entry.topic_id;
+            let base_at = index
+                .activity_for(tid)
+                .map(|activity| activity.activity.last_activity)
+                .unwrap_or(entry.entry.created_at);
+            let last_at = live_activity
+                .get(tid)
+                .copied()
+                .map_or(base_at, |live| live.max(base_at));
+            last_at > board.topic_last_read(tid) && topic_matches_notification_mode(board, entry)
+        })
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

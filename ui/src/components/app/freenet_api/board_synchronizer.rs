@@ -1,10 +1,7 @@
-#![allow(dead_code)]
-
 use super::error::SynchronizerError;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::document_title::update_document_title;
 use crate::components::app::freenet_api::constants::INVITATION_TIMEOUT_MS;
-use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{now_ms, BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{mark_needs_sync, BOARDS, PENDING_INVITES, WEB_API};
 use crate::constants::{load_contract_code, WasmAsset};
@@ -176,7 +173,7 @@ impl BoardSynchronizer {
             });
         }
 
-        // Update document title after BOARDS.with_mut completes (update_document_title calls BOARDS.read())
+        // Update document title after BOARDS.with_mut completes
         update_document_title();
 
         // Push the secret distribution out immediately to `secret-contract`
@@ -217,12 +214,12 @@ impl BoardSynchronizer {
 
         // Check if WebAPI is available before processing invitations
         // This prevents updating status when we can't actually send requests
-        let web_api_available = WEB_API.read().is_some();
+        let web_api_available = WEB_API.peek().is_some();
 
         // Reset stuck invitations that have been in Subscribing state too long
         if web_api_available {
             let stuck_invites: Vec<KeySetId> = {
-                let pending = PENDING_INVITES.read();
+                let pending = PENDING_INVITES.peek();
                 let now = now_ms();
                 pending
                     .map
@@ -257,7 +254,7 @@ impl BoardSynchronizer {
         // First, check for pending invitations that need subscription
         // Collect keys that need subscription without holding the read lock
         let invites_to_subscribe: Vec<KeySetId> = if web_api_available {
-            let pending_invites = PENDING_INVITES.read();
+            let pending_invites = PENDING_INVITES.peek();
             pending_invites
                 .map
                 .iter()
@@ -331,7 +328,7 @@ impl BoardSynchronizer {
                 let client_request = ClientRequest::ContractOp(get_request);
 
                 // WebAPI availability was checked at the start of this function
-                if WEB_API.read().is_some() {
+                if WEB_API.peek().is_some() {
                     match crate::components::app::send_client_request(client_request).await {
                         Ok(_) => {
                             info!("Sent GetRequest for board {:?}", MemberId::from(owner_vk));
@@ -386,7 +383,7 @@ impl BoardSynchronizer {
                 subscribe: true,
                 blocking_subscribe: false,
             };
-            if WEB_API.read().is_some() {
+            if WEB_API.peek().is_some() {
                 match crate::components::app::send_client_request(ClientRequest::ContractOp(
                     get_request,
                 ))
@@ -476,14 +473,15 @@ impl BoardSynchronizer {
                     contract_id
                 );
 
-                if WEB_API.read().is_some() {
+                // Capture local_revision BEFORE awaiting the send so edits made while
+                // awaiting are not falsely attributed to this PUT.
+                let sent_revision = SYNC_INFO.peek().local_revision_of(owner_vk);
+                if WEB_API.peek().is_some() {
                     match crate::components::app::send_client_request(client_request).await {
                         Ok(_) => {
                             info!("Sent PutRequest for board {:?}", MemberId::from(*owner_vk));
-                            // Update the sync status to subscribing using with_mut
                             SYNC_INFO.with_mut(|sync_info| {
-                                sync_info.mark_sent(owner_vk);
-                                sync_info.update_last_synced_state(owner_vk, state);
+                                sync_info.mark_sent_revision(owner_vk, sent_revision, state);
                                 sync_info
                                     .update_sync_status(owner_vk, BoardSyncStatus::Subscribing);
                             });
@@ -552,7 +550,14 @@ impl BoardSynchronizer {
 
             let contract_key = owner_vk_to_contract_key(board_vk);
             let parameters = ChatBoardParametersV1 { owner: *board_vk };
-            let last_synced = SYNC_INFO.read().last_synced_state(board_vk);
+            // Capture revision + confirmed baseline BEFORE awaiting the send.
+            let (sent_revision, last_synced) = {
+                let sync_info = SYNC_INFO.peek();
+                (
+                    sync_info.local_revision_of(board_vk),
+                    sync_info.last_synced_state(board_vk),
+                )
+            };
             let data = if let Some(last) = last_synced {
                 let summary = last.summarize(&last, &parameters);
                 match state.delta(&last, &parameters, &summary) {
@@ -560,8 +565,11 @@ impl BoardSynchronizer {
                     None => {
                         info!("Board {:?} has no delta to send", MemberId::from(*board_vk));
                         // Nothing changed in the slim root contract state (e.g. a sharded-only
-                        // update); confirm the pending revision so the Syncing chip clears.
-                        SYNC_INFO.with_mut(|sync_info| sync_info.mark_acked(board_vk));
+                        // update); confirm only the revision we inspected so concurrent edits stay pending.
+                        SYNC_INFO.with_mut(|sync_info| {
+                            sync_info.mark_sent_revision(board_vk, sent_revision, state);
+                            sync_info.mark_acked(board_vk);
+                        });
                         continue;
                     }
                 }
@@ -576,17 +584,17 @@ impl BoardSynchronizer {
 
             let client_request = ClientRequest::ContractOp(update_request);
 
-            if WEB_API.read().is_some() {
+            if WEB_API.peek().is_some() {
                 match crate::components::app::send_client_request(client_request).await {
                     Ok(_) => {
                         info!(
                             "Successfully sent update for board: {:?}",
                             MemberId::from(*board_vk)
                         );
-                        // Only update the last synced state after successfully sending the update
+                        // Record the in-flight snapshot and revision; `last_synced_state`
+                        // will be promoted when the node confirms via `UpdateResponse`.
                         SYNC_INFO.with_mut(|sync_info| {
-                            sync_info.mark_sent(board_vk);
-                            sync_info.state_updated(board_vk, state.clone());
+                            sync_info.mark_sent_revision(board_vk, sent_revision, state);
                         });
                     }
                     Err(e) => {
@@ -615,7 +623,7 @@ impl BoardSynchronizer {
         // for any subscribed non-spectator boards that hold secret records.
         if web_api_available {
             let secret_targets: Vec<(KeySetId, ChatBoardStateV1)> = {
-                let boards = BOARDS.read();
+                let boards = BOARDS.peek();
                 boards
                     .map
                     .iter()
@@ -754,9 +762,6 @@ impl BoardSynchronizer {
                             sync_info.update_last_synced_state(&board_owner_vk, &state);
                         });
 
-                        // Mark initial sync complete for this board
-                        mark_initial_sync_complete(&board_owner_vk);
-
                         // Persist to delegate so state survives refresh
                         wasm_bindgen_futures::spawn_local(async {
                             if let Err(e) = save_boards_to_delegate().await {
@@ -837,14 +842,14 @@ impl BoardSynchronizer {
         info!("Refreshing all boards to catch missed updates");
 
         // Check if WebAPI is available
-        let web_api_available = WEB_API.read().is_some();
+        let web_api_available = WEB_API.peek().is_some();
         if !web_api_available {
             warn!("WebAPI not available, skipping board refresh");
             return Err(SynchronizerError::ApiNotInitialized);
         }
 
         // Collect all board owner keys that we're currently tracking
-        let board_owners: Vec<KeySetId> = BOARDS.read().map.keys().copied().collect();
+        let board_owners: Vec<KeySetId> = BOARDS.peek().map.keys().copied().collect();
 
         if board_owners.is_empty() {
             info!("No boards to refresh");
@@ -867,7 +872,7 @@ impl BoardSynchronizer {
 
             let client_request = ClientRequest::ContractOp(get_request);
 
-            if WEB_API.read().is_some() {
+            if WEB_API.peek().is_some() {
                 match crate::components::app::send_client_request(client_request).await {
                     Ok(_) => {
                         info!(
@@ -912,7 +917,7 @@ impl BoardSynchronizer {
 
         let client_request = ClientRequest::ContractOp(get_request);
 
-        if WEB_API.read().is_some() {
+        if WEB_API.peek().is_some() {
             match crate::components::app::send_client_request(client_request).await {
                 Ok(_) => {
                     info!("Sent GET request for contract: {}", contract_key.id());
@@ -943,7 +948,7 @@ impl BoardSynchronizer {
 
         let client_request = ClientRequest::ContractOp(subscribe_request);
 
-        if WEB_API.read().is_some() {
+        if WEB_API.peek().is_some() {
             match crate::components::app::send_client_request(client_request).await {
                 Ok(_) => {
                     info!(
@@ -992,7 +997,7 @@ async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerSt
     for (owner_vk, old_contract_key) in migrated_boards {
         let mut is_owner_placeholder = false;
         let snapshot = {
-            let boards = BOARDS.read();
+            let boards = BOARDS.peek();
             match boards.map.get(&owner_vk) {
                 Some(board) if board.is_current_owner() && !board.is_placeholder_state() => {
                     let new_id = board.contract_key.id().as_bytes().to_vec();

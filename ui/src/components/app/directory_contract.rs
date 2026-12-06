@@ -2,24 +2,33 @@
 //! Public Board Directory contract (`fora-directory-contract`).
 
 use crate::components::app::send_client_request;
-use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
+#[cfg(not(feature = "no-sync"))]
+use crate::constants::load_contract_code;
+use crate::constants::{contract_key_for, WasmAsset};
 use crate::util::to_cbor_vec;
+#[cfg(not(feature = "no-sync"))]
 use dioxus::logger::tracing::{debug, warn};
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
 use fora_core::crypto::{ForaSigningKey, KeySetId};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+#[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::prelude::{
-    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-    UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractWasmAPIVersion, WrappedContract, WrappedState,
+};
+use freenet_stdlib::prelude::{ContractInstanceId, ContractKey, Parameters, UpdateData};
+#[cfg(not(feature = "no-sync"))]
+use fora_directory_core::{
+    derive_daily_author_tag, utc_day_from_ms, DirectoryActivityPingV1, PING_POW_BITS,
 };
 use fora_directory_core::{
-    derive_daily_author_tag, utc_day_from_ms, DirectoryActivityPingV1, DirectoryDeltaV1,
-    DirectoryGhostKeyProofV1, DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1,
-    SigningKeySet, HYBRID_DEFAULT, LISTING_POW_BITS, MAX_LISTING_POW_BITS, PING_POW_BITS,
+    DirectoryDeltaV1, DirectoryGhostKeyProofV1, DirectoryListingV1, DirectoryParametersV1,
+    DirectoryStateV1, SigningKeySet, HYBRID_DEFAULT, LISTING_POW_BITS, MAX_LISTING_POW_BITS,
 };
+#[cfg(not(feature = "no-sync"))]
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(feature = "no-sync"))]
 use std::sync::{LazyLock, Mutex};
 
 pub static DIRECTORY_STATE: GlobalSignal<DirectoryStateV1> =
@@ -29,8 +38,10 @@ pub static DIRECTORY_LOADING: GlobalSignal<bool> = Global::new(|| false);
 pub static DIRECTORY_LAST_FETCH_MS: GlobalSignal<i64> = Global::new(|| 0);
 
 static DIRECTORY_LOAD_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(feature = "no-sync"))]
 const DIRECTORY_LOAD_TIMEOUT_SECS: u64 = 10;
 
+#[cfg(not(feature = "no-sync"))]
 static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<([u8; 32], u32, [u8; 16])>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -92,6 +103,17 @@ pub fn listing_for_board(owner_vk: &KeySetId) -> Option<DirectoryListingV1> {
         .map(|e| e.listing.clone())
 }
 
+/// Non-reactive variant of `listing_for_board` for async/event-handler callers.
+pub fn listing_for_board_peek(owner_vk: &KeySetId) -> Option<DirectoryListingV1> {
+    let bytes = owner_vk.to_bytes();
+    DIRECTORY_STATE
+        .peek()
+        .entries
+        .iter()
+        .find(|e| e.listing.board_owner == bytes)
+        .map(|e| e.listing.clone())
+}
+
 fn highest_known_listing_meta(owner_bytes: &[u8; 32]) -> (u64, Option<i64>) {
     let state = DIRECTORY_STATE.peek();
     let mut best_gen = 0u64;
@@ -136,7 +158,7 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         let contract_id = directory_contract_id();
         let res = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
             key: contract_id,
-            return_contract_code: true,
+            return_contract_code: false,
             subscribe: true,
             blocking_subscribe: false,
         }))
@@ -144,6 +166,7 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         .map_err(|e| format!("get public directory: {e}"));
         if res.is_err() {
             *DIRECTORY_LOADING.write() = false;
+            *DIRECTORY_LAST_FETCH_MS.write() = last;
         } else {
             // Stop the refresh spinner after a short window if the directory
             // contract has not been published yet on Freenet (or peers do not
@@ -207,7 +230,7 @@ async fn publish_directory_delta(delta: DirectoryDeltaV1) -> Result<(), String> 
             contract,
             state,
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         }))
         .await
@@ -249,6 +272,7 @@ async fn grind_listing_pow_async(
 }
 
 /// Asynchronously grind an activity ping PoW nonce in small chunks.
+#[cfg(not(feature = "no-sync"))]
 async fn grind_ping_pow_async(
     namespace: &str,
     board_owner: &[u8; 32],
@@ -572,7 +596,24 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             *DIRECTORY_SYNCED.write() = true;
             *DIRECTORY_LOADING.write() = false;
         }
-        ContractResponse::PutResponse { .. } | ContractResponse::UpdateResponse { .. } => {
+        ContractResponse::PutResponse { key } => {
+            *DIRECTORY_SYNCED.write() = true;
+            *DIRECTORY_LOADING.write() = false;
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: *key.id(),
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to public directory {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
+        }
+        ContractResponse::UpdateResponse { .. } => {
             *DIRECTORY_SYNCED.write() = true;
             *DIRECTORY_LOADING.write() = false;
         }

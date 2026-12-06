@@ -37,7 +37,7 @@ pub fn warn_member(
     };
     let result = apply_state_delta(ctx, delta);
     if result.is_ok() {
-        wasm_bindgen_futures::spawn_local(async move {
+        crate::util::safe_spawn_local(async move {
             if let Err(e) = crate::components::app::moderation_contract::record_warning(
                 owner,
                 entry_for_net,
@@ -130,7 +130,7 @@ pub fn suspend_member(
     };
     let result = apply_state_delta(ctx, delta);
     if result.is_ok() {
-        wasm_bindgen_futures::spawn_local(async move {
+        crate::util::safe_spawn_local(async move {
             if let Err(e) = crate::components::app::moderation_contract::record_suspension(
                 owner,
                 entry_for_net,
@@ -179,7 +179,7 @@ pub fn lift_suspension(ctx: &ActionContext, target: MemberId) -> Result<(), Stri
     };
     let result = apply_state_delta(ctx, delta);
     if result.is_ok() {
-        wasm_bindgen_futures::spawn_local(async move {
+        crate::util::safe_spawn_local(async move {
             if let Err(e) = crate::components::app::moderation_contract::record_suspension(
                 owner,
                 entry_for_net,

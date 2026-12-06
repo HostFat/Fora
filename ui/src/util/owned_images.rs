@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-use wasm_bindgen_futures::spawn_local;
+use crate::util::safe_spawn_local as spawn_local;
 
 /// Bytes of raw blob state kept for renewal. Older uploads are dropped first.
 pub const MAX_OWNED_BYTES: usize = 24 * 1024 * 1024;

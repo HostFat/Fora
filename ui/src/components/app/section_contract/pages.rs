@@ -116,7 +116,7 @@ pub(super) async fn seal_section_page(
     let key = section_page_key(owner, section, page);
     let contract_id = *key.id();
     let Some(page_state) = SECTION_BOARDS
-        .read()
+        .peek()
         .get(&contract_id)
         .filter(|board| board.is_initialized())
         .map(|board| board.state.clone())
@@ -180,7 +180,7 @@ pub(super) async fn seal_section_page(
 /// admins can add and seal pages.
 pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<u32, String> {
     let parent = {
-        let boards = crate::components::app::BOARDS.read();
+        let boards = crate::components::app::BOARDS.peek();
         boards
             .map
             .get(&owner)
@@ -198,13 +198,13 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
     let (signer_sk, authority) =
         resolve_section_page_signer(&parent_state, owner_sk, current_owner, self_sk)?;
     ensure_section_loaded(owner, section).await?;
-    let existing_pages = pages_for(owner, section);
-    let page_size = page_size_for(owner, section).unwrap_or_else(current_topic_page_size);
+    let existing_pages = pages_for_peek(owner, section);
+    let page_size = page_size_for_peek(owner, section).unwrap_or_else(current_topic_page_size);
 
     // Compact any full, unsealed previous pages (including page 0) before spilling.
     for existing in existing_pages.iter().copied() {
         let should_seal = SECTION_BOARDS
-            .read()
+            .peek()
             .get(section_page_key(owner, section, existing).id())
             .map(|board| {
                 board.synced
@@ -266,17 +266,22 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
         board.ready = true;
         boards.insert(contract_id, board);
     });
-    evict_extra_section_pages(contract_id);
-    schedule_section_save();
-    send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+    if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
         contract,
         state: encoded_state,
         related_contracts: Default::default(),
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     }))
     .await
-    .map_err(|error| format!("put section page: {error}"))?;
+    {
+        SECTION_BOARDS.with_mut(|boards| {
+            boards.remove(&contract_id);
+        });
+        return Err(format!("put section page: {error}"));
+    }
+    evict_extra_section_pages(contract_id);
+    schedule_section_save();
 
     // Page 0 owns the signed extra page list. Ensure page 0 is loaded/synced
     // before reading `pages_for` so we never overwrite previously recorded pages.
@@ -309,7 +314,7 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
             }
         }
     }
-    let mut pages = pages_for(owner, section);
+    let mut pages = pages_for_peek(owner, section);
     pages.retain(|existing| *existing > 0);
     if !pages.contains(&page) {
         pages.push(page);
@@ -330,11 +335,10 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
     let page0_state = SECTION_BOARDS
         .peek()
         .get(&page0_id)
-        .map(|board| board.state.clone());
-    let owner_keys = if page0_state
-        .as_ref()
-        .is_none_or(|state| state.owner_keys.is_none())
-    {
+        .filter(|board| board.is_initialized())
+        .map(|board| board.state.clone())
+        .ok_or_else(|| "section manifest page 0 is not loaded".to_string())?;
+    let owner_keys = if page0_state.owner_keys.is_none() {
         crate::components::app::member_contract::owner_verifying_keys_for(owner)
     } else {
         None
@@ -348,16 +352,19 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
     populate_ownership_on_delta(
         owner,
         &parent_state,
-        page0_state.as_ref(),
+        Some(&page0_state),
         authority.is_some(),
         &mut page0_delta,
     );
+    let mut next_page0 = page0_state;
+    next_page0
+        .apply_delta(&page0_params, &page0_delta)
+        .map_err(|err| format!("local page 0 topic_pages delta failed: {err}"))?;
     SECTION_BOARDS.with_mut(|boards| {
         if let Some(board) = boards.get_mut(&page0_id) {
-            if let Err(err) = board.state.apply_delta(&page0_params, &page0_delta) {
-                dioxus::logger::tracing::warn!("local page 0 topic_pages delta failed: {err}");
-            }
+            board.state = next_page0;
             board.dirty = true;
+            board.last_used = now_ms();
         }
     });
     schedule_section_save();
@@ -382,7 +389,7 @@ pub async fn ensure_section_page_loaded(
     let contract_id = *key.id();
     for _ in 0..12 {
         if SECTION_BOARDS
-            .read()
+            .peek()
             .get(&contract_id)
             .map(|board| board.synced)
             .unwrap_or(false)
@@ -393,7 +400,7 @@ pub async fn ensure_section_page_loaded(
         for _ in 0..10 {
             crate::util::sleep(std::time::Duration::from_millis(200)).await;
             if SECTION_BOARDS
-                .read()
+                .peek()
                 .get(&contract_id)
                 .map(|board| board.synced)
                 .unwrap_or(false)
@@ -410,15 +417,15 @@ pub async fn ensure_section_page_loaded(
 /// current active page is full or sealed.
 pub async fn active_page(owner: KeySetId, section: SectionId) -> Result<u32, String> {
     ensure_section_loaded(owner, section).await?;
-    let limit = page_size_for(owner, section).unwrap_or_else(current_topic_page_size) as usize;
-    let pages = pages_for(owner, section);
+    let limit = page_size_for_peek(owner, section).unwrap_or_else(current_topic_page_size) as usize;
+    let pages = pages_for_peek(owner, section);
 
     // Check the newest page first so a section with many sealed archive pages
     // only touches its active tail page.
     if let Some(&last_page) = pages.last() {
         ensure_section_page_loaded(owner, section, last_page).await?;
         let has_room = SECTION_BOARDS
-            .read()
+            .peek()
             .get(section_page_key(owner, section, last_page).id())
             .map(|board| !board.is_sealed() && board.entry_count() < limit)
             .unwrap_or(false);
@@ -447,7 +454,7 @@ pub async fn load_section_page(
     let key = section_page_key(owner, section, page);
     let contract_id = *key.id();
     let known = SECTION_BOARDS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|board| board.synced)
         .unwrap_or(false);
@@ -455,7 +462,7 @@ pub async fn load_section_page(
         return Ok(contract_id);
     }
     let pending = SECTION_BOARDS
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|board| !board.synced && now_ms().saturating_sub(board.last_fetch) < 10_000)
         .unwrap_or(false);
@@ -480,14 +487,21 @@ pub async fn load_section_page(
     if page > 0 {
         evict_extra_section_pages(contract_id);
     }
-    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+    if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
         key: contract_id,
         return_contract_code: false,
         subscribe: true,
         blocking_subscribe: false,
     }))
     .await
-    .map_err(|error| format!("get section board: {error}"))?;
+    {
+        SECTION_BOARDS.with_mut(|boards| {
+            if let Some(board) = boards.get_mut(&contract_id) {
+                board.last_fetch = 0;
+            }
+        });
+        return Err(format!("get section board: {error}"));
+    }
     Ok(contract_id)
 }
 
@@ -495,7 +509,7 @@ pub async fn load_section_page(
 /// with a GET; page 0 is the manifest itself.
 pub async fn load_section_pages(owner: KeySetId, section: SectionId) -> Result<(), String> {
     load_section_board(owner, section).await?;
-    let pages = pages_for(owner, section);
+    let pages = pages_for_peek(owner, section);
     for page in pages.into_iter().filter(|page| *page > 0) {
         let _ = load_section_page(owner, section, page).await;
     }
@@ -520,7 +534,7 @@ pub async fn load_all_section_pages(
     section: SectionId,
 ) -> Result<(), String> {
     load_section_pages(owner, section).await?;
-    for page in pages_for(owner, section)
+    for page in pages_for_peek(owner, section)
         .into_iter()
         .filter(|page| *page > 0)
     {
@@ -529,7 +543,7 @@ pub async fn load_all_section_pages(
     Ok(())
 }
 
-/// Section ids of a loaded board that point to a child contract.
+/// Section ids of a loaded board that point to a child contract (reactive).
 pub(super) fn board_sections(owner: KeySetId) -> Vec<SectionId> {
     let boards = crate::components::app::BOARDS.read();
     boards
@@ -548,9 +562,28 @@ pub(super) fn board_sections(owner: KeySetId) -> Vec<SectionId> {
         .unwrap_or_default()
 }
 
+/// Non-reactive variant of `board_sections` for async callers.
+fn board_sections_peek(owner: KeySetId) -> Vec<SectionId> {
+    let boards = crate::components::app::BOARDS.peek();
+    boards
+        .map
+        .get(&owner)
+        .map(|board| {
+            board
+                .board_state
+                .sections
+                .sections
+                .iter()
+                .filter(|entry| !entry.section.deleted && entry.section.contract.is_some())
+                .map(|entry| entry.section.id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Load and wait for every page of every section of a board.
 pub async fn load_all_section_pages_for_board(owner: KeySetId) -> Result<(), String> {
-    for section in board_sections(owner) {
+    for section in board_sections_peek(owner) {
         let _ = load_all_section_pages(owner, section).await;
     }
     Ok(())
@@ -580,8 +613,8 @@ pub fn has_more_pages(owner: KeySetId) -> bool {
 /// arrive asynchronously and the list re-renders when they do.
 pub async fn load_next_pages(owner: KeySetId, limit: usize) -> Result<usize, String> {
     let mut started = 0;
-    for section in board_sections(owner) {
-        for page in pages_for(owner, section)
+    for section in board_sections_peek(owner) {
+        for page in pages_for_peek(owner, section)
             .into_iter()
             .filter(|page| *page > 0)
         {
@@ -589,7 +622,7 @@ pub async fn load_next_pages(owner: KeySetId, limit: usize) -> Result<usize, Str
                 return Ok(started);
             }
             let loaded = SECTION_BOARDS
-                .read()
+                .peek()
                 .get(section_page_key(owner, section, page).id())
                 .map(|board| board.synced)
                 .unwrap_or(false);
@@ -630,7 +663,7 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
     // incompatible section-contract hash (or has no child contract at all),
     // rather than spinning for ~24s on a GET that can never succeed.
     let recorded_section_contract = {
-        let boards = crate::components::app::BOARDS.read();
+        let boards = crate::components::app::BOARDS.peek();
         boards.map.get(&owner).and_then(|board| {
             board
                 .board_state
@@ -643,7 +676,7 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
         })
     };
     let already_loaded = SECTION_BOARDS
-        .read()
+        .peek()
         .get(&contract_id)
         .is_some_and(|board| board.ready || board.synced);
     if !already_loaded {
@@ -663,7 +696,7 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
     let mut reput_tried = false;
     for attempt in 0..12 {
         if SECTION_BOARDS
-            .read()
+            .peek()
             .get(&contract_id)
             .map(|board| board.ready || board.synced)
             .unwrap_or(false)
@@ -684,7 +717,7 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
         if attempt >= 1 && !reput_tried && !legacy_probe_in_flight && recorded_matches_current {
             reput_tried = true;
             let parent_info = {
-                let boards = crate::components::app::BOARDS.read();
+                let boards = crate::components::app::BOARDS.peek();
                 boards.map.get(&owner).and_then(|board| {
                     let auth_sec = board
                         .board_state
@@ -744,7 +777,7 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
         for _ in 0..10 {
             crate::util::sleep(std::time::Duration::from_millis(200)).await;
             if SECTION_BOARDS
-                .read()
+                .peek()
                 .get(&contract_id)
                 .map(|board| board.synced || board.ready)
                 .unwrap_or(false)

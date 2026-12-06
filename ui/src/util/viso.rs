@@ -33,6 +33,7 @@ pub const VISO_PENDING_STORAGE_KEY: &[u8] = b"viso_connect_pending_v1";
 
 const VISO_HKDF_INFO: &[u8] = b"viso connect v1 app secret";
 const VISO_SLOT_DOMAIN: &[u8] = b"whoiam-slot-v1";
+const VISO_DESTROY_DOMAIN: &[u8] = b"whoiam-destroy-v1";
 const VISO_FRESHNESS_MAX_MS: u64 = 10 * 60 * 1000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -419,9 +420,7 @@ struct VisoSignedSlot {
 
 #[derive(Deserialize)]
 struct VisoDestroyedMarker {
-    #[allow(dead_code)]
     time_ms: u64,
-    #[allow(dead_code)]
     sig: Signature,
 }
 
@@ -484,6 +483,14 @@ fn check_viso_slot(slot: &VisoSignedSlot, name: &str, pk: &VerifyingKey) -> bool
     pk.verify(&msg, &slot.sig).is_ok()
 }
 
+fn check_viso_destroyed(marker: &VisoDestroyedMarker, pk: &VerifyingKey) -> bool {
+    let mut msg = Vec::with_capacity(VISO_DESTROY_DOMAIN.len() + 32 + 8);
+    msg.extend_from_slice(VISO_DESTROY_DOMAIN);
+    msg.extend_from_slice(pk.as_bytes());
+    msg.extend_from_slice(&marker.time_ms.to_le_bytes());
+    pk.verify(&msg, &marker.sig).is_ok()
+}
+
 /// Decode and cryptographically verify a Viso `IdentityStateV1` CBOR state blob.
 pub fn verify_viso_identity_state(
     viso_pk: &VerifyingKey,
@@ -491,8 +498,10 @@ pub fn verify_viso_identity_state(
 ) -> Result<VerifiedVisoPersona, String> {
     let state: VisoIdentityStateV1 = ciborium::de::from_reader(cbor_bytes)
         .map_err(|e| format!("Failed to decode Viso identity state: {e}"))?;
-    if state.destroyed.is_some() {
-        return Err("This Viso identity has been destroyed on Freenet.".to_string());
+    if let Some(ref destroyed) = state.destroyed {
+        if check_viso_destroyed(destroyed, viso_pk) {
+            return Err("This Viso identity has been destroyed on Freenet.".to_string());
+        }
     }
     let mut out = VerifiedVisoPersona::default();
 
@@ -642,5 +651,55 @@ mod tests {
         let pk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]).verifying_key();
         let key = viso_persona_contract_key(&pk).expect("valid Viso contract key");
         assert!(!key.id().to_string().is_empty());
+    }
+
+    #[test]
+    fn verify_viso_identity_state_verifies_destroyed_marker_signature() {
+        #[derive(Serialize)]
+        struct TestDestroyed {
+            time_ms: u64,
+            sig: Signature,
+        }
+        #[derive(Serialize)]
+        struct TestState {
+            slots: BTreeMap<String, Vec<u8>>,
+            destroyed: Option<TestDestroyed>,
+        }
+
+        // Golden vector from `scobru/viso/common/src/state.rs`:
+        // sk = [42u8; 32], time_ms = 99999
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
+        let pk = sk.verifying_key();
+        let golden_sig_bytes: [u8; 64] = HEXLOWER
+            .decode(
+                b"59104fe94693ac16e9cc4d69358eb8169eb0f14e21d2c92b3dffa52a944a6edbae7fb727684a2b0c6e0f4c30dc09c5eef2873aeb5e7060e86483212f65265201",
+            )
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let valid_state = TestState {
+            slots: BTreeMap::new(),
+            destroyed: Some(TestDestroyed {
+                time_ms: 99_999,
+                sig: Signature::from_bytes(&golden_sig_bytes),
+            }),
+        };
+        let mut valid_cbor = Vec::new();
+        ciborium::ser::into_writer(&valid_state, &mut valid_cbor).unwrap();
+        let err = verify_viso_identity_state(&pk, &valid_cbor)
+            .expect_err("validly signed destroyed marker must reject persona");
+        assert!(err.contains("destroyed"));
+
+        // Forged destroyed marker (wrong signature bytes) must NOT deny service.
+        let forged_state = TestState {
+            slots: BTreeMap::new(),
+            destroyed: Some(TestDestroyed {
+                time_ms: 99_999,
+                sig: Signature::from_bytes(&[0u8; 64]),
+            }),
+        };
+        let mut forged_cbor = Vec::new();
+        ciborium::ser::into_writer(&forged_state, &mut forged_cbor).unwrap();
+        assert!(verify_viso_identity_state(&pk, &forged_cbor).is_ok());
     }
 }

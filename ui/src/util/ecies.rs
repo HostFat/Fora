@@ -138,7 +138,6 @@ pub(crate) fn try_ed25519_to_x25519_public_key(
 }
 
 /// Decrypts a ciphertext message using ECIES for a [`ForaSigningKey`].
-#[allow(dead_code)]
 pub fn decrypt(
     recipient_private_key: &ForaSigningKey,
     sender_public_key: &X25519PublicKey,
@@ -173,7 +172,6 @@ pub fn decrypt(
         .map_err(|_| "decryption failure".to_string())
 }
 
-#[allow(dead_code)]
 pub(crate) fn ed25519_to_x25519_private_key(
     ed25519_sk: &ed25519_dalek::SigningKey,
 ) -> X25519EphemeralSecret {
@@ -194,7 +192,6 @@ pub(crate) fn ed25519_to_x25519_private_key(
 // ============================================================================
 
 /// Encrypts data using a symmetric key (for board secrets).
-#[allow(dead_code)]
 pub fn encrypt_with_symmetric_key(
     key: &[u8; 32],
     plaintext: &[u8],
@@ -222,7 +219,6 @@ fn encrypt_with_aad(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> (Vec<u8>, [
 }
 
 /// Decrypts data using a symmetric key.
-#[allow(dead_code)]
 pub fn decrypt_with_symmetric_key(
     key: &[u8; 32],
     ciphertext: &[u8],
@@ -254,7 +250,6 @@ fn decrypt_with_aad(
 }
 
 /// Generates a new random 32-byte board secret.
-#[allow(dead_code)]
 pub fn generate_board_secret() -> [u8; 32] {
     rand::random::<[u8; 32]>()
 }
@@ -277,7 +272,6 @@ pub fn encrypt_secret_for_member(
 }
 
 /// Decrypts a board secret from an EncryptedSecretForMember blob.
-#[allow(dead_code)]
 pub fn decrypt_secret_from_member_blob(
     ciphertext: &[u8],
     nonce: &[u8; 12],
@@ -306,7 +300,6 @@ pub fn decrypt_secret_from_member_blob(
 // ============================================================================
 
 /// Creates a SealedBytes::Private variant by encrypting plaintext with a board secret.
-#[allow(dead_code)]
 pub fn seal_bytes(plaintext: &[u8], secret_key: &[u8; 32], secret_version: u32) -> SealedBytes {
     let (ciphertext, nonce) = encrypt_with_symmetric_key(secret_key, plaintext, secret_version);
     let declared_len_bytes = plaintext.len() as u32;
@@ -320,7 +313,7 @@ pub fn seal_bytes(plaintext: &[u8], secret_key: &[u8; 32], secret_version: u32) 
 }
 
 /// Unseals a SealedBytes value, returning the plaintext.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn unseal_bytes(
     sealed: &SealedBytes,
     secret_key: Option<&[u8; 32]>,

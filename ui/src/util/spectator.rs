@@ -14,8 +14,8 @@ use fora_core::crypto::{ForaSigningKey, KeySetId};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use std::collections::HashMap;
 
-/// Fetch attempts for read-only boards: owner key -> (last attempt ms, count).
-static SPECTATOR_FETCHES: GlobalSignal<HashMap<KeySetId, (f64, u32)>> =
+/// Fetch attempts for read-only boards: owner key -> (last attempt ms, count, unavailable).
+static SPECTATOR_FETCHES: GlobalSignal<HashMap<KeySetId, (f64, u32, bool)>> =
     Global::new(HashMap::new);
 
 /// After this many unsuccessful fetch attempts without receiving contract state,
@@ -28,7 +28,14 @@ pub fn is_spectator_unavailable(owner_vk: &KeySetId) -> bool {
     SPECTATOR_FETCHES
         .read()
         .get(owner_vk)
-        .is_some_and(|(_, count)| *count >= SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS)
+        .is_some_and(|(_, _, unavailable)| *unavailable)
+}
+
+fn is_spectator_unavailable_peek(owner_vk: &KeySetId) -> bool {
+    SPECTATOR_FETCHES
+        .peek()
+        .get(owner_vk)
+        .is_some_and(|(_, _, unavailable)| *unavailable)
 }
 
 /// Clear tracked fetch attempts for a read-only board (on state load or removal).
@@ -48,21 +55,22 @@ pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
     if !still_awaiting {
         return;
     }
-    let was_already_unavailable = is_spectator_unavailable(&owner_vk);
+    let was_already_unavailable = is_spectator_unavailable_peek(&owner_vk);
     let now = crate::util::get_current_system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as f64)
         .unwrap_or(0.0);
     SPECTATOR_FETCHES.with_mut(|fetches| {
-        let entry = fetches.entry(owner_vk).or_insert((now, 0));
+        let entry = fetches.entry(owner_vk).or_insert((now, 0, false));
         entry.0 = now;
         if entry.1 < SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS {
             entry.1 = SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS;
         }
+        entry.2 = true;
     });
     if !was_already_unavailable {
         if let Some(listing) =
-            crate::components::app::directory_contract::listing_for_board(&owner_vk)
+            crate::components::app::directory_contract::listing_for_board_peek(&owner_vk)
         {
             let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
             crate::components::app::hide_directory_board(b58, listing.name);
@@ -76,7 +84,7 @@ pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
 /// Send one `ContractRequest::Get` for a single read-only preview board and
 /// record the attempt timestamp. Returns `true` when the GET was transmitted.
 async fn send_spectator_get(owner_vk: KeySetId) -> bool {
-    if WEB_API.read().is_none() {
+    if WEB_API.peek().is_none() {
         return false;
     }
     let still_awaiting = BOARDS.peek().map.get(&owner_vk).is_some_and(|b| {
@@ -103,7 +111,7 @@ async fn send_spectator_get(owner_vk: KeySetId) -> bool {
                 fora_core::board_state::member::MemberId::from(&owner_vk)
             );
             SPECTATOR_FETCHES.with_mut(|fetches| {
-                let entry = fetches.entry(owner_vk).or_insert((0.0, 0));
+                let entry = fetches.entry(owner_vk).or_insert((0.0, 0, false));
                 entry.0 = now;
                 entry.1 = entry.1.saturating_add(1);
             });
@@ -137,7 +145,7 @@ fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
                 .map
                 .get(&owner_vk)
                 .is_some_and(|b| b.spectator && b.is_awaiting_initial_sync());
-            if !still_waiting || is_spectator_unavailable(&owner_vk) {
+            if !still_waiting || is_spectator_unavailable_peek(&owner_vk) {
                 return;
             }
             crate::util::sleep(std::time::Duration::from_millis(500)).await;
@@ -153,7 +161,7 @@ fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
             .map
             .get(&owner_vk)
             .is_some_and(|b| b.spectator && b.is_awaiting_initial_sync());
-        if !still_waiting || is_spectator_unavailable(&owner_vk) {
+        if !still_waiting || is_spectator_unavailable_peek(&owner_vk) {
             return;
         }
         sent_any |= send_spectator_get(owner_vk).await;
@@ -166,7 +174,7 @@ fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
             .map
             .get(&owner_vk)
             .is_some_and(|b| b.spectator && b.is_awaiting_initial_sync());
-        if still_waiting && !is_spectator_unavailable(&owner_vk) {
+        if still_waiting && !is_spectator_unavailable_peek(&owner_vk) {
             mark_spectator_unavailable(owner_vk);
         }
     });
@@ -182,7 +190,7 @@ pub fn retry_spectator_board(owner_vk: KeySetId) {
 /// and return to Explore so dead test forums do not clutter the user's list.
 pub fn remove_and_hide_unavailable_preview(owner_vk: KeySetId) {
     let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
-    let known_name = crate::components::app::directory_contract::listing_for_board(&owner_vk)
+    let known_name = crate::components::app::directory_contract::listing_for_board_peek(&owner_vk)
         .map(|l| l.name)
         .unwrap_or_default();
     crate::components::app::hide_directory_board(b58, known_name);
@@ -197,7 +205,7 @@ pub fn remove_and_hide_unavailable_preview(owner_vk: KeySetId) {
 
 /// Register the board locally (if needed), select it and let the tick fetch it.
 pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
-    if BOARDS.read().map.contains_key(&owner_vk) {
+    if BOARDS.peek().map.contains_key(&owner_vk) {
         crate::components::app::select_board(Some(owner_vk));
         return Ok(());
     }
@@ -274,24 +282,30 @@ pub async fn fetch_pending_spectator_boards() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as f64)
         .unwrap_or(0.0);
-    let pending: Vec<KeySetId> = {
-        let boards = BOARDS.read();
-        let attempts = SPECTATOR_FETCHES.read();
+    let pending: Vec<(KeySetId, u32, bool)> = {
+        let boards = BOARDS.peek();
+        let attempts = SPECTATOR_FETCHES.peek();
         boards
             .map
             .iter()
             .filter(|(_, board)| board.spectator && board.is_awaiting_initial_sync())
-            .filter(|(key, _)| {
-                let (last, count) = attempts.get(*key).copied().unwrap_or((0.0, 0));
+            .filter_map(|(key, _)| {
+                let (last, count, unavailable) = attempts.get(key).copied().unwrap_or((0.0, 0, false));
                 // A contract that no neighbour has seen yet can take minutes to
                 // route. Back off instead of giving up after a few tries.
                 let delay = crate::util::retry::spectator_delay_ms(count);
-                count < 20 && (count == 0 || now - last > delay)
+                (count < 20 && (count == 0 || now - last > delay))
+                    .then_some((*key, count, unavailable))
             })
-            .map(|(key, _)| *key)
             .collect()
     };
-    for owner_vk in pending {
+    for (owner_vk, prev_count, was_unavailable) in pending {
+        // Once `SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS` attempts have already been
+        // sent and their full backoff window has elapsed without a response,
+        // mark unavailable (and auto-hide from Explore) before sending further retries.
+        if prev_count >= SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS && !was_unavailable {
+            mark_spectator_unavailable(owner_vk);
+        }
         let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
         let request = ContractRequest::Get {
             key: *contract_key.id(),
@@ -300,7 +314,7 @@ pub async fn fetch_pending_spectator_boards() {
             // Do not hold the request loop while a cold contract is routed.
             blocking_subscribe: false,
         };
-        if WEB_API.read().is_none() {
+        if WEB_API.peek().is_none() {
             return;
         }
         match crate::components::app::send_client_request(ClientRequest::ContractOp(request)).await {
@@ -309,29 +323,11 @@ pub async fn fetch_pending_spectator_boards() {
                     "Requesting state for read-only board {:?}",
                     fora_core::board_state::member::MemberId::from(&owner_vk)
                 );
-                let new_count = {
-                    let mut count_after = 0u32;
-                    SPECTATOR_FETCHES.with_mut(|fetches| {
-                        let entry = fetches.entry(owner_vk).or_insert((0.0, 0));
-                        entry.0 = now;
-                        entry.1 += 1;
-                        count_after = entry.1;
-                    });
-                    count_after
-                };
-                // Automatically hide persistently unreachable directory listings
-                // from Explore on this device (reversible under Directory Settings).
-                if new_count == SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS {
-                    if let Some(listing) =
-                        crate::components::app::directory_contract::listing_for_board(&owner_vk)
-                    {
-                        let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
-                        crate::components::app::hide_directory_board(b58, listing.name);
-                        crate::components::app::toasts::show(crate::i18n::t(
-                            "Forum could not be reached on Freenet and was hidden from Explore.",
-                        ));
-                    }
-                }
+                SPECTATOR_FETCHES.with_mut(|fetches| {
+                    let entry = fetches.entry(owner_vk).or_insert((0.0, 0, false));
+                    entry.0 = now;
+                    entry.1 = entry.1.saturating_add(1);
+                });
             }
             Err(error) => warn!(
                 "Could not request the state for read-only board {:?}: {error}",

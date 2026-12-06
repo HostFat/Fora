@@ -9,9 +9,10 @@
 
 use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+use freenet_stdlib::prelude::{ContractInstanceId, ContractKey, Parameters, UpdateData};
+#[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::prelude::{
-    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-    UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractWasmAPIVersion, WrappedContract, WrappedState,
 };
 use fora_core::board_state::category_secrets::CategorySecretSet;
 use fora_core::board_state::member::MemberId;
@@ -25,7 +26,9 @@ use fora_core::crypto::KeySetId;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::components::app::{send_client_request, BOARDS};
-use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
+#[cfg(not(feature = "no-sync"))]
+use crate::constants::load_contract_code;
+use crate::constants::{contract_key_for, WasmAsset};
 use crate::util::to_cbor_vec;
 
 /// Cooldown before retrying a GET for an unsynced (not yet created) secret shard.
@@ -89,6 +92,7 @@ pub fn secret_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
     contract_key_for(WasmAsset::SecretContract, parameters)
 }
 
+#[cfg(not(feature = "no-sync"))]
 async fn secret_shard_contract(
     owner: KeySetId,
     bucket: u16,
@@ -101,7 +105,7 @@ async fn secret_shard_contract(
 }
 
 pub fn is_known_secret_contract(key: &ContractInstanceId) -> bool {
-    SECRET_SHARDS.read().contains_key(key)
+    SECRET_SHARDS.peek().contains_key(key)
 }
 
 pub fn is_secret_contract_response(response: &ContractResponse) -> bool {
@@ -121,35 +125,58 @@ pub async fn load_secret_shard(owner: KeySetId, bucket: u16) -> Result<(), Strin
     if bucket >= SECRET_SHARD_COUNT {
         return Err(format!("secret shard bucket {bucket} out of range"));
     }
-    let key = secret_shard_key(owner, bucket);
-    let contract_id = *key.id();
-    let now = now_ms();
-    let should_skip = SECRET_SHARDS.read().get(&contract_id).is_some_and(|board| {
-        board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
-    });
-    if should_skip {
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = (owner, bucket);
         return Ok(());
     }
-    let params = SecretShardParametersV1 { owner, bucket };
-    SECRET_SHARDS.with_mut(|shards| {
-        let entry = shards.entry(contract_id).or_insert(SecretShardBoard {
-            params,
-            state: SecretShardStateV1::default(),
-            synced: false,
-            dirty: false,
-            last_fetch: now,
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let key = secret_shard_key(owner, bucket);
+        let contract_id = *key.id();
+        let now = now_ms();
+        let (should_skip, prev_last_fetch) = {
+            let shards = SECRET_SHARDS.peek();
+            match shards.get(&contract_id) {
+                Some(board) => (
+                    board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS,
+                    Some(board.last_fetch),
+                ),
+                None => (false, None),
+            }
+        };
+        if should_skip {
+            return Ok(());
+        }
+        let params = SecretShardParametersV1 { owner, bucket };
+        SECRET_SHARDS.with_mut(|shards| {
+            let entry = shards.entry(contract_id).or_insert(SecretShardBoard {
+                params,
+                state: SecretShardStateV1::default(),
+                synced: false,
+                dirty: false,
+                last_fetch: now,
+            });
+            entry.last_fetch = now;
         });
-        entry.last_fetch = now;
-    });
-    evict_secret_shards(contract_id);
-    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
-        key: contract_id,
-        return_contract_code: false,
-        subscribe: true,
-        blocking_subscribe: false,
-    }))
-    .await
-    .map_err(|error| format!("get secret shard {bucket}: {error}"))
+        evict_secret_shards(contract_id);
+        let res = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+            key: contract_id,
+            return_contract_code: false,
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|error| format!("get secret shard {bucket}: {error}"));
+        if res.is_err() {
+            SECRET_SHARDS.with_mut(|shards| {
+                if let Some(entry) = shards.get_mut(&contract_id) {
+                    entry.last_fetch = prev_last_fetch.unwrap_or(0);
+                }
+            });
+        }
+        res
+    }
 }
 
 /// Fetch only the current member's secret shard bucket on board open.
@@ -172,15 +199,24 @@ fn hydrate_board_from_shard(owner: KeySetId, shard: &SecretShardStateV1) {
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
-            if !is_known_secret_contract(key.id()) || state.as_ref().is_empty() {
+            let Some(params) = SECRET_SHARDS
+                .peek()
+                .get(key.id())
+                .map(|board| board.params.clone())
+            else {
+                return Ok(());
+            };
+            if state.as_ref().is_empty() {
                 return Ok(());
             }
             let incoming: SecretShardStateV1 = ciborium::de::from_reader(state.as_ref())
                 .map_err(|error| format!("decode secret shard state: {error}"))?;
+            incoming
+                .verify(&params)
+                .map_err(|error| format!("secret shard state does not verify: {error}"))?;
             let mut hydrated: Option<(KeySetId, SecretShardStateV1)> = None;
             SECRET_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
-                    let params = board.params.clone();
                     let delta = SecretShardDeltaV1 {
                         owner_keys: incoming.owner_keys,
                         ownership_transfers: incoming.ownership_transfers,
@@ -192,7 +228,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     };
                     if board.state.apply_delta(&params, &delta).is_ok() {
                         board.synced = true;
-                        board.dirty = false;
                         hydrated = Some((params.owner, board.state.clone()));
                     }
                 }
@@ -201,7 +236,28 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 hydrate_board_from_shard(owner, &shard_state);
             }
         }
-        ContractResponse::PutResponse { key } | ContractResponse::UpdateResponse { key, .. } => {
+        ContractResponse::PutResponse { key } => {
+            SECRET_SHARDS.with_mut(|shards| {
+                if let Some(board) = shards.get_mut(key.id()) {
+                    board.synced = true;
+                    board.dirty = false;
+                }
+            });
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: *key.id(),
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to secret shard {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
+        }
+        ContractResponse::UpdateResponse { key, .. } => {
             SECRET_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
                     board.synced = true;
@@ -219,7 +275,8 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     return;
                 };
                 let params = board.params.clone();
-                let apply_state_bytes = |board: &mut SecretShardBoard, bytes: &[u8]| {
+                let mut applied = false;
+                let apply_state_bytes = |board: &mut SecretShardBoard, bytes: &[u8]| -> bool {
                     if let Ok(incoming) = ciborium::de::from_reader::<SecretShardStateV1, _>(bytes)
                     {
                         let delta = SecretShardDeltaV1 {
@@ -233,13 +290,14 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         };
                         if board.state.apply_delta(&params, &delta).is_ok() {
                             board.synced = true;
-                            board.dirty = false;
+                            return true;
                         }
                     }
+                    false
                 };
                 match &update {
                     UpdateData::State(bytes) if !bytes.as_ref().is_empty() => {
-                        apply_state_bytes(board, bytes.as_ref());
+                        applied = apply_state_bytes(board, bytes.as_ref());
                     }
                     UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
                         if let Ok(delta) =
@@ -247,13 +305,13 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         {
                             if board.state.apply_delta(&params, &delta).is_ok() {
                                 board.synced = true;
-                                board.dirty = false;
+                                applied = true;
                             }
                         }
                     }
                     UpdateData::StateAndDelta { state, delta } => {
                         if !state.as_ref().is_empty() {
-                            apply_state_bytes(board, state.as_ref());
+                            applied |= apply_state_bytes(board, state.as_ref());
                         }
                         if !delta.as_ref().is_empty() {
                             if let Ok(d) =
@@ -261,21 +319,28 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             {
                                 if board.state.apply_delta(&params, &d).is_ok() {
                                     board.synced = true;
-                                    board.dirty = false;
+                                    applied = true;
                                 }
                             }
                         }
                     }
                     _ => {}
                 }
-                hydrated = Some((params.owner, board.state.clone()));
+                if applied {
+                    hydrated = Some((params.owner, board.state.clone()));
+                }
             });
             if let Some((owner, shard_state)) = hydrated {
                 hydrate_board_from_shard(owner, &shard_state);
             }
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
-            if subscribed && is_known_secret_contract(key.id()) {
+            let needs_fetch = subscribed
+                && SECRET_SHARDS
+                    .peek()
+                    .get(key.id())
+                    .is_some_and(|board| !board.synced);
+            if needs_fetch {
                 let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
                     key: *key.id(),
                     return_contract_code: false,
@@ -467,42 +532,48 @@ pub async fn publish_secret_shard_delta(
     let key = secret_shard_key(owner, bucket);
     let contract_id = *key.id();
 
-    let (already_synced, changed, state_to_put) = {
-        let now = now_ms();
-        let mut changed = false;
-        let mut already_synced = false;
-        let mut apply_err: Option<String> = None;
-        let mut state_clone = SecretShardStateV1::default();
-        SECRET_SHARDS.with_mut(|shards| {
-            let board = shards.entry(contract_id).or_insert(SecretShardBoard {
-                params: params.clone(),
-                state: SecretShardStateV1::default(),
-                synced: false,
-                dirty: false,
-                last_fetch: now,
-            });
-            already_synced = board.synced;
-            let before = board.state.clone();
-            if let Err(error) = board.state.apply_delta(&params, &delta) {
-                apply_err = Some(error);
-                return;
-            }
-            if board.state != before || !board.synced {
-                changed = true;
-                board.dirty = true;
-            }
-            state_clone = board.state.clone();
-        });
-        if let Some(error) = apply_err {
-            return Err(format!("apply secret shard {bucket} delta failed: {error}"));
-        }
-        (already_synced, changed, state_clone)
-    };
-
+    let (already_synced, mut next_state) = SECRET_SHARDS
+        .peek()
+        .get(&contract_id)
+        .map(|board| (board.synced, board.state.clone()))
+        .unwrap_or_else(|| (false, SecretShardStateV1::default()));
+    let before = next_state.clone();
+    next_state
+        .apply_delta(&params, &delta)
+        .map_err(|error| format!("apply secret shard {bucket} delta failed: {error}"))?;
+    let changed = next_state != before || !already_synced;
     if !changed {
         return Ok(());
     }
 
+    let now = now_ms();
+    SECRET_SHARDS.with_mut(|shards| {
+        let board = shards.entry(contract_id).or_insert(SecretShardBoard {
+            params: params.clone(),
+            state: SecretShardStateV1::default(),
+            synced: false,
+            dirty: false,
+            last_fetch: now,
+        });
+        board.state = next_state.clone();
+        board.dirty = true;
+        board.last_fetch = now;
+    });
+    evict_secret_shards(contract_id);
+
+    #[cfg(feature = "no-sync")]
+    {
+        SECRET_SHARDS.with_mut(|shards| {
+            if let Some(board) = shards.get_mut(&contract_id) {
+                board.synced = true;
+                board.dirty = false;
+            }
+        });
+        let _ = (already_synced, key, owner, bucket, next_state);
+        return Ok(());
+    }
+
+    #[cfg(not(feature = "no-sync"))]
     if already_synced {
         send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
             key,
@@ -514,9 +585,9 @@ pub async fn publish_secret_shard_delta(
         let contract = secret_shard_contract(owner, bucket).await?;
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
             contract,
-            state: WrappedState::new(to_cbor_vec(&state_to_put)),
+            state: WrappedState::new(to_cbor_vec(&next_state)),
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         }))
         .await

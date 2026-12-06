@@ -47,7 +47,7 @@ pub fn retire_image(
     };
     let result = apply_state_delta(ctx, delta);
     if result.is_ok() {
-        wasm_bindgen_futures::spawn_local(async move {
+        crate::util::safe_spawn_local(async move {
             if let Err(e) = crate::components::app::moderation_contract::record_image_retirement(
                 owner,
                 entry_for_net,

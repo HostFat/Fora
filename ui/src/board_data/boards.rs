@@ -1842,6 +1842,32 @@ impl Boards {
             .any(|profile| is_scrubbed_signing_key(&profile.signing_key))
     }
 
+    /// Remove any boards or profiles whose signing keys still hold the scrubbed
+    /// sentinel after vault hydration. Returns `(dropped_boards, dropped_profiles)`.
+    pub fn strip_unhydrated_scrubbed_entries(&mut self) -> (usize, usize) {
+        let boards_before = self.map.len();
+        self.map.retain(|_, board| {
+            !is_scrubbed_signing_key(&board.self_sk)
+                && !board
+                    .owner_sk
+                    .as_ref()
+                    .is_some_and(is_scrubbed_signing_key)
+        });
+        let dropped_boards = boards_before - self.map.len();
+
+        let profiles_before = self.profiles.len();
+        self.profiles
+            .retain(|profile| !is_scrubbed_signing_key(&profile.signing_key));
+        let dropped_profiles = profiles_before - self.profiles.len();
+        if self
+            .current_board_key
+            .is_some_and(|key| !self.map.contains_key(&key))
+        {
+            self.current_board_key = None;
+        }
+        (dropped_boards, dropped_profiles)
+    }
+
     pub fn cached_key_vault_loaded() -> bool {
         CACHED_KEY_VAULT
             .lock()

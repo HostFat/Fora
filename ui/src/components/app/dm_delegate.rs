@@ -259,11 +259,11 @@ pub async fn ensure_identity_and_device_for_seed(
         }
         other => return Err(format!("unexpected InitIdentity response: {other:?}")),
     }
-    ensure_device_for_identity(identity).await?;
-    // Restore the delegate's `active_identity` to the currently viewed active
-    // profile if it differs, so standalone `GetActiveIdentity` lookups are not
-    // shifted to a background board's identity.
-    if let Some(active_seed) = active_profile_seed() {
+    let device_result = ensure_device_for_identity(identity).await;
+    // Always restore the delegate's `active_identity` to the currently viewed active
+    // profile if it differs — even when `ensure_device_for_identity` fails — so
+    // standalone `GetActiveIdentity` lookups are never left pointing at a background board.
+    if let Some(active_seed) = active_profile_seed_peek() {
         if active_seed != profile_seed {
             let active_identity_seed = derive_identity_seed(&active_seed);
             let _ = send_request(DmDelegateRequestMsg::InitIdentity {
@@ -272,6 +272,7 @@ pub async fn ensure_identity_and_device_for_seed(
             .await;
         }
     }
+    device_result?;
     Ok(identity)
 }
 
@@ -331,6 +332,22 @@ fn active_profile_seed() -> Option<[u8; 32]> {
     if let Some(profile) = &profile {
         debug!("DM active profile: {}", profile.name);
     }
+    profile
+        .map(|profile| profile.signing_key.to_bytes())
+        .or_else(|| board.map(|board| board.self_sk.to_bytes()))
+}
+
+fn active_profile_seed_peek() -> Option<[u8; 32]> {
+    let boards = BOARDS.peek();
+    let current = CURRENT_BOARD
+        .peek()
+        .owner_key
+        .or(boards.current_board_key);
+    let board = current
+        .and_then(|key| boards.map.get(&key))
+        .filter(|board| !board.spectator)
+        .or_else(|| boards.map.values().find(|board| !board.spectator));
+    let profile = board.and_then(|board| boards.profile_for_board(board)).cloned();
     profile
         .map(|profile| profile.signing_key.to_bytes())
         .or_else(|| board.map(|board| board.self_sk.to_bytes()))
@@ -490,6 +507,14 @@ pub async fn reset() -> Result<(), String> {
             if let Ok(mut ensured) = LAST_ENSURED_PROFILE.lock() {
                 *ensured = None;
             }
+            crate::util::with_runtime(|| {
+                *ACTIVE_IDENTITY_OVERRIDE.write() = None;
+            });
+            if let Some(storage) = web_sys::window()
+                .and_then(|window| window.local_storage().ok().flatten())
+            {
+                let _ = storage.remove_item(ACTIVE_IDENTITY_STORAGE_KEY);
+            }
             Ok(())
         }
         DmDelegateResponseMsg::Error { message } => Err(message),
@@ -552,7 +577,7 @@ pub fn ensure_identity_for_active_board() {
     // no setup is currently running, avoid spawning redundant delegate RPCs on
     // every sub-route navigation within the same forum.
     if !ENSURE_RUNNING.load(Ordering::SeqCst) {
-        if let Some(seed) = active_profile_seed() {
+        if let Some(seed) = active_profile_seed_peek() {
             if LAST_ENSURED_PROFILE
                 .lock()
                 .map(|ensured| *ensured == Some(seed))
@@ -593,7 +618,7 @@ pub fn ensure_identity_for_active_board() {
             }
             if !ENSURE_DIRTY.swap(false, Ordering::SeqCst) {
                 drop(_guard.take());
-                if !ENSURE_DIRTY.swap(false, Ordering::SeqCst) {
+                if !ENSURE_DIRTY.load(Ordering::SeqCst) {
                     return;
                 }
                 if ENSURE_RUNNING.swap(true, Ordering::SeqCst) {

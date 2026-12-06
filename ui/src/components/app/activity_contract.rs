@@ -12,8 +12,10 @@ use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-    UpdateData, WrappedContract, WrappedState,
+    UpdateData, WrappedContract,
 };
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::prelude::WrappedState;
 use fora_core::board_state::activity::{
     ActivityDeltaV1, ActivityEntryV1, ActivityParametersV1, ActivityStateV1,
 };
@@ -134,7 +136,7 @@ async fn activity_contract(
 }
 
 pub fn is_known_activity_contract(key: &ContractInstanceId) -> bool {
-    ACTIVITY_BOARDS.read().contains_key(key)
+    ACTIVITY_BOARDS.peek().contains_key(key)
 }
 
 pub fn is_activity_contract_response(response: &ContractResponse) -> bool {
@@ -165,7 +167,7 @@ pub async fn load_activity(
     let now = now_ms();
     // Read-only loads never PUT an empty feed; `record_activity` creates it
     // on first write. Unsynced feeds retry after the cooldown.
-    let should_skip = ACTIVITY_BOARDS.read().get(&contract_id).is_some_and(|board| {
+    let should_skip = ACTIVITY_BOARDS.peek().get(&contract_id).is_some_and(|board| {
         board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
     });
     if should_skip {
@@ -183,14 +185,22 @@ pub async fn load_activity(
         entry.last_fetch = now;
     });
     evict_activity_boards(contract_id);
-    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+    if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
         key: contract_id,
         return_contract_code: false,
         subscribe: true,
         blocking_subscribe: false,
     }))
     .await
-    .map_err(|error| format!("get activity contract: {error}"))
+    {
+        ACTIVITY_BOARDS.with_mut(|boards| {
+            if let Some(board) = boards.get_mut(&contract_id) {
+                board.last_fetch = 0;
+            }
+        });
+        return Err(format!("get activity contract: {error}"));
+    }
+    Ok(())
     }
 }
 
@@ -198,7 +208,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             let Some(params) = ACTIVITY_BOARDS
-                .read()
+                .peek()
                 .get(key.id())
                 .map(|board| board.params.clone())
             else {
@@ -233,8 +243,28 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
             });
         }
-        ContractResponse::PutResponse { key }
-        | ContractResponse::UpdateResponse { key, .. } => {
+        ContractResponse::PutResponse { key } => {
+            ACTIVITY_BOARDS.with_mut(|boards| {
+                if let Some(board) = boards.get_mut(key.id()) {
+                    board.synced = true;
+                    board.dirty = false;
+                }
+            });
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: *key.id(),
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to activity feed {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
+        }
+        ContractResponse::UpdateResponse { key, .. } => {
             ACTIVITY_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.synced = true;
@@ -263,7 +293,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::UpdateNotification { key, update } => {
             let Some((params, mut activity)) = ACTIVITY_BOARDS
-                .read()
+                .peek()
                 .get(key.id())
                 .map(|board| (board.params.clone(), board.state.clone()))
             else {
@@ -330,6 +360,59 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         _ => {}
     }
     Ok(())
+}
+
+/// Reactive lookup map of `topic_id -> freshest last_activity` across all
+/// loaded activity feeds of `owner`. Used by `DocumentTitleUpdater` so unread
+/// counting avoids cloning `BoardData` or merging member/profile/moderation shards.
+pub fn latest_activity_map_for(owner: KeySetId) -> HashMap<MessageId, i64> {
+    let boards = ACTIVITY_BOARDS.read();
+    let mut best: HashMap<MessageId, i64> = HashMap::new();
+    for board in boards.values().filter(|board| board.params.owner == owner) {
+        for entry in &board.state.entries {
+            let tid = entry.activity.activity.topic_id;
+            let ts = entry.activity.activity.last_activity;
+            best.entry(tid)
+                .and_modify(|cur| {
+                    if ts > *cur {
+                        *cur = ts;
+                    }
+                })
+                .or_insert(ts);
+        }
+    }
+    best
+}
+
+/// Non-reactive lookup for the freshest activity record for `topic_id` across
+/// `parent_index` and all loaded activity feeds of `owner` (avoids cloning the
+/// whole board or merging all topics in reply/approval hot paths).
+pub fn latest_activity_for_peek(
+    owner: KeySetId,
+    parent_index: &fora_core::board_state::topics::TopicIndexV1,
+    topic_id: &MessageId,
+) -> Option<fora_core::board_state::topics::TopicActivityV1> {
+    let mut best = parent_index
+        .activity_for(topic_id)
+        .map(|entry| entry.activity.clone());
+    let boards = ACTIVITY_BOARDS.peek();
+    for board in boards.values().filter(|board| board.params.owner == owner) {
+        for entry in &board.state.entries {
+            if entry.activity.activity.topic_id != *topic_id {
+                continue;
+            }
+            let cand = &entry.activity.activity;
+            let replace = best.as_ref().is_none_or(|existing| {
+                cand.last_activity > existing.last_activity
+                    || (cand.last_activity == existing.last_activity
+                        && cand.generation > existing.generation)
+            });
+            if replace {
+                best = Some(cand.clone());
+            }
+        }
+    }
+    best
 }
 
 /// Overlay the recent activity contract entries (board-wide and per-section)
@@ -424,34 +507,32 @@ pub async fn record_activity(
         })
         .ok_or_else(|| "missing board owner verifying keys for activity feed".to_string())?;
     entry.verify(&params, &owner_keys)?;
-    let already_synced = ACTIVITY_BOARDS
-        .read()
+    let (already_synced, mut next_state) = ACTIVITY_BOARDS
+        .peek()
         .get(&contract_id)
-        .map(|board| board.synced)
-        .unwrap_or(false);
+        .map(|board| (board.synced, board.state.clone()))
+        .unwrap_or_else(|| (false, ActivityStateV1::default()));
     let delta = ActivityDeltaV1 {
         owner_keys: Some(owner_keys),
         entries: vec![entry],
     };
+    next_state
+        .apply_delta(&params, &delta)
+        .map_err(|error| format!("apply activity delta failed: {error}"))?;
     let now = now_ms();
-    let mut apply_err: Option<String> = None;
     ACTIVITY_BOARDS.with_mut(|boards| {
         let board = boards.entry(contract_id).or_insert(ActivityBoard {
             params: params.clone(),
             state: ActivityStateV1::default(),
             synced: false,
-            dirty: true,
+            dirty: false,
             last_fetch: now,
         });
-        if let Err(error) = board.state.apply_delta(&params, &delta) {
-            apply_err = Some(error);
-            return;
-        }
+        board.state = next_state.clone();
         board.dirty = true;
+        board.last_fetch = now;
     });
-    if let Some(error) = apply_err {
-        return Err(format!("apply activity delta failed: {error}"));
-    }
+    evict_activity_boards(contract_id);
     #[cfg(feature = "no-sync")]
     {
         ACTIVITY_BOARDS.with_mut(|boards| {
@@ -460,7 +541,7 @@ pub async fn record_activity(
                 board.dirty = false;
             }
         });
-        let _ = (already_synced, key, owner, section);
+        let _ = (already_synced, key, owner, section, next_state);
         return Ok(());
     }
     #[cfg(not(feature = "no-sync"))]
@@ -475,17 +556,12 @@ pub async fn record_activity(
         // The feed contract has not been confirmed on the node yet (`load_activity`
         // is GET-only and never PUTs empty feeds). PUT creates it on first write
         // and merges additively if another peer already created it.
-        let state = ACTIVITY_BOARDS
-            .read()
-            .get(&contract_id)
-            .map(|board| board.state.clone())
-            .unwrap_or_default();
         let contract = activity_contract(owner, section).await?;
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
             contract,
-            state: WrappedState::new(to_cbor_vec(&state)),
+            state: WrappedState::new(to_cbor_vec(&next_state)),
             related_contracts: Default::default(),
-            subscribe: true,
+            subscribe: false,
             blocking_subscribe: false,
         }))
         .await

@@ -30,7 +30,9 @@ use fora_core::crypto::KeySetId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use freenet_scaffold::ComposableState;
-use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::client_api::ClientRequest;
+use freenet_stdlib::client_api::{ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
@@ -308,13 +310,18 @@ pub fn resubscribe_active_topics() {
             })
             .map(|(id, conv)| (*id, conv.last_used))
             .collect();
-        if to_resubscribe.is_empty() {
-            return;
-        }
         to_resubscribe.sort_by_key(|(_, last_used)| std::cmp::Reverse(*last_used));
         let ids: Vec<ContractInstanceId> =
             to_resubscribe.into_iter().map(|(id, _)| id).collect();
+        let has_pending_deltas = !PENDING_TOPIC_DELTAS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if ids.is_empty() && !has_pending_deltas {
+            return;
+        }
         crate::util::safe_spawn_local(async move {
+            retry_pending_topic_deltas().await;
             for contract_id in ids {
                 let still_unsynced = TOPIC_CACHE
                     .peek()
@@ -439,7 +446,7 @@ pub fn topic_key_for(owner: KeySetId, topic_id: MessageId, part: u32) -> Contrac
 }
 
 pub fn is_known_topic(key: &ContractInstanceId) -> bool {
-    TOPIC_CACHE.read().contains_key(key)
+    TOPIC_CACHE.peek().contains_key(key)
 }
 
 pub fn is_topic_contract_response(response: &ContractResponse) -> bool {
@@ -472,6 +479,17 @@ pub fn topic_head(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> 
         TopicPartState::Head(head) => Some(head),
         TopicPartState::Page(_) => None,
     })
+}
+
+fn topic_head_peek(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> {
+    let key = topic_key_for(owner, topic_id, 0);
+    TOPIC_CACHE
+        .peek()
+        .get(key.id())
+        .and_then(|conversation| match &conversation.state {
+            TopicPartState::Head(head) => Some(head.clone()),
+            TopicPartState::Page(_) => None,
+        })
 }
 
 /// Latest post (or topic creation) timestamp across all loaded parts of a topic.
@@ -589,7 +607,7 @@ pub async fn load_topic(
     let key = topic_key_for(owner, topic_id, part);
     let contract_id = *key.id();
     let already_synced = TOPIC_CACHE
-        .read()
+        .peek()
         .get(&contract_id)
         .map(|conversation| conversation.synced && conversation.state.is_loaded())
         .unwrap_or(false);
@@ -666,8 +684,8 @@ pub async fn continue_topic(
     topic_id: MessageId,
     part: u32,
 ) -> Result<u32, String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
         return Err("the topic is still loading".to_string());
     }
@@ -736,7 +754,7 @@ pub async fn continue_topic(
                 .ok_or("the topic page is still loading")?;
             // If the head (`part == 0`) is loaded, refresh section rules and
             // dynamic topic PoW in case the topic was moved or its PoW changed.
-            let loaded_head = topic_head(owner, topic_id);
+            let loaded_head = topic_head_peek(owner, topic_id);
             let (chain, allowed_roles, images_allowed) = loaded_head
                 .as_ref()
                 .and_then(|head| head.effective_section())
@@ -838,14 +856,28 @@ pub async fn continue_topic(
         code,
         Parameters::from(to_cbor_vec(&next_params)),
     )));
-    send_contract_request(ContractRequest::Put {
+    if let Err(error) = send_contract_request(ContractRequest::Put {
         contract,
         state: WrappedState::new(to_cbor_vec(&next_page)),
         related_contracts: Default::default(),
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     })
-    .await?;
+    .await
+    {
+        TOPIC_CACHE.with_mut(|topics| {
+            topics.remove(&contract_id);
+        });
+        return Err(error);
+    }
+    if let Err(error) = wait_topic_synced(contract_id).await {
+        TOPIC_CACHE.with_mut(|topics| {
+            topics.remove(&contract_id);
+        });
+        return Err(format!(
+            "continuation part {next_part} was not accepted by the node: {error}"
+        ));
+    }
 
     let admin_seal_proof = if is_owner {
         None
@@ -976,7 +1008,7 @@ pub async fn continue_topic(
         }
     }
 
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -1172,7 +1204,6 @@ pub fn required_reply_pow(owner: KeySetId, topic_id: MessageId, part: u32) -> u8
 
 /// Create a topic contract owned by the current board owner and add its entry
 /// to the board index.
-#[allow(dead_code)]
 pub async fn create_topic(
     owner: KeySetId,
     title: String,
@@ -1262,7 +1293,7 @@ where
         contract,
         state: WrappedState::new(to_cbor_vec(&prepared.state)),
         related_contracts: Default::default(),
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     };
     if let Err(error) = send_contract_request(request).await {
@@ -1308,7 +1339,7 @@ where
         .unwrap_or(0)
         .max(system_time_ms(get_current_system_time()));
     mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
-    if let Ok(board) = board_for(owner) {
+    if let Ok(board) = board_for_peek(owner) {
         if !board.is_private() {
             crate::components::app::directory_contract::maybe_ping_board_activity(
                 owner,
@@ -1324,7 +1355,7 @@ async fn ensure_part_for_new_post(
     topic_id: MessageId,
     part: u32,
 ) -> Result<u32, String> {
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let full = match &conversation.state {
         TopicPartState::Head(head) => {
             head.is_closed_part()
@@ -1469,13 +1500,9 @@ async fn publish_prepared_reply(
     let mut read_at = system_time_ms(get_current_system_time());
     if let Some(activity) = prepared.activity {
         read_at = read_at.max(activity.activity.last_activity);
-        let section = board_for(owner).ok().and_then(|board| {
-            let index = board.with_merged_topics().board_state.topics;
-            index
-                .section_of(&prepared.topic_id)
-                .0
-                .or_else(|| section_for_topic(owner, prepared.topic_id).map(|(s, _)| s))
-        });
+        let section = prepared
+            .section
+            .or_else(|| section_for_topic_peek(owner, prepared.topic_id).map(|(s, _)| s));
         if let Err(error) = crate::components::app::activity_contract::record_activity(
             owner,
             section,
@@ -1492,7 +1519,7 @@ async fn publish_prepared_reply(
         }
     }
     mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
-    if let Ok(board) = board_for(owner) {
+    if let Ok(board) = board_for_peek(owner) {
         if !board.is_private() {
             crate::components::app::directory_contract::maybe_ping_board_activity(
                 owner,
@@ -1510,8 +1537,8 @@ pub async fn delete_post(
     part: u32,
     target: MessageId,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let now = system_time_ms(get_current_system_time());
     let self_id = MemberId::from(&board.self_sk.verifying_key());
     let target_author = conversation
@@ -1575,11 +1602,11 @@ pub async fn set_flag(
     kind: TopicFlagKind,
     value: bool,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     if !board.is_current_owner() {
         return Err("only the board owner can change this flag for now".to_string());
     }
-    let conversation = conversation_for(owner, topic_id, 0)?;
+    let conversation = conversation_for_peek(owner, topic_id, 0)?;
     let head = conversation
         .state
         .as_head()
@@ -1637,7 +1664,7 @@ pub async fn set_flag(
         .as_ref()
         .map(|section| section.snapshot.chain.clone())
         .unwrap_or_default();
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -1700,13 +1727,13 @@ async fn prepare_topic<F>(
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
-    let mut board = board_for(owner)?;
+    let mut board = board_for_peek(owner)?;
     if board.board_state.mode != BoardModeV1::SectionedTopicIndex {
         return Err("this board does not use section-sharded topic contracts".to_string());
     }
     let section_id = section.ok_or("choose a section for the topic")?;
     let page = crate::components::app::section_contract::active_page(owner, section_id).await?;
-    let child_topics = crate::components::app::section_contract::section_page_index(
+    let child_topics = crate::components::app::section_contract::section_page_index_peek(
         owner,
         section_id,
         page,
@@ -1919,6 +1946,7 @@ struct PreparedReply {
     contract_id: ContractInstanceId,
     topic_id: MessageId,
     part: u32,
+    section: Option<MessageId>,
     delta: PreparedReplyDelta,
     activity: Option<AuthorizedTopicActivityV1>,
 }
@@ -1935,8 +1963,8 @@ async fn prepare_reply<F>(
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
         return Err("the topic is still loading".to_string());
     }
@@ -1952,9 +1980,11 @@ where
         _ => {}
     }
     let mut now = system_time_ms(get_current_system_time());
+    let loaded_head = topic_head_peek(owner, topic_id);
     // Ensure reply timestamp never predates the topic header (anti-backdating check).
-    if let Some(head_ts) = topic_head(owner, topic_id)
-        .and_then(|h| h.header.map(|hdr| hdr.header.created_at))
+    if let Some(head_ts) = loaded_head
+        .as_ref()
+        .and_then(|h| h.header.as_ref().map(|hdr| hdr.header.created_at))
     {
         if now < head_ts {
             now = head_ts;
@@ -1962,7 +1992,7 @@ where
     }
     // Also ensure reply timestamp is >= latest SetPostPow action so we mine against
     // the exact active difficulty and never trip timestamp ordering.
-    if let Some(head) = topic_head(owner, topic_id) {
+    if let Some(head) = loaded_head.as_ref() {
         if let Some(latest_pow_ts) = head
             .actions
             .iter()
@@ -2060,14 +2090,21 @@ where
     // Activity hint for the board list. If the board update fails the reply is
     // still valid; the next successful one refreshes the count.
     let contract_id = *conversation.key.id();
-    let head_trusted = topic_head(owner, topic_id)
+    let head_trusted = loaded_head
+        .as_ref()
         .map(|head| head.is_trusted(author))
         .unwrap_or(false);
-    let activity_index = board.clone().with_merged_topics().board_state.topics;
-    let activity = activity_index.entry(&topic_id).map(|_| {
-        let current = activity_index
-            .activity_for(&topic_id)
-            .map(|activity| activity.activity.clone());
+    let topic_indexed = board.board_state.topics.entry(&topic_id).is_some()
+        || crate::components::app::section_contract::SECTION_BOARDS
+            .peek()
+            .values()
+            .any(|b| b.params.owner == owner && b.contains_topic(&topic_id));
+    let activity = topic_indexed.then(|| {
+        let current = crate::components::app::activity_contract::latest_activity_for_peek(
+            owner,
+            &board.board_state.topics,
+            &topic_id,
+        );
         let value = TopicActivityV1 {
             topic_id,
             part,
@@ -2109,6 +2146,7 @@ where
         contract_id,
         topic_id,
         part,
+        section: conversation.state.section_id(),
         delta,
         activity,
     })
@@ -2250,6 +2288,15 @@ fn board_for(owner: KeySetId) -> Result<BoardData, String> {
         .ok_or_else(|| "the board is not loaded".to_string())
 }
 
+fn board_for_peek(owner: KeySetId) -> Result<BoardData, String> {
+    BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .cloned()
+        .ok_or_else(|| "the board is not loaded".to_string())
+}
+
 fn conversation_for(
     owner: KeySetId,
     topic_id: MessageId,
@@ -2263,52 +2310,81 @@ fn conversation_for(
         .ok_or_else(|| "the topic is not loaded".to_string())
 }
 
-fn section_for_topic(owner: KeySetId, topic_id: MessageId) -> Option<(MessageId, u32)> {
-    let board = board_for(owner).ok()?;
+fn conversation_for_peek(
+    owner: KeySetId,
+    topic_id: MessageId,
+    part: u32,
+) -> Result<TopicConversation, String> {
+    let key = topic_key_for(owner, topic_id, part);
+    TOPIC_CACHE
+        .peek()
+        .get(key.id())
+        .cloned()
+        .ok_or_else(|| "the topic is not loaded".to_string())
+}
+
+/// Verified `(section, page)` lookup from the board index and loaded section
+/// pages. Never guesses `page == 0` when the topic lives on an unloaded page.
+fn section_page_for_topic_peek(owner: KeySetId, topic_id: MessageId) -> Option<(MessageId, u32)> {
+    let board = board_for_peek(owner).ok()?;
     if let Some(entry) = board.board_state.topics.entry(&topic_id) {
         return entry.entry.section.map(|section| (section, 0));
     }
-    if let Some(board) = crate::components::app::section_contract::SECTION_BOARDS
-        .read()
+    if let Some(section_board) = crate::components::app::section_contract::SECTION_BOARDS
+        .peek()
         .values()
         .find(|board| board.params.owner == owner && board.contains_topic(&topic_id))
     {
-        return Some((board.params.section, board.params.page));
+        return Some((section_board.params.section, section_board.params.page));
     }
+    None
+}
+
+fn section_hint_from_topic_cache(owner: KeySetId, topic_id: MessageId) -> Option<MessageId> {
     TOPIC_CACHE
-        .read()
+        .peek()
         .values()
         .find(|conversation| {
-            conversation.params.topic_id == *topic_id.as_bytes()
+            conversation.params.board_owner == owner
+                && conversation.params.topic_id == *topic_id.as_bytes()
                 && conversation.state.is_loaded()
         })
-        .and_then(|conversation| conversation.state.section_id().map(|section| (section, 0)))
+        .and_then(|conversation| conversation.state.section_id())
+}
+
+pub(super) fn section_for_topic_peek(
+    owner: KeySetId,
+    topic_id: MessageId,
+) -> Option<(MessageId, u32)> {
+    section_page_for_topic_peek(owner, topic_id)
+        .or_else(|| section_hint_from_topic_cache(owner, topic_id).map(|section| (section, 0)))
 }
 
 /// Extra index pages load on demand, so the page that holds a topic may not
 /// be in memory yet. The topic state knows its section; load that section's
-/// pages and retry.
+/// pages and retry so entry updates never silently target `page == 0`.
 async fn locate_section_page(
     owner: KeySetId,
     topic_id: MessageId,
+    exact_page: bool,
 ) -> Result<(MessageId, u32), String> {
-    if let Some(found) = section_for_topic(owner, topic_id) {
+    if let Some(found) = section_page_for_topic_peek(owner, topic_id) {
         return Ok(found);
     }
-    let section = TOPIC_CACHE
-        .read()
-        .values()
-        .find(|conversation| {
-            conversation.params.topic_id == *topic_id.as_bytes()
-                && conversation.state.is_loaded()
-        })
-        .and_then(|conversation| conversation.state.section_id());
+    let section = section_hint_from_topic_cache(owner, topic_id);
     if let Some(section) = section {
         let _ = crate::components::app::section_contract::load_all_section_pages(owner, section)
             .await;
     }
-    section_for_topic(owner, topic_id)
-        .ok_or_else(|| "the topic section is not loaded".to_string())
+    if let Some(found) = section_page_for_topic_peek(owner, topic_id) {
+        return Ok(found);
+    }
+    if !exact_page {
+        if let Some(section) = section {
+            return Ok((section, 0));
+        }
+    }
+    Err("the topic section page is not loaded".to_string())
 }
 
 async fn apply_topic_board_delta(
@@ -2320,7 +2396,7 @@ async fn apply_topic_board_delta(
         .topics
         .as_ref()
         .is_some_and(|topics| !topics.entries.is_empty());
-    let (section, page) = locate_section_page(owner, topic_id).await?;
+    let (section, page) = locate_section_page(owner, topic_id, has_entries).await?;
     // Section flags live on page 0 (the manifest) so compact extra pages
     // (`page > 0`) stay immutable once sealed and never need authority syncs.
     let target_page = if has_entries { page } else { 0 };
@@ -2357,6 +2433,7 @@ fn apply_board_delta(owner: KeySetId, delta: ChatBoardStateV1Delta) -> Result<()
 }
 
 async fn send_topic_delta_bytes(
+    owner: KeySetId,
     contract_id: ContractInstanceId,
     key: ContractKey,
     next_state: TopicPartState,
@@ -2379,7 +2456,7 @@ async fn send_topic_delta_bytes(
 
     #[cfg(feature = "no-sync")]
     {
-        let _ = (key, bytes);
+        let _ = (owner, key, bytes);
         return Ok(());
     }
 
@@ -2395,14 +2472,27 @@ async fn send_topic_delta_bytes(
     {
         Ok(()) => Ok(()),
         Err(error) => {
-            PENDING_TOPIC_DELTAS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(PendingTopicDelta {
+            let mut dropped_oldest = false;
+            {
+                let mut queue = PENDING_TOPIC_DELTAS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if queue.len() >= MAX_PENDING_TOPIC_DELTAS {
+                    queue.remove(0);
+                    dropped_oldest = true;
+                }
+                queue.push(PendingTopicDelta {
+                    owner,
                     key: retry_key,
                     bytes: retry_bytes,
                     attempts: 0,
                 });
+            }
+            if dropped_oldest {
+                crate::components::app::toasts::show_error(crate::i18n::t(
+                    "Topic sync queue full; an older unsynced change was dropped.",
+                ));
+            }
             dioxus::logger::tracing::warn!(
                 "topic delta could not be sent; queued for retry: {error}"
             );
@@ -2417,8 +2507,8 @@ async fn publish_topic_delta(
     contract_id: ContractInstanceId,
     mut delta: TopicDeltaV1,
 ) -> Result<(), String> {
-    let (key, next_state, bytes) = {
-        let topics = TOPIC_CACHE.read();
+    let (owner, key, next_state, bytes) = {
+        let topics = TOPIC_CACHE.peek();
         let conversation = topics
             .get(&contract_id)
             .ok_or_else(|| "the topic is not loaded".to_string())?;
@@ -2437,17 +2527,22 @@ async fn publish_topic_delta(
             .apply_delta(&conversation.params, &delta)
             .map_err(|error| format!("apply topic delta: {error}"))?;
         let bytes = encode(&delta).map_err(|error| format!("encode topic delta: {error}"))?;
-        (conversation.key, TopicPartState::Head(next_head), bytes)
+        (
+            conversation.params.board_owner,
+            conversation.key,
+            TopicPartState::Head(next_head),
+            bytes,
+        )
     };
-    send_topic_delta_bytes(contract_id, key, next_state, bytes).await
+    send_topic_delta_bytes(owner, contract_id, key, next_state, bytes).await
 }
 
 async fn publish_topic_page_delta(
     contract_id: ContractInstanceId,
     mut delta: TopicPageDeltaV1,
 ) -> Result<(), String> {
-    let (key, next_state, bytes) = {
-        let topics = TOPIC_CACHE.read();
+    let (owner, key, next_state, bytes) = {
+        let topics = TOPIC_CACHE.peek();
         let conversation = topics
             .get(&contract_id)
             .ok_or_else(|| "the topic page is not loaded".to_string())?;
@@ -2466,9 +2561,14 @@ async fn publish_topic_page_delta(
             .apply_delta(&conversation.params, &delta)
             .map_err(|error| format!("apply topic page delta: {error}"))?;
         let bytes = encode(&delta).map_err(|error| format!("encode topic page delta: {error}"))?;
-        (conversation.key, TopicPartState::Page(next_page), bytes)
+        (
+            conversation.params.board_owner,
+            conversation.key,
+            TopicPartState::Page(next_page),
+            bytes,
+        )
     };
-    send_topic_delta_bytes(contract_id, key, next_state, bytes).await
+    send_topic_delta_bytes(owner, contract_id, key, next_state, bytes).await
 }
 
 async fn publish_part_action(
@@ -2503,7 +2603,11 @@ async fn publish_part_action(
     }
 }
 
+#[cfg(not(feature = "no-sync"))]
+const MAX_PENDING_TOPIC_DELTAS: usize = 64;
+
 struct PendingTopicDelta {
+    owner: KeySetId,
     key: ContractKey,
     bytes: Vec<u8>,
     attempts: u8,
@@ -2511,6 +2615,14 @@ struct PendingTopicDelta {
 
 static PENDING_TOPIC_DELTAS: Mutex<Vec<PendingTopicDelta>> = Mutex::new(Vec::new());
 static RETRY_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Drop any queued topic deltas belonging to a board removed from this device.
+pub fn discard_pending_deltas_for_board(owner: KeySetId) {
+    PENDING_TOPIC_DELTAS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|item| item.owner != owner);
+}
 
 /// Retry topic deltas that could not be sent. Applying the same delta again is
 /// idempotent: posts, actions and approvals are keyed by id or generation.
@@ -2532,6 +2644,7 @@ pub async fn retry_pending_topic_deltas() {
         std::mem::take(&mut *queue)
     };
     let mut keep = Vec::new();
+    let mut dropped_any = false;
     for mut item in pending {
         let result = send_contract_request(ContractRequest::Update {
             key: item.key,
@@ -2547,12 +2660,18 @@ pub async fn retry_pending_topic_deltas() {
                 if item.attempts < 5 {
                     keep.push(item);
                 } else {
+                    dropped_any = true;
                     dioxus::logger::tracing::warn!(
                         "dropping a topic delta after 5 failed attempts: {error}"
                     );
                 }
             }
         }
+    }
+    if dropped_any {
+        crate::components::app::toasts::show_error(crate::i18n::t(
+            "Some topic changes could not be synced after multiple attempts.",
+        ));
     }
     PENDING_TOPIC_DELTAS
         .lock()
@@ -2574,9 +2693,8 @@ pub fn start_topic_outbox() {
     });
 }
 
-/// A new topic is confirmed either by a `PutResponse` or by the state a
-/// `subscribe: true` PUT starts streaming back (`GetResponse`); the node does
-/// not always send both.
+/// Wait for a newly PUT topic contract to be confirmed by `PutResponse` (or an
+/// incoming state response).
 async fn wait_topic_synced(contract_id: ContractInstanceId) -> Result<(), String> {
     #[cfg(feature = "no-sync")]
     {
@@ -2621,7 +2739,7 @@ fn apply_topic_update_notification(
     update: UpdateData<'_>,
 ) -> bool {
     let Some((params, mut next_state)) = TOPIC_CACHE
-        .read()
+        .peek()
         .get(id)
         .map(|conv| (conv.params.clone(), conv.state.clone()))
     else {
@@ -2738,12 +2856,19 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             let part = {
-                let topics = TOPIC_CACHE.read();
+                let topics = TOPIC_CACHE.peek();
                 match topics.get(key.id()) {
                     Some(conversation) => conversation.params.part,
                     None => return Ok(()),
                 }
             };
+            if state.as_ref().is_empty() {
+                TOPIC_LAST_FETCH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(key.id());
+                return Ok(());
+            }
             let decoded = if part == 0 {
                 let head = decode_state(state.as_ref())
                     .map_err(|error| format!("decode topic state: {error}"))?;
@@ -2862,6 +2987,17 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);
+            if let Err(err) = send_contract_request(ContractRequest::Subscribe {
+                key: *key.id(),
+                summary: None,
+            })
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Failed to subscribe to topic {} after PutResponse: {err}",
+                    key.id()
+                );
+            }
         }
         ContractResponse::UpdateResponse { key, .. } => {
             mark_synced(&key);
@@ -2872,7 +3008,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
-            if subscribed && is_known_topic(key.id()) {
+            let needs_fetch = subscribed
+                && TOPIC_CACHE
+                    .peek()
+                    .get(key.id())
+                    .is_some_and(|conv| !conv.synced);
+            if needs_fetch {
                 fetch_topic(*key.id()).await?;
             }
         }

@@ -76,9 +76,9 @@ pub async fn toggle_reaction(
     emoji: String,
     add: bool,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let board = board_for_peek(owner)?;
     let target_part = if target == topic_id { 0 } else { part };
-    let conversation = conversation_for(owner, topic_id, target_part)?;
+    let conversation = conversation_for_peek(owner, topic_id, target_part)?;
     if emoji.is_empty() || emoji.len() > 32 {
         return Err("the reaction is not valid".to_string());
     }
@@ -212,8 +212,8 @@ pub async fn vote(
     poll_id: MessageId,
     options: Vec<u16>,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let content = effective_post_content(&board, &conversation.state, poll_id)
         .ok_or("the poll is not in this topic")?;
     let Some(TopicPostContentV1::Poll(poll)) = read_post_content(&board, &content) else {
@@ -467,8 +467,8 @@ pub async fn edit_topic(
     title: String,
     body: String,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, 0)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, 0)?;
     let head = conversation
         .state
         .as_head()
@@ -513,7 +513,7 @@ pub async fn edit_topic(
     )
     .await?;
 
-    let index = crate::components::app::section_contract::merged_index(
+    let index = crate::components::app::section_contract::merged_index_peek(
         owner,
         &board.board_state.topics,
     );
@@ -544,8 +544,8 @@ pub async fn edit_post(
     post_id: MessageId,
     text: String,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let post = conversation
         .state
         .posts()
@@ -608,8 +608,8 @@ pub async fn edit_poll(
     if poll.options.len() < 2 {
         return Err("a poll needs at least two options".to_string());
     }
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     let post = conversation
         .state
         .posts()
@@ -662,8 +662,8 @@ pub async fn approve_post(
     post_id: MessageId,
     approved: bool,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, part)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
         return Err("the topic is still loading".to_string());
     }
@@ -761,11 +761,11 @@ pub async fn approve_post(
         }
     }
 
-    let index = board.clone().with_merged_topics().board_state.topics;
-    if let Some(current) = index
-        .activity_for(&topic_id)
-        .map(|entry| entry.activity.clone())
-    {
+    if let Some(current) = crate::components::app::activity_contract::latest_activity_for_peek(
+        owner,
+        &board.board_state.topics,
+        &topic_id,
+    ) {
         let activity = TopicActivityV1 {
             topic_id,
             part,
@@ -781,10 +781,7 @@ pub async fn approve_post(
             signer: Some(signer),
             signer_key: Some(signer_sk.verifying_key()),
         };
-        let section = index
-            .section_of(&topic_id)
-            .0
-            .or_else(|| section_for_topic(owner, topic_id).map(|(s, _)| s));
+        let section = scope.or_else(|| section_for_topic_peek(owner, topic_id).map(|(s, _)| s));
         if let Err(error) = crate::components::app::activity_contract::record_activity(
             owner,
             section,
@@ -811,8 +808,8 @@ pub async fn set_topic_post_pow(
     topic_id: MessageId,
     pow_bits: u8,
 ) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let conversation = conversation_for(owner, topic_id, 0)?;
+    let board = board_for_peek(owner)?;
+    let conversation = conversation_for_peek(owner, topic_id, 0)?;
     let head = conversation
         .state
         .as_head()

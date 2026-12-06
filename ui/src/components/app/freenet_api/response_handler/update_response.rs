@@ -6,7 +6,7 @@ use freenet_stdlib::prelude::ContractKey;
 pub fn handle_update_response(key: ContractKey, summary: Vec<u8>) {
     let summary_len = summary.len();
     let owner = SYNC_INFO
-        .read()
+        .peek()
         .get_owner_vk_for_instance_id(key.id());
     info!("Received update response for key {key}, summary length {summary_len}");
     if let Some(owner) = owner {
