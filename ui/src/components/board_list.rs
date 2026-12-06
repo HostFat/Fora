@@ -16,7 +16,8 @@ use crate::components::app::sync_info::{retry_board_sync, BoardSyncStatus, SYNC_
 use crate::components::app::{
     set_board_alias, set_board_switcher_layout, BoardSwitcherLayout, ABOUT_MODAL, BOARDS,
     BOARDS_LOADED, BOARD_ALIASES, BOARD_SWITCHER_LAYOUT, CREATE_BOARD_MODAL, CURRENT_BOARD,
-    EDIT_BOARD_MODAL, IMPORT_IDENTITY_MODAL, REMOVE_BOARD_MODAL, SYNC_TICK,
+    CURRENT_HASH, EDIT_BOARD_MODAL, EXPLORE_INFO_MODAL, IMPORT_IDENTITY_MODAL, READING_WIDTH,
+    REMOVE_BOARD_MODAL, SYNC_TICK,
 };
 use crate::components::device_drawer::{open as open_device, DeviceTab};
 use crate::components::icons::Ld;
@@ -731,6 +732,15 @@ pub fn BoardList() -> Element {
     let can_drag = active_count > 1 && query.is_empty();
     let sidebar_mode_on_desktop =
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
+    let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
+    let on_explore = active_hash.starts_with("/explore");
+    let on_forum_view = !on_explore && current_entry.is_some();
+    let header_title = if on_explore {
+        t("Explore Public Forums")
+    } else {
+        current_board_name.clone()
+    };
+    let bar_container_class = READING_WIDTH.read().container_class();
 
     // Active identity info for the mobile top-right avatar/syncing menu.
     let current_unread = current_entry.as_ref().map(|e| e.unread_count).unwrap_or(0);
@@ -772,25 +782,13 @@ pub fn BoardList() -> Element {
                 "relative w-full border-b border-border bg-panel"
             },
             // Slim top board bar (reclaims vertical space for messages)
-            div { class: "flex items-center justify-between gap-2 px-2 sm:px-4 py-1.5 min-w-0",
-                div {
-                    class: "flex-1 min-w-0 overflow-hidden flex items-center gap-2 sm:gap-2.5 px-2 py-1 rounded-lg text-text hover:bg-surface transition-colors cursor-pointer",
-                    role: "button",
-                    tabindex: "0",
-                    onclick: move |_| {
-                        user_menu_open.set(false);
-                        let next = !is_open();
-                        is_open.set(next);
-                        if !next {
-                            search_query.set(String::new());
-                            editing_alias_board.set(None);
-                            menu_board.set(None);
-                        }
-                    },
-                    onkeydown: move |evt: KeyboardEvent| {
-                        let key = evt.key();
-                        if key == Key::Enter || key == Key::Character(" ".to_string()) {
-                            evt.prevent_default();
+            div { class: "relative {bar_container_class} flex items-center justify-between md:justify-center gap-2 py-1.5 min-w-0",
+                div { class: "flex-1 md:flex-initial md:max-w-[540px] lg:max-w-[680px] min-w-0 flex items-center gap-1",
+                    div {
+                        class: "flex-1 md:flex-initial min-w-0 overflow-hidden flex items-center gap-2 sm:gap-2.5 px-2.5 py-1 rounded-lg text-text hover:bg-surface transition-colors cursor-pointer",
+                        role: "button",
+                        tabindex: "0",
+                        onclick: move |_| {
                             user_menu_open.set(false);
                             let next = !is_open();
                             is_open.set(next);
@@ -799,47 +797,90 @@ pub fn BoardList() -> Element {
                                 editing_alias_board.set(None);
                                 menu_board.set(None);
                             }
-                        } else if key == Key::Escape && is_open() {
-                            evt.prevent_default();
-                            is_open.set(false);
-                            search_query.set(String::new());
-                            editing_alias_board.set(None);
-                            menu_board.set(None);
+                        },
+                        onkeydown: move |evt: KeyboardEvent| {
+                            let key = evt.key();
+                            if key == Key::Enter || key == Key::Character(" ".to_string()) {
+                                evt.prevent_default();
+                                user_menu_open.set(false);
+                                let next = !is_open();
+                                is_open.set(next);
+                                if !next {
+                                    search_query.set(String::new());
+                                    editing_alias_board.set(None);
+                                    menu_board.set(None);
+                                }
+                            } else if key == Key::Escape && is_open() {
+                                evt.prevent_default();
+                                is_open.set(false);
+                                search_query.set(String::new());
+                                editing_alias_board.set(None);
+                                menu_board.set(None);
+                            }
+                        },
+                        img {
+                            src: asset!("/assets/fora_logo.svg"),
+                            class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
+                            alt: "",
                         }
-                    },
-                    img {
-                        src: asset!("/assets/fora_logo.svg"),
-                        class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
-                        alt: "",
-                    }
-                    if let Some(ref cur) = current_entry {
-                        BoardMonogram {
-                            initials: cur.initials.clone(),
-                            badge_style: cur.badge_style,
-                            compact: true,
+                        if on_explore {
+                            Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
+                        } else if let Some(ref cur) = current_entry {
+                            BoardMonogram {
+                                initials: cur.initials.clone(),
+                                badge_style: cur.badge_style,
+                                compact: true,
+                            }
                         }
-                    }
-                    span {
-                        class: "flex-1 min-w-0 block text-left text-sm sm:text-xl font-semibold leading-tight truncate",
-                        dir: "auto",
-                        title: "{current_board_name}",
-                        "{current_board_name}"
-                    }
-                    if other_unread_total > 0 {
                         span {
-                            class: "px-1.5 py-0.5 rounded-full bg-accent text-text-inverse text-[10px] font-semibold flex-shrink-0",
-                            title: tf("{count} unread topic(s) in other forums", &[("count", &other_unread_total.to_string())]),
-                            "{other_unread_total}"
+                            class: "flex-1 md:flex-initial min-w-0 block text-left text-sm sm:text-xl font-semibold leading-tight truncate",
+                            dir: "auto",
+                            title: "{header_title}",
+                            "{header_title}"
+                        }
+                        if !on_explore && other_unread_total > 0 {
+                            span {
+                                class: "px-1.5 py-0.5 rounded-full bg-accent text-text-inverse text-[10px] font-semibold flex-shrink-0",
+                                title: tf("{count} unread topic(s) in other forums", &[("count", &other_unread_total.to_string())]),
+                                "{other_unread_total}"
+                            }
+                        }
+                        Ld {
+                            size: 16,
+                            icon: LdChevronDown,
+                            class: format!("text-accent transition-transform flex-shrink-0 {}", if is_open() { "rotate-180" } else { "" })
                         }
                     }
-                    Ld {
-                        size: 16,
-                        icon: LdChevronDown,
-                        class: format!("text-accent transition-transform flex-shrink-0 {}", if is_open() { "rotate-180" } else { "" })
+                    if on_explore {
+                        button {
+                            r#type: "button",
+                            class: "p-1.5 rounded-lg text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
+                            title: t("How Explore works"),
+                            aria_label: t("How Explore works"),
+                            onclick: move |_| *EXPLORE_INFO_MODAL.write() = true,
+                            Ld { icon: LdInfo, size: 16, class: "text-accent" }
+                        }
                     }
                 }
-                // Mobile-only top-right identity avatar / syncing menu trigger (replaces old (i); nothing shown when no board/identity exists)
-                if let Some((
+                // Right-hand slot:
+                // - Inside a forum: mobile-only identity avatar / syncing menu trigger
+                // - Outside a forum (Home or /explore): "This device" button (icon-only on mobile, icon + label on desktop)
+                if !on_forum_view {
+                    button {
+                        r#type: "button",
+                        class: "md:absolute md:right-4 lg:right-6 inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                        title: t("Identities and backup"),
+                        aria_label: t("Open identities"),
+                        onclick: move |_| {
+                            is_open.set(false);
+                            user_menu_open.set(false);
+                            open_device(DeviceTab::Identities);
+                        },
+                        Ld { icon: LdKeyRound, size: 15, class: "text-accent" }
+                        span { class: "hidden sm:inline", {t("This device")} }
+                        span { class: "hidden sm:inline text-text-muted text-sm", "›" }
+                    }
+                } else if let Some((
                     active_owner_vk,
                     active_board_id,
                     active_nickname,

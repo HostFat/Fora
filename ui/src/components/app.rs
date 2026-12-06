@@ -1439,6 +1439,7 @@ pub static INTERCEPTED_JOIN_TOKEN: GlobalSignal<Option<String>> = Global::new(||
 
 /// Whether the "About Fora" panel is open.
 pub static ABOUT_MODAL: GlobalSignal<bool> = Global::new(|| false);
+pub static EXPLORE_INFO_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static EDIT_BOARD_MODAL: GlobalSignal<EditBoardModalSignal> =
     Global::new(|| EditBoardModalSignal { board: None });
 pub static CREATE_BOARD_MODAL: GlobalSignal<CreateBoardModalSignal> =
@@ -2099,18 +2100,24 @@ pub fn AppFooter() -> Element {
     let is_dark = current.is_dark();
     let current_lang_pref = *crate::i18n::LANGUAGE_PREF.read();
     let resolved_locale = current_lang_pref.resolve();
+    let reading_width = *READING_WIDTH.read();
     let sync_status = SYNC_STATUS.read().clone();
 
     rsx! {
         footer { class: "mt-auto w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
             div { class: "flex flex-wrap items-center justify-center gap-2",
-                span { class: "inline-flex items-center gap-1.5 text-text-muted",
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1.5 text-text-muted hover:text-text transition-colors cursor-pointer",
+                    title: t("About"),
+                    aria_label: t("About"),
+                    onclick: move |_| *ABOUT_MODAL.write() = true,
                     img {
                         src: asset!("/assets/fora_logo.svg"),
                         class: "w-4 h-4 flex-shrink-0",
                         alt: "",
                     }
-                    span { class: "font-medium text-text", "Fora" }
+                    span { class: "font-medium text-text hover:underline", "Fora" }
                 }
                 span { class: "text-border", "–" }
                 match sync_status {
@@ -2120,6 +2127,7 @@ pub fn AppFooter() -> Element {
                             role: "status",
                             aria_live: "polite",
                             title: t("Connected to Freenet node"),
+                            aria_label: t("Connected"),
                             span {
                                 class: "w-2 h-2 rounded-full bg-icon-success flex-shrink-0",
                                 style: if is_dark {
@@ -2128,7 +2136,13 @@ pub fn AppFooter() -> Element {
                                     ""
                                 },
                             }
-                            span { {t("Connected")} }
+                            span { class: "sm:hidden inline-flex items-center",
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdWifi,
+                                    size: 13,
+                                }
+                            }
+                            span { class: "hidden sm:inline", {t("Connected")} }
                         }
                     },
                     SynchronizerStatus::Connecting => rsx! {
@@ -2137,6 +2151,7 @@ pub fn AppFooter() -> Element {
                             role: "status",
                             aria_live: "polite",
                             title: t("Connecting to Freenet node…"),
+                            aria_label: t("Connecting…"),
                             span {
                                 class: "w-2 h-2 rounded-full bg-icon-warn animate-pulse flex-shrink-0",
                                 style: if is_dark {
@@ -2145,7 +2160,13 @@ pub fn AppFooter() -> Element {
                                     ""
                                 },
                             }
-                            span { {t("Connecting…")} }
+                            span { class: "sm:hidden inline-flex items-center",
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdWifi,
+                                    size: 13,
+                                }
+                            }
+                            span { class: "hidden sm:inline", {t("Connecting…")} }
                         }
                     },
                     SynchronizerStatus::Disconnected => rsx! {
@@ -2155,6 +2176,7 @@ pub fn AppFooter() -> Element {
                             role: "status",
                             aria_live: "polite",
                             title: t("Disconnected from Freenet node. Click to reconnect."),
+                            aria_label: t("Disconnected"),
                             onclick: move |_| {
                                 let _ = SYNCHRONIZER
                                     .peek()
@@ -2162,7 +2184,13 @@ pub fn AppFooter() -> Element {
                                     .unbounded_send(SynchronizerMessage::Connect);
                             },
                             span { class: "w-2 h-2 rounded-full bg-icon-danger flex-shrink-0" }
-                            span { {t("Disconnected")} }
+                            span { class: "sm:hidden inline-flex items-center",
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdWifiOff,
+                                    size: 13,
+                                }
+                            }
+                            span { class: "hidden sm:inline", {t("Disconnected")} }
                         }
                     },
                     SynchronizerStatus::Error(err) => rsx! {
@@ -2175,6 +2203,7 @@ pub fn AppFooter() -> Element {
                                 "Freenet node connection error: {error}. Click to retry.",
                                 &[("error", &err)],
                             ),
+                            aria_label: t("Connection error"),
                             onclick: move |_| {
                                 let _ = SYNCHRONIZER
                                     .peek()
@@ -2182,16 +2211,15 @@ pub fn AppFooter() -> Element {
                                     .unbounded_send(SynchronizerMessage::Connect);
                             },
                             span { class: "w-2 h-2 rounded-full bg-icon-danger flex-shrink-0" }
-                            span { {t("Connection error")} }
+                            span { class: "sm:hidden inline-flex items-center",
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdWifiOff,
+                                    size: 13,
+                                }
+                            }
+                            span { class: "hidden sm:inline", {t("Connection error")} }
                         }
                     },
-                }
-                span { class: "text-border", "–" }
-                button {
-                    r#type: "button",
-                    class: "hover:text-text hover:underline transition-colors",
-                    onclick: move |_| *ABOUT_MODAL.write() = true,
-                    {t("About")}
                 }
                 span { class: "text-border", "–" }
                 div { class: "relative inline-block",
@@ -2378,6 +2406,29 @@ pub fn AppFooter() -> Element {
                             class: "text-accent",
                         }
                         span { "{resolved_locale.native_name()}" }
+                    }
+                }
+                span { class: "hidden sm:inline text-border", "–" }
+                button {
+                    r#type: "button",
+                    class: "hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                    title: t("Switch reading width (Full / Wide / Compact)"),
+                    aria_label: t("Switch reading width (Full / Wide / Compact)"),
+                    onclick: move |_| set_reading_width(reading_width.next()),
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdArrowLeftRight,
+                        size: 13,
+                        class: "text-accent",
+                    }
+                    span {
+                        {
+                            let width_label = match reading_width {
+                                ReadingWidth::Full => t("Full"),
+                                ReadingWidth::Wide => t("Wide"),
+                                ReadingWidth::Compact => t("Compact"),
+                            };
+                            tf("Width: {width}", &[("width", &width_label)])
+                        }
                     }
                 }
             }

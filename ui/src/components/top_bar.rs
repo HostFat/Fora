@@ -2,7 +2,8 @@
 
 use crate::board_data::SendMessageError;
 use crate::components::app::{
-    BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, QUOTE_COLLECTION,
+    BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT, COMPOSE_REQUEST, CURRENT_BOARD,
+    CURRENT_HASH, QUOTE_COLLECTION, READING_WIDTH,
 };
 use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
@@ -89,14 +90,29 @@ pub fn TopBar() -> Element {
             .unwrap_or(0)
     });
 
-    // When no board is selected (e.g. Home or /explore), still expose a compact
-    // desktop header with "This device" so identities & backup are always reachable.
-    let Some(board_data) = current_board_data.read().clone() else {
-        let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
-        let on_explore = active_hash.starts_with("/explore");
+    let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
+    let on_explore = active_hash.starts_with("/explore");
+    let sidebar_mode_on_desktop =
+        *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
+
+    // Outside a forum (Home or /explore):
+    // - In standard TopBar layout, `BoardList` already places "This device" in
+    //   the top-right of the main header bar, so hide this secondary bar.
+    // - In desktop Sidebar layout (`BoardList` is hidden on desktop), keep this
+    //   compact bar so "This device" remains reachable.
+    let current_board_opt = if on_explore {
+        None
+    } else {
+        current_board_data.read().clone()
+    };
+    let Some(board_data) = current_board_opt else {
+        if !sidebar_mode_on_desktop {
+            return rsx! {};
+        }
+        let bar_container_class = READING_WIDTH.read().container_class();
         return rsx! {
             div { class: "hidden md:block border-b border-border bg-bg/80",
-                div { class: "flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5",
+                div { class: "{bar_container_class} flex items-center justify-between gap-2 py-1.5",
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
@@ -215,14 +231,16 @@ pub fn TopBar() -> Element {
         }
     };
 
+    let bar_container_class = READING_WIDTH.read().container_class();
+
     rsx! {
         div { class: "hidden md:block border-b border-border bg-bg/80",
-            div { class: "flex items-center justify-between gap-2",
+            div { class: "{bar_container_class} flex items-center justify-between gap-2",
                 // Profile header. Clicking it opens the identities drawer, the
                 // place where profiles are switched and managed.
                 button {
                     r#type: "button",
-                    class: "flex items-center gap-2 px-3 sm:px-4 py-1.5 cursor-pointer hover:bg-surface/50 transition-colors text-left min-w-0",
+                    class: "flex items-center gap-2 -ml-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-surface/50 transition-colors text-left min-w-0",
                     title: t("Identities and backup"),
                     aria_label: t("Open identities"),
                     onclick: move |_| open_device(DeviceTab::Identities),
@@ -247,7 +265,7 @@ pub fn TopBar() -> Element {
                 }
 
                 // Right side: desktop sync chip and navigation buttons
-                div { class: "flex items-center gap-2 pr-2 sm:pr-4 py-1 flex-shrink-0",
+                div { class: "flex items-center gap-2 py-1 flex-shrink-0",
                     BoardSyncChip { board: board_data.owner_vk }
                     div { class: "flex items-center gap-1.5",
                         // Board button

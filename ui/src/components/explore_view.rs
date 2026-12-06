@@ -12,13 +12,13 @@ use crate::components::app::{
         self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
     },
     hide_directory_board, parse_board_id_for_blacklist, set_directory_filter_prefs,
-    unhide_directory_board, BOARDS, CURRENT_BOARD, DIRECTORY_FILTER_PREFS,
-    DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1,
+    unhide_directory_board, BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT,
+    DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
 };
-use crate::components::icons::{BackHomeIcons, Ld};
+use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
@@ -480,7 +480,6 @@ pub fn ExploreView() -> Element {
     let mut selected_tag = use_signal(String::new);
     let mut only_new = use_signal(|| false);
     let mut mobile_tab = use_signal(|| MobileBucketTab::ActiveNow);
-    let mut info_modal_open = use_signal(|| false);
     let mut blacklist_modal_open = use_signal(|| false);
     let mut blacklist_input = use_signal(String::new);
     let mut blacklist_error = use_signal(|| None::<String>);
@@ -573,12 +572,6 @@ pub fn ExploreView() -> Element {
     let weighted_ranking = filter_prefs.weighted_ranking;
     let synced = *DIRECTORY_SYNCED.read();
     let loading = *DIRECTORY_LOADING.read();
-
-    let back_target = CURRENT_BOARD
-        .read()
-        .owner_key
-        .map(|vk| format!("/forum/{}", bs58::encode(vk.as_bytes()).into_string()))
-        .unwrap_or_else(|| "/".to_string());
 
     let snapshot_guard = evaluated_snapshot.read();
     let (
@@ -687,93 +680,34 @@ pub fn ExploreView() -> Element {
 
     let show_new_only = *only_new.read();
     let current_mobile_tab = *mobile_tab.read();
+    let sidebar_mode_on_desktop =
+        *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
-            // Page header
-            div { class: "px-4 py-3 border-b border-border flex items-center justify-between gap-2 flex-shrink-0",
-                div { class: "flex items-center gap-2.5 min-w-0",
-                    button {
-                        r#type: "button",
-                        class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
-                        title: t("Back"),
-                        aria_label: t("Back"),
-                        onclick: move |_| {
-                            if let Some(win) = window() {
-                                let _ = win.location().set_hash(&back_target);
+            // Page header (only shown in desktop Sidebar layout where the top BoardList bar is hidden)
+            if sidebar_mode_on_desktop {
+                div { class: "hidden md:block border-b border-border flex-shrink-0",
+                    div { class: "w-full max-w-6xl mx-auto px-6 py-3 flex items-center justify-center",
+                        div { class: "flex items-center justify-center gap-2 min-w-0",
+                            h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
+                                Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
+                                span { class: "truncate", {t("Explore Public Forums")} }
                             }
-                        },
-                        BackHomeIcons { size: 14 }
-                    }
-                    h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
-                        Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
-                        span { class: "truncate", {t("Explore Public Forums")} }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
-                        title: t("How Explore works"),
-                        aria_label: t("How Explore works"),
-                        onclick: move |_| info_modal_open.set(true),
-                        Ld { icon: LdInfo, size: 16, class: "text-accent" }
-                    }
-                    if total_listed > 0 {
-                        span { class: "hidden sm:inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
-                            "{total_listed}"
-                        }
-                    }
-                }
-                div { class: "flex items-center gap-2 flex-shrink-0",
-                    button {
-                        r#type: "button",
-                        class: if has_active_filters {
-                            "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/50 text-xs text-accent transition-colors flex-shrink-0"
-                        } else {
-                            "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0"
-                        },
-                        title: t("Directory filters, settings & hidden forums"),
-                        aria_label: t("Directory settings"),
-                        onclick: move |_| {
-                            blacklist_error.set(None);
-                            blacklist_modal_open.set(true);
-                        },
-                        Ld {
-                            icon: LdSettings,
-                            size: 14,
-                            class: if has_active_filters { "text-accent" } else { "text-text-muted" },
-                        }
-                        span { class: "hidden sm:inline", {t("Filters & Settings")} }
-                        if !active_filter_pills.is_empty() {
-                            span {
-                                class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[11px] font-medium",
-                                title: tf("{count} active filter(s)", &[("count", &active_filter_pills.len().to_string())]),
-                                "{active_filter_pills.len()}"
+                            button {
+                                r#type: "button",
+                                class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
+                                title: t("How Explore works"),
+                                aria_label: t("How Explore works"),
+                                onclick: move |_| *EXPLORE_INFO_MODAL.write() = true,
+                                Ld { icon: LdInfo, size: 16, class: "text-accent" }
                             }
-                        } else if hidden_count > 0 {
-                            span {
-                                class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] text-text-muted",
-                                title: tf("{count} hidden forum(s)", &[("count", &hidden_count.to_string())]),
-                                "{hidden_count}"
+                            if total_listed > 0 {
+                                span { class: "inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
+                                    "{total_listed}"
+                                }
                             }
                         }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
-                        title: t("Refresh directory from Freenet"),
-                        aria_label: t("Refresh"),
-                        disabled: loading,
-                        onclick: move |_| {
-                            spawn(async {
-                                let _ = directory_contract::load_directory(true).await;
-                            });
-                        },
-                        Ld {
-                            icon: LdRefreshCw,
-                            size: 14,
-                            class: if loading { "animate-spin text-accent" } else { "text-accent" },
-                        }
-                        span { class: "hidden sm:inline", {t("Refresh")} }
                     }
                 }
             }
@@ -830,6 +764,57 @@ pub fn ExploreView() -> Element {
                                         "{recent_new_count}"
                                     }
                                 }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if has_active_filters {
+                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/50 text-xs sm:text-sm font-medium text-accent transition-colors flex-shrink-0"
+                                } else {
+                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0"
+                                },
+                                title: t("Directory filters, settings & hidden forums"),
+                                aria_label: t("Directory settings"),
+                                onclick: move |_| {
+                                    blacklist_error.set(None);
+                                    blacklist_modal_open.set(true);
+                                },
+                                Ld {
+                                    icon: LdSettings,
+                                    size: 14,
+                                    class: if has_active_filters { "text-accent" } else { "text-text-muted" },
+                                }
+                                span { class: "hidden sm:inline", {t("Filters & Settings")} }
+                                if !active_filter_pills.is_empty() {
+                                    span {
+                                        class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[11px] font-medium",
+                                        title: tf("{count} active filter(s)", &[("count", &active_filter_pills.len().to_string())]),
+                                        "{active_filter_pills.len()}"
+                                    }
+                                } else if hidden_count > 0 {
+                                    span {
+                                        class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] text-text-muted",
+                                        title: tf("{count} hidden forum(s)", &[("count", &hidden_count.to_string())]),
+                                        "{hidden_count}"
+                                    }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0",
+                                title: t("Refresh directory from Freenet"),
+                                aria_label: t("Refresh"),
+                                disabled: loading,
+                                onclick: move |_| {
+                                    spawn(async {
+                                        let _ = directory_contract::load_directory(true).await;
+                                    });
+                                },
+                                Ld {
+                                    icon: LdRefreshCw,
+                                    size: 14,
+                                    class: if loading { "animate-spin text-accent" } else { "text-accent" },
+                                }
+                                span { class: "hidden sm:inline", {t("Refresh")} }
                             }
                         }
 
@@ -1569,7 +1554,7 @@ pub fn ExploreView() -> Element {
                 }
             }
         }
-        if *info_modal_open.read() {
+        if *EXPLORE_INFO_MODAL.read() {
             div {
                 class: "fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4",
                 role: "dialog",
@@ -1583,10 +1568,10 @@ pub fn ExploreView() -> Element {
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::Escape {
                         evt.prevent_default();
-                        info_modal_open.set(false);
+                        *EXPLORE_INFO_MODAL.write() = false;
                     }
                 },
-                onclick: move |_| info_modal_open.set(false),
+                onclick: move |_| *EXPLORE_INFO_MODAL.write() = false,
                 div {
                     class: "w-full max-w-lg max-h-[85vh] flex flex-col rounded-xl bg-panel border border-border shadow-xl overflow-hidden",
                     onclick: move |evt| evt.stop_propagation(),
@@ -1600,7 +1585,7 @@ pub fn ExploreView() -> Element {
                             class: "p-1 rounded text-text-muted hover:text-text hover:bg-surface transition-colors",
                             title: t("Close"),
                             aria_label: t("Close"),
-                            onclick: move |_| info_modal_open.set(false),
+                            onclick: move |_| *EXPLORE_INFO_MODAL.write() = false,
                             Ld { icon: LdX, size: 16 }
                         }
                     }
@@ -1645,7 +1630,7 @@ pub fn ExploreView() -> Element {
                         button {
                             r#type: "button",
                             class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
-                            onclick: move |_| info_modal_open.set(false),
+                            onclick: move |_| *EXPLORE_INFO_MODAL.write() = false,
                             {t("Close")}
                         }
                     }

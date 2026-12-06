@@ -4,8 +4,7 @@
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::topic_contract;
 use crate::components::app::{
-    set_reading_width, QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD,
-    QUOTE_COLLECTION, READING_WIDTH,
+    QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
 };
 use crate::components::category_card::CategoryCard;
 use crate::components::compose_modal::ComposeTopicModal;
@@ -878,20 +877,6 @@ pub fn TopicIndexView(
                                                 }
                                             }
                                         } else {
-                                            button {
-                                                r#type: "button",
-                                                class: "hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-xs text-text-muted hover:text-text transition-colors",
-                                                title: t("Switch reading width (Full / Wide / Compact)"),
-                                                onclick: move |_| set_reading_width(reading_width.next()),
-                                                {
-                                                    let width_label = match reading_width {
-                                                        crate::components::app::ReadingWidth::Full => t("Full"),
-                                                        crate::components::app::ReadingWidth::Wide => t("Wide"),
-                                                        crate::components::app::ReadingWidth::Compact => t("Compact"),
-                                                    };
-                                                    tf("Width: {width}", &[("width", &width_label)])
-                                                }
-                                            }
                                             if can_compose && !topic_sections.is_empty() {
                                                 button {
                                                     r#type: "button",

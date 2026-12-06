@@ -10,8 +10,7 @@ use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
 
 use crate::components::app::topic_contract;
 use crate::components::app::{
-    set_reading_width, QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD,
-    QUOTE_COLLECTION, READING_WIDTH,
+    QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
 };
 use crate::components::conversation::image_composer::{
     restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, RichMessageBody,
@@ -1036,20 +1035,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
                                 }
                             }
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
-                        title: t("Switch reading width (Full / Wide / Compact)"),
-                        onclick: move |_| set_reading_width(reading_width.next()),
-                        {
-                            let width_label = match reading_width {
-                                crate::components::app::ReadingWidth::Full => t("Full"),
-                                crate::components::app::ReadingWidth::Wide => t("Wide"),
-                                crate::components::app::ReadingWidth::Compact => t("Compact"),
-                            };
-                            tf("Width: {width}", &[("width", &width_label)])
                         }
                     }
                     if is_owner {
