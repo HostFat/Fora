@@ -18,6 +18,9 @@ use fora_dm_core::delegate::{
 use state::DmDelegateStateV1;
 
 const STATE_KEY_SUFFIX: &[u8] = b"/fora_dm_state_v1";
+/// Pre-decode upper bound on inbound application message payloads (5 MiB,
+/// comfortably above `MAX_BACKUP_BYTES` = 4 MiB plus CBOR envelope overhead).
+const MAX_APP_MSG_PAYLOAD_BYTES: usize = 5 * 1024 * 1024;
 
 trait SecretStore {
     fn get_secret(&self, key: &[u8]) -> Option<Vec<u8>>;
@@ -128,13 +131,31 @@ fn process_with_store<S: SecretStore>(
         ));
     };
     if app_msg.processed {
+        fora_dm_core::wipe_bytes(&mut app_msg.payload);
         return Err(DelegateError::Other(
             "cannot process an already processed message".to_string(),
         ));
     }
+    if app_msg.payload.len() > MAX_APP_MSG_PAYLOAD_BYTES {
+        let len = app_msg.payload.len();
+        fora_dm_core::wipe_bytes(&mut app_msg.payload);
+        return Err(DelegateError::Deser(format!(
+            "request payload too large ({len} bytes > {MAX_APP_MSG_PAYLOAD_BYTES} byte limit)"
+        )));
+    }
     let envelope: DmDelegateEnvelope = {
-        let decoded = ciborium::de::from_reader(app_msg.payload.as_slice())
-            .map_err(|error| DelegateError::Deser(format!("decode request: {error}")));
+        let mut slice = app_msg.payload.as_slice();
+        let decoded = ciborium::de::from_reader(&mut slice)
+            .map_err(|error| DelegateError::Deser(format!("decode request: {error}")))
+            .and_then(|val| {
+                if slice.is_empty() {
+                    Ok(val)
+                } else {
+                    Err(DelegateError::Deser(
+                        "trailing bytes after request CBOR".to_string(),
+                    ))
+                }
+            });
         fora_dm_core::wipe_bytes(&mut app_msg.payload);
         decoded?
     };
