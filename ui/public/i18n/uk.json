@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Редагування новин: Увімк",
   "Can edit news: Off": "Редагування новин: Вимк",
   "Allow editing the forum news banner": "Дозволити редагування рядка новин форуму",
-  "Show \"News:\" label": "Показувати мітку «Новини:»"
+  "Show \"News:\" label": "Показувати мітку «Новини:»",
+  "Replace current HD Master Seed?": "Замінити поточний HD Master Seed?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "На цьому пристрої вже збережено інший HD Master Seed із 24 слів. Відновлення цих 24 слів замінить поточний Master Seed — спочатку збережіть поточні 24 слова, інакше ви не зможете його відновити. Наявні локальні профілі й форуми залишаться на цьому пристрої як окремі елементи та будуть об’єднані з відновленими.",
+  "Replace Master Seed": "Замінити Master Seed",
+  "Restore backup?": "Відновити резервну копію?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Ця резервна копія містить інший HD Master Seed і замінить {count} наявних форумів на цьому пристрої. Поточний Master Seed із 24 слів буде замінено (спочатку збережіть його, якщо він вам ще потрібен). Інші локальні профілі та форуми буде збережено й об’єднано.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Ця резервна копія містить інший HD Master Seed. Її відновлення замінить поточний Master Seed із 24 слів на цьому пристрої (спочатку збережіть його, якщо він вам ще потрібен). Наявні локальні профілі й форуми залишаться як окремі елементи та будуть об’єднані з резервною копією.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Ця резервна копія замінить {count} наявних форумів на цьому пристрої копією з файлу. Інші локальні форуми та профілі буде збережено й об’єднано."
 }

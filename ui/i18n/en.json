@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Can edit news: On",
   "Can edit news: Off": "Can edit news: Off",
   "Allow editing the forum news banner": "Allow editing the forum news banner",
-  "Show \"News:\" label": "Show \"News:\" label"
+  "Show \"News:\" label": "Show \"News:\" label",
+  "Replace current HD Master Seed?": "Replace current HD Master Seed?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.",
+  "Replace Master Seed": "Replace Master Seed",
+  "Restore backup?": "Restore backup?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged."
 }

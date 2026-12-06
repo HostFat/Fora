@@ -643,10 +643,20 @@ async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> 
 pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String> {
     let master_seed = decode_seed_24_words(phrase)?;
 
+    let previous_seed = crate::util::with_runtime(|| {
+        HD_STORE.peek().as_ref().map(|existing| existing.master_seed)
+    });
+    let replaced_different_seed = previous_seed.is_some_and(|old| old != master_seed);
+
     let mut store = MasterSeedStoreV1::from_seed(master_seed);
     store.backup_confirmed_at = Some(now_ms());
     cache_active_master_seed(Some(master_seed));
     crate::util::with_runtime(|| {
+        if replaced_different_seed {
+            BOARDS.with_mut(|boards| {
+                crate::util::hd_wallet::detach_foreign_hd_links(boards, &master_seed);
+            });
+        }
         *HD_STORE.write() = Some(store.clone());
         *HD_STORE_LOADED.write() = true;
     });
@@ -655,6 +665,9 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
         *guard = None;
     }
     let _ = crate::components::app::chat_delegate::store_master_seed_to_delegate(&store).await;
+    if replaced_different_seed {
+        let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+    }
 
     let mut stats = RestoreStats::default();
 

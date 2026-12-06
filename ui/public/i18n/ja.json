@@ -1648,5 +1648,12 @@
   "Can edit news: On": "お知らせ編集: オン",
   "Can edit news: Off": "お知らせ編集: オフ",
   "Allow editing the forum news banner": "フォーラムのお知らせバー編集を許可する",
-  "Show \"News:\" label": "「お知らせ:」ラベルを表示"
+  "Show \"News:\" label": "「お知らせ:」ラベルを表示",
+  "Replace current HD Master Seed?": "現在のHDマスターシードを置き換えますか？",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "このデバイスには既に別の24語HDマスターシードが保存されています。この24語を復元すると現在のマスターシードが置き換えられます。後で復元できなくなるため、現在の24語を先にバックアップしてください。既存のローカルIDやフォーラムは独立した項目としてこのデバイスに保持され、復元された内容と統合されます。",
+  "Replace Master Seed": "マスターシードを置き換える",
+  "Restore backup?": "バックアップを復元しますか？",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "このバックアップには別のHDマスターシードが含まれており、このデバイス上の既存のフォーラム{count}件を置き換えます。現在の24語マスターシードは置き換えられます（必要な場合は先にバックアップしてください）。その他のローカルIDとフォーラムは保持され統合されます。",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "このバックアップには別のHDマスターシードが含まれています。復元するとこのデバイスの現在の24語マスターシードが置き換えられます（必要な場合は先にバックアップしてください）。既存のローカルIDとフォーラムは独立した項目として保持され、バックアップと統合されます。",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "このバックアップは、このデバイス上の既存のフォーラム{count}件をバックアップ内のコピーで置き換えます。その他のローカルフォーラムとIDは保持され統合されます。"
 }

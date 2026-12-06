@@ -1648,5 +1648,12 @@
   "Can edit news: On": "ویرایش اخبار: فعال",
   "Can edit news: Off": "ویرایش اخبار: غیرفعال",
   "Allow editing the forum news banner": "اجازه ویرایش نوار اخبار انجمن",
-  "Show \"News:\" label": "نمایش برچسب «اخبار:»"
+  "Show \"News:\" label": "نمایش برچسب «اخبار:»",
+  "Replace current HD Master Seed?": "جایگزینی بذر اصلی HD فعلی؟",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "این دستگاه از قبل یک بذر اصلی HD متفاوت با ۲۴ کلمه دارد. بازیابی این ۲۴ کلمه، بذر اصلی فعلی را جایگزین می‌کند — ابتدا از ۲۴ کلمه فعلی خود نسخه پشتیبان بگیرید وگرنه بعداً قابل بازیابی نخواهد بود. هویت‌ها و انجمن‌های محلی فعلی شما به‌صورت مستقل روی این دستگاه باقی می‌مانند و با موارد بازیابی‌شده ادغام می‌شوند.",
+  "Replace Master Seed": "جایگزینی بذر اصلی",
+  "Restore backup?": "بازیابی نسخه پشتیبان؟",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "این نسخه پشتیبان شامل یک بذر اصلی HD متفاوت است و {count} انجمن موجود در این دستگاه را جایگزین می‌کند. بذر اصلی ۲۴ کلمه‌ای فعلی شما جایگزین خواهد شد (اگر هنوز به آن نیاز دارید ابتدا از آن پشتیبان بگیرید). سایر هویت‌ها و انجمن‌های محلی حفظ و ادغام می‌شوند.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "این نسخه پشتیبان شامل یک بذر اصلی HD متفاوت است. بازیابی آن بذر اصلی ۲۴ کلمه‌ای فعلی این دستگاه را جایگزین می‌کند (اگر هنوز به آن نیاز دارید ابتدا از آن پشتیبان بگیرید). هویت‌ها و انجمن‌های محلی فعلی شما به‌صورت مستقل حفظ و با نسخه پشتیبان ادغام می‌شوند.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "این نسخه پشتیبان {count} انجمن موجود در این دستگاه را با نسخه داخل فایل جایگزین می‌کند. سایر انجمن‌ها و هویت‌های محلی حفظ و ادغام می‌شوند."
 }

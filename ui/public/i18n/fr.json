@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Modifier les actus : Oui",
   "Can edit news: Off": "Modifier les actus : Non",
   "Allow editing the forum news banner": "Autoriser la modification de la barre d'actualités",
-  "Show \"News:\" label": "Afficher le libellé « Actus : »"
+  "Show \"News:\" label": "Afficher le libellé « Actus : »",
+  "Replace current HD Master Seed?": "Remplacer la graine maîtresse HD actuelle ?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "Cet appareil possède déjà une graine maîtresse HD de 24 mots différente. Restaurer ces 24 mots remplacera la graine maîtresse actuelle — sauvegardez d’abord vos 24 mots actuels, sinon vous ne pourrez plus la récupérer. Vos identités et forums locaux existants seront conservés sur cet appareil en tant qu’éléments autonomes et fusionnés avec ceux restaurés.",
+  "Replace Master Seed": "Remplacer la graine maîtresse",
+  "Restore backup?": "Restaurer la sauvegarde ?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Cette sauvegarde contient une graine maîtresse HD différente et remplacera {count} forum(s) existant(s) sur cet appareil. Votre graine maîtresse actuelle de 24 mots sera remplacée (sauvegardez-la d’abord si vous en avez encore besoin). Les autres identités et forums locaux seront conservés et fusionnés.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Cette sauvegarde contient une graine maîtresse HD différente. La restaurer remplacera la graine maîtresse actuelle de 24 mots sur cet appareil (sauvegardez-la d’abord si vous en avez encore besoin). Vos identités et forums locaux existants seront conservés en tant qu’éléments autonomes et fusionnés avec la sauvegarde.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Cette sauvegarde remplacera {count} forum(s) existant(s) sur cet appareil par la copie contenue dans la sauvegarde. Les autres forums et identités locaux seront conservés et fusionnés."
 }

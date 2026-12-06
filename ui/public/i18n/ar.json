@@ -1648,5 +1648,12 @@
   "Can edit news: On": "تعديل الأخبار: مفعّل",
   "Can edit news: Off": "تعديل الأخبار: متوقف",
   "Allow editing the forum news banner": "السماح بتعديل شريط أخبار المنتدى",
-  "Show \"News:\" label": "إظهار تسمية \"أخبار:\""
+  "Show \"News:\" label": "إظهار تسمية \"أخبار:\"",
+  "Replace current HD Master Seed?": "هل تريد استبدال البذرة الرئيسية HD الحالية؟",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "يحتوي هذا الجهاز بالفعل على بذرة رئيسية HD مختلفة من 24 كلمة. استعادة هذه الكلمات الـ 24 ستستبدل البذرة الرئيسية الحالية — انسخ كلماتك الـ 24 الحالية احتياطيًا أولاً وإلا لن تتمكن من استعادتها لاحقًا. ستبقى هوياتك ومنتدياتك المحلية الحالية على هذا الجهاز كعناصر مستقلة وسيتم دمجها مع العناصر المستعادة.",
+  "Replace Master Seed": "استبدال البذرة الرئيسية",
+  "Restore backup?": "هل تريد استعادة النسخة الاحتياطية؟",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "تحتوي هذه النسخة الاحتياطية على بذرة رئيسية HD مختلفة وستستبدل {count} منتدى موجودًا على هذا الجهاز. سيتم استبدال بذرتك الرئيسية الحالية المكونة من 24 كلمة (انسخها احتياطيًا أولاً إذا كنت لا تزال بحاجة إليها). سيتم الاحتفاظ بالهويات والمنتديات المحلية الأخرى ودمجها.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "تحتوي هذه النسخة الاحتياطية على بذرة رئيسية HD مختلفة. استعادتها ستستبدل البذرة الرئيسية الحالية المكونة من 24 كلمة على هذا الجهاز (انسخها احتياطيًا أولاً إذا كنت لا تزال بحاجة إليها). ستبقى هوياتك ومنتدياتك المحلية الحالية كعناصر مستقلة وسيتم دمجها مع النسخة الاحتياطية.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "ستستبدل هذه النسخة الاحتياطية {count} منتدى موجودًا على هذا الجهاز بالنسخة الموجودة في الملف. سيتم الاحتفاظ بالمنتديات والهويات المحلية الأخرى ودمجها."
 }

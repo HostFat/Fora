@@ -1087,6 +1087,44 @@ impl RestoreStats {
     }
 }
 
+/// Detach HD indices and HD tombstones belonging to a *different* Master Seed
+/// before switching this device to `new_master_seed`.
+///
+/// Local identities and forums derived from the previous Master Seed remain
+/// usable on this device as standalone local items instead of colliding with
+/// `new_master_seed`'s HD indices or being deleted by `new_master_seed`'s
+/// Personal Vault tombstones.
+pub fn detach_foreign_hd_links(
+    boards: &mut crate::board_data::Boards,
+    new_master_seed: &[u8; 32],
+) {
+    for profile in &mut boards.profiles {
+        if let Some(idx) = profile.hd_index {
+            let mut derived_seed = derive_profile_seed(new_master_seed, idx);
+            let derived_id = ForaSigningKey::from_bytes(&derived_seed)
+                .key_set_id()
+                .to_base58();
+            derived_seed.zeroize();
+            if profile.id != derived_id {
+                profile.hd_index = None;
+            }
+        }
+    }
+    for board in boards.map.values_mut() {
+        if let Some(j) = board.owner_hd_index {
+            let mut derived_seed = derive_board_owner_seed(new_master_seed, j);
+            let derived_vk = ForaSigningKey::from_bytes(&derived_seed).key_set_id();
+            derived_seed.zeroize();
+            if board.owner_vk != derived_vk {
+                board.owner_hd_index = None;
+                board.standalone = true;
+            }
+        }
+    }
+    boards.forgotten_hd_profiles.clear();
+    boards.archived_hd_profile_names.clear();
+}
+
 /// Apply a decrypted [`VaultPayloadV1`] into the local `BOARDS` signal and
 /// register every newly restored board for Freenet sync.
 pub fn apply_vault_payload_to_local(
@@ -1875,5 +1913,102 @@ mod tests {
             Some("Old Forum Name"),
             "older remote cached_name must not overwrite newer local cached_name"
         );
+    }
+
+    #[test]
+    fn detach_foreign_hd_links_preserves_old_seed_items_as_standalone_and_keeps_matching_seed() {
+        let old_seed = [0x11u8; 32];
+        let new_seed = [0x22u8; 32];
+
+        let mut old_p0_seed = derive_profile_seed(&old_seed, 0);
+        let old_p0 = IdentityProfile::new_hd(
+            "Old ID #0".to_string(),
+            ForaSigningKey::from_bytes(&old_p0_seed),
+            0,
+        );
+        old_p0_seed.zeroize();
+
+        let mut new_p0_seed = derive_profile_seed(&new_seed, 0);
+        let new_p0 = IdentityProfile::new_hd(
+            "New ID #0".to_string(),
+            ForaSigningKey::from_bytes(&new_p0_seed),
+            0,
+        );
+        new_p0_seed.zeroize();
+
+        let mut old_b0_seed = derive_board_owner_seed(&old_seed, 0);
+        let old_b0_sk = ForaSigningKey::from_bytes(&old_b0_seed);
+        old_b0_seed.zeroize();
+        let old_b0_vk = old_b0_sk.key_set_id();
+
+        let mut boards = Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
+            removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: crate::board_data::ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        };
+        boards.profiles.push(old_p0.clone());
+        boards.profiles.push(new_p0.clone());
+        boards.forgotten_hd_profiles.insert(1, 500);
+        boards
+            .archived_hd_profile_names
+            .insert(1, "Old Forgotten".to_string());
+        let old_board = crate::board_data::BoardData {
+            owner_vk: old_b0_vk,
+            board_state: ChatBoardStateV1::default(),
+            self_sk: old_p0.signing_key.clone(),
+            owner_sk: Some(old_b0_sk),
+            owner_profile_id: Some(old_p0.id.clone()),
+            profile_id: Some(old_p0.id.clone()),
+            contract_key: crate::util::owner_vk_to_contract_key(&old_b0_vk),
+            secrets: HashMap::new(),
+            category_secrets: HashMap::new(),
+            old_category_secrets: HashMap::new(),
+            collapsed_groups: Vec::new(),
+            last_visit: 0,
+            topic_read: HashMap::new(),
+            topic_drafts: HashMap::new(),
+            pending_uploads: Vec::new(),
+            subscribed_categories: Vec::new(),
+            notification_mode: crate::board_data::NotificationMode::MentionsAndReplies,
+            mail_visibility: crate::util::mail::MailVisibility::Hidden,
+            nickname_requests: Vec::new(),
+            current_secret_version: None,
+            last_secret_rotation: None,
+            key_migrated_to_delegate: false,
+            self_authorized_member: None,
+            invite_chain: Vec::new(),
+            self_member_info: None,
+            spectator: false,
+            owner_hd_index: Some(0),
+            standalone: false,
+        };
+        boards.map.insert(old_b0_vk, old_board);
+
+        detach_foreign_hd_links(&mut boards, &new_seed);
+
+        let after_old_p0 = boards.profiles.iter().find(|p| p.id == old_p0.id).unwrap();
+        assert_eq!(after_old_p0.hd_index, None);
+        let after_new_p0 = boards.profiles.iter().find(|p| p.id == new_p0.id).unwrap();
+        assert_eq!(after_new_p0.hd_index, Some(0));
+
+        let after_board = boards.map.get(&old_b0_vk).unwrap();
+        assert_eq!(after_board.owner_hd_index, None);
+        assert!(after_board.standalone);
+        assert!(boards.forgotten_hd_profiles.is_empty());
+        assert!(boards.archived_hd_profile_names.is_empty());
     }
 }

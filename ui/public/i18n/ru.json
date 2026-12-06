@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Редактирование новостей: Вкл",
   "Can edit news: Off": "Редактирование новостей: Выкл",
   "Allow editing the forum news banner": "Разрешить редактирование строки новостей форума",
-  "Show \"News:\" label": "Показывать метку «Новости:»"
+  "Show \"News:\" label": "Показывать метку «Новости:»",
+  "Replace current HD Master Seed?": "Заменить текущий HD Master Seed?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "На этом устройстве уже сохранён другой HD Master Seed из 24 слов. Восстановление этих 24 слов заменит текущий Master Seed — сначала сохраните текущие 24 слова, иначе вы не сможете их восстановить. Существующие локальные профили и форумы останутся на этом устройстве как отдельные элементы и будут объединены с восстановленными.",
+  "Replace Master Seed": "Заменить Master Seed",
+  "Restore backup?": "Восстановить резервную копию?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Эта резервная копия содержит другой HD Master Seed и заменит {count} существующих форумов на этом устройстве. Текущий Master Seed из 24 слов будет заменён (сначала сохраните его, если он вам ещё нужен). Остальные локальные профили и форумы будут сохранены и объединены.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Эта резервная копия содержит другой HD Master Seed. Её восстановление заменит текущий Master Seed из 24 слов на этом устройстве (сначала сохраните его, если он вам ещё нужен). Существующие локальные профили и форумы останутся на этом устройстве как отдельные элементы и будут объединены с резервной копией.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Эта резервная копия заменит {count} существующих форумов на этом устройстве копией из файла. Остальные локальные форумы и профили будут сохранены и объединены."
 }

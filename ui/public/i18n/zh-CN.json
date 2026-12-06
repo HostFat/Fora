@@ -1648,5 +1648,12 @@
   "Can edit news: On": "编辑公告：开",
   "Can edit news: Off": "编辑公告：关",
   "Allow editing the forum news banner": "允许编辑论坛顶部公告栏",
-  "Show \"News:\" label": "显示“公告：”标签"
+  "Show \"News:\" label": "显示“公告：”标签",
+  "Replace current HD Master Seed?": "替换当前的 HD 主种子？",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "此设备已保存另一个 24 词 HD 主种子。恢复这 24 个词将替换当前主种子——请先备份当前的 24 个词，否则之后无法找回。您现有的本地身份和论坛将作为独立项保留在此设备上，并与恢复的内容合并。",
+  "Replace Master Seed": "替换主种子",
+  "Restore backup?": "恢复备份？",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "此备份包含不同的 HD 主种子，并将替换此设备上已有的 {count} 个论坛。您当前的 24 词主种子将被替换（如仍需使用请先备份）。其他本地身份和论坛将被保留并合并。",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "此备份包含不同的 HD 主种子。恢复它将替换此设备上当前的 24 词主种子（如仍需使用请先备份）。您现有的本地身份和论坛将作为独立项保留，并与备份合并。",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "此备份将用备份中的副本替换此设备上已有的 {count} 个论坛。其他本地论坛和身份将被保留并合并。"
 }

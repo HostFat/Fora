@@ -210,6 +210,66 @@ async fn import_dm_backup(dm_bytes: Vec<u8>) -> Result<(), String> {
     Ok(())
 }
 
+/// Summary of what restoring a backup will replace on this device, computed
+/// without modifying local state so the UI can ask for explicit confirmation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackupRestoreImpact {
+    /// True when the backup carries an HD Master Seed different from the one
+    /// currently stored on this device.
+    pub replaces_master_seed: bool,
+    /// Number of existing non-spectator forums on this device that share a key
+    /// with a forum in the backup and will be replaced by the backup copy.
+    pub replaced_forums: usize,
+}
+
+/// Decrypt and inspect a backup payload in memory without modifying local state.
+pub fn inspect_bytes_impact(bytes: &[u8], passphrase: &str) -> Result<BackupRestoreImpact, String> {
+    let mut plain = open_backup(bytes, passphrase)?;
+    let decoded = decode_backup_payload(plain.as_slice());
+    plain.zeroize();
+    let decoded = decoded?;
+
+    match decoded {
+        DecodedBackup::Current(backup) => {
+            let current_seed = crate::util::hd_wallet::HD_STORE
+                .peek()
+                .as_ref()
+                .map(|s| s.master_seed);
+            let replaces_master_seed = backup.master_seed.as_ref().is_some_and(|incoming| {
+                current_seed.is_some_and(|cur| cur != incoming.master_seed)
+            });
+            let replaced_forums = {
+                let boards = BOARDS.read();
+                backup
+                    .boards
+                    .map
+                    .keys()
+                    .filter(|vk| {
+                        boards
+                            .map
+                            .get(vk)
+                            .is_some_and(|existing| !existing.spectator)
+                    })
+                    .count()
+            };
+            Ok(BackupRestoreImpact {
+                replaces_master_seed,
+                replaced_forums,
+            })
+        }
+        DecodedBackup::Legacy(_) => Ok(BackupRestoreImpact::default()),
+    }
+}
+
+/// Decode and inspect copy-pasted encrypted backup text without modifying local state.
+pub fn inspect_encrypted_text_impact(
+    text: &str,
+    passphrase: &str,
+) -> Result<BackupRestoreImpact, String> {
+    let bytes = decode_backup_text(text)?;
+    inspect_bytes_impact(&bytes, passphrase)
+}
+
 /// Merge a backup into the current store. Boards in the file win; local-only
 /// preferences from this device are kept when the file has none.
 pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, String> {
@@ -237,8 +297,20 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             );
 
             let imported_keys: Vec<KeySetId> = backup.boards.map.keys().copied().collect();
+            let current_seed = crate::util::hd_wallet::HD_STORE
+                .peek()
+                .as_ref()
+                .map(|s| s.master_seed);
+            let incoming_different_seed = backup
+                .master_seed
+                .as_ref()
+                .filter(|ms| current_seed.is_some_and(|cur| cur != ms.master_seed))
+                .map(|ms| ms.master_seed);
             let mut imported = 0usize;
             BOARDS.with_mut(|boards| {
+                if let Some(ref new_seed) = incoming_different_seed {
+                    crate::util::hd_wallet::detach_foreign_hd_links(boards, new_seed);
+                }
                 for (key, mut board) in backup.boards.map {
                     if let Some(versions) = backup.secrets.get(&key) {
                         board.secrets = versions.clone();

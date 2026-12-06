@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Haber düzenleme: Açık",
   "Can edit news: Off": "Haber düzenleme: Kapalı",
   "Allow editing the forum news banner": "Forum haber çubuğunu düzenlemeye izin ver",
-  "Show \"News:\" label": "\"Haberler:\" etiketini göster"
+  "Show \"News:\" label": "\"Haberler:\" etiketini göster",
+  "Replace current HD Master Seed?": "Mevcut HD Ana Tohumu değiştirilsin mi?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "Bu cihazda zaten farklı bir 24 kelimelik HD Ana Tohumu var. Bu 24 kelimeyi geri yüklemek mevcut Ana Tohumu değiştirecektir — daha sonra kurtaramayacağınız için önce mevcut 24 kelimenizi yedekleyin. Mevcut yerel kimlikleriniz ve forumlarınız bu cihazda bağımsız öğeler olarak korunur ve geri yüklenenlerle birleştirilir.",
+  "Replace Master Seed": "Ana Tohumu değiştir",
+  "Restore backup?": "Yedek geri yüklensin mi?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Bu yedek farklı bir HD Ana Tohumu içeriyor ve bu cihazdaki mevcut {count} forumu değiştirecek. Mevcut 24 kelimelik Ana Tohumunuz değiştirilecektir (hâlâ ihtiyacınız varsa önce yedekleyin). Diğer yerel kimlikler ve forumlar korunur ve birleştirilir.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Bu yedek farklı bir HD Ana Tohumu içeriyor. Geri yüklemek bu cihazdaki mevcut 24 kelimelik Ana Tohumu değiştirecektir (hâlâ ihtiyacınız varsa önce yedekleyin). Mevcut yerel kimlikleriniz ve forumlarınız bağımsız öğeler olarak korunur ve yedekle birleştirilir.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Bu yedek, bu cihazdaki mevcut {count} forumu yedekteki kopyayla değiştirecek. Diğer yerel forumlar ve kimlikler korunur ve birleştirilir."
 }

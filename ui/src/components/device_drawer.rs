@@ -142,20 +142,18 @@ async fn finish_restore_and_reload(count: usize, mut guard: ImportProgressGuard)
     crate::util::reload_app(None);
 }
 
-/// Read one selected file and merge it into the local store, then reload.
-async fn restore_file(
-    file: web_sys::File,
+/// Import already-read sealed (`FORABK01`) backup bytes into the local store and reload.
+async fn restore_sealed_bytes(
+    bytes: Vec<u8>,
     passphrase: String,
-    input_id: &str,
+    clear_input_id: Option<String>,
 ) -> Result<(), String> {
-    let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
-        return Err(t("Could not read the backup file."));
-    };
-    let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
     let guard = ImportProgressGuard::enter();
     match crate::util::backup::import_bytes(&bytes, &passphrase).await {
         Ok(count) => {
-            crate::util::backup::clear_selected_file(input_id);
+            if let Some(ref input_id) = clear_input_id {
+                crate::util::backup::clear_selected_file(input_id);
+            }
             finish_restore_and_reload(count, guard).await;
             Ok(())
         }
@@ -163,16 +161,12 @@ async fn restore_file(
     }
 }
 
-/// Decode pasted `FORABK01:...` backup text, merge it into the local store, and reload.
-async fn restore_encrypted_text(pasted: &str, passphrase: &str) -> Result<(), String> {
-    let guard = ImportProgressGuard::enter();
-    match crate::util::backup::import_encrypted_text(pasted, passphrase).await {
-        Ok(count) => {
-            finish_restore_and_reload(count, guard).await;
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
+/// Read the raw bytes of a selected backup file without modifying local state.
+async fn read_selected_backup_file(file: web_sys::File) -> Result<Vec<u8>, String> {
+    let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+        return Err(t("Could not read the backup file."));
+    };
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
 fn persist_and_reload() {
@@ -1821,32 +1815,56 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 disabled: *restore_24_busy.read() || restore_24_input.read().trim().is_empty(),
                                                 onclick: move |_| {
                                                     let phrase = restore_24_input.read().clone();
-                                                    restore_24_busy.set(true);
                                                     restore_24_error.set(None);
-                                                    crate::util::safe_spawn_local(async move {
-                                                        match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
-                                                            Ok(stats) => {
-                                                                if let Ok(mut input) = restore_24_input.try_write() {
-                                                                    *input = String::new();
-                                                                }
-                                                                crate::components::app::toasts::show(tf(
-                                                                    "Restored {profiles} identity/identities and {boards} forum(s) from 24-word phrase.",
-                                                                    &[
-                                                                        ("profiles", &stats.profiles_restored.to_string()),
-                                                                        ("boards", &stats.boards_restored.to_string()),
-                                                                    ],
-                                                                ));
-                                                            }
-                                                            Err(err) => {
-                                                                if let Ok(mut e) = restore_24_error.try_write() {
-                                                                    *e = Some(err);
-                                                                }
-                                                            }
+                                                    let incoming_seed = match crate::util::hd_wallet::decode_seed_24_words(&phrase) {
+                                                        Ok(seed) => seed,
+                                                        Err(err) => {
+                                                            restore_24_error.set(Some(err));
+                                                            return;
                                                         }
-                                                        if let Ok(mut busy) = restore_24_busy.try_write() {
-                                                            *busy = false;
-                                                        }
-                                                    });
+                                                    };
+                                                    let replaces_seed = crate::util::hd_wallet::HD_STORE
+                                                        .read()
+                                                        .as_ref()
+                                                        .is_some_and(|existing| existing.master_seed != incoming_seed);
+                                                    let run_restore = move || {
+                                                        restore_24_busy.set(true);
+                                                        restore_24_error.set(None);
+                                                        crate::util::safe_spawn_local(async move {
+                                                            match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
+                                                                Ok(stats) => {
+                                                                    if let Ok(mut input) = restore_24_input.try_write() {
+                                                                        *input = String::new();
+                                                                    }
+                                                                    crate::components::app::toasts::show(tf(
+                                                                        "Restored {profiles} identity/identities and {boards} forum(s) from 24-word phrase.",
+                                                                        &[
+                                                                            ("profiles", &stats.profiles_restored.to_string()),
+                                                                            ("boards", &stats.boards_restored.to_string()),
+                                                                        ],
+                                                                    ));
+                                                                }
+                                                                Err(err) => {
+                                                                    if let Ok(mut e) = restore_24_error.try_write() {
+                                                                        *e = Some(err);
+                                                                    }
+                                                                }
+                                                            }
+                                                            if let Ok(mut busy) = restore_24_busy.try_write() {
+                                                                *busy = false;
+                                                            }
+                                                        });
+                                                    };
+                                                    if replaces_seed {
+                                                        crate::components::confirm_modal::ask_confirm(
+                                                            t("Replace current HD Master Seed?"),
+                                                            t("This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones."),
+                                                            t("Replace Master Seed"),
+                                                            run_restore,
+                                                        );
+                                                    } else {
+                                                        run_restore();
+                                                    }
                                                 },
                                                 {if *restore_24_busy.read() { t("Restoring…") } else { t("Restore from 24 words") }}
                                             }
@@ -2067,16 +2085,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         let pasted = restore_text.read().trim().to_string();
                                         let input_id = format!("{id_prefix}-fora-backup-file");
                                         crate::util::safe_spawn_local(async move {
-                                            if !pasted.is_empty() {
-                                                match restore_encrypted_text(&pasted, &passphrase).await {
-                                                    Ok(()) => {
-                                                        if let Ok(mut v) = restore_passphrase.try_write() {
-                                                            *v = String::new();
-                                                        }
-                                                        if let Ok(mut v) = restore_text.try_write() {
-                                                            *v = String::new();
-                                                        }
-                                                    }
+                                            let (bytes, clear_input_id, from_text) = if !pasted.is_empty() {
+                                                match crate::util::backup::decode_backup_text(&pasted) {
+                                                    Ok(bytes) => (bytes, None, true),
                                                     Err(error) => {
                                                         if let Ok(mut v) = backup_error.try_write() {
                                                             *v = Some(error.clone());
@@ -2084,16 +2095,55 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         crate::components::app::toasts::show_error(
                                                             tf("Could not restore: {error}", &[("error", &error)]),
                                                         );
+                                                        return;
                                                     }
                                                 }
                                             } else {
-                                                match crate::util::backup::peek_selected_file(&input_id) {
-                                                    Some(file) => match restore_file(file, passphrase, &input_id).await {
+                                                let Some(file) = crate::util::backup::peek_selected_file(&input_id) else {
+                                                    if let Ok(mut v) = backup_error.try_write() {
+                                                        *v = Some(t("Choose a backup file first."));
+                                                    }
+                                                    return;
+                                                };
+                                                match read_selected_backup_file(file).await {
+                                                    Ok(bytes) => (bytes, Some(input_id), false),
+                                                    Err(error) => {
+                                                        if let Ok(mut v) = backup_error.try_write() {
+                                                            *v = Some(error.clone());
+                                                        }
+                                                        crate::components::app::toasts::show_error(
+                                                            tf("Could not restore: {error}", &[("error", &error)]),
+                                                        );
+                                                        return;
+                                                    }
+                                                }
+                                            };
+
+                                            let impact = match crate::util::backup::inspect_bytes_impact(&bytes, &passphrase) {
+                                                Ok(impact) => impact,
+                                                Err(error) => {
+                                                    if let Ok(mut v) = backup_error.try_write() {
+                                                        *v = Some(error.clone());
+                                                    }
+                                                    crate::components::app::toasts::show_error(
+                                                        tf("Could not restore: {error}", &[("error", &error)]),
+                                                    );
+                                                    return;
+                                                }
+                                            };
+
+                                            let run_restore = move || {
+                                                crate::util::safe_spawn_local(async move {
+                                                    match restore_sealed_bytes(bytes, passphrase, clear_input_id).await {
                                                         Ok(()) => {
                                                             if let Ok(mut v) = restore_passphrase.try_write() {
                                                                 *v = String::new();
                                                             }
-                                                            if let Ok(mut v) = backup_name.try_write() {
+                                                            if from_text {
+                                                                if let Ok(mut v) = restore_text.try_write() {
+                                                                    *v = String::new();
+                                                                }
+                                                            } else if let Ok(mut v) = backup_name.try_write() {
                                                                 *v = None;
                                                             }
                                                         }
@@ -2105,13 +2155,37 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 tf("Could not restore: {error}", &[("error", &error)]),
                                                             );
                                                         }
-                                                    },
-                                                    None => {
-                                                        if let Ok(mut v) = backup_error.try_write() {
-                                                            *v = Some(t("Choose a backup file first."));
-                                                        }
                                                     }
-                                                }
+                                                });
+                                            };
+
+                                            if impact.replaces_master_seed || impact.replaced_forums > 0 {
+                                                let title = if impact.replaces_master_seed {
+                                                    t("Replace current HD Master Seed?")
+                                                } else {
+                                                    t("Restore backup?")
+                                                };
+                                                let message = match (impact.replaces_master_seed, impact.replaced_forums) {
+                                                    (true, n) if n > 0 => tf(
+                                                        "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.",
+                                                        &[("count", &n.to_string())],
+                                                    ),
+                                                    (true, _) => t(
+                                                        "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.",
+                                                    ),
+                                                    (false, n) => tf(
+                                                        "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.",
+                                                        &[("count", &n.to_string())],
+                                                    ),
+                                                };
+                                                crate::components::confirm_modal::ask_confirm(
+                                                    title,
+                                                    message,
+                                                    t("Restore now"),
+                                                    run_restore,
+                                                );
+                                            } else {
+                                                run_restore();
                                             }
                                         });
                                     },

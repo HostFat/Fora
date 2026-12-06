@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Modifica news: Sì",
   "Can edit news: Off": "Modifica news: No",
   "Allow editing the forum news banner": "Consenti modifica della barra notizie del forum",
-  "Show \"News:\" label": "Mostra etichetta \"Notizie:\""
+  "Show \"News:\" label": "Mostra etichetta \"Notizie:\"",
+  "Replace current HD Master Seed?": "Sostituire il Master Seed HD attuale?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "Questo dispositivo ha già un Master Seed HD da 24 parole diverso. Ripristinando queste 24 parole il Master Seed attuale verrà sostituito: fai prima un backup delle tue 24 parole attuali, altrimenti non potrai più recuperarlo. Le identità e i forum locali esistenti resteranno su questo dispositivo come elementi indipendenti e verranno uniti a quelli ripristinati.",
+  "Replace Master Seed": "Sostituisci Master Seed",
+  "Restore backup?": "Ripristinare il backup?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Questo backup contiene un Master Seed HD diverso e sostituirà {count} forum già presenti su questo dispositivo. Il tuo Master Seed attuale da 24 parole verrà sostituito (salvalo prima se ti serve ancora). Le altre identità e gli altri forum locali verranno mantenuti e uniti.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Questo backup contiene un Master Seed HD diverso. Ripristinandolo, il Master Seed attuale da 24 parole su questo dispositivo verrà sostituito (salvalo prima se ti serve ancora). Le identità e i forum locali esistenti resteranno su questo dispositivo come elementi indipendenti e verranno uniti al backup.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Questo backup sostituirà {count} forum già presenti su questo dispositivo con la copia contenuta nel backup. Gli altri forum e le identità locali verranno mantenuti e uniti."
 }

@@ -1648,5 +1648,12 @@
   "Can edit news: On": "Editar notícias: Sim",
   "Can edit news: Off": "Editar notícias: Não",
   "Allow editing the forum news banner": "Permitir editar a faixa de notícias do fórum",
-  "Show \"News:\" label": "Mostrar rótulo \"Notícias:\""
+  "Show \"News:\" label": "Mostrar rótulo \"Notícias:\"",
+  "Replace current HD Master Seed?": "Substituir a semente mestra HD atual?",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "Este dispositivo já possui uma semente mestra HD de 24 palavras diferente. Restaurar estas 24 palavras substituirá a semente mestra atual — faça primeiro o backup das suas 24 palavras atuais ou não poderá recuperá-la depois. Suas identidades e fóruns locais existentes permanecerão neste dispositivo como itens independentes e serão mesclados com os restaurados.",
+  "Replace Master Seed": "Substituir semente mestra",
+  "Restore backup?": "Restaurar backup?",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Este backup contém uma semente mestra HD diferente e substituirá {count} fórum(ns) existente(s) neste dispositivo. Sua semente mestra atual de 24 palavras será substituída (faça backup antes se ainda precisar dela). Outras identidades e fóruns locais serão mantidos e mesclados.",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Este backup contém uma semente mestra HD diferente. Restaurá-lo substituirá a semente mestra atual de 24 palavras neste dispositivo (faça backup antes se ainda precisar dela). Suas identidades e fóruns locais existentes serão mantidos como itens independentes e mesclados com o backup.",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Este backup substituirá {count} fórum(ns) existente(s) neste dispositivo pela cópia no backup. Outros fóruns e identidades locais serão mantidos e mesclados."
 }

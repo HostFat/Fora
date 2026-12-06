@@ -1648,5 +1648,12 @@
   "Can edit news: On": "編輯公告：開",
   "Can edit news: Off": "編輯公告：關",
   "Allow editing the forum news banner": "允許編輯論壇頂部公告列",
-  "Show \"News:\" label": "顯示「公告：」標籤"
+  "Show \"News:\" label": "顯示「公告：」標籤",
+  "Replace current HD Master Seed?": "取代目前的 HD 主種子？",
+  "This device already has a different 24-word HD Master Seed. Restoring these 24 words will replace the current Master Seed — back up your current 24 words first or you will not be able to recover it later. Your existing local identities and forums will be kept on this device as standalone items and merged with the restored ones.": "此裝置已儲存另一個 24 詞 HD 主種子。還原這 24 個詞將取代目前的主種子——請先備份目前的 24 個詞，否則之後將無法復原。您現有的本機身分與論壇將作為獨立項目保留在此裝置上，並與還原的內容合併。",
+  "Replace Master Seed": "取代主種子",
+  "Restore backup?": "還原備份？",
+  "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "此備份包含不同的 HD 主種子，並將取代此裝置上現有的 {count} 個論壇。您目前的 24 詞主種子將會被取代（如仍需使用請先備份）。其他本機身分與論壇將被保留並合併。",
+  "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "此備份包含不同的 HD 主種子。還原它將取代此裝置上目前的 24 詞主種子（如仍需使用請先備份）。您現有的本機身分與論壇將作為獨立項目保留，並與備份合併。",
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "此備份將以備份中的副本取代此裝置上現有的 {count} 個論壇。其他本機論壇與身分將被保留並合併。"
 }
