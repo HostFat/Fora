@@ -779,10 +779,13 @@ pub fn MembersView() -> Element {
             .iter()
             .all(|id| current_selected_set.contains(id));
 
+    let width_class = crate::components::app::READING_WIDTH.read().container_class();
+
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden",
             // Header with back-to-board, Members title & Personal invite
-            div { class: "px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2 flex-shrink-0",
+            div { class: "border-b border-border flex-shrink-0",
+                div { class: "{width_class} py-3 flex flex-wrap items-center justify-between gap-2",
                 div { class: "flex flex-wrap items-center gap-2",
                     button {
                         r#type: "button",
@@ -814,10 +817,12 @@ pub fn MembersView() -> Element {
                         }
                     }
                 }
+                }
             }
 
             // Member search bar: [selection checkbox] [A-Z sort] [Search input] [Role filter] [Favorites star] [group ⋮]
-            div { class: "px-4 py-2.5 border-b border-border/60 bg-panel/40 flex-shrink-0",
+            div { class: "border-b border-border/60 bg-panel/40 flex-shrink-0",
+                div { class: "{width_class} py-2.5",
                 div { class: "flex items-center gap-1.5 sm:gap-2 max-w-xl",
                     if show_master_checkbox {
                         {
@@ -1189,11 +1194,12 @@ pub fn MembersView() -> Element {
                         }
                     }
                 }
+                }
             }
 
             // Member list - scrollable
             div { class: "flex-1 overflow-y-auto flex flex-col",
-            ul { class: "flex-1 px-4 py-4 space-y-1.5",
+            ul { class: "{width_class} flex-1 py-4 space-y-1.5",
                 if filtered_members.is_empty() {
                     li { class: "text-sm text-text-muted px-2 py-4",
                         {t("No matching members.")}
@@ -1500,7 +1506,7 @@ pub fn MembersView() -> Element {
                 }
             }
             if !retired_identities.is_empty() {
-                div { class: "px-4 pb-4 text-xs text-text-muted",
+                div { class: "{width_class} pb-4 text-xs text-text-muted",
                     {t("Deactivated identities: ")}
                     for (name, id) in retired_identities.iter() {
                         span { key: "{id}", class: "text-text mr-2", "{name} ({id})" }

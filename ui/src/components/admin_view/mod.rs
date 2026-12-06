@@ -164,9 +164,10 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
     let is_roles_tab = matches!(active.as_str(), "roles" | "admins");
     let is_settings_tab = active == "settings";
     let current_owner_vk = CURRENT_BOARD.read().owner_key;
+    let width_class = crate::components::app::READING_WIDTH.read().container_class();
     rsx! {
         div { class: "flex-1 flex flex-col overflow-y-auto",
-        div { class: "flex-1 flex flex-col p-3 sm:p-6",
+        div { class: "{width_class} flex-1 flex flex-col py-3 sm:py-6",
             // Header with Back to Board button
             div { class: "flex items-center gap-2.5 mb-3 sm:mb-4",
                 button {

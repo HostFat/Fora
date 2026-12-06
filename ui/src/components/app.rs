@@ -2102,22 +2102,33 @@ pub fn AppFooter() -> Element {
     let resolved_locale = current_lang_pref.resolve();
     let reading_width = *READING_WIDTH.read();
     let sync_status = SYNC_STATUS.read().clone();
+    let footer_version = {
+        let wc = env!("WEB_CONTAINER_VERSION");
+        if !wc.is_empty() {
+            format!("v{wc}")
+        } else {
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+    };
 
     rsx! {
-        footer { class: "mt-auto w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
+        footer { class: "mt-auto flex-shrink-0 w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
             div { class: "flex flex-wrap items-center justify-center gap-2",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1.5 text-text-muted hover:text-text transition-colors cursor-pointer",
+                    class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface hover:border-accent/50 text-text font-medium transition-colors cursor-pointer",
                     title: t("About"),
                     aria_label: t("About"),
                     onclick: move |_| *ABOUT_MODAL.write() = true,
                     img {
                         src: asset!("/assets/fora_logo.svg"),
-                        class: "w-4 h-4 flex-shrink-0",
+                        class: "w-3.5 h-3.5 flex-shrink-0",
                         alt: "",
                     }
-                    span { class: "font-medium text-text hover:underline", "Fora" }
+                    span { class: "inline-flex items-baseline gap-1 leading-none",
+                        span { "Fora" }
+                        span { class: "text-text-muted tabular-nums text-[11px]", "· {footer_version}" }
+                    }
                 }
                 span { class: "text-border", "–" }
                 match sync_status {

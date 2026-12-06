@@ -218,9 +218,9 @@ pub fn TopBar() -> Element {
     let admin_active = active_hash.contains("/admin");
     let tab_class = move |active: bool| {
         if active {
-            "flex items-center gap-1.5 px-2.5 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs sm:text-sm font-medium rounded-lg transition-colors"
+            "inline-flex items-center justify-center p-2 bg-accent hover:bg-accent/80 text-white rounded-lg transition-colors"
         } else {
-            "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors"
+            "inline-flex items-center justify-center p-2 bg-surface hover:bg-surface-hover text-text rounded-lg transition-colors"
         }
     };
     let tab_icon_class = |active: bool| {
@@ -234,6 +234,11 @@ pub fn TopBar() -> Element {
     let bar_container_class = READING_WIDTH.read().container_class();
 
     rsx! {
+        // In standard TopBar layout, `BoardList` already renders the unified
+        // single desktop bar (user avatar left, forum switcher center, icon-only
+        // nav tabs right). Keep this bar only in desktop Sidebar layout where
+        // `BoardList` is hidden on desktop.
+        if sidebar_mode_on_desktop {
         div { class: "hidden md:block border-b border-border bg-bg/80",
             div { class: "{bar_container_class} flex items-center justify-between gap-2",
                 // Profile header. Clicking it opens the identities drawer, the
@@ -264,7 +269,7 @@ pub fn TopBar() -> Element {
                     span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
                 }
 
-                // Right side: desktop sync chip and navigation buttons
+                // Right side: desktop sync chip and icon-only navigation buttons
                 div { class: "flex items-center gap-2 py-1 flex-shrink-0",
                     BoardSyncChip { board: board_data.owner_vk }
                     div { class: "flex items-center gap-1.5",
@@ -280,8 +285,7 @@ pub fn TopBar() -> Element {
                                     let _ = win.location().set_hash(&nav_posts);
                                 }
                             },
-                            Ld { icon: LdHome, size: 15, class: tab_icon_class(board_active) }
-                            span { class: "hidden lg:inline", {t("Forum")} }
+                            Ld { icon: LdHome, size: 16, class: tab_icon_class(board_active) }
                         }
                         // Direct messages
                         button {
@@ -296,7 +300,7 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             span { class: "relative inline-flex items-center",
-                                Ld { icon: LdMessageSquare, size: 15, class: tab_icon_class(messages_active) }
+                                Ld { icon: LdMessageSquare, size: 16, class: tab_icon_class(messages_active) }
                                 if unread_dms > 0 {
                                     span {
                                         class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
@@ -304,7 +308,6 @@ pub fn TopBar() -> Element {
                                     }
                                 }
                             }
-                            span { class: "hidden lg:inline", {t("Messages")} }
                         }
                         // Notifications button
                         button {
@@ -319,7 +322,7 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             span { class: "relative inline-flex items-center",
-                                Ld { icon: LdBell, size: 15, class: tab_icon_class(notifications_active) }
+                                Ld { icon: LdBell, size: 16, class: tab_icon_class(notifications_active) }
                                 if unread_notifications() > 0 {
                                     span {
                                         class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center",
@@ -327,7 +330,6 @@ pub fn TopBar() -> Element {
                                     }
                                 }
                             }
-                            span { class: "hidden lg:inline", {t("Notifications")} }
                         }
                         // Search button
                         button {
@@ -341,8 +343,7 @@ pub fn TopBar() -> Element {
                                     let _ = win.location().set_hash(&nav_search);
                                 }
                             },
-                            Ld { icon: LdSearch, size: 15, class: tab_icon_class(search_active) }
-                            span { class: "hidden lg:inline", {t("Search")} }
+                            Ld { icon: LdSearch, size: 16, class: tab_icon_class(search_active) }
                         }
                         // Members button
                         button {
@@ -356,8 +357,7 @@ pub fn TopBar() -> Element {
                                     let _ = win.location().set_hash(&nav_members);
                                 }
                             },
-                            Ld { icon: LdUsers, size: 15, class: tab_icon_class(members_active) }
-                            span { class: "hidden lg:inline", {t("Members")} }
+                            Ld { icon: LdUsers, size: 16, class: tab_icon_class(members_active) }
                         }
                         // Manage button for owners, admins and trash managers.
                         if can_open_manage {
@@ -372,13 +372,13 @@ pub fn TopBar() -> Element {
                                         let _ = win.location().set_hash(&nav_admin);
                                     }
                                 },
-                                Ld { icon: LdSettings, size: 15, class: tab_icon_class(admin_active) }
-                                span { class: "hidden lg:inline", {t("Manage")} }
+                                Ld { icon: LdSettings, size: 16, class: tab_icon_class(admin_active) }
                             }
                         }
                     }
                 }
             }
+        }
         }
 
         // Spectator read-only preview banner + Join Board CTA (only shown once

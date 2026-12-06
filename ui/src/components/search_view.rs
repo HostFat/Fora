@@ -287,9 +287,12 @@ fn TopicSearchView() -> Element {
     let has_more_pages = crate::components::app::section_contract::has_more_pages(owner);
     let board_id = bs58::encode(board_data.owner_vk.as_bytes()).into_string();
 
+    let width_class = crate::components::app::READING_WIDTH.read().container_class();
+
     rsx! {
-        div { class: "flex-1 flex flex-col min-w-0 min-h-0 bg-bg",
-            div { class: "flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
+        div { class: "flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-bg",
+            div { class: "border-b border-border flex-shrink-0",
+                div { class: "{width_class} py-3 flex items-center gap-2",
                 button {
                     r#type: "button",
                     class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
@@ -312,9 +315,10 @@ fn TopicSearchView() -> Element {
                     }
                     span { {t("Search")} }
                 }
+                }
             }
-            div { class: "flex-1 overflow-y-auto flex flex-col",
-                div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
+            div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
+                div { class: "{width_class} py-4 sm:py-6 flex-1",
                     div { class: "flex flex-wrap gap-2 mb-4",
                         input {
                             id: "search-query-input",

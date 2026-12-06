@@ -713,8 +713,8 @@ pub fn ExploreView() -> Element {
             }
 
             // Main scrollable body
-            div { class: "flex-1 overflow-y-auto",
-                div { class: "max-w-6xl mx-auto px-3 sm:px-6 py-4 space-y-4",
+            div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
+                div { class: "w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 space-y-4 flex-1",
                     // Search + New filter + Tag chips
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",

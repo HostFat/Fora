@@ -615,10 +615,13 @@ pub fn MessagesView() -> Element {
         hits
     };
 
+    let width_class = crate::components::app::READING_WIDTH.read().container_class();
+
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             // Page header matching Members / Manage / Notifications
-            div { class: "px-4 py-3 border-b border-border flex items-center justify-between gap-2 flex-shrink-0",
+            div { class: "border-b border-border flex-shrink-0",
+                div { class: "{width_class} py-3 flex items-center justify-between gap-2",
                 div { class: "flex items-center gap-2.5",
                     button {
                         r#type: "button",
@@ -645,10 +648,12 @@ pub fn MessagesView() -> Element {
                         }
                     }
                 }
+                }
             }
 
             // 2-column layout on desktop (md:flex-row), single-pane on mobile
-            div { class: "flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden",
+            div { class: "flex-1 flex min-h-0 overflow-hidden",
+            div { class: "{width_class} flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden",
                 // Left column: search + archive/blocked icons + conversations list
                 div {
                     class: if selected.is_some() {
@@ -1227,6 +1232,15 @@ pub fn MessagesView() -> Element {
                         }
                     }
                 }
+            }
+            }
+            div {
+                class: if selected.is_some() {
+                    "hidden md:block flex-shrink-0"
+                } else {
+                    "flex-shrink-0"
+                },
+                crate::components::app::AppFooter {}
             }
         }
 

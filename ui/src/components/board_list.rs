@@ -13,6 +13,7 @@ pub use board_sidebar::BoardSidebar;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::document_title::mark_current_board_as_read;
 use crate::components::app::sync_info::{retry_board_sync, BoardSyncStatus, SYNC_INFO};
+use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::app::{
     set_board_alias, set_board_switcher_layout, BoardSwitcherLayout, ABOUT_MODAL, BOARDS,
     BOARDS_LOADED, BOARD_ALIASES, BOARD_SWITCHER_LAYOUT, CREATE_BOARD_MODAL, CURRENT_BOARD,
@@ -781,9 +782,52 @@ pub fn BoardList() -> Element {
             } else {
                 "relative w-full border-b border-border bg-panel"
             },
-            // Slim top board bar (reclaims vertical space for messages)
-            div { class: "relative {bar_container_class} flex items-center justify-between md:justify-center gap-2 py-1.5 min-w-0",
-                div { class: "flex-1 md:flex-initial md:max-w-[540px] lg:max-w-[680px] min-w-0 flex items-center gap-1",
+            // Slim unified top bar:
+            // - Mobile: [switcher] [right trigger]
+            // - Desktop (3-column grid aligned to READING_WIDTH):
+            //   - Inside forum: [avatar + nick] | [centered forum switcher] | [sync + 6 icon-only nav tabs]
+            //   - Home / Explore: [spacer]      | [centered switcher (+ i)] | [This device]
+            div { class: "{bar_container_class} flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
+                // Left desktop slot: user avatar + nickname (inside a forum) or empty spacer (Home/Explore)
+                if on_forum_view {
+                    if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _)) = active_identity {
+                        button {
+                            r#type: "button",
+                            class: "hidden md:inline-flex items-center gap-2 -ml-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full justify-self-start",
+                            title: t("Identities and backup"),
+                            aria_label: t("Open identities"),
+                            onclick: move |_| {
+                                is_open.set(false);
+                                open_device(DeviceTab::Identities);
+                            },
+                            img {
+                                src: "{active_avatar}",
+                                alt: t("Your avatar"),
+                                class: "w-8 h-8 rounded-full flex-shrink-0",
+                            }
+                            span { class: "text-sm lg:text-base font-medium text-text truncate",
+                                "{active_nickname}"
+                            }
+                            if active_is_owner {
+                                span { class: "flex-shrink-0 inline-flex items-center", title: t("Forum Owner"),
+                                    Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
+                                }
+                            } else if active_is_admin {
+                                span { class: "flex-shrink-0 inline-flex items-center", title: t("Admin"),
+                                    Ld { icon: LdCrown, size: 15, class: "text-accent" }
+                                }
+                            }
+                            span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
+                        }
+                    } else {
+                        div { class: "hidden md:block" }
+                    }
+                } else {
+                    div { class: "hidden md:block" }
+                }
+
+                // Center slot: forum / Explore switcher (+ Explore info button when on /explore)
+                div { class: "flex-1 md:flex-initial md:max-w-[380px] lg:max-w-[520px] xl:max-w-[640px] min-w-0 flex items-center gap-1 md:justify-self-center",
                     div {
                         class: "flex-1 md:flex-initial min-w-0 overflow-hidden flex items-center gap-2 sm:gap-2.5 px-2.5 py-1 rounded-lg text-text hover:bg-surface transition-colors cursor-pointer",
                         role: "button",
@@ -863,12 +907,12 @@ pub fn BoardList() -> Element {
                     }
                 }
                 // Right-hand slot:
-                // - Inside a forum: mobile-only identity avatar / syncing menu trigger
                 // - Outside a forum (Home or /explore): "This device" button (icon-only on mobile, icon + label on desktop)
+                // - Inside a forum: mobile avatar/menu trigger (`md:hidden`) + desktop sync chip & 6 icon-only nav tabs (`hidden md:flex`)
                 if !on_forum_view {
                     button {
                         r#type: "button",
-                        class: "md:absolute md:right-4 lg:right-6 inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                        class: "md:justify-self-end inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                         title: t("Identities and backup"),
                         aria_label: t("Open identities"),
                         onclick: move |_| {
@@ -898,10 +942,151 @@ pub fn BoardList() -> Element {
                         let nav_search = format!("/forum/{active_board_id}/search");
                         let nav_members = format!("/forum/{active_board_id}/members");
                         let nav_admin = format!("/forum/{active_board_id}/admin");
+                        let nav_board_d = nav_board.clone();
+                        let nav_messages_d = nav_messages.clone();
+                        let nav_notifications_d = nav_notifications.clone();
+                        let nav_search_d = nav_search.clone();
+                        let nav_members_d = nav_members.clone();
+                        let nav_admin_d = nav_admin.clone();
                         let unread_dms =
                             crate::components::app::dm_inbox_contract::total_unread_dms();
+                        let board_active = active_hash == nav_board
+                            || (active_hash.starts_with(&format!("/forum/{active_board_id}"))
+                                && !active_hash.contains("/admin")
+                                && !active_hash.contains("/members")
+                                && !active_hash.contains("/messages")
+                                && !active_hash.contains("/search")
+                                && !active_hash.contains("/notifications"));
+                        let messages_active = active_hash.contains("/messages");
+                        let notifications_active = active_hash.contains("/notifications");
+                        let search_active = active_hash.contains("/search");
+                        let members_active = active_hash.contains("/members");
+                        let admin_active = active_hash.contains("/admin");
+                        let tab_class = |active: bool| {
+                            if active {
+                                "inline-flex items-center justify-center p-2 bg-accent hover:bg-accent/80 text-white rounded-lg transition-colors"
+                            } else {
+                                "inline-flex items-center justify-center p-2 bg-surface hover:bg-surface-hover text-text rounded-lg transition-colors"
+                            }
+                        };
+                        let tab_icon_class = |active: bool| {
+                            if active {
+                                ""
+                            } else {
+                                "text-accent"
+                            }
+                        };
                         rsx! {
-                            div { class: "relative md:hidden flex-shrink-0",
+                            div { class: "flex items-center justify-end gap-2 md:justify-self-end flex-shrink-0",
+                                // Desktop sync chip + icon-only navigation buttons
+                                div { class: "hidden md:flex items-center gap-2 flex-shrink-0",
+                                    BoardSyncChip { board: active_owner_vk }
+                                    div { class: "flex items-center gap-1.5",
+                                        button {
+                                            r#type: "button",
+                                            class: tab_class(board_active),
+                                            title: t("View Forum"),
+                                            aria_label: t("Forum"),
+                                            onclick: move |ev: MouseEvent| {
+                                                ev.prevent_default();
+                                                is_open.set(false);
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash(&nav_board_d);
+                                                }
+                                            },
+                                            Ld { icon: LdHome, size: 16, class: tab_icon_class(board_active) }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: tab_class(messages_active),
+                                            title: t("Messages"),
+                                            aria_label: t("Messages"),
+                                            onclick: move |ev: MouseEvent| {
+                                                ev.prevent_default();
+                                                is_open.set(false);
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash(&nav_messages_d);
+                                                }
+                                            },
+                                            span { class: "relative inline-flex items-center",
+                                                Ld { icon: LdMessageSquare, size: 16, class: tab_icon_class(messages_active) }
+                                                if unread_dms > 0 {
+                                                    span {
+                                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
+                                                        "{unread_dms}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: tab_class(notifications_active),
+                                            title: t("Notifications"),
+                                            aria_label: t("Notifications"),
+                                            onclick: move |ev: MouseEvent| {
+                                                ev.prevent_default();
+                                                is_open.set(false);
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash(&nav_notifications_d);
+                                                }
+                                            },
+                                            span { class: "relative inline-flex items-center",
+                                                Ld { icon: LdBell, size: 16, class: tab_icon_class(notifications_active) }
+                                                if active_unread > 0 {
+                                                    span {
+                                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center",
+                                                        "{active_unread}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: tab_class(search_active),
+                                            title: t("Search this forum"),
+                                            aria_label: t("Search"),
+                                            onclick: move |ev: MouseEvent| {
+                                                ev.prevent_default();
+                                                is_open.set(false);
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash(&nav_search_d);
+                                                }
+                                            },
+                                            Ld { icon: LdSearch, size: 16, class: tab_icon_class(search_active) }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: tab_class(members_active),
+                                            title: t("View Members"),
+                                            aria_label: t("Members"),
+                                            onclick: move |ev: MouseEvent| {
+                                                ev.prevent_default();
+                                                is_open.set(false);
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash(&nav_members_d);
+                                                }
+                                            },
+                                            Ld { icon: LdUsers, size: 16, class: tab_icon_class(members_active) }
+                                        }
+                                        if active_can_manage {
+                                            button {
+                                                r#type: "button",
+                                                class: tab_class(admin_active),
+                                                title: t("Manage"),
+                                                aria_label: t("Manage"),
+                                                onclick: move |ev: MouseEvent| {
+                                                    ev.prevent_default();
+                                                    is_open.set(false);
+                                                    if let Some(win) = window() {
+                                                        let _ = win.location().set_hash(&nav_admin_d);
+                                                    }
+                                                },
+                                                Ld { icon: LdSettings, size: 16, class: tab_icon_class(admin_active) }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "relative md:hidden flex-shrink-0",
                                 MobileAvatarSyncTrigger {
                                     owner_vk: active_owner_vk,
                                     avatar: active_avatar.clone(),
@@ -1071,15 +1256,16 @@ pub fn BoardList() -> Element {
                                         }
                                     }
                                 }
+                                }
                             }
                         }
                     }
                 } else {
-                    // Mobile fallback when no forum is currently selected (Home / Explore):
-                    // always provide one-tap access to "This device" (Identities & backup).
+                    // Fallback when a forum is still loading without an active identity:
+                    // provide one-tap access to "This device" (Identities & backup).
                     button {
                         r#type: "button",
-                        class: "md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors flex-shrink-0",
+                        class: "md:justify-self-end inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                         title: t("Identities and backup"),
                         aria_label: t("Open identities"),
                         onclick: move |_| {
@@ -1087,7 +1273,7 @@ pub fn BoardList() -> Element {
                             open_device(DeviceTab::Identities);
                         },
                         Ld { icon: LdKeyRound, size: 14, class: "text-accent" }
-                        span { {t("This device")} }
+                        span { class: "hidden sm:inline", {t("This device")} }
                     }
                 }
             }
