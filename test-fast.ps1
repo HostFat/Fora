@@ -51,16 +51,27 @@ function Invoke-TestStep {
 }
 
 function Invoke-ContractTests {
-    Invoke-TestStep "fora-contract" @("--locked", "--manifest-path", "fora-contract/Cargo.toml", "--lib")
-    $isolatedContracts = @(
-        "fora-delegate", "fora-blob",
-        "dm-contract", "dm-inbox-contract", "dm-delegate",
-        "topic-contract", "section-contract", "activity-contract",
-        "moderation-contract", "profile-contract", "member-contract",
-        "secret-contract", "directory-contract", "vault-contract"
-    )
-    foreach ($dir in $isolatedContracts) {
-        Invoke-TestStep $dir @("--locked", "--manifest-path", "$dir/Cargo.toml")
+    $prevTargetDir = $env:CARGO_TARGET_DIR
+    try {
+        $env:CARGO_TARGET_DIR = Join-Path $PSScriptRoot "target/isolated-tests/fora-contract"
+        Invoke-TestStep "fora-contract" @("--locked", "--manifest-path", "fora-contract/Cargo.toml", "--lib")
+        $isolatedContracts = @(
+            "fora-delegate", "fora-blob",
+            "dm-contract", "dm-inbox-contract", "dm-delegate",
+            "topic-contract", "section-contract", "activity-contract",
+            "moderation-contract", "profile-contract", "member-contract",
+            "secret-contract", "directory-contract", "vault-contract"
+        )
+        foreach ($dir in $isolatedContracts) {
+            $env:CARGO_TARGET_DIR = Join-Path $PSScriptRoot "target/isolated-tests/$dir"
+            Invoke-TestStep $dir @("--locked", "--manifest-path", "$dir/Cargo.toml")
+        }
+    } finally {
+        if ($null -eq $prevTargetDir) {
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_TARGET_DIR = $prevTargetDir
+        }
     }
 }
 
@@ -70,9 +81,7 @@ $selected = $Core -or $Topic -or $Ui -or $Contracts
 if ($All) {
     Invoke-TestStep "workspace" @("--workspace")
     Invoke-TestStep "fora-ui (example-data)" @("-p", "fora-ui", "--features", "example-data")
-    if ($Contracts) {
-        Invoke-ContractTests
-    }
+    Invoke-ContractTests
 } elseif ($selected) {
     if ($Core) { Invoke-TestStep "fora-core --lib" @("-p", "fora-core", "--lib") }
     if ($Topic) { Invoke-TestStep "fora-topic-core --lib" @("-p", "fora-topic-core", "--lib") }

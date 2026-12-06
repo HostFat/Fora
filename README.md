@@ -23,7 +23,7 @@ Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet
 - **Local Key Custody & Portable Backups:**
   - Private signing keys are isolated in a dedicated `signing_keys_vault_v1` secret inside `fora-delegate` (scrubbed from the compacted `boards` state) and DM keys live inside `fora-dm-delegate`.
   - Passphrase-encrypted local backup export/import and multi-generation automatic delegate migration (`ExportAll` + legacy fallback).
-- **Slim Lazy-Loading UI:** All 13 contract and delegate WASMs are fetched lazily on demand from `contracts/*.wasm` and verified against build-time `BLAKE3` hashes instead of being embedded in `fora-ui_bg.wasm`.
+- **Slim Lazy-Loading UI:** All 15 contract and delegate WASMs are fetched lazily on demand from `contracts/*.wasm` and verified against build-time `BLAKE3` hashes instead of being embedded in `fora-ui_bg.wasm`.
 
 ---
 
@@ -37,7 +37,9 @@ Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet
 | Activity feed | `activity-contract` | Recent topic activity & reply counters |
 | Moderation feed | `moderation-contract` | Member reports & resolutions |
 | Members & profiles | `member-contract`, `profile-contract` | Sharded member rosters and profiles |
+| Secret shards | `secret-contract` | Sharded encrypted forum and category key distribution |
 | Public directory | `directory-contract`, `directory-core` | Permissionless Explore directory of public forums with PoW anti-spam |
+| HD vault | `vault-contract`, `vault-core` | Encrypted cross-device HD master-seed backup & sync vault |
 | Image blobs | `fora-blob`, `fora-blob-core` | Encrypted/public raster images with signed permanent retirement |
 | Direct messages | `dm-contract`, `dm-core` | 1:1 E2EE conversations with incremental deltas |
 | Personal DM inbox | `dm-inbox-contract` | Per-identity ECIES invite inbox with 15-bit PoW & blind forum commitments |
@@ -52,14 +54,14 @@ Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet
 Every contract and delegate key on Freenet is derived directly from its WASM bytes (`BLAKE3(BLAKE3(wasm) || params)`). To keep builds byte-reproducible across machines and prevent UI updates from ever rotating contract keys:
 
 - The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`1.94.0`) and Binaryen `wasm-opt` is pinned to major version **125** (matching [`flake.nix`](flake.nix)).
-- **Per-contract lockfile isolation:** All 12 contract and delegate crates are excluded from the root workspace and carry their own committed `Cargo.lock` files. Updating UI dependencies in the root `Cargo.lock` cannot affect contract or delegate WASMs.
+- **Per-contract lockfile isolation:** All 15 contract and delegate crates are excluded from the root workspace and carry their own committed `Cargo.lock` files. Updating UI dependencies in the root `Cargo.lock` cannot affect contract or delegate WASMs.
 - **Canonical WASM builder (`tools/wasm-tool`):** Builds every contract/delegate `--locked` into an isolated target directory with `CARGO_ENCODED_RUSTFLAGS` path remapping (`CARGO_HOME`, `RUSTUP_HOME`, sysroot, repo root), runs `wasm-opt -Oz --strip-debug --strip-producers`, and refuses any artifact containing local machine paths.
 
 ```sh
 # Optional: enable git hooks protecting committed WASMs
 cargo make setup
 
-# Build all 12 contract/delegate WASMs reproducibly into ui/public/contracts/
+# Build all 15 contract/delegate WASMs reproducibly into ui/public/contracts/
 cargo make sync-wasm
 # Equivalent without cargo-make:
 cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- sync
@@ -69,7 +71,7 @@ npm --prefix ui install
 npm --prefix ui run watch:css
 dx serve --package fora-ui
 
-# Run workspace + all 12 isolated contract/delegate test suites
+# Run workspace + all 15 isolated contract/delegate test suites
 cargo make test
 ```
 

@@ -21,14 +21,25 @@ param(
     [int]$RemotePort = 7509,
     [string]$OracleHost = $env:FORA_ORACLE_HOST,
     [string]$OracleUser = $(if ($env:FORA_ORACLE_USER) { $env:FORA_ORACLE_USER } else { 'ubuntu' }),
-    [string]$KeyPath = $(if ($env:FORA_ORACLE_KEY) { $env:FORA_ORACLE_KEY } else { Join-Path $env:USERPROFILE '.oci\freenet-node' })
+    [string]$KeyPath = $(
+        if ($env:FORA_ORACLE_KEY) {
+            $env:FORA_ORACLE_KEY
+        } else {
+            $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+            Join-Path $homeDir '.oci/freenet-node'
+        }
+    )
 )
 
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($OracleHost)) {
     throw "Oracle host is required. Pass -OracleHost or set FORA_ORACLE_HOST."
 }
-$logPath = Join-Path $env:LOCALAPPDATA 'fora-oracle-tunnel.log'
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$localAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_STATE_HOME) { $env:XDG_STATE_HOME } else { Join-Path $homeDir '.local/state' }
+New-Item -ItemType Directory -Force -Path $localAppDataDir | Out-Null
+$logPath = Join-Path $localAppDataDir 'fora-oracle-tunnel.log'
+$maxLogBytes = 512 * 1024
 
 function Test-LocalPort([int]$Port) {
     $client = [System.Net.Sockets.TcpClient]::new()
@@ -46,6 +57,9 @@ function Test-LocalPort([int]$Port) {
 function Write-Log([string]$Message) {
     $line = "{0:u} {1}" -f (Get-Date), $Message
     Write-Host $line
+    if ((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -ge $maxLogBytes) {
+        Move-Item -LiteralPath $logPath -Destination "$logPath.old" -Force
+    }
     Add-Content -LiteralPath $logPath -Value $line -Encoding utf8
 }
 
@@ -57,7 +71,9 @@ if (Test-LocalPort $LocalPort) {
     exit 0
 }
 
+$backoffSeconds = 5
 while ($true) {
+    $startedAt = Get-Date
     Write-Log "Starting tunnel $LocalPort -> ${OracleHost}:${RemotePort}"
     & ssh -N `
         -o BatchMode=yes `
@@ -68,10 +84,19 @@ while ($true) {
         -L "${LocalPort}:127.0.0.1:${RemotePort}" `
         -- `
         "$OracleUser@$OracleHost"
-    Write-Log "Tunnel exited with code $LASTEXITCODE; retrying in 5 seconds."
-    Start-Sleep -Seconds 5
+    $elapsed = ((Get-Date) - $startedAt).TotalSeconds
+    if ($elapsed -ge 30) {
+        $backoffSeconds = 5
+    }
+    Write-Log "Tunnel exited with code $LASTEXITCODE after $([int]$elapsed)s; retrying in $backoffSeconds seconds."
+    Start-Sleep -Seconds $backoffSeconds
+    $backoffSeconds = [Math]::Min($backoffSeconds * 2, 60)
+    $waitedBusy = $false
     while (Test-LocalPort $LocalPort) {
-        # A stale process still owns the port; wait for it to go away.
+        if (-not $waitedBusy) {
+            Write-Log "Port $LocalPort is currently held by another process; waiting for it to become free."
+            $waitedBusy = $true
+        }
         Start-Sleep -Seconds 5
     }
 }

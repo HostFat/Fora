@@ -15,15 +15,23 @@ param(
     [int]$NetworkA = 31338,
     [int]$NetworkB = 31339,
     [string]$SiteId = 'BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW',
-    [string]$StateDir = (Join-Path $env:APPDATA 'fora'),
+    [string]$StateDir = $(
+        $cfgRoot = if ($env:APPDATA) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
+        Join-Path $cfgRoot 'fora'
+    ),
     [switch]$SkipStart,
     [switch]$Cleanup
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$freenet = Join-Path $env:LOCALAPPDATA 'freenet\bin\freenet.exe'
-$started = @()
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$localAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $homeDir '.local/share' }
+$freenet = Join-Path $localAppDataDir 'freenet/bin/freenet.exe'
+if (-not (Test-Path $freenet)) {
+    $cmd = Get-Command freenet -ErrorAction SilentlyContinue
+    if ($cmd) { $freenet = $cmd.Source }
+}
 
 function Test-Http([string]$Url) {
     try {
@@ -46,10 +54,14 @@ function Test-App([int]$Port) {
 }
 
 if ($Cleanup) {
-    Get-CimInstance Win32_Process |
-        Where-Object { $_.Name -eq 'freenet.exe' -and $_.CommandLine -like '*freenet-two-node-*' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Get-ChildItem $env:LOCALAPPDATA -Directory -Filter 'freenet-two-node-*' -ErrorAction SilentlyContinue |
+    if (($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows) {
+        Get-CimInstance Win32_Process |
+            Where-Object { $_.Name -eq 'freenet.exe' -and $_.CommandLine -like '*freenet-two-node-*' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    } else {
+        & pkill -f 'freenet-two-node-' 2>$null
+    }
+    Get-ChildItem $localAppDataDir -Directory -Filter 'freenet-two-node-*' -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Write-Output 'Cleaned the two test nodes.'
     return
@@ -58,7 +70,7 @@ if ($Cleanup) {
 if (-not $SkipStart) {
     if (-not (Test-Path $freenet)) { throw "freenet not found at $freenet" }
     foreach ($spec in @(@{ Port = $NodeA; Network = $NetworkA; Name = 'A' }, @{ Port = $NodeB; Network = $NetworkB; Name = 'B' })) {
-        $dir = Join-Path $env:LOCALAPPDATA "freenet-two-node-$($spec.Name)"
+        $dir = Join-Path $localAppDataDir "freenet-two-node-$($spec.Name)"
         Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force -Path (Join-Path $dir 'config'), (Join-Path $dir 'data'), (Join-Path $dir 'logs') | Out-Null
         $args = @(
@@ -71,39 +83,39 @@ if (-not $SkipStart) {
             '--data-dir', (Join-Path $dir 'data'),
             '--log-dir', (Join-Path $dir 'logs')
         )
-        $started += Start-Process -FilePath $freenet -ArgumentList $args -PassThru
+        Start-Process -FilePath $freenet -ArgumentList $args | Out-Null
     }
 }
 
-$ok = $true
+$failures = @()
 foreach ($port in @($NodeA, $NodeB)) {
     if (-not (Wait-Node $port)) {
-        Write-Error "Node on $port did not answer."
-        $ok = $false
+        $failures += "Node on $port did not answer."
         continue
     }
-    & (Join-Path $repo 'publish-only.ps1') -StateDir $StateDir -ApiPort $port
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Publish to $port failed."
-        $ok = $false
+    try {
+        & (Join-Path $repo 'publish-only.ps1') -StateDir $StateDir -ApiPort $port
+    } catch {
+        $failures += "Publish to $port failed: $_"
         continue
     }
     if (-not (Test-App $port)) {
-        Write-Error "App is not served on $port."
-        $ok = $false
+        $failures += "App is not served on $port."
         continue
     }
     Write-Output "Node $port serves the app."
 }
 
-if ($ok) {
+if ($failures.Count -eq 0) {
     Write-Output ''
-    Write-Output "Both nodes are up. Manual UI steps:"
-    Write-Output "  1. Open http://127.0.0.1:$NodeA/v1/contract/web/$SiteId/index.html"
-    Write-Output "  2. Create a board and a topic with an image."
-    Write-Output "  3. Open the same board on http://127.0.0.1:$NodeB/ and wait for the state."
-    Write-Output "  4. Check the image, then run this script with -Cleanup when done."
+    Write-Output "Both isolated nodes are up and serving the web container:"
+    Write-Output "  Node A: http://127.0.0.1:$NodeA/v1/contract/web/$SiteId/index.html"
+    Write-Output "  Node B: http://127.0.0.1:$NodeB/v1/contract/web/$SiteId/index.html"
+    Write-Output "Note: these two nodes run isolated (--skip-load-from-network) without gateway peering; configure gateways.toml to test cross-node sync."
+    Write-Output "Run this script with -Cleanup when done."
 } else {
-    Write-Error 'Two-node smoke test failed.'
-    exit 1
+    foreach ($msg in $failures) {
+        Write-Warning $msg
+    }
+    throw "Two-node smoke test failed ($($failures.Count) node(s))."
 }

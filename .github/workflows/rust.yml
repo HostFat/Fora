@@ -40,7 +40,7 @@ env:
 
 jobs:
   # Stage 0 (~5s, no Nix): detect which areas changed so UI-only PRs skip
-  # rebuilding all 12 contract/delegate WASMs and running isolated contract tests.
+  # rebuilding all 15 contract/delegate WASMs and running isolated contract tests.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -79,13 +79,13 @@ jobs:
         echo "Changed files:"
         echo "$CHANGED"
 
-        if echo "$CHANGED" | grep -Eq '^(fora-contract|fora-delegate|fora-blob|fora-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|secret-contract|directory-contract|directory-core|vault-contract|vault-core|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|ui/public/contracts)(/|$)'; then
+        if echo "$CHANGED" | grep -Eq '^(fora-contract|fora-delegate|fora-blob|fora-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|secret-contract|directory-contract|directory-core|vault-contract|vault-core|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.nix|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|legacy_contracts\.toml|ui/public/contracts|\.github/workflows/rust\.yml)(/|$)'; then
           echo "contracts=true" >> "$GITHUB_OUTPUT"
         else
           echo "contracts=false" >> "$GITHUB_OUTPUT"
         fi
 
-        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|fora-blob-core|directory-core|vault-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock)(/|$)'; then
+        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|fora-blob-core|directory-core|vault-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.nix|flake\.lock|\.github/workflows/rust\.yml)(/|$)'; then
           echo "core=true" >> "$GITHUB_OUTPUT"
         else
           echo "core=false" >> "$GITHUB_OUTPUT"
@@ -122,6 +122,14 @@ jobs:
     - name: Build contract and delegate WASMs into their committed locations
       if: needs.changes.outputs.contracts == 'true'
       run: nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- sync
+    - name: Verify committed WASMs match reproducible build
+      if: needs.changes.outputs.contracts == 'true'
+      run: |
+        if ! git diff --exit-code -- ui/public/contracts/; then
+          echo "ERROR: Committed WASM(s) under ui/public/contracts/ do not match the reproducible build." >&2
+          echo "Run \`cargo make sync-wasm\` (after recording any outgoing delegate/contract hashes) and commit the updated WASMs." >&2
+          exit 1
+        fi
     - name: Check the delegate registry
       if: needs.changes.outputs.contracts == 'true'
       run: |
@@ -140,16 +148,6 @@ jobs:
         npm --prefix ui ci --no-audit --no-fund
         npm --prefix ui run build:css
 
-    - name: Upload fora_contract.wasm
-      uses: actions/upload-artifact@v7
-      with:
-        name: fora_contract.wasm
-        path: ui/public/contracts/fora_contract.wasm
-    - name: Upload fora_delegate.wasm
-      uses: actions/upload-artifact@v7
-      with:
-        name: fora_delegate.wasm
-        path: ui/public/contracts/fora_delegate.wasm
     - name: Upload contract bundle
       uses: actions/upload-artifact@v7
       with:
@@ -223,6 +221,7 @@ jobs:
       run: |
         if [ "${{ needs.changes.outputs.contracts }}" = "true" ] || [ "${{ needs.changes.outputs.core }}" = "true" ]; then
           nix develop --command cargo clippy --workspace --all-targets
+          nix develop --command cargo clippy --locked --manifest-path tools/wasm-tool/Cargo.toml --all-targets
         else
           nix develop --command cargo clippy -p fora-ui --all-targets
         fi
@@ -268,11 +267,16 @@ jobs:
         if [[ "${{ github.ref }}" == refs/tags/* ]] || [[ "${{ inputs.full_release }}" == "true" ]]; then
           echo "Building full release UI (--release)..."
           nix develop --command dx build --package fora-ui --release --debug-symbols false
+          PROFILE_DIR="release"
         else
           echo "Building fast UI (--profile release-fast)..."
           nix develop --command dx build --package fora-ui --profile release-fast --debug-symbols false
+          PROFILE_DIR="release-fast"
         fi
-        PUBLIC_DIR="$(find target/dx/fora-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        PUBLIC_DIR="$(find "target/dx/fora-ui/$PROFILE_DIR" -type d -name public -exec test -f '{}/index.html' ';' -print 2>/dev/null | head -n 1 || true)"
+        if [ -z "$PUBLIC_DIR" ]; then
+          PUBLIC_DIR="$(find target/dx/fora-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        fi
         if [ -z "$PUBLIC_DIR" ]; then
           echo "Could not locate built public directory under target/dx/fora-ui" >&2
           exit 1
@@ -323,8 +327,11 @@ jobs:
     - name: Build example-data UI bundle
       id: build-e2e
       run: |
-        nix develop --command dx build --package fora-ui --features example-data,no-sync
-        PUBLIC_DIR="$(find target/dx/fora-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        nix develop --command dx build --package fora-ui --features example-data,no-sync --debug-symbols false
+        PUBLIC_DIR="$(find target/dx/fora-ui/debug -type d -name public -exec test -f '{}/index.html' ';' -print 2>/dev/null | head -n 1 || true)"
+        if [ -z "$PUBLIC_DIR" ]; then
+          PUBLIC_DIR="$(find target/dx/fora-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        fi
         if [ -z "$PUBLIC_DIR" ]; then
           echo "Could not locate built public directory under target/dx/fora-ui" >&2
           exit 1

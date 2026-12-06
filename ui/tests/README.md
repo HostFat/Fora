@@ -46,18 +46,25 @@ and runs Playwright against that artifact without Nix or Rust.
 
 The test files:
 
-- `identity-controls.spec.ts` — crown, Manage, groups and sections follow the visible profile.
-- `section-policy.spec.ts` — the “Moderate replies” checkbox appears in `General` and is absent in `NoAuto`.
+- `autoscroll.spec.ts` — a long topic opens pinned to the latest reply.
 - `board-navigation.spec.ts` — every fixture board opens instead of staying on “Loading forum…”.
+- `board-preferences.spec.ts` — reorder, archive/restore, loading state and the key-missing screen.
+- `device-drawer.spec.ts` — identities, backup, and restore inside the device drawer.
+- `editing.spec.ts` — editing and deleting a member's own topic.
+- `identity-controls.spec.ts` — crown, Manage, groups and sections follow the visible profile.
+- `invite-interceptor.spec.ts` — an in-message invite link opens the join screen in place.
 - `invite-recovery.spec.ts` — a damaged invite link shows the recovery field.
+- `mail-bridge.spec.ts` — mail bridge address and device drawer integration.
 - `mentions.spec.ts` — `@` autocomplete inserts a chip and clicking it opens the member info.
 - `notifications.spec.ts` — a board can be muted and restored from the notifications page.
-- `reactions.spec.ts` — hovering a reaction shows reactor names.
+- `poll.spec.ts` — poll creation and voting flows.
 - `reaction-owners.spec.ts` — tapping the reaction count opens the owner list.
-- `autoscroll.spec.ts` — a long topic opens pinned to the latest reply.
-- `invite-interceptor.spec.ts` — an in-message invite link opens the join screen in place.
-- `board-preferences.spec.ts` — reorder, archive/restore, loading state and the key-missing screen.
-- `real-node/private-board.spec.ts` — local-only key recovery and a valid invite join.
+- `reactions.spec.ts` — hovering a reaction shows reactor names.
+- `section-policy.spec.ts` — the “Moderate replies” checkbox appears in `General` and is absent in `NoAuto`.
+- `system-notifications.spec.ts` — browser notification mode controls.
+- `touch-actions.spec.ts` — touch-friendly message action behavior.
+- `real-node/private-board.spec.ts` — local-only key recovery, DM backup/restore, and valid invite join.
+- `real-node/topics.spec.ts` — topic creation, moderation approval, hide/ban flows on a live node.
 
 ## Real-node tests
 

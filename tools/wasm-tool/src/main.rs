@@ -109,14 +109,58 @@ fn escape_toml_string(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
+fn strip_toml_inline_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote_toml_string(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
 fn registry_contains_code_hash(registry: &str, hash: &str) -> bool {
-    let expected = format!("\"{hash}\"");
     registry.lines().any(|line| {
-        let trimmed = line.trim();
+        let trimmed = strip_toml_inline_comment(line).trim();
         trimmed
             .strip_prefix("code_hash")
             .and_then(|rest| rest.trim_start().strip_prefix('='))
-            .map(|val| val.trim() == expected)
+            .map(|val| unquote_toml_string(val) == hash)
             .unwrap_or(false)
     })
 }
@@ -142,7 +186,7 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
     let wasm = root.join(wasm_rel);
     let bytes = fs::read(&wasm).map_err(|e| {
         format!(
-            "cannot read {}: {e}. Run `cargo make sync-wasm` first.",
+            "cannot read {}: {e}. Restore the outgoing committed WASM from git before recording a migration (do not overwrite it with `sync-wasm` first).",
             wasm.display()
         )
     })?;
@@ -175,7 +219,7 @@ fn registry_contains_kind_and_hash(registry: &str, kind: &str, hash: &str) -> bo
     let flush = |k: Option<&str>, h: Option<&str>| k == Some(kind) && h == Some(hash);
 
     for line in registry.lines() {
-        let trimmed = line.trim();
+        let trimmed = strip_toml_inline_comment(line).trim();
         if trimmed == "[[entry]]" {
             if flush(cur_kind, cur_hash) {
                 return true;
@@ -188,12 +232,12 @@ fn registry_contains_kind_and_hash(registry: &str, kind: &str, hash: &str) -> bo
             .strip_prefix("kind")
             .and_then(|rest| rest.trim_start().strip_prefix('='))
         {
-            cur_kind = Some(val.trim().trim_matches('"'));
+            cur_kind = Some(unquote_toml_string(val));
         } else if let Some(val) = trimmed
             .strip_prefix("code_hash")
             .and_then(|rest| rest.trim_start().strip_prefix('='))
         {
-            cur_hash = Some(val.trim().trim_matches('"'));
+            cur_hash = Some(unquote_toml_string(val));
         }
     }
     flush(cur_kind, cur_hash)
@@ -272,8 +316,12 @@ const WASM_TARGETS: &[WasmTarget] = &[
         destinations: &["ui/public/contracts/fora_delegate.wasm"],
         watch_paths: &[
             "fora-delegate",
+            "common/Cargo.toml",
+            "common/src/lib.rs",
+            "common/src/util.rs",
             "common/src/chat_delegate.rs",
             "common/src/crypto.rs",
+            "common/src/board_state/member.rs",
         ],
     },
     WasmTarget {
@@ -297,9 +345,18 @@ const WASM_TARGETS: &[WasmTarget] = &[
         destinations: &["ui/public/contracts/fora_dm_inbox_contract.wasm"],
         watch_paths: &[
             "dm-inbox-contract",
+            "common/Cargo.toml",
+            "common/src/lib.rs",
+            "common/src/util.rs",
             "common/src/dm_inbox.rs",
             "common/src/crypto.rs",
+            "common/src/board_state/member.rs",
             "common/src/board_state/member_shards.rs",
+            "common/src/board_state/configuration.rs",
+            "common/src/board_state/invites.rs",
+            "common/src/board_state/ownership.rs",
+            "common/src/board_state/rate_limit.rs",
+            "common/src/board_state/roles.rs",
         ],
     },
     WasmTarget {
@@ -382,7 +439,9 @@ fn newest_mtime(path: &Path) -> Option<std::time::SystemTime> {
     if !meta.is_dir() {
         return None;
     }
-    let mut newest: Option<std::time::SystemTime> = None;
+    // Include the directory's own mtime so file deletions inside watched dirs
+    // trigger a rebuild under `wasm-tool sync --changed`.
+    let mut newest: Option<std::time::SystemTime> = meta.modified().ok();
     let Ok(entries) = fs::read_dir(path) else {
         return None;
     };
@@ -562,18 +621,24 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
         let src = target_dir
             .join("wasm32-unknown-unknown/release")
             .join(target.wasm_file);
-        optimize_wasm(&src)?;
-        refuse_machine_paths(&src, &probes)?;
-        for dst in target.destinations {
-            let dst = root.join(dst);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        let opt = optimize_wasm(&src)?;
+        let verify_and_copy = (|| -> Result<(), String> {
+            refuse_machine_paths(&opt, &probes)?;
+            for dst in target.destinations {
+                let dst = root.join(dst);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                fs::copy(&opt, &dst).map_err(|e| {
+                    format!("cannot copy {} to {}: {e}", opt.display(), dst.display())
+                })?;
+                println!("copied {} -> {}", opt.display(), dst.display());
             }
-            fs::copy(&src, &dst)
-                .map_err(|e| format!("cannot copy {} to {}: {e}", src.display(), dst.display()))?;
-            println!("copied {} -> {}", src.display(), dst.display());
-        }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&opt);
+        verify_and_copy?;
     }
     println!("\nVerify with: cargo make check-migration");
     Ok(())
@@ -776,30 +841,25 @@ fn file_at_ref(root: &Path, git_ref: &str, path: &str) -> Result<String, String>
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 /// `--remap-path-prefix` for the roots that otherwise land in panic locations
 /// and make the WASM depend on the machine that built it. Uses Cargo's
 /// `\x1f`-delimited `CARGO_ENCODED_RUSTFLAGS` so paths with spaces work.
+/// Deliberately does NOT inherit ambient `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS`
+/// so builds remain reproducible across machines with custom environment flags.
 fn encoded_remap_rustflags(root: &Path) -> String {
-    let mut flags: Vec<String> = if let Ok(existing) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
-        existing
-            .split('\x1f')
-            .filter(|part| !part.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
-    } else if let Ok(existing) = std::env::var("RUSTFLAGS") {
-        existing
-            .split_whitespace()
-            .map(ToOwned::to_owned)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut flags: Vec<String> = Vec::new();
 
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
+    let home = non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"));
+    let cargo = non_empty_env("CARGO_HOME")
+        .or_else(|| home.as_deref().map(|h| format!("{h}/.cargo")))
         .unwrap_or_default();
-    let cargo = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
-    let rustup = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
+    let rustup = non_empty_env("RUSTUP_HOME")
+        .or_else(|| home.as_deref().map(|h| format!("{h}/.rustup")))
+        .unwrap_or_default();
     let sysroot = rustc_sysroot().unwrap_or_default();
     let repo = root.display().to_string();
 
@@ -848,14 +908,14 @@ fn push_remap(flags: &mut Vec<String>, prefix: &str, name: &str) {
 }
 
 fn path_probes(root: &Path) -> Vec<String> {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_default();
-    let cargo = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
-    let rustup = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
-    let mut probes = vec![cargo, rustup, root.display().to_string(), home];
-    if let Some(sysroot) = rustc_sysroot() {
-        probes.push(sysroot);
+    let home = non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"));
+    let cargo = non_empty_env("CARGO_HOME")
+        .or_else(|| home.as_deref().map(|h| format!("{h}/.cargo")));
+    let rustup = non_empty_env("RUSTUP_HOME")
+        .or_else(|| home.as_deref().map(|h| format!("{h}/.rustup")));
+    let mut probes = vec![root.display().to_string()];
+    for candidate in [cargo, rustup, home, rustc_sysroot()].into_iter().flatten() {
+        probes.push(candidate);
     }
     let forward: Vec<String> = probes.iter().map(|probe| probe.replace('\\', "/")).collect();
     let back: Vec<String> = probes.iter().map(|probe| probe.replace('/', "\\")).collect();
@@ -889,6 +949,13 @@ fn refuse_machine_paths(path: &Path, probes: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn wasm_opt_version_matches(version: &str, expected: &str) -> bool {
+    version == expected
+        || version
+            .strip_prefix(expected)
+            .is_some_and(|rest| rest.starts_with(' '))
+}
+
 fn verify_wasm_opt_version() -> Result<(), String> {
     let out = Command::new("wasm-opt")
         .arg("--version")
@@ -904,7 +971,7 @@ fn verify_wasm_opt_version() -> Result<(), String> {
     }
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let expected = format!("wasm-opt version {EXPECTED_WASM_OPT_VERSION}");
-    if !version.starts_with(&expected) {
+    if !wasm_opt_version_matches(&version, &expected) {
         return Err(format!(
             "REFUSING: expected `{expected}` (matching flake.lock), found `{version}`. \
              A different binaryen version re-keys every WASM."
@@ -914,7 +981,10 @@ fn verify_wasm_opt_version() -> Result<(), String> {
     Ok(())
 }
 
-fn optimize_wasm(path: &Path) -> Result<(), String> {
+/// Optimize `path` into a separate sibling `.wasm.opt` file without mutating
+/// Cargo's raw `.wasm` output in place so repeated `sync` runs always start
+/// from the exact same unoptimized input.
+fn optimize_wasm(path: &Path) -> Result<PathBuf, String> {
     let tmp = path.with_extension("wasm.opt");
     let status = Command::new("wasm-opt")
         .args([
@@ -937,15 +1007,14 @@ fn optimize_wasm(path: &Path) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(format!("wasm-opt failed on {}", path.display()));
     }
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("cannot replace {} with optimized wasm: {e}", path.display()))
+    Ok(tmp)
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
 
-/// Local date as YYYY-MM-DD, without pulling in chrono.
+/// UTC date as YYYY-MM-DD, without pulling in chrono.
 fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -964,4 +1033,63 @@ fn today() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_toml_inline_comment_preserves_hashes_inside_quotes() {
+        assert_eq!(
+            strip_toml_inline_comment(r#"code_hash = "abc#123" # trailing comment"#).trim(),
+            r#"code_hash = "abc#123""#
+        );
+        assert_eq!(
+            strip_toml_inline_comment("code_hash = 'abc#123' # comment").trim(),
+            "code_hash = 'abc#123'"
+        );
+        assert_eq!(
+            strip_toml_inline_comment(r#"description = "escaped \" # still string" # end"#).trim(),
+            r#"description = "escaped \" # still string""#
+        );
+    }
+
+    #[test]
+    fn registry_hash_lookup_handles_inline_comments() {
+        let toml = r#"
+[[entry]]
+version = "V1"
+code_hash = "deadbeef" # previous release
+"#;
+        assert!(registry_contains_code_hash(toml, "deadbeef"));
+        assert!(!registry_contains_code_hash(toml, "cafebabe"));
+    }
+
+    #[test]
+    fn registry_kind_and_hash_matches_only_same_entry() {
+        let toml = r#"
+[[entry]]
+kind = "board" # primary
+code_hash = "hash-a"
+
+[[entry]]
+kind = "topic"
+code_hash = "hash-b" # note
+"#;
+        assert!(registry_contains_kind_and_hash(toml, "board", "hash-a"));
+        assert!(registry_contains_kind_and_hash(toml, "topic", "hash-b"));
+        assert!(!registry_contains_kind_and_hash(toml, "board", "hash-b"));
+    }
+
+    #[test]
+    fn wasm_opt_version_requires_token_boundary() {
+        assert!(wasm_opt_version_matches("wasm-opt version 125", "wasm-opt version 125"));
+        assert!(wasm_opt_version_matches(
+            "wasm-opt version 125 (version_125)",
+            "wasm-opt version 125"
+        ));
+        assert!(!wasm_opt_version_matches("wasm-opt version 1250", "wasm-opt version 125"));
+        assert!(!wasm_opt_version_matches("wasm-opt version 125.1", "wasm-opt version 125"));
+    }
 }

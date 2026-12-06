@@ -26,7 +26,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repo = $PSScriptRoot
-$tests = Join-Path $repo "ui\tests"
+$tests = Join-Path $repo "ui/tests"
+$isWin = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$tempDir = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
 
 function Find-Tool {
     param([string]$Name, [string[]]$Candidates)
@@ -42,9 +45,9 @@ function Find-Tool {
 
 function Ensure-Exe {
     param([string]$Path)
-    if (-not $Path) { return $Path }
+    if (-not $Path -or -not $isWin) { return $Path }
     if ($Path -match '\.exe$') { return $Path }
-    $copy = Join-Path $env:TEMP "dx-e2e.exe"
+    $copy = Join-Path $tempDir "dx-e2e.exe"
     Copy-Item $Path $copy -Force
     return $copy
 }
@@ -74,16 +77,23 @@ if ($RealNode) {
 }
 
 $dx = Find-Tool -Name 'dx' -Candidates @(
-    (Join-Path $env:USERPROFILE 'code\freenet\bin\dx'),
-    (Join-Path $env:USERPROFILE '.cargo\bin\dx.exe')
+    (Join-Path $homeDir 'code/freenet/bin/dx'),
+    (Join-Path $homeDir '.cargo/bin/dx.exe'),
+    (Join-Path $homeDir '.cargo/bin/dx')
 )
-if (-not $dx) { throw "dx not found. Install dioxus-cli." }
-$dx = Ensure-Exe -Path $dx
+if (-not $dx -and -not $SkipBuild) {
+    throw "dx not found. Install dioxus-cli (or pass -SkipBuild to reuse an existing bundle)."
+}
+if ($dx) {
+    $dx = Ensure-Exe -Path $dx
+    $env:DX_BIN = $dx
+} else {
+    Remove-Item Env:DX_BIN -ErrorAction SilentlyContinue
+}
 
 # Playwright's webServer runs tests/serve-example.mjs, which builds with this
 # dx and then serves the static bundle. Building before serving removes the
 # dev server's "app is being rebuilt" race.
-$env:DX_BIN = $dx
 $env:PORT = "$Port"
 $env:PLAYWRIGHT_BASE_URL = "http://localhost:$Port"
 if ($SkipBuild) {

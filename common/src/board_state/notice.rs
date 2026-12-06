@@ -671,6 +671,13 @@ mod tests {
         // post_apply_cleanup must drop the now-plaintext notice so verify() passes.
         let mut next_cfg: Configuration = state.configuration.configuration.clone();
         next_cfg.privacy_mode = PrivacyMode::Private;
+        next_cfg.display = crate::board_state::privacy::BoardDisplayMetadata::private(
+            vec![1; 32],
+            [2u8; 12],
+            10,
+            None,
+            1,
+        );
         next_cfg.configuration_version += 1;
         next_cfg.updated_at = t1 + Duration::from_secs(10);
         let auth_cfg = AuthorizedConfigurationV1::new(next_cfg, &owner_sk);

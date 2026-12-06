@@ -43,12 +43,19 @@ param(
     # example a tunnel to the Oracle node (7511). The default node is always
     # published first.
     [int[]]$ExtraApiPorts = @(),
-    [string]$StateDir = (Join-Path $env:APPDATA 'fora'),
-    [string]$TargetDir = (Join-Path $PSScriptRoot 'target\dx-fast')
+    [string]$StateDir = $(
+        $cfgRoot = if ($env:APPDATA) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
+        Join-Path $cfgRoot 'fora'
+    ),
+    [string]$TargetDir = (Join-Path $PSScriptRoot 'target/dx-fast')
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
+$isWin = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$localAppDataDir = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $homeDir '.local/share' }
+$tempDir = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
 
 function Find-Tool {
     param(
@@ -67,42 +74,49 @@ function Find-Tool {
     return $null
 }
 
-# PowerShell can treat an extensionless binary as a document. Copy it to a
-# .exe so the call is a native executable.
+# PowerShell on Windows can treat an extensionless binary as a document. Copy it
+# to a .exe so the call is a native executable.
 function Ensure-Exe {
     param([string]$Path, [string]$Name)
-    if (-not $Path) { return $Path }
+    if (-not $Path -or -not $isWin) { return $Path }
     if ($Path -match '\.exe$') { return $Path }
-    $copy = Join-Path $env:TEMP "$Name-fast-deploy.exe"
+    $copy = Join-Path $tempDir "$Name-fast-deploy.exe"
     Copy-Item $Path $copy -Force
     return $copy
 }
 
-# dx and fdev live outside PATH on this machine.
-$dx = Find-Tool -Name 'dx' -Candidates @(
-    (Join-Path $env:USERPROFILE 'code\freenet\bin\dx'),
-    (Join-Path $env:USERPROFILE '.cargo\bin\dx.exe')
+# dx and fdev may live outside PATH.
+$dxCandidates = @(
+    (Join-Path $homeDir 'code/freenet/bin/dx'),
+    (Join-Path $homeDir '.cargo/bin/dx.exe'),
+    (Join-Path $homeDir '.cargo/bin/dx')
 )
-$fdev = Find-Tool -Name 'fdev' -Candidates @(
-    (Join-Path $env:LOCALAPPDATA 'freenet\bin\fdev.exe'),
-    (Join-Path $env:USERPROFILE '.cargo\bin\fdev.exe'),
-    (Join-Path $env:USERPROFILE 'code\freenet\bin\fdev')
+$fdevCandidates = @(
+    (Join-Path $localAppDataDir 'freenet/bin/fdev.exe'),
+    (Join-Path $homeDir '.cargo/bin/fdev.exe'),
+    (Join-Path $homeDir '.cargo/bin/fdev'),
+    (Join-Path $homeDir 'code/freenet/bin/fdev')
 )
-$webContainerTool = Find-Tool -Name 'web-container-tool' -Candidates @(
-    (Join-Path $env:TEMP 'web-container-tool.exe'),
-    (Join-Path $repoRoot '..\freenet-shared\target\release\web-container-tool.exe'),
-    (Join-Path $repoRoot '..\freenet-shared\web-container-tool\target\release\web-container-tool.exe'),
-    (Join-Path $repoRoot '..\freenet-shared\web-container-tool\target\debug\web-container-tool.exe')
+$webContainerCandidates = @(
+    (Join-Path $tempDir 'web-container-tool.exe'),
+    (Join-Path $repoRoot '../freenet-shared/target/release/web-container-tool.exe'),
+    (Join-Path $repoRoot '../freenet-shared/target/release/web-container-tool'),
+    (Join-Path $repoRoot '../freenet-shared/web-container-tool/target/release/web-container-tool.exe'),
+    (Join-Path $repoRoot '../freenet-shared/web-container-tool/target/debug/web-container-tool.exe')
 )
-$npm = Find-Tool -Name 'npm' -Candidates @(
-    (Join-Path $env:ProgramFiles 'nodejs\npm.cmd'),
-    (Join-Path $env:USERPROFILE 'AppData\Roaming\npm\npm.cmd')
-)
+$npmCandidates = @()
+if ($env:ProgramFiles) { $npmCandidates += (Join-Path $env:ProgramFiles 'nodejs/npm.cmd') }
+if ($env:APPDATA) { $npmCandidates += (Join-Path $env:APPDATA 'npm/npm.cmd') }
+
+$dx = Find-Tool -Name 'dx' -Candidates $dxCandidates
+$fdev = Find-Tool -Name 'fdev' -Candidates $fdevCandidates
+$webContainerTool = Find-Tool -Name 'web-container-tool' -Candidates $webContainerCandidates
+$npm = Find-Tool -Name 'npm' -Candidates $npmCandidates
 
 if (-not $dx) { throw "dx not found. Install dioxus-cli." }
 if (-not $fdev) { throw "fdev not found. Install it or run deploy-tool deploy once." }
 if (-not $webContainerTool) {
-    throw "web-container-tool not found. Run deploy-tool deploy once (it extracts the tool to %TEMP%), or build it from freenet-shared."
+    throw "web-container-tool not found. Run deploy-tool deploy once (it extracts the tool to temp), or build it from freenet-shared."
 }
 $dx = Ensure-Exe -Path $dx -Name 'dx'
 $fdev = Ensure-Exe -Path $fdev -Name 'fdev'
@@ -139,6 +153,8 @@ if ($chosenVersion -le 0) {
     throw "Version file is missing or invalid. Pass -Version."
 }
 
+$buildProfile = if ($Production) { "release" } elseif ($DevBuild) { "wasm-dev" } else { "release-fast" }
+
 $contractId = (& $fdev get-contract-id --code $contractWasm --parameters $parameters).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $contractId) {
     throw "fdev get-contract-id failed (exit $LASTEXITCODE) or returned an empty contract id."
@@ -147,40 +163,62 @@ if ($LASTEXITCODE -ne 0 -or -not $contractId) {
 Write-Host "Deploying version $chosenVersion to $contractId"
 Write-Host "  target dir: $TargetDir"
 
-# Skip the whole build and publish when nothing changed since the last bundle.
-if ($SkipIfUnchanged) {
+# Skip the whole build and publish when nothing changed since the last bundle for the requested profile.
+if ($SkipIfUnchanged -and ($Version -le 0 -or $Version -le $savedVersion)) {
     $bundleIndex = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
-        Where-Object { Test-Path (Join-Path $_.FullName 'index.html') } |
+        Where-Object {
+            $_.FullName -match "[\\/]$buildProfile[\\/]web[\\/]public$" -and
+            (Test-Path (Join-Path $_.FullName 'index.html'))
+        } |
         Sort-Object { (Get-Item (Join-Path $_.FullName 'index.html')).LastWriteTime } -Descending |
         Select-Object -First 1
     if ($bundleIndex) {
         $lastBuild = (Get-Item (Join-Path $bundleIndex.FullName 'index.html')).LastWriteTime
         $inputDirs = @(
-            'ui\src', 'ui\assets', 'ui\public', 'ui\i18n', 'common\src',
-            'fora-contract\src', 'fora-delegate\src',
-            'fora-blob-core\src', 'fora-blob\src',
-            'dm-core\src', 'dm-contract\src', 'dm-inbox-contract\src', 'dm-delegate\src',
-            'topic-core\src', 'topic-contract\src',
-            'section-contract\src', 'activity-contract\src',
-            'moderation-contract\src', 'profile-contract\src',
-            'member-contract\src', 'secret-contract\src', 'directory-core\src', 'directory-contract\src',
-            'vault-core\src', 'vault-contract\src'
+            'ui/src', 'ui/assets', 'ui/public', 'ui/i18n', 'common/src',
+            'fora-contract/src', 'fora-delegate/src',
+            'fora-blob-core/src', 'fora-blob/src',
+            'dm-core/src', 'dm-contract/src', 'dm-inbox-contract/src', 'dm-delegate/src',
+            'topic-core/src', 'topic-contract/src',
+            'section-contract/src', 'activity-contract/src',
+            'moderation-contract/src', 'profile-contract/src',
+            'member-contract/src', 'secret-contract/src', 'directory-core/src', 'directory-contract/src',
+            'vault-core/src', 'vault-contract/src'
         ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
         $newestInput = Get-ChildItem $inputDirs -Recurse -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
-        $rootFiles = @(
+        $manifestPaths = @(
             'Cargo.toml',
             'Cargo.lock',
             'legacy_delegates.toml',
             'legacy_dm_delegates.toml',
             'legacy_contracts.toml',
-            'ui\build.rs',
-            'ui\Cargo.toml',
-            'ui\Dioxus.toml'
-        ) |
+            'ui/build.rs',
+            'ui/Cargo.toml',
+            'ui/Dioxus.toml',
+            'ui/package.json',
+            'ui/package-lock.json',
+            'common/Cargo.toml',
+            'fora-blob-core/Cargo.toml',
+            'dm-core/Cargo.toml',
+            'topic-core/Cargo.toml',
+            'directory-core/Cargo.toml',
+            'vault-core/Cargo.toml'
+        )
+        foreach ($contractDir in @(
+            'fora-contract', 'fora-delegate', 'fora-blob',
+            'dm-contract', 'dm-inbox-contract', 'dm-delegate',
+            'topic-contract', 'section-contract', 'activity-contract',
+            'moderation-contract', 'profile-contract', 'member-contract',
+            'secret-contract', 'directory-contract', 'vault-contract'
+        )) {
+            $manifestPaths += "$contractDir/Cargo.toml"
+            $manifestPaths += "$contractDir/Cargo.lock"
+        }
+        $rootFiles = $manifestPaths |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
         $newestRoot = $rootFiles |
@@ -189,7 +227,7 @@ if ($SkipIfUnchanged) {
             Select-Object -First 1
         if ((-not $newestInput -or $newestInput.LastWriteTime -le $lastBuild) -and
             (-not $newestRoot -or $newestRoot -le $lastBuild)) {
-            Write-Host "No source changes since the last bundle; nothing to deploy."
+            Write-Host "No source changes since the last $buildProfile bundle; nothing to deploy."
             return
         }
     }
@@ -204,13 +242,16 @@ if (-not $SkipCss) {
 }
 
 New-Item -ItemType Directory -Force $TargetDir | Out-Null
+$prevCargoTargetDir = $env:CARGO_TARGET_DIR
+$prevWebContainerVersion = $env:WEB_CONTAINER_VERSION
+$prevRustcWrapper = $env:RUSTC_WRAPPER
+$prevProjectId = $env:PROJECT_ID
+try {
 $env:CARGO_TARGET_DIR = $TargetDir
 $env:WEB_CONTAINER_VERSION = "$chosenVersion"
 if (-not $env:RUSTC_WRAPPER -and (Get-Command 'sccache' -ErrorAction SilentlyContinue)) {
     $env:RUSTC_WRAPPER = 'sccache'
 }
-
-$buildProfile = if ($Production) { "release" } elseif ($DevBuild) { "wasm-dev" } else { "release-fast" }
 
 # Rebuild the bundled contract/delegate only when their sources or the shared
 # common crate changed. The UI embeds these wasm files, so they must match the
@@ -400,13 +441,17 @@ Set-Content -Path $versionFile -Value ($chosenVersion + 1)
 
 Write-Host "Publishing..."
 & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $StateDir -Fdev $fdev
-if ($LASTEXITCODE -ne 0) { throw "publish-only failed." }
 
 foreach ($apiPort in $ExtraApiPorts) {
     if ($apiPort -le 0) { continue }
     Write-Host "Publishing to API port $apiPort..."
     & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $StateDir -Fdev $fdev -ApiPort $apiPort
-    if ($LASTEXITCODE -ne 0) { throw "publish-only failed for API port $apiPort." }
 }
 
 Write-Host "Deployed version $chosenVersion."
+} finally {
+    if ($null -eq $prevCargoTargetDir) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevCargoTargetDir }
+    if ($null -eq $prevWebContainerVersion) { Remove-Item Env:WEB_CONTAINER_VERSION -ErrorAction SilentlyContinue } else { $env:WEB_CONTAINER_VERSION = $prevWebContainerVersion }
+    if ($null -eq $prevRustcWrapper) { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue } else { $env:RUSTC_WRAPPER = $prevRustcWrapper }
+    if ($null -eq $prevProjectId) { Remove-Item Env:PROJECT_ID -ErrorAction SilentlyContinue } else { $env:PROJECT_ID = $prevProjectId }
+}

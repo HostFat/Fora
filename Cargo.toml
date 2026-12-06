@@ -45,7 +45,6 @@ bs58 = "0.5.1"
 
 # Utilities
 rand = { version = "0.8.5", features = ["getrandom"], default-features = true }
-getrandom = { version = "0.2.16", features = ["js"] }
 base64 = "0.22.1"
 data-encoding = "2.3.3"
 chrono = { version = "0.4", features = ["serde"] }
@@ -149,9 +148,3 @@ opt-level = 2
 
 [profile.test.package.blake3]
 opt-level = 2
-
-[profile.server-dev]
-inherits = "dev"
-
-[profile.android-dev]
-inherits = "dev"
