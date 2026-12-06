@@ -76,7 +76,8 @@ pub enum SynchronizerMessage {
     /// Sent to refresh all board states after reconnection (e.g., after sleep/wake)
     /// This fetches current state for all boards to catch any updates missed during suspension
     RefreshAllBoards,
-    ApiResponse(Result<HostResponse, SynchronizerError>),
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    ApiResponse(Box<Result<HostResponse, SynchronizerError>>),
     AcceptInvitation,
 }
 
@@ -91,6 +92,7 @@ pub struct FreenetSynchronizer {
 pub enum SynchronizerStatus {
     Disconnected,
     Connecting,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Connected,
     Error(String),
 }
@@ -561,7 +563,7 @@ impl FreenetSynchronizer {
                     }
                     SynchronizerMessage::ApiResponse(response) => {
                         debug!("Received API response");
-                        match response {
+                        match *response {
                             Ok(host_response) => {
                                 let is_not_found = matches!(
                                     &host_response,

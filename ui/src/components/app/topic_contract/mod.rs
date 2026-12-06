@@ -80,29 +80,29 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// append-only post page).
 #[derive(Clone, Debug)]
 pub enum TopicPartState {
-    Head(TopicStateV1),
-    Page(TopicPageStateV1),
+    Head(Box<TopicStateV1>),
+    Page(Box<TopicPageStateV1>),
 }
 
 impl TopicPartState {
     pub fn empty_for_part(part: u32) -> Self {
         if part == 0 {
-            Self::Head(TopicStateV1::default())
+            Self::Head(Box::default())
         } else {
-            Self::Page(TopicPageStateV1::default())
+            Self::Page(Box::default())
         }
     }
 
     pub fn as_head(&self) -> Option<&TopicStateV1> {
         match self {
-            Self::Head(state) => Some(state),
+            Self::Head(state) => Some(state.as_ref()),
             Self::Page(_) => None,
         }
     }
 
     pub fn as_page(&self) -> Option<&TopicPageStateV1> {
         match self {
-            Self::Page(page) => Some(page),
+            Self::Page(page) => Some(page.as_ref()),
             Self::Head(_) => None,
         }
     }
@@ -294,10 +294,6 @@ pub fn resubscribe_active_topics() {}
 /// disconnect so live replies and updates resume immediately after reconnect.
 #[cfg(target_arch = "wasm32")]
 pub fn resubscribe_active_topics() {
-    #[cfg(feature = "no-sync")]
-    {
-        return;
-    }
     #[cfg(not(feature = "no-sync"))]
     {
         let active_owner = crate::components::app::CURRENT_BOARD.peek().owner_key;
@@ -476,7 +472,7 @@ pub fn topic_state(
 /// Convenience accessor for the topic head (`part == 0`).
 pub fn topic_head(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> {
     topic_state(owner, topic_id, 0).and_then(|state| match state {
-        TopicPartState::Head(head) => Some(head),
+        TopicPartState::Head(head) => Some(*head),
         TopicPartState::Page(_) => None,
     })
 }
@@ -487,7 +483,7 @@ fn topic_head_peek(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1>
         .peek()
         .get(key.id())
         .and_then(|conversation| match &conversation.state {
-            TopicPartState::Head(head) => Some(head.clone()),
+            TopicPartState::Head(head) => Some(head.as_ref().clone()),
             TopicPartState::Page(_) => None,
         })
 }
@@ -589,7 +585,7 @@ pub fn seed_topic_head(owner: KeySetId, topic_id: MessageId, state: TopicStateV1
             TopicConversation {
                 key,
                 params: TopicParamsV1::new(owner, *topic_id.as_bytes(), 0),
-                state: TopicPartState::Head(state),
+                state: TopicPartState::Head(Box::new(state)),
                 synced: true,
                 last_used: system_time_ms(get_current_system_time()),
             },
@@ -964,7 +960,7 @@ pub async fn continue_topic(
             TopicConversation {
                 key,
                 params: next_params.clone(),
-                state: TopicPartState::Page(next_page.clone()),
+                state: TopicPartState::Page(Box::new(next_page.clone())),
                 synced: false,
                 last_used: now,
             },
@@ -1397,7 +1393,7 @@ where
             TopicConversation {
                 key: prepared.key,
                 params: prepared.params.clone(),
-                state: TopicPartState::Head(prepared.state.clone()),
+                state: TopicPartState::Head(Box::new(prepared.state.clone())),
                 synced: false,
                 last_used: system_time_ms(get_current_system_time()),
             },
@@ -1479,14 +1475,14 @@ async fn ensure_part_for_new_post(
         TopicPartState::Head(head) => {
             head.is_closed_part()
                 || head.posts.len() >= DEFAULT_TOPIC_PAGE_SIZE
-                || encode(head)
+                || encode(head.as_ref())
                     .map(|bytes| bytes.len() >= fora_topic_core::MAX_TOPIC_STATE_BYTES * 7 / 8)
                     .unwrap_or(false)
         }
         TopicPartState::Page(page) => {
             page.is_closed_part()
                 || page.is_full()
-                || encode(page)
+                || encode(page.as_ref())
                     .map(|bytes| bytes.len() >= MAX_TOPIC_PAGE_BYTES * 7 / 8)
                     .unwrap_or(false)
         }
@@ -1613,8 +1609,8 @@ async fn publish_prepared_reply(
 ) -> Result<(), String> {
     let contract_id = prepared.contract_id;
     match prepared.delta {
-        PreparedReplyDelta::Head(delta) => publish_topic_delta(contract_id, delta).await?,
-        PreparedReplyDelta::Page(delta) => publish_topic_page_delta(contract_id, delta).await?,
+        PreparedReplyDelta::Head(delta) => publish_topic_delta(contract_id, *delta).await?,
+        PreparedReplyDelta::Page(delta) => publish_topic_page_delta(contract_id, *delta).await?,
     }
     let mut read_at = system_time_ms(get_current_system_time());
     if let Some(activity) = prepared.activity {
@@ -1970,12 +1966,14 @@ where
     let required_creation_pow = required_topic_creation_pow(owner, section);
     let post_pow_nonce = if required_creation_pow > 0 {
         let (pow_nonce, _) = crate::util::pow_miner::mine_post_pow(
-            owner,
-            topic_id_bytes,
-            author,
-            now,
-            nonce,
-            required_creation_pow,
+            crate::util::pow_miner::PostPowTarget {
+                board_owner: owner,
+                topic_id: topic_id_bytes,
+                author,
+                created_at: now,
+                post_nonce: nonce,
+                min_bits: required_creation_pow,
+            },
             cancel,
             on_progress,
         )
@@ -2071,8 +2069,8 @@ where
 }
 
 enum PreparedReplyDelta {
-    Head(TopicDeltaV1),
-    Page(TopicPageDeltaV1),
+    Head(Box<TopicDeltaV1>),
+    Page(Box<TopicPageDeltaV1>),
 }
 
 struct PreparedReply {
@@ -2144,12 +2142,14 @@ where
     let required_pow = required_reply_pow(owner, topic_id, part);
     let post_pow_nonce = if required_pow > 0 {
         let (pow_nonce, _) = crate::util::pow_miner::mine_post_pow(
-            owner,
-            *topic_id.as_bytes(),
-            author,
-            now,
-            nonce,
-            required_pow,
+            crate::util::pow_miner::PostPowTarget {
+                board_owner: owner,
+                topic_id: *topic_id.as_bytes(),
+                author,
+                created_at: now,
+                post_nonce: nonce,
+                min_bits: required_pow,
+            },
             cancel,
             on_progress,
         )
@@ -2206,18 +2206,18 @@ where
         None
     };
     let delta = match &conversation.state {
-        TopicPartState::Head(_) => PreparedReplyDelta::Head(TopicDeltaV1 {
+        TopicPartState::Head(_) => PreparedReplyDelta::Head(Box::new(TopicDeltaV1 {
             posts: vec![authorized],
             participants,
             authority: bundled_authority,
             ..Default::default()
-        }),
-        TopicPartState::Page(_) => PreparedReplyDelta::Page(TopicPageDeltaV1 {
+        })),
+        TopicPartState::Page(_) => PreparedReplyDelta::Page(Box::new(TopicPageDeltaV1 {
             posts: vec![authorized],
             participants,
             authority: bundled_authority,
             ..Default::default()
-        }),
+        })),
     };
 
     // Activity hint for the board list. If the board update fails the reply is
@@ -2590,7 +2590,7 @@ async fn send_topic_delta_bytes(
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, key, bytes);
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(feature = "no-sync"))]
@@ -2663,7 +2663,7 @@ async fn publish_topic_delta(
         (
             conversation.params.board_owner,
             conversation.key,
-            TopicPartState::Head(next_head),
+            TopicPartState::Head(Box::new(next_head)),
             bytes,
         )
     };
@@ -2697,7 +2697,7 @@ async fn publish_topic_page_delta(
         (
             conversation.params.board_owner,
             conversation.key,
-            TopicPartState::Page(next_page),
+            TopicPartState::Page(Box::new(next_page)),
             bytes,
         )
     };
@@ -2836,7 +2836,7 @@ async fn wait_topic_synced(contract_id: ContractInstanceId) -> Result<(), String
                 conversation.synced = true;
             }
         });
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -2887,7 +2887,7 @@ fn apply_topic_update_notification(
                 decode_state(bytes.as_ref()).and_then(|incoming| {
                     if head.header.is_none() {
                         incoming.verify(&params)?;
-                        *head = incoming;
+                        **head = incoming;
                         Ok(())
                     } else {
                         head.merge(&params, &incoming)
@@ -2908,7 +2908,7 @@ fn apply_topic_update_notification(
                 ok = decode_state(state.as_ref()).and_then(|incoming| {
                     if head.header.is_none() {
                         incoming.verify(&params)?;
-                        *head = incoming;
+                        **head = incoming;
                         Ok(())
                     } else {
                         head.merge(&params, &incoming)
@@ -2927,7 +2927,7 @@ fn apply_topic_update_notification(
                 decode_page_state(bytes.as_ref()).and_then(|incoming| {
                     if page.header.is_none() {
                         incoming.verify(&params)?;
-                        *page = incoming;
+                        **page = incoming;
                         Ok(())
                     } else {
                         page.merge(&params, &incoming)
@@ -2949,7 +2949,7 @@ fn apply_topic_update_notification(
                 ok = decode_page_state(state.as_ref()).and_then(|incoming| {
                     if page.header.is_none() {
                         incoming.verify(&params)?;
-                        *page = incoming;
+                        **page = incoming;
                         Ok(())
                     } else {
                         page.merge(&params, &incoming)
@@ -3005,11 +3005,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             let decoded = if part == 0 {
                 let head = decode_state(state.as_ref())
                     .map_err(|error| format!("decode topic state: {error}"))?;
-                TopicPartState::Head(head)
+                TopicPartState::Head(Box::new(head))
             } else {
                 let page = decode_page_state(state.as_ref())
                     .map_err(|error| format!("decode topic page state: {error}"))?;
-                TopicPartState::Page(page)
+                TopicPartState::Page(Box::new(page))
             };
             let mut rejected: Option<String> = None;
             TOPIC_CACHE.with_mut(|topics| {
@@ -3177,7 +3177,7 @@ async fn send_contract_request(request: ContractRequest<'static>) -> Result<(), 
     #[cfg(feature = "no-sync")]
     {
         let _ = request;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {

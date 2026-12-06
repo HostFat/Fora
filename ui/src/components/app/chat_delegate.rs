@@ -156,35 +156,25 @@ pub fn generate_request_id() -> RequestId {
     REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+type PendingDelegateWaiter = (
+    u64,
+    oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
+);
+type PendingDelegateWaiterMap = HashMap<Vec<u8>, std::collections::VecDeque<PendingDelegateWaiter>>;
+type PendingLegacyDelegateWaiterMap =
+    HashMap<([u8; 32], Vec<u8>), std::collections::VecDeque<PendingDelegateWaiter>>;
+
 /// Registry for pending delegate requests.
 /// Uses a FIFO queue per (operation, key) tagged with a unique waiter ID so
 /// concurrent requests never overwrite or cancel each other on timeout/error.
-static PENDING_REQUESTS: std::sync::LazyLock<
-    Mutex<
-        HashMap<
-            Vec<u8>,
-            std::collections::VecDeque<(
-                u64,
-                oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
-            )>,
-        >,
-    >,
-> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_REQUESTS: std::sync::LazyLock<Mutex<PendingDelegateWaiterMap>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Registry for pending legacy delegate migration requests, isolated from
 /// current-delegate `PENDING_REQUESTS` and keyed by `(delegate_key, op_key)` so
 /// responses from an older delegate generation never collide with current ops.
-static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<
-    Mutex<
-        HashMap<
-            ([u8; 32], Vec<u8>),
-            std::collections::VecDeque<(
-                u64,
-                oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
-            )>,
-        >,
-    >,
-> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<Mutex<PendingLegacyDelegateWaiterMap>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Tracks `(board_key -> verifying_key)` pairs already mirrored into the current
 /// `fora-delegate`'s `signing_key:*` store so repeated saves do not spam IPC,

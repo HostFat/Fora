@@ -779,18 +779,17 @@ pub fn reload_app(target_hash: Option<&str>) {
 }
 
 /// Compute viewport-clamped `(left, top)` coordinates for a `position: fixed`
-/// popover anchored to a button's bounding box, flipping vertically whenever
-/// there is not enough space on the preferred side.
+/// popover anchored to a button's bounding box `(rect_left, rect_top, rect_bottom)`,
+/// flipping vertically whenever there is not enough space on the preferred side.
 pub fn compute_anchored_popover_coords(
-    rect_left: f64,
-    rect_top: f64,
-    rect_bottom: f64,
-    viewport_width: f64,
-    viewport_height: f64,
-    popover_width: f64,
-    popover_height: f64,
+    anchor_rect: (f64, f64, f64),
+    viewport: (f64, f64),
+    popover: (f64, f64),
     prefer_above: bool,
 ) -> (f64, f64) {
+    let (rect_left, rect_top, rect_bottom) = anchor_rect;
+    let (viewport_width, viewport_height) = viewport;
+    let (popover_width, popover_height) = popover;
     let margin = 8.0;
     let gap = 6.0;
     let max_left = (viewport_width - popover_width - margin).max(margin);
@@ -858,13 +857,9 @@ pub fn anchored_popover_style_ex(
                     rect.left()
                 };
                 let (left, top) = compute_anchored_popover_coords(
-                    anchor_left,
-                    rect.top(),
-                    rect.bottom(),
-                    vw,
-                    vh,
-                    popover_width,
-                    popover_height,
+                    (anchor_left, rect.top(), rect.bottom()),
+                    (vw, vh),
+                    (popover_width, popover_height),
                     prefer_above,
                 );
                 return format!(
@@ -1317,6 +1312,9 @@ pub fn format_short_member_id(id: &str) -> String {
     format!("{prefix}...{suffix}")
 }
 
+pub type InvitedMemberSummary = (MemberId, String, bool, bool);
+pub type InviteProvenanceSummary = (Option<String>, Vec<InvitedMemberSummary>);
+
 /// Invite provenance and accountability summary for one member on a board:
 /// - `how_joined`: human-readable description of who invited them (personal invite or invite link + creator)
 /// - `invited_members`: `(member_id, nickname, is_banned, is_suspended)` for members they personally invited
@@ -1324,7 +1322,7 @@ pub fn format_short_member_id(id: &str) -> String {
 pub fn invite_provenance_summary(
     board: &crate::board_data::BoardData,
     target: MemberId,
-) -> (Option<String>, Vec<(MemberId, String, bool, bool)>) {
+) -> InviteProvenanceSummary {
     let params = fora_core::board_state::ChatBoardParametersV1 {
         owner: board.owner_vk,
     };
@@ -1546,14 +1544,20 @@ mod share_url_tests {
     fn anchored_popover_flips_below_when_near_top_and_clamps_horizontally() {
         // Button near top-right of a 360x640 mobile viewport: should flip below and clamp left.
         let (left, top) = compute_anchored_popover_coords(
-            300.0, 90.0, 118.0, 360.0, 640.0, 164.0, 168.0, true,
+            (300.0, 90.0, 118.0),
+            (360.0, 640.0),
+            (164.0, 168.0),
+            true,
         );
         assert_eq!(left, 360.0 - 164.0 - 8.0);
         assert_eq!(top, 118.0 + 6.0);
 
         // Button near bottom of viewport: should open above.
         let (left2, top2) = compute_anchored_popover_coords(
-            40.0, 560.0, 588.0, 360.0, 640.0, 164.0, 168.0, true,
+            (40.0, 560.0, 588.0),
+            (360.0, 640.0),
+            (164.0, 168.0),
+            true,
         );
         assert_eq!(left2, 40.0);
         assert_eq!(top2, 560.0 - 168.0 - 6.0);

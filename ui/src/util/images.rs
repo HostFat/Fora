@@ -97,20 +97,22 @@ pub fn image_object_url(bytes: &[u8], mime: &str) -> Option<String> {
 /// `(plaintext_sha, uploader_vk, owner_founding, owner_current)` so unsealed
 /// uploads are never reused across different boards or identities.
 type UploadCacheKey = ([u8; 32], [u8; 32], [u8; 32], [u8; 32]);
+type UploadedImageMap = HashMap<UploadCacheKey, ([u8; 32], u32)>;
+type PendingBlobPutMap = HashMap<[u8; 32], Vec<oneshot::Sender<()>>>;
+type PendingBlobGetMap = HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>;
 
-static UPLOADED_IMAGES: LazyLock<Mutex<HashMap<UploadCacheKey, ([u8; 32], u32)>>> =
+static UPLOADED_IMAGES: LazyLock<Mutex<UploadedImageMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Blob contracts whose PUT the node has not acknowledged yet. Multiple
 /// concurrent transfers for the same content-addressed instance share the key
 /// so every waiter is notified rather than cancelling earlier waiters.
-static PENDING_BLOB_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<()>>>>> =
+static PENDING_BLOB_PUTS: LazyLock<Mutex<PendingBlobPutMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Blob states one or more chunk assemblers or callers are waiting for.
-static PENDING_BLOB_GETS: LazyLock<
-    Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_BLOB_GETS: LazyLock<Mutex<PendingBlobGetMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Manifests currently assembling chunks so the top-level `request_image`
 /// timeout does not fail an in-progress multi-chunk download.
@@ -173,6 +175,13 @@ pub struct BlobCopy {
     pub chunks: Vec<BlobCopy>,
 }
 
+pub struct ImageUploadPayload {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Upload one image and return its contract instance id and hash.
 ///
 /// The caller stores the returned id in the message; the bytes stay in their
@@ -180,16 +189,19 @@ pub struct BlobCopy {
 /// points to its manifest. With `secret`, the payload is sealed with the board
 /// or section key before it leaves the client.
 pub async fn upload_image(
-    bytes: Vec<u8>,
-    mime: String,
-    width: u32,
-    height: u32,
+    payload: ImageUploadPayload,
     uploader: &ForaSigningKey,
     owner_founding: KeySetId,
     owner_current: KeySetId,
     secret: Option<([u8; 32], u32)>,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<([u8; 32], [u8; 32], u32, Option<BlobCopy>), String> {
+    let ImageUploadPayload {
+        bytes,
+        mime,
+        width,
+        height,
+    } = payload;
     let plaintext_sha = image_sha256(&bytes);
     let cache_key: UploadCacheKey = (
         plaintext_sha,

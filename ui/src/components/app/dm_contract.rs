@@ -1781,7 +1781,7 @@ pub async fn remove_conversation(contract_id: ContractInstanceId) -> Result<(), 
     });
     #[cfg(feature = "no-sync")]
     {
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {

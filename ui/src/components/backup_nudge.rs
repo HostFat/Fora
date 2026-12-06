@@ -16,7 +16,7 @@ use dioxus::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackupNudgeMode {
     HdMasterSeed { context: String },
-    StandaloneKey { label: String, words: [String; 24] },
+    StandaloneKey { label: String, words: Box<[String; 24]> },
 }
 
 pub static BACKUP_NUDGE: GlobalSignal<Option<BackupNudgeMode>> = Global::new(|| None);
@@ -35,7 +35,7 @@ pub fn trigger_hd_nudge(context: impl Into<String>) {
 /// Immediately display the dedicated 24-word recovery phrase for a standalone
 /// identity or board owner key (not covered by the Master Seed or Personal Vault).
 pub fn show_standalone_phrase(label: impl Into<String>, seed: [u8; 32]) {
-    let words = encode_seed_24_word_list(&seed);
+    let words = Box::new(encode_seed_24_word_list(&seed));
     let label = label.into();
     crate::util::defer(move || {
         *BACKUP_NUDGE.write() = Some(BackupNudgeMode::StandaloneKey { label, words });

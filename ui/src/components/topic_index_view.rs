@@ -192,9 +192,7 @@ pub fn TopicIndexView(
 
     let board = use_memo(move || {
         let current = CURRENT_BOARD.read();
-        let Some(key) = current.owner_key else {
-            return None;
-        };
+        let key = current.owner_key?;
         BOARDS
             .read()
             .map
@@ -400,8 +398,8 @@ pub fn TopicIndexView(
             }
         }
     }
-    let section_stats =
-        |sec_id: MessageId| -> (usize, usize, Option<(String, String)>, Vec<(MessageId, String)>) {
+    type SectionStatsTuple = (usize, usize, Option<(String, String)>, Vec<(MessageId, String)>);
+    let section_stats = |sec_id: MessageId| -> SectionStatsTuple {
             let (count, unread, newest_ts, newest_author) = section_agg
                 .get(&sec_id)
                 .copied()

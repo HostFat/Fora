@@ -135,7 +135,7 @@ pub async fn load_moderation(
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, section);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -650,7 +650,7 @@ async fn send_delta(
             }
         });
         let _ = (already_synced, key, owner, section, next_state);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     if already_synced {

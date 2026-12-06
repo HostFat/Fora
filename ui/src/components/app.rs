@@ -1,25 +1,45 @@
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod chat_delegate;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod contract_migration;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod directory_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod dm_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod dm_delegate;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod dm_inbox_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod ghostkey;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod viso_client;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod activity_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod moderation_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod profile_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod member_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod secret_contract;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod section_contract;
 pub mod search_index;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod topic_contract;
 pub mod document_title;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod freenet_api;
+#[cfg(all(target_arch = "wasm32", any(debug_assertions, feature = "example-data")))]
 pub mod notifications;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod sync_info;
 pub mod toasts;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod web_update;
 
 use super::{admin_view::AdminView, board_list::BoardList, members::MembersView, top_bar::TopBar};
@@ -988,6 +1008,7 @@ struct UiPrefsSnapshot {
 }
 
 impl UiPrefsSnapshot {
+    #[cfg_attr(feature = "no-sync", allow(dead_code))]
     fn is_all_default(&self) -> bool {
         self.theme == AppTheme::D1
             && self.reading_width == ReadingWidth::Full
@@ -1029,6 +1050,7 @@ impl UiPrefsSnapshot {
     }
 }
 
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 fn merge_ui_prefs(
     current: UiPrefsSnapshot,
     loaded: Option<PersistedUiPrefs>,
@@ -1218,6 +1240,7 @@ fn mark_ui_pref_dirty_and_persist(bit: u16) {
 
 /// Apply persisted UI preferences restored from the chat delegate (survives
 /// reloads inside Freenet's sandboxed iframe where localStorage is unavailable).
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     let was_loaded = UI_PREFS_LOADED.swap(true, std::sync::atomic::Ordering::SeqCst);
     if was_loaded && raw.is_none() {
@@ -1376,6 +1399,7 @@ pub static KEK_DEGRADED_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 
 /// Inspect a node/delegate error string and surface the persistent KEK-degraded
 /// warning banner if it indicates `SecretStoreError::KekMismatch`.
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub fn report_if_kek_degraded(err: &str) -> bool {
     if !crate::util::is_kek_degraded_error(err) {
         return false;

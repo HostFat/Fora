@@ -128,7 +128,7 @@ pub async fn load_secret_shard(owner: KeySetId, bucket: u16) -> Result<(), Strin
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, bucket);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -570,7 +570,7 @@ pub async fn publish_secret_shard_delta(
             }
         });
         let _ = (already_synced, key, owner, bucket, next_state);
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(feature = "no-sync"))]

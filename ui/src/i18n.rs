@@ -321,42 +321,41 @@ pub fn activate_locale(locale: Locale) {
     if already_loaded {
         let next = I18N_REVISION.peek().wrapping_add(1);
         *I18N_REVISION.write() = next;
-        return;
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    {
+    } else {
+        #[cfg(target_arch = "wasm32")]
         {
-            let mut in_flight = IN_FLIGHT_LOCALES
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !in_flight.insert(locale) {
-                return;
+            {
+                let mut in_flight = IN_FLIGHT_LOCALES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !in_flight.insert(locale) {
+                    return;
+                }
             }
+            crate::util::safe_spawn_local(async move {
+                let fetched = fetch_locale_json(locale).await;
+                IN_FLIGHT_LOCALES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&locale);
+                match fetched {
+                    Ok(map) => {
+                        CATALOGS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(locale, map);
+                        let next = I18N_REVISION.peek().wrapping_add(1);
+                        *I18N_REVISION.write() = next;
+                    }
+                    Err(err) => {
+                        dioxus::logger::tracing::warn!(
+                            "Failed to load i18n catalog for {}: {err}",
+                            locale.code()
+                        );
+                    }
+                }
+            });
         }
-        crate::util::safe_spawn_local(async move {
-            let fetched = fetch_locale_json(locale).await;
-            IN_FLIGHT_LOCALES
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&locale);
-            match fetched {
-                Ok(map) => {
-                    CATALOGS
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(locale, map);
-                    let next = I18N_REVISION.peek().wrapping_add(1);
-                    *I18N_REVISION.write() = next;
-                }
-                Err(err) => {
-                    dioxus::logger::tracing::warn!(
-                        "Failed to load i18n catalog for {}: {err}",
-                        locale.code()
-                    );
-                }
-            }
-        });
     }
 }
 

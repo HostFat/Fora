@@ -118,7 +118,6 @@ pub fn ComposeTopicModal(
     };
 
     let mut trigger_publish = {
-        let navigator = navigator;
         move || {
             let cur_owner = *owner.peek();
             let cur_board_id = board_id.peek().clone();

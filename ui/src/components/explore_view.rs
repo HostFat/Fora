@@ -3,6 +3,7 @@
 //! Displays two independent buckets from the global `fora-directory-contract`:
 //! - `Active Now` (top 50 boards by latest activity)
 //! - `Top (30d)` (top 50 boards by unique daily contributors in the last 30 days)
+//!
 //! Plus client-side search, tag filtering, a "New" boards filter (`first_listed_at`),
 //! and the user's global opt-out toggle for background directory activity pings.
 
@@ -1809,8 +1810,10 @@ mod tests {
 
         // Default unweighted ranking: Board A (5) > Board B (4) > Board C (3) > Board D (2)
         // With max_per_ghostkey = 2, Board C (3rd from fp-same) is dropped!
-        let mut prefs = DirectoryFilterPrefsV1::default();
-        prefs.max_per_ghostkey = 2;
+        let mut prefs = DirectoryFilterPrefsV1 {
+            max_per_ghostkey: 2,
+            ..Default::default()
+        };
         let unweighted = rank_top_30d(&items, &prefs);
         let names: Vec<&str> = unweighted.iter().map(|i| i.entry.listing.name.as_str()).collect();
         assert_eq!(names, vec!["Board A", "Board B", "Board D"]);

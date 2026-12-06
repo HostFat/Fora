@@ -675,7 +675,7 @@ async fn send_legacy_get(instance_id: ContractInstanceId) -> Result<(), String> 
     #[cfg(feature = "no-sync")]
     {
         let _ = instance_id;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -838,7 +838,7 @@ async fn put_carried_forward_state(
     #[cfg(feature = "no-sync")]
     {
         let _ = (kind, params_bytes, state_bytes);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -993,11 +993,15 @@ mod tests {
         let owner = identity_key_set_id(&owner_vk);
         let params = ChatBoardParametersV1 { owner };
 
-        let mut config = Configuration::default();
-        config.owner_member_id = params.owner_id();
-        let mut state = ChatBoardStateV1::default();
-        state.owner_keys = OwnerKeysV1::new(owner_vk);
-        state.configuration = AuthorizedConfigurationV1::new(config, &owner_sk);
+        let config = Configuration {
+            owner_member_id: params.owner_id(),
+            ..Default::default()
+        };
+        let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_vk),
+            configuration: AuthorizedConfigurationV1::new(config, &owner_sk),
+            ..Default::default()
+        };
 
         let params_bytes = to_cbor_vec(&params);
         let state_bytes = to_cbor_vec(&state);

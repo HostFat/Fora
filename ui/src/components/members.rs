@@ -191,6 +191,7 @@ static MEMBER_FAVORITES: GlobalSignal<HashMap<String, HashSet<String>>> =
 static FAVORITES_LOADED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
 static FAVORITES_DIRTY: GlobalSignal<bool> = Global::new(|| false);
 
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub fn is_favorites_loaded() -> bool {
     *FAVORITES_LOADED.peek()
 }
@@ -214,6 +215,7 @@ fn schedule_persist_favorites() {
 
 /// Apply persisted favorite members restored from the chat delegate (survives
 /// reloads inside Freenet's sandboxed iframe where localStorage is unavailable).
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub fn apply_persisted_favorites(raw: Option<Vec<u8>>) {
     if *FAVORITES_LOADED.peek() {
         return;

@@ -62,9 +62,9 @@ static RESTORE_WAITER: LazyLock<Mutex<Option<oneshot::Sender<Option<VaultContrac
     LazyLock::new(|| Mutex::new(None));
 #[cfg(not(feature = "no-sync"))]
 static GAP_PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static PENDING_GAP_PROBES: LazyLock<
-    Mutex<HashMap<ContractInstanceId, (KeySetId, ForaSigningKey, u32, u64)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type PendingGapProbeEntry = (KeySetId, ForaSigningKey, u32, u64);
+static PENDING_GAP_PROBES: LazyLock<Mutex<HashMap<ContractInstanceId, PendingGapProbeEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(not(feature = "no-sync"))]
 struct SyncInFlightGuard;
@@ -163,7 +163,8 @@ fn promote_pending_snapshot() -> u64 {
         .unwrap_or(1)
 }
 
-static CACHED_VAULT_KEY: LazyLock<Mutex<Option<([u8; 32], ContractKey)>>> =
+type CachedVaultKey = ([u8; 32], ContractKey);
+static CACHED_VAULT_KEY: LazyLock<Mutex<Option<CachedVaultKey>>> =
     LazyLock::new(|| Mutex::new(None));
 
 pub fn vault_params(master_seed: &[u8; 32]) -> VaultParametersV1 {
@@ -259,7 +260,7 @@ pub fn notify_vault_get_not_found() {
 pub async fn load_and_subscribe_vault() -> Result<(), String> {
     #[cfg(feature = "no-sync")]
     {
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -552,10 +553,6 @@ fn apply_remote_vault_state_nonblocking(
 
 /// Schedule a debounced (~2.5s) encrypted publish of the Personal Vault.
 pub fn schedule_vault_publish() {
-    #[cfg(feature = "no-sync")]
-    {
-        return;
-    }
     #[cfg(not(feature = "no-sync"))]
     {
         let Some(store) = crate::util::with_runtime(|| HD_STORE.peek().clone()) else {
@@ -581,7 +578,7 @@ pub fn schedule_vault_publish() {
 pub async fn sync_vault_now() -> Result<u64, String> {
     #[cfg(feature = "no-sync")]
     {
-        return Ok(0);
+        Ok(0)
     }
     #[cfg(not(feature = "no-sync"))]
     {

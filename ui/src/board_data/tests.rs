@@ -1649,7 +1649,7 @@ fn test_can_send_message_after_self_sk_update() {
     // With stale key, user should NOT be recognized as a member
     assert_eq!(
         board_data.can_participate(),
-        Err(SendMessageError::UserNotMember)
+        Err(SendMessageError::NotMember)
     );
 
     // After updating self_sk to the invitee's key, user should be a member

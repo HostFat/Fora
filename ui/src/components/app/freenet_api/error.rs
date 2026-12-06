@@ -4,6 +4,7 @@ use thiserror::Error;
 /// Error types for the Freenet synchronizer
 #[derive(Error, Debug, Clone)]
 pub enum SynchronizerError {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     #[error("WebSocket connection error: {0}")]
     WebSocketError(String),
 

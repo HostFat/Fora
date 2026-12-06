@@ -158,7 +158,7 @@ pub async fn load_activity(
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, section);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -542,7 +542,7 @@ pub async fn record_activity(
             }
         });
         let _ = (already_synced, key, owner, section, next_state);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     if already_synced {

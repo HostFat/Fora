@@ -563,13 +563,15 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
         ..Default::default()
     };
 
-    let mut config = Configuration::default();
-    config.display = BoardDisplayMetadata {
-        name: SealedBytes::public(board_name.as_bytes().to_vec()),
-        description: None,
+    let config = Configuration {
+        display: BoardDisplayMetadata {
+            name: SealedBytes::public(board_name.as_bytes().to_vec()),
+            description: None,
+        },
+        owner_member_id: owner_id,
+        updated_at: now,
+        ..Default::default()
     };
-    config.owner_member_id = owner_id;
-    config.updated_at = now;
     board_state.configuration = AuthorizedConfigurationV1::new(config.clone(), owner_sk);
 
     let mut members = MembersV1::default();
@@ -805,7 +807,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     let mut seeded_sections = Vec::new();
     let mut seeded_activities = Vec::new();
     let board_params = ChatBoardParametersV1 { owner: owner_vk };
-    let general_manifest = section_manifest(&owner_sk, &board_state, &general, general_entries);
+    let general_manifest = section_manifest(owner_sk, &board_state, &general, general_entries);
     let general_params = SectionParametersV1 {
         owner: owner_vk,
         section: general.section.id,
@@ -820,7 +822,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     }
 
     if let Some(ref sec) = no_auto {
-        let manifest = section_manifest(&owner_sk, &board_state, sec, Vec::new());
+        let manifest = section_manifest(owner_sk, &board_state, sec, Vec::new());
         let sec_params = SectionParametersV1 {
             owner: owner_vk,
             section: sec.section.id,

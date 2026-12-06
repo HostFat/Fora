@@ -244,7 +244,7 @@ fn start_transfer(
             .iter()
             .any(|member| member.member.id() == membership_id);
         let deactivating = outgoing == OutgoingOwnerAction::Deactivate;
-        if !already_member && !(split_profile && deactivating) {
+        if !(already_member || split_profile && deactivating) {
             delta.members = Some(MembersDelta::new(vec![AuthorizedMember::new(
                 Member {
                     owner_member_id: parameters.owner_id(),

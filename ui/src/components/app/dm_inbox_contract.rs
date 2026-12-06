@@ -1506,7 +1506,7 @@ async fn publish_own_inbox_policy(
     #[cfg(feature = "no-sync")]
     {
         let _ = (already_synced, merged_state, delta, key);
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(feature = "no-sync"))]
@@ -1611,10 +1611,6 @@ async fn maybe_refresh_policy_tags_for_inbox(
 /// Subscribe to and fetch the current user's personal DM inbox for the active
 /// board (and any other loaded boards on this device).
 pub async fn ensure_own_inbox_loaded() {
-    #[cfg(feature = "no-sync")]
-    {
-        return;
-    }
     #[cfg(not(feature = "no-sync"))]
     {
         let identities: Vec<(KeySetId, ForaSigningKey)> = {
@@ -1742,10 +1738,6 @@ pub fn reset_sync_state_on_disconnect() {
 /// Re-subscribe personal DM inboxes and all known DM conversations after a
 /// WebSocket reconnect.
 pub async fn resubscribe_after_reconnect() {
-    #[cfg(feature = "no-sync")]
-    {
-        return;
-    }
     #[cfg(not(feature = "no-sync"))]
     {
         reset_sync_state_on_disconnect();
@@ -1763,10 +1755,6 @@ pub async fn resubscribe_after_reconnect() {
 
 /// Force a lightweight fetch of our own DM inbox(es) (e.g. while Messages page is open).
 pub async fn refresh_own_inbox() {
-    #[cfg(feature = "no-sync")]
-    {
-        return;
-    }
     #[cfg(not(feature = "no-sync"))]
     {
         let own_ids: Vec<ContractInstanceId> = DM_INBOXES

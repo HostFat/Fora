@@ -197,18 +197,30 @@ pub fn prepare_viso_identity_connect(
     (url, pending)
 }
 
+/// Routing endpoints for constructing a Viso Connect redirect URL.
+pub struct VisoConnectEndpoint<'a> {
+    pub viso_site_contract_id: &'a str,
+    pub origin_host: &'a str,
+    pub return_url: &'a str,
+    pub return_base: &'a str,
+    pub canonical_base: &'a str,
+}
+
 /// Build the Viso Connect URL and pending state for binding `viso_pk -> member_id`
 /// (`wd1.<member_id_hex>.<nonce>`) for on-chain `VisoIdentityProofV1` verification.
 pub fn prepare_viso_delegation_connect(
-    viso_site_contract_id: &str,
-    origin_host: &str,
-    return_url: &str,
-    return_base: &str,
-    canonical_base: &str,
+    endpoint: VisoConnectEndpoint<'_>,
     profile_id: String,
     member_id: &MemberId,
     now_ms: u64,
 ) -> (String, PendingVisoConnect) {
+    let VisoConnectEndpoint {
+        viso_site_contract_id,
+        origin_host,
+        return_url,
+        return_base,
+        canonical_base,
+    } = endpoint;
     let mut nonce_bytes = [0u8; 16];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce_bytes);
     let challenge = format!(

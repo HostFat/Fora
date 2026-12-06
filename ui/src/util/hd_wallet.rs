@@ -664,12 +664,12 @@ pub fn build_vault_payload(
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
         .filter(|name| {
-            !name.is_empty()
-                && !(name == "Default Board Name"
-                    && bd.board_state.configuration.configuration.owner_member_id
-                        != fora_core::board_state::member::MemberId::from(&owner_vk)
-                    && bd.board_state.sections.sections.is_empty()
-                    && bd.board_state.topics.entries.is_empty())
+            let is_unsynced_default_name = name == "Default Board Name"
+                && bd.board_state.configuration.configuration.owner_member_id
+                    != fora_core::board_state::member::MemberId::from(&owner_vk)
+                && bd.board_state.sections.sections.is_empty()
+                && bd.board_state.topics.entries.is_empty();
+            !(name.is_empty() || is_unsynced_default_name)
         });
         let updated_at_ms = boards.joined_at.get(&owner_vk).copied().unwrap_or(0);
         vault_boards.push(VaultBoardEntry {

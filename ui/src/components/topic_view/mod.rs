@@ -76,9 +76,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let navigator = navigator();
     let board = use_memo(move || {
         let current = CURRENT_BOARD.read();
-        let Some(key) = current.owner_key else {
-            return None;
-        };
+        let key = current.owner_key?;
         BOARDS
             .read()
             .map
@@ -648,7 +646,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let Some(header) = head.header.as_ref() else {
         return render_load_state(board_id);
     };
-    let head_part_state = topic_contract::TopicPartState::Head(head.clone());
+    let head_part_state = topic_contract::TopicPartState::Head(Box::new(head.clone()));
     let state = if part == 0 {
         head_part_state.clone()
     } else {

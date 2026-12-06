@@ -32,9 +32,10 @@ use std::sync::{LazyLock, Mutex};
 
 static NEXT_VISO_FETCH_ID: AtomicU64 = AtomicU64::new(1);
 
-static PENDING_VISO_FETCHES: LazyLock<
-    Mutex<HashMap<ContractInstanceId, Vec<(u64, oneshot::Sender<Result<Vec<u8>, String>>)>>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type PendingVisoWaiter = (u64, oneshot::Sender<Result<Vec<u8>, String>>);
+
+static PENDING_VISO_FETCHES: LazyLock<Mutex<HashMap<ContractInstanceId, Vec<PendingVisoWaiter>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn remove_viso_waiter(instance_id: &ContractInstanceId, waiter_id: u64) {
     let mut map = PENDING_VISO_FETCHES
@@ -272,11 +273,13 @@ pub async fn start_viso_delegation_connect(
         return Err("Viso site contract ID is empty.".to_string());
     }
     let (url, pending) = prepare_viso_delegation_connect(
-        &viso_id,
-        &origin,
-        &return_url,
-        &return_base,
-        &canonical_base,
+        crate::util::viso::VisoConnectEndpoint {
+            viso_site_contract_id: &viso_id,
+            origin_host: &origin,
+            return_url: &return_url,
+            return_base: &return_base,
+            canonical_base: &canonical_base,
+        },
         profile_id,
         &member_id,
         now_ms_u64(),

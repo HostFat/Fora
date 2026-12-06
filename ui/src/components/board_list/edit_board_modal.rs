@@ -614,10 +614,10 @@ pub fn BoardSettingsContent(
                                     }
                                 }
 
-                                if !editing_board
+                                if editing_board
                                     .read()
                                     .as_ref()
-                                    .is_some_and(|b| b.founding_owner_key().is_some())
+                                    .is_none_or(|b| b.founding_owner_key().is_none())
                                 {
                                     p { class: "text-[11px] text-amber-400",
                                         {t("Public Directory listings must be signed with the forum's founding owner key. This device does not hold the founding key after ownership transfer.")}
@@ -628,10 +628,10 @@ pub fn BoardSettingsContent(
                                     button {
                                         r#type: "button",
                                         disabled: *dir_busy.read()
-                                            || !editing_board
+                                            || editing_board
                                                 .read()
                                                 .as_ref()
-                                                .is_some_and(|b| b.founding_owner_key().is_some()),
+                                                .is_none_or(|b| b.founding_owner_key().is_none()),
                                         class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium transition-colors",
                                         onclick: move |_| {
                                             let desc = dir_desc.read().trim().to_string();
@@ -787,10 +787,10 @@ pub fn BoardSettingsContent(
                                         button {
                                             r#type: "button",
                                             disabled: *dir_busy.read()
-                                                || !editing_board
+                                                || editing_board
                                                     .read()
                                                     .as_ref()
-                                                    .is_some_and(|b| b.founding_owner_key().is_some()),
+                                                    .is_none_or(|b| b.founding_owner_key().is_none()),
                                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-red-500/10 border border-border text-icon-danger text-xs font-medium transition-colors disabled:opacity-50",
                                             onclick: move |_| {
                                                 crate::components::confirm_modal::ask_confirm(

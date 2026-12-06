@@ -185,7 +185,9 @@ mod imp {
                             return;
                         }
                         if let Err(e) = tx.unbounded_send(
-                            freenet_synchronizer::SynchronizerMessage::ApiResponse(mapped_result),
+                            freenet_synchronizer::SynchronizerMessage::ApiResponse(Box::new(
+                                mapped_result,
+                            )),
                         ) {
                             error!("Failed to send API response: {}", e);
                         }

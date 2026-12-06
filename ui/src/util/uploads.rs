@@ -2,7 +2,7 @@
 //! background resume of a post whose images were still uploading.
 
 use crate::board_data::{BoardData, PendingUpload};
-use crate::util::images::upload_image;
+use crate::util::images::{upload_image, ImageUploadPayload};
 use fora_core::board_state::images::{ImageRef, ImageThumbnail};
 
 pub async fn upload_pending(
@@ -25,10 +25,12 @@ pub async fn upload_pending(
     }
 
     let (instance, sha256, bytes, copy) = upload_image(
-        record.bytes.clone(),
-        record.mime.clone(),
-        record.width,
-        record.height,
+        ImageUploadPayload {
+            bytes: record.bytes.clone(),
+            mime: record.mime.clone(),
+            width: record.width,
+            height: record.height,
+        },
         &board.self_sk,
         board.owner_vk,
         board.current_owner_key(),
@@ -49,10 +51,12 @@ pub async fn upload_pending(
     }
     if let Some(preview) = preview {
         match upload_image(
-            preview.bytes,
-            "image/webp".to_string(),
-            preview.width,
-            preview.height,
+            ImageUploadPayload {
+                bytes: preview.bytes,
+                mime: "image/webp".to_string(),
+                width: preview.width,
+                height: preview.height,
+            },
             &board.self_sk,
             board.owner_vk,
             board.current_owner_key(),

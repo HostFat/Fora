@@ -663,7 +663,7 @@ pub async fn apply_section_delta(
     #[cfg(feature = "no-sync")]
     {
         let _ = (key, page_delta);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -767,7 +767,7 @@ pub async fn create_section_board(
     #[cfg(feature = "no-sync")]
     {
         let _ = state;
-        return Ok(key);
+        Ok(key)
     }
     #[cfg(not(feature = "no-sync"))]
     {

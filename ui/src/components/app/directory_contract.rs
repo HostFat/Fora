@@ -42,7 +42,10 @@ static DIRECTORY_LOAD_GEN: AtomicU64 = AtomicU64::new(0);
 const DIRECTORY_LOAD_TIMEOUT_SECS: u64 = 10;
 
 #[cfg(not(feature = "no-sync"))]
-static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<([u8; 32], u32, [u8; 16])>>> =
+type SentPingKey = ([u8; 32], u32, [u8; 16]);
+
+#[cfg(not(feature = "no-sync"))]
+static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<SentPingKey>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Reset directory sync and in-flight flags after a WebSocket disconnect so
@@ -141,7 +144,7 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         let _ = force;
         *DIRECTORY_SYNCED.write() = true;
         *DIRECTORY_LOADING.write() = false;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -199,7 +202,7 @@ async fn publish_directory_delta(delta: DirectoryDeltaV1) -> Result<(), String> 
     {
         let _ = merged_state;
         *DIRECTORY_SYNCED.write() = true;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(feature = "no-sync"))]
@@ -396,7 +399,6 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
     #[cfg(feature = "no-sync")]
     {
         let _ = (board_owner, author_id);
-        return;
     }
 
     #[cfg(not(feature = "no-sync"))]

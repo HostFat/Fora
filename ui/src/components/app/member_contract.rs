@@ -167,7 +167,7 @@ async fn load_member_shard_inner(
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, bucket, not_found_cooldown_ms);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     {
@@ -721,7 +721,7 @@ pub async fn record_member(owner: KeySetId, entry: MemberShardEntryV1) -> Result
             }
         });
         let _ = (already_synced, key, owner, bucket, next_state);
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(feature = "no-sync"))]
     if already_synced {

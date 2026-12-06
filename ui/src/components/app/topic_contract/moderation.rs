@@ -1240,7 +1240,7 @@ pub async fn sync_topic_authority(
     #[cfg(feature = "no-sync")]
     {
         let _ = (owner, topic_id, part);
-        return Ok(false);
+        Ok(false)
     }
     #[cfg(not(feature = "no-sync"))]
     {

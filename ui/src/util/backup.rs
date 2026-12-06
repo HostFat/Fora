@@ -78,14 +78,14 @@ struct LegacyBackupV2 {
 }
 
 enum DecodedBackup {
-    Current(BackupV1),
+    Current(Box<BackupV1>),
     Legacy(LegacyBackupV2),
 }
 
 fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
     if let Ok(backup) = ciborium::from_reader::<BackupV1, _>(plain) {
         if backup.format == CURRENT_BACKUP_FORMAT {
-            return Ok(DecodedBackup::Current(backup));
+            return Ok(DecodedBackup::Current(Box::new(backup)));
         }
         if backup.format == 0 || backup.format > CURRENT_BACKUP_FORMAT {
             return Err(format!("Unsupported backup format {}", backup.format));
@@ -100,7 +100,7 @@ fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
     } else if legacy.format == CURRENT_BACKUP_FORMAT {
         // Re-run BackupV1 decode to surface the exact deserialization error.
         ciborium::from_reader::<BackupV1, _>(plain)
-            .map(DecodedBackup::Current)
+            .map(|backup| DecodedBackup::Current(Box::new(backup)))
             .map_err(|error| format!("This is not a Fora backup: {error}"))
     } else {
         Err(format!("Unsupported backup format {}", legacy.format))
@@ -281,6 +281,7 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
 
     match decoded {
         DecodedBackup::Current(backup) => {
+            let backup = *backup;
             dioxus::logger::tracing::info!(
                 "Backup (v{}) decoded: {} forums, boards_loaded={}",
                 backup.format,

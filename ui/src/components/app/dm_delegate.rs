@@ -50,9 +50,12 @@ static DELEGATE_READY: std::sync::atomic::AtomicBool =
 static LEGACY_DM_MIGRATION_ATTEMPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-static PENDING: LazyLock<
-    Mutex<HashMap<u64, ([u8; 32], oneshot::Sender<Result<DmDelegateResponseMsg, String>>)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type PendingDmDelegateWaiter = (
+    [u8; 32],
+    oneshot::Sender<Result<DmDelegateResponseMsg, String>>,
+);
+static PENDING: LazyLock<Mutex<HashMap<u64, PendingDmDelegateWaiter>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static LAST_ENSURED_PROFILE: LazyLock<Mutex<Option<[u8; 32]>>> =
     LazyLock::new(|| Mutex::new(None));
 

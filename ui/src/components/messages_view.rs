@@ -229,8 +229,10 @@ fn aggregate_dm_reactions(
     });
 
     let cache = dm_contract::DM_PLAINTEXT_CACHE.read();
-    let mut latest_state: HashMap<(DmMessageId, DmIdentityId, String), (bool, (i64, DmMessageId))> =
-        HashMap::new();
+    type ReactionKey = (DmMessageId, DmIdentityId, String);
+    type ReactionStamp = (i64, DmMessageId);
+    type ReactionGroup = (ReactionStamp, Vec<DmIdentityId>);
+    let mut latest_state: HashMap<ReactionKey, (bool, ReactionStamp)> = HashMap::new();
     for msg in events {
         let Some(target_id) = msg.message.reply_to else {
             continue;
@@ -247,8 +249,7 @@ fn aggregate_dm_reactions(
         );
     }
 
-    let mut by_msg: HashMap<DmMessageId, HashMap<String, ((i64, DmMessageId), Vec<DmIdentityId>)>> =
-        HashMap::new();
+    let mut by_msg: HashMap<DmMessageId, HashMap<String, ReactionGroup>> = HashMap::new();
     for ((target_id, author, emoji), (active, stamp)) in latest_state {
         if active {
             let entry = by_msg
