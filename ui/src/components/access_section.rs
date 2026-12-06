@@ -87,12 +87,12 @@ fn InfoHint(text: String) -> Element {
 
 #[component]
 pub fn RolesSection() -> Element {
-    let board = use_memo(move || current_board());
+    let board = use_memo(current_board);
     let mut role_name = use_signal(String::new);
     let mut role_manages = use_signal(|| false);
     let mut role_distributes = use_signal(|| false);
     let mut role_delete = use_signal(|| false);
-    let mut role_scope = use_signal(|| Vec::<fora_core::board_state::message::MessageId>::new());
+    let mut role_scope = use_signal(Vec::<fora_core::board_state::message::MessageId>::new);
     let mut assign_search = use_signal(std::collections::HashMap::<RoleId, String>::new);
     let mut error = use_signal(|| None::<String>);
 
@@ -698,7 +698,7 @@ pub fn RolesSection() -> Element {
 
 #[component]
 pub fn InviteLinksSection() -> Element {
-    let board = use_memo(move || current_board());
+    let board = use_memo(current_board);
     let mut link_role = use_signal(String::new);
     let mut link_max = use_signal(String::new);
     let mut link_label = use_signal(String::new);

@@ -381,8 +381,13 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             }
             if let Some(ms) = backup.master_seed {
                 crate::util::hd_wallet::apply_loaded_hd_store(Some(ms.clone()));
-                let _ = crate::components::app::chat_delegate::store_master_seed_to_delegate(&ms)
-                    .await;
+                let merged_ms = crate::util::hd_wallet::HD_STORE
+                    .peek()
+                    .clone()
+                    .unwrap_or(ms);
+                let _ =
+                    crate::components::app::chat_delegate::store_master_seed_to_delegate(&merged_ms)
+                        .await;
             }
 
             Ok(imported)

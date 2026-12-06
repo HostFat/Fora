@@ -109,9 +109,9 @@ pub fn ReplyComposerView(
     };
 
     let navigator = navigator();
-    let home_nav = navigator.clone();
+    let home_nav = navigator;
     let home_board_id = board_id.clone();
-    let sec_nav = navigator.clone();
+    let sec_nav = navigator;
     let sec_board_id = board_id.clone();
 
     let mut cancel_and_close = move || {

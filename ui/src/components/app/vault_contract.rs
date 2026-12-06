@@ -71,14 +71,6 @@ pub fn reset_sync_state_on_disconnect() {
     }
 }
 
-/// Evict a single pending gap-limit probe by contract ID.
-#[allow(dead_code)]
-pub fn cancel_gap_probe(contract_id: &ContractInstanceId) {
-    if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
-        probes.remove(contract_id);
-    }
-}
-
 fn cancel_gap_probe_if_seq(contract_id: &ContractInstanceId, seq: u64) {
     if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
         if probes.get(contract_id).is_some_and(|e| e.3 == seq) {
@@ -120,14 +112,28 @@ fn set_vault_sync_status(status: VaultSyncStatus) {
     });
 }
 
+static CACHED_VAULT_KEY: LazyLock<Mutex<Option<([u8; 32], ContractKey)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
 pub fn vault_params(master_seed: &[u8; 32]) -> VaultParametersV1 {
     VaultParametersV1::from_master_seed(master_seed)
 }
 
 pub fn vault_contract_key(master_seed: &[u8; 32]) -> ContractKey {
+    if let Ok(guard) = CACHED_VAULT_KEY.lock() {
+        if let Some((cached_seed, ref cached_key)) = *guard {
+            if cached_seed == *master_seed {
+                return *cached_key;
+            }
+        }
+    }
     let params = vault_params(master_seed);
     let encoded = Parameters::from(to_cbor_vec(&params));
-    contract_key_for(WasmAsset::VaultContract, encoded)
+    let key = contract_key_for(WasmAsset::VaultContract, encoded);
+    if let Ok(mut guard) = CACHED_VAULT_KEY.lock() {
+        *guard = Some((*master_seed, key));
+    }
+    key
 }
 
 pub fn active_vault_contract_id() -> Option<ContractInstanceId> {
@@ -587,7 +593,7 @@ async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> 
                 PUBLISHED_ON_NETWORK.store(false, Ordering::SeqCst);
                 let code = load_contract_code(WasmAsset::VaultContract).await?;
                 let container = ContractContainer::from(ContractWasmAPIVersion::V1(
-                    WrappedContract::new(code.into(), params_bytes),
+                    WrappedContract::new(code, params_bytes),
                 ));
                 let state = VaultContractStateV1 {
                     snapshot: Some(snapshot.clone()),
@@ -606,7 +612,7 @@ async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> 
     } else {
         let code = load_contract_code(WasmAsset::VaultContract).await?;
         let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-            code.into(),
+            code,
             params_bytes,
         )));
         let state = VaultContractStateV1 {

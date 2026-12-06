@@ -44,19 +44,18 @@ pub fn NicknameField(member_info: ReadSignal<AuthorizedMemberInfo>) -> Element {
     let member_info_val = member_info.read().clone();
     let member_id = member_info_val.member_info.member_id;
 
-    let board = CURRENT_BOARD
-        .read()
-        .owner_key
-        .and_then(|key| {
+    let board_memo = use_memo(move || {
+        CURRENT_BOARD.read().owner_key.and_then(|key| {
             BOARDS
                 .read()
                 .map
                 .get(&key)
                 .cloned()
                 .map(|b| b.with_merged_topics())
-        });
+        })
+    });
 
-    let initial_nickname = resolve_nickname(board.as_ref(), &member_info_val);
+    let initial_nickname = resolve_nickname(board_memo.read().as_ref(), &member_info_val);
     let mut temp_nickname = use_signal(|| initial_nickname.clone());
     let mut tracked_member = use_signal(|| (member_id, initial_nickname.clone()));
     let mut input_element = use_signal(|| None as Option<Rc<MountedData>>);
@@ -67,15 +66,7 @@ pub fn NicknameField(member_info: ReadSignal<AuthorizedMemberInfo>) -> Element {
     use_effect(move || {
         let info = member_info.read().clone();
         let cur_member_id = info.member_info.member_id;
-        let current_board = CURRENT_BOARD.read().owner_key.and_then(|key| {
-            BOARDS
-                .read()
-                .map
-                .get(&key)
-                .cloned()
-                .map(|b| b.with_merged_topics())
-        });
-        let resolved = resolve_nickname(current_board.as_ref(), &info);
+        let resolved = resolve_nickname(board_memo.read().as_ref(), &info);
         let (prev_member_id, prev_nick) = tracked_member.peek().clone();
         if prev_member_id != cur_member_id {
             tracked_member.set((cur_member_id, resolved.clone()));
@@ -89,7 +80,8 @@ pub fn NicknameField(member_info: ReadSignal<AuthorizedMemberInfo>) -> Element {
         }
     });
 
-    let Some(board) = board else {
+    let board_guard = board_memo.read();
+    let Some(board) = board_guard.as_ref() else {
         return rsx! {};
     };
 

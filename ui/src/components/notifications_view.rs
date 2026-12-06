@@ -338,7 +338,7 @@ fn TopicNotificationsView() -> Element {
                             for (topic_id, title, author, last_at, section, _) in unread {
                                 {
                                     let topic = bs58::encode(topic_id.as_bytes()).into_string();
-                                    let nav = navigator.clone();
+                                    let nav = navigator;
                                     let nav_board = result_board.clone();
                                     rsx! {
                                         button {

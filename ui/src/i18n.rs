@@ -198,30 +198,35 @@ impl LanguagePref {
     }
 }
 
+static CACHED_BROWSER_LOCALE: std::sync::OnceLock<Locale> = std::sync::OnceLock::new();
+
 /// Detect the best matching locale from the browser's `navigator.languages` / `navigator.language`.
+/// Cached in a `OnceLock` so `t()` / `tf()` never cross the WASM-JS boundary on every string lookup.
 /// In `example-data` builds (used by Playwright E2E), defaults to `Locale::En` so test selectors
 /// stay deterministic across host OS locales unless the user explicitly switches language.
 pub fn detect_browser_locale() -> Locale {
-    #[cfg(all(target_arch = "wasm32", not(feature = "example-data")))]
-    {
-        if let Some(win) = web_sys::window() {
-            let nav = win.navigator();
-            let langs = nav.languages();
-            for idx in 0..langs.length() {
-                if let Some(tag) = langs.get(idx).as_string() {
+    *CACHED_BROWSER_LOCALE.get_or_init(|| {
+        #[cfg(all(target_arch = "wasm32", not(feature = "example-data")))]
+        {
+            if let Some(win) = web_sys::window() {
+                let nav = win.navigator();
+                let langs = nav.languages();
+                for idx in 0..langs.length() {
+                    if let Some(tag) = langs.get(idx).as_string() {
+                        if let Some(loc) = Locale::from_tag(&tag) {
+                            return loc;
+                        }
+                    }
+                }
+                if let Some(tag) = nav.language() {
                     if let Some(loc) = Locale::from_tag(&tag) {
                         return loc;
                     }
                 }
             }
-            if let Some(tag) = nav.language() {
-                if let Some(loc) = Locale::from_tag(&tag) {
-                    return loc;
-                }
-            }
         }
-    }
-    Locale::En
+        Locale::En
+    })
 }
 
 pub fn load_language_pref_from_local_storage() -> LanguagePref {
@@ -403,14 +408,37 @@ pub fn t(english: &str) -> String {
         .unwrap_or_else(|| english.to_string())
 }
 
-/// Translate a template string containing `{name}` placeholders and substitute `args`.
-pub fn tf(english: &str, args: &[(&str, &str)]) -> String {
-    let mut out = t(english);
-    for (name, value) in args {
-        let needle = format!("{{{name}}}");
-        out = out.replace(&needle, value);
+fn format_template(template: &str, args: &[(&str, &str)]) -> String {
+    if args.is_empty() || !template.contains('{') {
+        return template.to_string();
     }
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('}') {
+            let key = &after_open[..close];
+            if !key.contains('{') {
+                if let Some((_, value)) = args.iter().find(|(name, _)| *name == key) {
+                    out.push_str(value);
+                    rest = &after_open[close + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('{');
+        rest = after_open;
+    }
+    out.push_str(rest);
     out
+}
+
+/// Translate a template string containing `{name}` placeholders and substitute `args`
+/// in a single pass so user-supplied values containing `{other}` are never re-expanded.
+pub fn tf(english: &str, args: &[(&str, &str)]) -> String {
+    let template = t(english);
+    format_template(&template, args)
 }
 
 #[cfg(test)]
@@ -555,5 +583,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tf_substitutes_in_single_pass_without_reexpanding_user_values() {
+        let rendered = format_template(
+            "{actor} invited {target}",
+            &[("actor", "Alice {target}"), ("target", "Bob")],
+        );
+        assert_eq!(rendered, "Alice {target} invited Bob");
     }
 }

@@ -364,21 +364,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     });
 
     use_effect(move || {
-        let _ = BOARDS.read().map.len();
-        let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
-            return;
-        };
-        let loaded_latest = topic_contract::latest_loaded_post_at(owner, topic_id_value);
-        let (last_read, at) = {
-            let boards = BOARDS.read();
-            let Some(board) = boards.map.get(&owner) else {
+        let (owner, last_read, at) = {
+            let board_guard = board.read();
+            let Some(merged_board) = board_guard.as_ref() else {
                 return;
             };
-            let last_read = board.topic_last_read(&topic_id_value);
+            let owner = merged_board.owner_vk;
+            let loaded_latest = topic_contract::latest_loaded_post_at(owner, topic_id_value);
+            let last_read = merged_board.topic_last_read(&topic_id_value);
             // Combine index activity, topic entry creation time, and the latest
             // actually loaded post timestamp so reading a reply before the
             // activity shard catches up never pops the topic back to unread.
-            let topics = board.clone().with_merged_topics().board_state.topics;
+            let topics = &merged_board.board_state.topics;
             let index_at = topics
                 .activity_for(&topic_id_value)
                 .map(|activity| activity.activity.last_activity)
@@ -391,7 +388,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 })
                 .unwrap_or(last_read);
             let at = loaded_latest.map_or(index_at, |ts| index_at.max(ts));
-            (last_read, at)
+            (owner, last_read, at)
         };
         if at <= last_read || *marked_read.read() >= at {
             return;
@@ -615,7 +612,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let render_load_state = |board_id: String| -> Element {
         if let Some(msg) = load_err.clone() {
             if !is_loading {
-                let nav_back = navigator.clone();
+                let nav_back = navigator;
                 return rsx! {
                     div { class: "max-w-3xl mx-auto px-4 py-8",
                         div { class: "bg-panel border border-border rounded-xl p-6 flex flex-col gap-4",
@@ -760,7 +757,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         .collect();
 
     let board_for_reply = board_data.clone();
-    let split_navigator = navigator.clone();
+    let split_navigator = navigator;
     let branch = board_id.clone();
 
     let auto_load = crate::util::images::auto_load_for(&topic_key);
@@ -1360,7 +1357,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 r#type: "button",
                                 class: "font-semibold text-accent hover:underline truncate",
                                 onclick: {
-                                    let nav = navigator.clone();
+                                    let nav = navigator;
                                     let bid = board_id.clone();
                                     let mk = op_author_id.to_string();
                                     move |_| {
@@ -1395,7 +1392,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 r#type: "button",
                                 class: "text-sm font-semibold text-accent hover:underline text-left break-words",
                                 onclick: {
-                                    let nav = navigator.clone();
+                                    let nav = navigator;
                                     let bid = board_id.clone();
                                     let mk = op_author_id.to_string();
                                     move |_| {
@@ -1488,10 +1485,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-red-500/15 text-red-400",
                                             onclick: {
                                                 let header_id = header.header.id();
-                                                let delete_nav = split_navigator.clone();
+                                                let delete_nav = split_navigator;
                                                 let delete_board = board_id.clone();
                                                 move |_| {
-                                                    let delete_nav = delete_nav.clone();
+                                                    let delete_nav = delete_nav;
                                                     let delete_board = delete_board.clone();
                                                     crate::components::confirm_modal::ask_confirm(
                                                         t("Delete topic?"),
@@ -1802,10 +1799,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             aria_label: t("Delete"),
                                             onclick: {
                                                 let header_id = header.header.id();
-                                                let delete_nav = split_navigator.clone();
+                                                let delete_nav = split_navigator;
                                                 let delete_board = board_id.clone();
                                                 move |_| {
-                                                    let delete_nav = delete_nav.clone();
+                                                    let delete_nav = delete_nav;
                                                     let delete_board = delete_board.clone();
                                                     crate::components::confirm_modal::ask_confirm(
                                                         t("Delete topic?"),
@@ -1954,7 +1951,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     for (reply_idx, post) in paged_posts.into_iter().enumerate() {
                         {
                             let post_num = reply_offset + reply_idx + 2;
-                            let row_bg = if post_num % 2 == 0 {
+                            let row_bg = if post_num.is_multiple_of(2) {
                                 "bg-surface/40"
                             } else {
                                 "bg-panel"
@@ -2014,10 +2011,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let mut edit_reply = edit_reply;
                             let content_for_edit = content.clone();
                             let content_for_edit_m = content.clone();
-                            let navigator_split = split_navigator.clone();
-                            let navigator_split_m = split_navigator.clone();
-                            let navigator_prof = split_navigator.clone();
-                            let navigator_prof_m = split_navigator.clone();
+                            let navigator_split = split_navigator;
+                            let navigator_split_m = split_navigator;
+                            let navigator_prof = split_navigator;
+                            let navigator_prof_m = split_navigator;
                             let split_board = board_id.clone();
                             let split_board_m = board_id.clone();
                             let prof_board = board_id.clone();
@@ -2237,7 +2234,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         onclick: move |_| {
                                                             let owner = board_for_reply.owner_vk;
                                                             let section = effective_section_id;
-                                                            let navigator = navigator_split.clone();
+                                                            let navigator = navigator_split;
                                                             let board_id = split_board.clone();
                                                             crate::components::confirm_modal::ask_confirm_with_input(
                                                                 t("Split reply"),
@@ -2574,7 +2571,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                 mobile_post_menu.set(None);
                                                                                 let owner = board_for_reply.owner_vk;
                                                                                 let section = effective_section_id;
-                                                                                let navigator = navigator_split_m.clone();
+                                                                                let navigator = navigator_split_m;
                                                                                 let board_id = split_board_m.clone();
                                                                                 crate::components::confirm_modal::ask_confirm_with_input(
                                                                                     t("Split reply"),
@@ -2697,7 +2694,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     class: "text-xs sm:text-sm text-accent hover:underline font-medium",
                     onclick: {
                         let branch = branch.clone();
-                        let nav = split_navigator.clone();
+                        let nav = split_navigator;
                         move |_| {
                             if let Some(sec_id) = effective_section_id {
                                 nav.push(Route::PostsInCategory {

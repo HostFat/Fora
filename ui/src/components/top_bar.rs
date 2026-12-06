@@ -27,7 +27,7 @@ pub fn TopBar() -> Element {
         wasm_bindgen_futures::spawn_local(async move {
             let mut sub_tick: u64 = 0;
             loop {
-                if sub_tick % 6 == 0 {
+                if sub_tick.is_multiple_of(6) {
                     crate::components::members::member_info_modal::ban_button::auto_lift_expired_bans();
                     crate::util::membership::restore_self_membership();
                     crate::util::pq::housekeeping();
@@ -80,17 +80,13 @@ pub fn TopBar() -> Element {
         }
     });
 
-    // Unread notifications for the bell badge.
+    // Unread notifications for the bell badge (reuses the already-merged memo).
     let unread_notifications = use_memo(move || {
-        let Some(key) = CURRENT_BOARD.read().owner_key else {
-            return 0;
-        };
-        let boards = BOARDS.read();
-        let Some(board) = boards.map.get(&key) else {
-            return 0;
-        };
-        let board = board.clone().with_merged_topics();
-        crate::util::notifications::count_unread_topics(&board)
+        current_board_data
+            .read()
+            .as_ref()
+            .map(crate::util::notifications::count_unread_topics)
+            .unwrap_or(0)
     });
 
     // When no board is selected (e.g. Home or /explore), still expose a compact

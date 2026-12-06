@@ -29,7 +29,7 @@ pub static TOTAL_UNREAD_COUNT: GlobalSignal<usize> = Global::new(|| 0);
 
 thread_local! {
     /// Cache the last title to avoid redundant postMessage calls
-    static LAST_TITLE: RefCell<String> = RefCell::new(String::new());
+    static LAST_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Get the current document visibility state

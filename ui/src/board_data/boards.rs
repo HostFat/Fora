@@ -1428,10 +1428,9 @@ impl Boards {
             }
         }
         self.profiles.retain(|p| {
-            !self
+            self
                 .forgotten_profiles
-                .get(&p.id)
-                .is_some_and(|&rem_ts| rem_ts >= p.updated_at as i64)
+                .get(&p.id).is_none_or(|&rem_ts| rem_ts < p.updated_at as i64)
                 && !p.hd_index.is_some_and(|idx| {
                     self.forgotten_hd_profiles
                         .get(&idx)
@@ -1517,15 +1516,14 @@ impl Boards {
             board_data.decrypt_category_secrets();
 
             // If the contract key changed (WASM was updated), track for upgrade pointer
-            if old_contract_key != board_data.contract_key {
-                if board_data.is_current_owner() {
+            if old_contract_key != board_data.contract_key
+                && board_data.is_current_owner() {
                     self.migrated_boards.push((vk, old_contract_key));
                     dioxus::logger::tracing::info!(
                         "Rekey merge: board +1, {} total queued",
                         self.migrated_boards.len()
                     );
                 }
-            }
 
             // If not already in the map, add the board
             if let std::collections::hash_map::Entry::Vacant(e) = self.map.entry(vk) {
@@ -1844,10 +1842,6 @@ impl Boards {
             .any(|profile| is_scrubbed_signing_key(&profile.signing_key))
     }
 
-    pub fn decode_key_vault(bytes: &[u8]) -> Option<SigningKeyVault> {
-        SigningKeyVault::decode(bytes)
-    }
-
     pub fn cached_key_vault_loaded() -> bool {
         CACHED_KEY_VAULT
             .lock()
@@ -1918,6 +1912,19 @@ impl Boards {
         if let Ok(mut guard) = CACHED_KEY_VAULT.lock() {
             *guard = Some(vault);
         }
+    }
+
+    /// True when the signing key vault has already been loaded from/written to
+    /// the delegate and its cached contents are byte-for-byte equal to `vault`.
+    pub fn cached_key_vault_matches(vault: &SigningKeyVault) -> bool {
+        if !Self::cached_key_vault_loaded() {
+            return false;
+        }
+        CACHED_KEY_VAULT
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|cached| cached == vault))
+            .unwrap_or(false)
     }
 
     /// Merge a legacy delegate's `SigningKeyVault` bytes into the current
@@ -2009,23 +2016,23 @@ fn merge_local_board_fields(
             None => {
                 target
                     .category_secrets
-                    .insert(cat_id.clone(), (inc_ver, inc_key));
+                    .insert(*cat_id, (inc_ver, inc_key));
             }
             Some((cur_ver, cur_key)) if inc_ver > cur_ver => {
                 target
                     .old_category_secrets
-                    .entry(cat_id.clone())
+                    .entry(*cat_id)
                     .or_default()
                     .entry(cur_ver)
                     .or_insert(cur_key);
                 target
                     .category_secrets
-                    .insert(cat_id.clone(), (inc_ver, inc_key));
+                    .insert(*cat_id, (inc_ver, inc_key));
             }
             Some((cur_ver, _)) if inc_ver < cur_ver => {
                 target
                     .old_category_secrets
-                    .entry(cat_id.clone())
+                    .entry(*cat_id)
                     .or_default()
                     .entry(inc_ver)
                     .or_insert(inc_key);
@@ -2036,7 +2043,7 @@ fn merge_local_board_fields(
     for (cat_id, versions) in &incoming.old_category_secrets {
         let entry = target
             .old_category_secrets
-            .entry(cat_id.clone())
+            .entry(*cat_id)
             .or_default();
         for (&ver, &key) in versions {
             entry.entry(ver).or_insert(key);
@@ -2054,7 +2061,7 @@ fn merge_local_board_fields(
     target.standalone |= incoming.standalone;
 
     for (topic_id, &ts) in &incoming.topic_read {
-        let entry = target.topic_read.entry(topic_id.clone()).or_insert(ts);
+        let entry = target.topic_read.entry(*topic_id).or_insert(ts);
         if ts > *entry {
             *entry = ts;
         }
@@ -2063,7 +2070,7 @@ fn merge_local_board_fields(
         if !draft.trim().is_empty() {
             target
                 .topic_drafts
-                .entry(topic_id.clone())
+                .entry(*topic_id)
                 .or_insert_with(|| draft.clone());
         }
     }
@@ -2071,12 +2078,12 @@ fn merge_local_board_fields(
 
     for cat_id in &incoming.subscribed_categories {
         if !target.subscribed_categories.contains(cat_id) {
-            target.subscribed_categories.push(cat_id.clone());
+            target.subscribed_categories.push(*cat_id);
         }
     }
     for group_id in &incoming.collapsed_groups {
         if !target.collapsed_groups.contains(group_id) {
-            target.collapsed_groups.push(group_id.clone());
+            target.collapsed_groups.push(*group_id);
         }
     }
 

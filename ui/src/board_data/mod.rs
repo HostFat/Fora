@@ -23,7 +23,7 @@ use fora_core::board_state::message::MessageId;
 use fora_core::board_state::privacy::{
     BoardCipherSpec, BoardDisplayMetadata, PrivacyMode, SealedBytes,
 };
-use fora_core::board_state::roles::{ModerationPower, RolesV1};
+use fora_core::board_state::roles::ModerationPower;
 use fora_core::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, EncryptedSecretForMemberV1,
     SecretVersionRecordV1,
@@ -74,33 +74,6 @@ pub fn can_manage_trash(state: &ChatBoardStateV1, member: MemberId) -> bool {
 
 pub fn can_manage_access(state: &ChatBoardStateV1, member: MemberId) -> bool {
     !is_suspended_now(state, member) && state.roles.can_manage_access(&member)
-}
-
-/// A snapshot of the viewer's powers for closures that outlive the board data.
-#[derive(Clone)]
-pub struct ViewerPowers {
-    roles: RolesV1,
-    member: MemberId,
-    suspended: bool,
-}
-
-impl Default for ViewerPowers {
-    fn default() -> Self {
-        Self {
-            roles: RolesV1::default(),
-            member: MemberId::from_bytes([0u8; 32]),
-            suspended: true,
-        }
-    }
-}
-
-impl ViewerPowers {
-    pub fn has_moderation_power(&self, power: ModerationPower, scope_chain: &[MessageId]) -> bool {
-        !self.suspended
-            && self
-                .roles
-                .has_moderation_power(&self.member, power, scope_chain)
-    }
 }
 
 /// An image prepared for upload that is not published yet. It rides with the
@@ -514,6 +487,25 @@ impl BoardData {
     /// Recompute and sign the board authority root when the member, role, ban
     /// or suspension records changed. Members cannot sign it; they receive the
     /// owner's root through the board state.
+    pub fn needs_authority_root_refresh(&self) -> bool {
+        if !self.is_current_owner() {
+            return false;
+        }
+        let tree = fora_core::board_state::authority::AuthorityTreeV1::from_board(
+            &self.board_state,
+        );
+        let content_hash = tree.content_hash();
+        let digest = tree.root(0).digest;
+        !self
+            .board_state
+            .authority_root
+            .0
+            .as_ref()
+            .is_some_and(|root| {
+                root.root.digest == digest && root.root.content_hash == content_hash
+            })
+    }
+
     pub fn refresh_authority_root(&mut self) {
         if !self.is_current_owner() {
             return;
@@ -700,61 +692,6 @@ impl BoardData {
     }
 
     /// The viewer's powers as the UI should show them.
-    pub fn viewer_powers(&self) -> ViewerPowers {
-        let member = self.self_sk.member_id();
-        ViewerPowers {
-            roles: self.board_state.roles.clone(),
-            member,
-            suspended: is_suspended_now(&self.board_state, member),
-        }
-    }
-
-
-    /// Check if the user can send a message in the board.
-    /// A user is considered a member if they are the owner, are in the active
-    /// members list, or have a stored invitation (self_authorized_member).
-    pub fn can_send_message(&self) -> Result<(), SendMessageError> {
-        let self_key_id = self.self_sk.key_set_id();
-        let member_id = self_key_id.to_member_id();
-
-        // Check if banned first
-        if self
-            .board_state
-            .bans
-            .0
-            .iter()
-            .any(|b| b.ban.banned_user == member_id)
-        {
-            return Err(SendMessageError::UserBanned);
-        }
-        if self.is_suspended_now() {
-            return Err(SendMessageError::UserSuspended);
-        }
-
-        // Owner can always send
-        if self_key_id == self.current_owner_key() {
-            return Ok(());
-        }
-
-        // Currently in members list
-        if self
-            .board_state
-            .members
-            .members
-            .iter()
-            .any(|m| m.member.id() == member_id)
-        {
-            return Ok(());
-        }
-
-        // Has stored invite (can re-add with first message)
-        if self.self_authorized_member.is_some() {
-            return Ok(());
-        }
-
-        Err(SendMessageError::UserNotMember)
-    }
-
     /// One guard for every write path: content, votes, categories and access
     /// management all go through this instead of repeating the checks.
     pub fn ensure_can_write(&self) -> Result<(), String> {
@@ -796,26 +733,6 @@ impl BoardData {
             .find(|entry| !entry.section.deleted && entry.section.id == *section)
             .map(|entry| entry.section.images_allowed)
             .unwrap_or(true)
-    }
-
-    /// Whether the composer may offer the auto-moderated topic option here.
-    /// The section override wins over the board configuration.
-    pub fn auto_moderated_topics_enabled(&self, section: Option<&MessageId>) -> bool {
-        section
-            .and_then(|id| {
-                self.board_state
-                    .sections
-                    .sections
-                    .iter()
-                    .find(|entry| !entry.section.deleted && entry.section.id == *id)
-                    .and_then(|entry| entry.section.auto_moderated_topics)
-            })
-            .unwrap_or(
-                self.board_state
-                    .configuration
-                    .configuration
-                    .auto_moderated_topics,
-            )
     }
 
     /// Whether the owner enabled reactions for this board.
@@ -1018,27 +935,6 @@ impl BoardData {
             .map(|key| (key, self.current_secret_version.unwrap_or(0)))
     }
 
-    /// Whether this identity may attach images in `section`. The section rule
-    /// wins over the role, and a read-only board only lets owner and admins
-    /// write at all.
-    pub fn may_attach_images(&self, section: Option<&MessageId>) -> bool {
-        if !self.may_write_content() {
-            return false;
-        }
-        let parameters = self.board_parameters();
-        let self_id = MemberId::from(&self.self_sk.verifying_key());
-        let allowed_by_role = self_id == self.board_state.ownership.current_owner(&parameters)
-            || fora_core::board_state::roles::is_board_admin(&self.board_state, &self_id)
-            || self.board_state.roles.can_attach_images(&self_id, section);
-        if !allowed_by_role {
-            return false;
-        }
-        match section {
-            Some(section) => self.section_images_allowed(section),
-            None => true,
-        }
-    }
-
     /// Whether this identity may retire an image for the whole board.
     pub fn may_retire_images(&self) -> bool {
         if !self.may_write_content() {
@@ -1099,20 +995,6 @@ impl BoardData {
     }
 
     /// Check if the current user can create categories (must be owner or active admin)
-    pub fn can_create_categories(&self) -> bool {
-        if self.is_suspended_now() {
-            return false;
-        }
-
-        // Owner can always create categories
-        if self.is_current_owner() {
-            return true;
-        }
-
-        // Check if user is an active (non-revoked) admin
-        self.is_active_admin()
-    }
-
     /// Capture the user's AuthorizedMember and MemberInfo from the current state.
     /// AuthorizedMember is only captured once (migration path for older boards).
     /// MemberInfo is always updated to the latest version so nickname edits are preserved.
@@ -1160,29 +1042,6 @@ impl BoardData {
 
     pub fn owner_id(&self) -> MemberId {
         self.owner_vk.into()
-    }
-
-    /// Replace an existing member entry with a new authorized member
-    /// Returns true if the member was found and updated
-    pub fn restore_member_access(
-        &mut self,
-        old_member_vk: KeySetId,
-        new_authorized_member: AuthorizedMember,
-    ) -> bool {
-        let old_id = MemberId::from(&old_member_vk);
-        // Find and replace the member entry
-        if let Some(member) = self
-            .board_state
-            .members
-            .members
-            .iter_mut()
-            .find(|m| m.member.id() == old_id)
-        {
-            *member = new_authorized_member;
-            true
-        } else {
-            false
-        }
     }
 
     pub fn parameters(&self) -> ChatBoardParametersV1 {

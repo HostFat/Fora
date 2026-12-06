@@ -209,7 +209,7 @@ pub fn CategoryCard(
                                         class: "w-5 h-5 flex items-center justify-center rounded text-text-muted hover:text-text hover:bg-surface transition-colors flex-shrink-0",
                                         title: if collapsed { t("Expand group") } else { t("Collapse group") },
                                         onclick: {
-                                            let handler = handler.clone();
+                                            let handler = *handler;
                                             move |evt| {
                                                 evt.stop_propagation();
                                                 handler.call(());
@@ -297,7 +297,7 @@ pub fn CategoryCard(
                                             title: t("Move up"),
                                             aria_label: t("Move up"),
                                             onclick: {
-                                                let handler = on_move_up.clone();
+                                                let handler = on_move_up;
                                                 move |evt| {
                                                     evt.stop_propagation();
                                                     if let Some(ref h) = handler {
@@ -317,7 +317,7 @@ pub fn CategoryCard(
                                             title: t("Move down"),
                                             aria_label: t("Move down"),
                                             onclick: {
-                                                let handler = on_move_down.clone();
+                                                let handler = on_move_down;
                                                 move |evt| {
                                                     evt.stop_propagation();
                                                     if let Some(ref h) = handler {
@@ -365,7 +365,7 @@ pub fn CategoryCard(
                                             div {
                                                 class: "absolute right-0 top-full mt-1 z-40 w-44 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-left",
                                                 onclick: move |evt| evt.stop_propagation(),
-                                                if let Some(add_handler) = on_add_section.clone() {
+                                                if let Some(add_handler) = on_add_section {
                                                     button {
                                                         r#type: "button",
                                                         class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
@@ -382,7 +382,7 @@ pub fn CategoryCard(
                                                         span { {t("Add section here")} }
                                                     }
                                                 }
-                                                if let Some(up_handler) = on_move_up.clone() {
+                                                if let Some(up_handler) = on_move_up {
                                                     button {
                                                         r#type: "button",
                                                         class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
@@ -399,7 +399,7 @@ pub fn CategoryCard(
                                                         span { {t("Move up")} }
                                                     }
                                                 }
-                                                if let Some(down_handler) = on_move_down.clone() {
+                                                if let Some(down_handler) = on_move_down {
                                                     button {
                                                         r#type: "button",
                                                         class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
@@ -663,7 +663,7 @@ pub fn CategoryCard(
                                 r#type: "button",
                                 class: "hover:text-accent transition-colors underline decoration-border/60",
                                 onclick: {
-                                    let handler = handler.clone();
+                                    let handler = *handler;
                                     let child_id = *child_id;
                                     move |evt| {
                                         evt.stop_propagation();

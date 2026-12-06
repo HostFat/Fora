@@ -298,8 +298,8 @@ fn start_transfer(
                 appointed_at,
             };
             let authorized = AuthorizedAdminRevocation::with_signature(
-                revocation.clone(),
-                sign_struct(&revocation, &ctx.owner_sk),
+                revocation,
+                sign_struct(revocation, &ctx.owner_sk),
             );
             delta.admin = Some(AdminsDelta::revocation(vec![authorized]));
         }
@@ -423,14 +423,14 @@ fn save_succession_timelock(
 fn format_timelock(secs: u64) -> String {
     if secs == 0 {
         t("None (immediate once quorum is reached)")
-    } else if secs % 86_400 == 0 {
+    } else if secs.is_multiple_of(86_400) {
         let days = secs / 86_400;
         if days == 1 {
             t("1 day")
         } else {
             tf("{days} days", &[("days", &days.to_string())])
         }
-    } else if secs % 3_600 == 0 {
+    } else if secs.is_multiple_of(3_600) {
         let hours = secs / 3_600;
         if hours == 1 {
             t("1 hour")

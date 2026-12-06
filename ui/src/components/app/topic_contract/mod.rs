@@ -304,7 +304,7 @@ pub fn resubscribe_active_topics() {
             .iter()
             .filter(|(_, conv)| {
                 !conv.synced
-                    && active_owner.map_or(true, |owner| conv.params.board_owner == owner)
+                    && active_owner.is_none_or(|owner| conv.params.board_owner == owner)
             })
             .map(|(id, conv)| (*id, conv.last_used))
             .collect();
@@ -368,6 +368,13 @@ const MAX_CACHED_TOPICS: usize = 48;
 
 fn touch_topic(contract_id: ContractInstanceId) {
     let now = system_time_ms(get_current_system_time());
+    let needs_touch = TOPIC_CACHE
+        .peek()
+        .get(&contract_id)
+        .is_some_and(|conversation| now.saturating_sub(conversation.last_used) >= 30_000);
+    if !needs_touch {
+        return;
+    }
     TOPIC_CACHE.with_mut(|topics| {
         if let Some(conversation) = topics.get_mut(&contract_id) {
             conversation.last_used = now;
@@ -1341,29 +1348,6 @@ async fn ensure_part_for_new_post(
     }
 }
 
-/// Publish a reply in a topic and bump the board activity hint.
-#[allow(dead_code)]
-pub async fn send_reply(
-    owner: KeySetId,
-    topic_id: MessageId,
-    part: u32,
-    text: String,
-) -> Result<(), String> {
-    send_reply_with_images(owner, topic_id, part, text, Vec::new()).await
-}
-
-/// Publish a reply with optional attached images and bump the board activity hint.
-pub async fn send_reply_with_images(
-    owner: KeySetId,
-    topic_id: MessageId,
-    part: u32,
-    text: String,
-    images: Vec<fora_core::board_state::images::ImageRef>,
-) -> Result<(), String> {
-    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
-    send_reply_with_pow(owner, topic_id, part, text, images, cancel, |_| {}).await
-}
-
 /// Publish a reply with optional attached images and a live PoW progress callback.
 pub async fn send_reply_with_pow<F>(
     owner: KeySetId,
@@ -1899,7 +1883,7 @@ where
         part: 0,
         protocol_version: fora_core::board_state::topics::TOPIC_PROTOCOL_VERSION,
         author,
-        section: section,
+        section,
         section_chain: section_chain.clone(),
         title: sealed_title,
         preview: seal_text(&board, &preview)?,

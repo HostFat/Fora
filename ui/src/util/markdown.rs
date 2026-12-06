@@ -1,13 +1,74 @@
-/// Utilities for converting text to HTML with markdown and URL linkification.
+//! Utilities for converting text to HTML with markdown and URL linkification.
 
 /// Convert message text to HTML with clickable links that open in new tabs.
 ///
 /// Uses GFM autolink literals to linkify plain URLs while correctly
 /// skipping URLs inside code spans and other non-text contexts.
+fn is_http_url(url: &str) -> bool {
+    let bytes = url.as_bytes();
+    bytes
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+        || bytes
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+}
+
+/// Normalize CRLF/CR line endings and turn single newlines outside fenced code
+/// blocks into Markdown hard breaks (`  \n`) without corrupting code fences.
+fn add_hard_breaks_outside_fences(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(normalized.len() + 32);
+    let mut fence_char: Option<(u8, usize)> = None;
+    let mut lines = normalized.split('\n').peekable();
+
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start_matches(' ');
+        let leading_spaces = line.len() - trimmed.len();
+        let fence_marker = if leading_spaces <= 3 {
+            let first = trimmed.as_bytes().first().copied();
+            if matches!(first, Some(b'`') | Some(b'~')) {
+                let ch = first.unwrap();
+                let count = trimmed.bytes().take_while(|&b| b == ch).count();
+                (count >= 3).then_some((ch, count, &trimmed[count..]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let in_fence_before = fence_char.is_some();
+        if let Some((open_ch, open_len)) = fence_char {
+            if let Some((ch, count, rest)) = fence_marker {
+                if ch == open_ch && count >= open_len && rest.trim().is_empty() {
+                    fence_char = None;
+                }
+            }
+        } else if let Some((ch, count, rest)) = fence_marker {
+            // Backtick info strings cannot contain backticks in CommonMark.
+            if ch != b'`' || !rest.contains('`') {
+                fence_char = Some((ch, count));
+            }
+        }
+
+        out.push_str(line);
+        if lines.peek().is_some() {
+            if !in_fence_before && fence_char.is_none() {
+                out.push_str("  \n");
+            } else {
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 pub fn text_to_html(text: &str) -> String {
-    // Convert single newlines to hard breaks (two spaces + newline)
-    // This preserves line breaks in chat messages as users expect
-    let with_hard_breaks = text.replace("\n", "  \n");
+    // Convert single newlines outside fenced code blocks to hard breaks
+    // (two spaces + newline) so chat line breaks render as expected without
+    // injecting trailing spaces into code blocks.
+    let with_hard_breaks = add_hard_breaks_outside_fences(text);
 
     // Be explicit about the two safety switches rather than relying on the
     // library defaults: raw HTML is escaped and dangerous URL protocols are
@@ -73,7 +134,7 @@ fn highlight_code_blocks(html: &str) -> String {
             .split("language-")
             .nth(1)
             .and_then(|tail| {
-                tail.split(|ch: char| ch == '"' || ch == ' ' || ch == '>')
+                tail.split(['"', ' ', '>'])
                     .next()
             })
             .unwrap_or("");
@@ -106,11 +167,29 @@ fn clamp_headings(html: &str) -> String {
 /// Replace every `<img ...>` tag emitted by Markdown with either a safe
 /// clickable link (for `http://`/`https://` URLs) or plain text (for any other
 /// scheme/empty src) so no automatic network request can leak the user's IP.
+/// When an image already sits inside an `<a>...</a>` (e.g. `[![alt](img)](url)`),
+/// emit plain text instead of an invalid nested `<a>`.
 fn rewrite_markdown_images(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    let mut anchor_depth: usize = 0;
+
+    fn update_anchor_depth(chunk: &str, depth: &mut usize) {
+        let mut s = chunk;
+        while let Some(idx) = s.find('<') {
+            s = &s[idx + 1..];
+            if s.starts_with("a ") || s.starts_with("a>") {
+                *depth = depth.saturating_add(1);
+            } else if s.starts_with("/a>") {
+                *depth = depth.saturating_sub(1);
+            }
+        }
+    }
+
     while let Some(start) = rest.find("<img ") {
-        out.push_str(&rest[..start]);
+        let prefix = &rest[..start];
+        update_anchor_depth(prefix, &mut anchor_depth);
+        out.push_str(prefix);
         let after = &rest[start..];
         let Some(end) = after.find('>') else {
             out.push_str(after);
@@ -119,8 +198,8 @@ fn rewrite_markdown_images(html: &str) -> String {
         let tag = &after[..=end];
         let src = extract_html_attr(tag, "src").unwrap_or("");
         let alt = extract_html_attr(tag, "alt").unwrap_or("");
-        let is_http = src.starts_with("https://") || src.starts_with("http://");
-        if is_http {
+        let is_http = is_http_url(src);
+        if is_http && anchor_depth == 0 {
             let label = if alt.is_empty() { src } else { alt };
             out.push_str("<a href=\"");
             out.push_str(src);
@@ -130,6 +209,10 @@ fn rewrite_markdown_images(html: &str) -> String {
         } else if !alt.is_empty() {
             out.push_str("[Image: ");
             out.push_str(alt);
+            out.push(']');
+        } else if is_http {
+            out.push_str("[Image: ");
+            out.push_str(src);
             out.push(']');
         } else {
             out.push_str("[Image]");
@@ -222,7 +305,7 @@ fn rewrite_notice_links(html: &str) -> String {
             out.push('"');
             out.push_str(&title_attr);
             out.push('>');
-        } else if href.starts_with("https://") || href.starts_with("http://") {
+        } else if is_http_url(href) {
             out.push_str("<a class=\"underline decoration-accent/60 hover:text-accent font-medium\" target=\"_blank\" rel=\"noopener noreferrer\" href=\"");
             out.push_str(href);
             out.push('"');
@@ -406,5 +489,41 @@ mod tests {
         assert!(!html.contains("<h1>"), "headings must be disabled: {html}");
         assert!(!html.contains("<script>"), "raw html must be escaped: {html}");
         assert!(!html.contains("javascript:"), "dangerous scheme must be dropped: {html}");
+    }
+
+    #[test]
+    fn crlf_and_fenced_code_blocks_do_not_get_trailing_spaces() {
+        let html = text_to_html("line1\r\nline2\r\n```\r\nlet x = 1;\r\nlet y = 2;\r\n```");
+        assert!(html.contains("line1<br />\nline2"), "CRLF outside fences becomes <br />: {html}");
+        assert!(
+            html.contains("let x = 1;\nlet y = 2;"),
+            "code inside fences must not gain trailing spaces: {html}"
+        );
+    }
+
+    #[test]
+    fn linked_markdown_image_does_not_nest_anchors() {
+        let html = text_to_html("[![logo](HTTPS://example.com/a.png)](https://example.com)");
+        assert!(!html.contains("<img"), "image tag must be stripped: {html}");
+        assert_eq!(
+            html.matches("<a ").count(),
+            1,
+            "linked image must not produce nested <a> tags: {html}"
+        );
+        assert!(html.contains("[Image: logo]"), "alt text preserved: {html}");
+    }
+
+    #[test]
+    fn uppercase_http_schemes_work_in_notice_and_images() {
+        let notice = notice_to_html("[Docs](HTTPS://example.com/docs)");
+        assert!(
+            notice.contains("href=\"HTTPS://example.com/docs\""),
+            "uppercase HTTPS must remain clickable in notice: {notice}"
+        );
+        let img = text_to_html("![pic](HTTP://example.com/p.png)");
+        assert!(
+            img.contains("href=\"HTTP://example.com/p.png\""),
+            "uppercase HTTP image must degrade to clickable link: {img}"
+        );
     }
 }

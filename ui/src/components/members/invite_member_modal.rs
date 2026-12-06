@@ -21,6 +21,9 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
     let mut regenerate_trigger = use_signal(|| 0);
 
     let current_board_data_signal: Memo<Option<BoardData>> = use_memo(move || {
+        if !*is_active.read() {
+            return None;
+        }
         CURRENT_BOARD
             .read()
             .owner_key

@@ -208,11 +208,10 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                         let key = link.board;
                                         spawn(async move {
                                             futures_timer::Delay::new(std::time::Duration::from_secs(25)).await;
-                                            if !BOARDS
+                                            if BOARDS
                                                 .read()
                                                 .map
-                                                .get(&key)
-                                                .is_some_and(|b| !b.spectator)
+                                                .get(&key).is_none_or(|b| b.spectator)
                                             {
                                                 timed_out.set(true);
                                             }

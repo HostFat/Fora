@@ -521,11 +521,19 @@ impl BoardSynchronizer {
         // The owner signs a new authority root after any member, role or ban
         // change. Signing before the delta comparison puts the root in the
         // outgoing delta; members receive the owner's root instead.
-        BOARDS.with_mut(|boards| {
-            for board in boards.map.values_mut() {
-                board.refresh_authority_root();
-            }
-        });
+        // Check read-only first so idle ticks do not notify every BOARDS subscriber.
+        let any_authority_refresh = BOARDS
+            .peek()
+            .map
+            .values()
+            .any(|board| board.needs_authority_root_refresh());
+        if any_authority_refresh {
+            BOARDS.with_mut(|boards| {
+                for board in boards.map.values_mut() {
+                    board.refresh_authority_root();
+                }
+            });
+        }
 
         // Only check for boards needing updates if WebAPI is available
         let boards_to_sync = if web_api_available {
@@ -956,6 +964,7 @@ impl BoardSynchronizer {
     }
 }
 
+#[derive(Default)]
 struct UpgradePointerStats {
     queued: usize,
     sent: usize,
@@ -966,6 +975,10 @@ struct UpgradePointerStats {
 async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerStats {
     use fora_core::board_state::upgrade::{AuthorizedUpgradeV1, UpgradeV1};
 
+    if BOARDS.peek().migrated_boards.is_empty() {
+        return UpgradePointerStats::default();
+    }
+
     let migrated_boards: Vec<(KeySetId, ContractKey)> =
         BOARDS.with_mut(|boards| std::mem::take(&mut boards.migrated_boards));
     let mut stats = UpgradePointerStats {
@@ -975,7 +988,9 @@ async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerSt
         failed: 0,
     };
 
+    let mut deferred_placeholders: Vec<(KeySetId, ContractKey)> = Vec::new();
     for (owner_vk, old_contract_key) in migrated_boards {
+        let mut is_owner_placeholder = false;
         let snapshot = {
             let boards = BOARDS.read();
             match boards.map.get(&owner_vk) {
@@ -990,10 +1005,18 @@ async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerSt
                         .unwrap_or_else(|_| fora_core::crypto::REQUIRED_GOVERNANCE.to_vec());
                     Some((new_id, owner_id, owner_key, ownership, gov_algs))
                 }
+                Some(board) if board.is_current_owner() && board.is_placeholder_state() => {
+                    is_owner_placeholder = true;
+                    None
+                }
                 _ => None,
             }
         };
         let Some((new_id, owner_id, owner_key, ownership, gov_algs)) = snapshot else {
+            if is_owner_placeholder {
+                // Re-queue so the pointer is sent once real board state syncs.
+                deferred_placeholders.push((owner_vk, old_contract_key));
+            }
             // Only the owner of a synced (non-placeholder) board can sign the
             // pointer. Other clients should not report this as a failure.
             stats.skipped += 1;
@@ -1076,6 +1099,12 @@ async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerSt
                 }
             }
         }
+    }
+
+    if !deferred_placeholders.is_empty() {
+        BOARDS.with_mut(|boards| {
+            boards.migrated_boards.extend(deferred_placeholders);
+        });
     }
 
     stats

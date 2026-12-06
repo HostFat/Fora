@@ -275,7 +275,7 @@ pub async fn save_if_dirty() -> Result<(), String> {
                 let entries: Vec<PendingUpload> = board
                     .pending_uploads
                     .iter()
-                    .filter(|pending| gone.map_or(true, |ids| !ids.contains(&pending.id)))
+                    .filter(|pending| gone.is_none_or(|ids| !ids.contains(&pending.id)))
                     .cloned()
                     .collect();
                 if entries.is_empty() {

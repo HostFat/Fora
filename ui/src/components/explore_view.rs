@@ -490,7 +490,62 @@ pub fn ExploreView() -> Element {
         });
     });
 
-    let state = DIRECTORY_STATE.read().clone();
+    // Memoize the expensive cryptographic evaluation (BLAKE3 PoW + Ed25519
+    // GhostKey verification across all listings and pings) so typing in the
+    // search box, picking a tag, or toggling view tabs never re-verifies proofs.
+    let evaluated_snapshot = use_memo(move || {
+        let state = DIRECTORY_STATE.read();
+        let hidden_boards = DIRECTORY_HIDDEN_BOARDS.read();
+        let filter_prefs = DIRECTORY_FILTER_PREFS.read();
+        let now = now_ms();
+        let ref_day = state.max_day();
+        let params = directory_contract::directory_params();
+        let total_raw = state.entries.len();
+
+        let non_blacklisted: Vec<&DirectoryBoardEntryV1> = state
+            .entries
+            .iter()
+            .filter(|e| {
+                let b58 = bs58::encode(e.listing.board_owner).into_string();
+                !hidden_boards.contains_key(&b58)
+            })
+            .collect();
+        let total_non_blacklisted = non_blacklisted.len();
+
+        let evaluated_entries: Vec<EvaluatedEntry> = non_blacklisted
+            .iter()
+            .filter_map(|e| evaluate_entry(e, &params, &filter_prefs, ref_day, now))
+            .collect();
+
+        let all_tags: Vec<String> = evaluated_entries
+            .iter()
+            .filter_map(|e| {
+                let t = e.entry.listing.tag.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_lowercase())
+                }
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let recent_new_count = evaluated_entries
+            .iter()
+            .filter(|e| now.saturating_sub(e.entry.listing.first_listed_at) <= 14 * MS_PER_DAY)
+            .count();
+
+        (
+            now,
+            total_raw,
+            total_non_blacklisted,
+            evaluated_entries,
+            all_tags,
+            recent_new_count,
+        )
+    });
+
     let hidden_boards = DIRECTORY_HIDDEN_BOARDS.read().clone();
     let hidden_count = hidden_boards.len();
     let filter_prefs = DIRECTORY_FILTER_PREFS.read().clone();
@@ -498,14 +553,6 @@ pub fn ExploreView() -> Element {
     let weighted_ranking = filter_prefs.weighted_ranking;
     let synced = *DIRECTORY_SYNCED.read();
     let loading = *DIRECTORY_LOADING.read();
-    let now = now_ms();
-    let ref_day = state.max_day();
-    let params = directory_contract::directory_params();
-
-    let is_hidden = |entry: &DirectoryBoardEntryV1| -> bool {
-        let b58 = bs58::encode(entry.listing.board_owner).into_string();
-        hidden_boards.contains_key(&b58)
-    };
 
     let back_target = CURRENT_BOARD
         .read()
@@ -513,30 +560,16 @@ pub fn ExploreView() -> Element {
         .map(|vk| format!("/forum/{}", bs58::encode(vk.as_bytes()).into_string()))
         .unwrap_or_else(|| "/".to_string());
 
-    let non_blacklisted: Vec<&DirectoryBoardEntryV1> = state
-        .entries
-        .iter()
-        .filter(|e| !is_hidden(e))
-        .collect();
-
-    let evaluated_entries: Vec<EvaluatedEntry> = non_blacklisted
-        .iter()
-        .filter_map(|e| evaluate_entry(e, &params, &filter_prefs, ref_day, now))
-        .collect();
-
-    let all_tags: Vec<String> = evaluated_entries
-        .iter()
-        .filter_map(|e| {
-            let t = e.entry.listing.tag.trim();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t.to_lowercase())
-            }
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let snapshot_guard = evaluated_snapshot.read();
+    let (
+        now,
+        total_raw,
+        total_non_blacklisted,
+        ref evaluated_entries,
+        ref all_tags,
+        recent_new_count,
+    ) = *snapshot_guard;
+    let total_listed = evaluated_entries.len();
 
     let query = search_query.read().trim().to_string();
     let cur_tag = selected_tag.read().clone();
@@ -550,14 +583,6 @@ pub fn ExploreView() -> Element {
     let active_now = rank_active_now(&matching_query, &filter_prefs);
     let top_30d = rank_top_30d(&matching_query, &filter_prefs);
     let newest_boards = rank_newest(&matching_query, &filter_prefs);
-
-    let total_raw = state.entries.len();
-    let total_non_blacklisted = non_blacklisted.len();
-    let total_listed = evaluated_entries.len();
-    let recent_new_count = evaluated_entries
-        .iter()
-        .filter(|e| now.saturating_sub(e.entry.listing.first_listed_at) <= 14 * MS_PER_DAY)
-        .count();
 
     // Build compact human-readable active filter pills when non-default view filters are set.
     let mut active_filter_pills: Vec<String> = Vec::new();
@@ -626,25 +651,24 @@ pub fn ExploreView() -> Element {
         ));
     }
 
-    let mut add_blacklist_entry = {
-        let entries_snapshot = state.entries.clone();
-        move || {
-            let raw = blacklist_input.peek().clone();
-            match parse_board_id_for_blacklist(&raw) {
-                Ok(canonical_id) => {
-                    let known_name = entries_snapshot
-                        .iter()
-                        .find(|e| bs58::encode(e.listing.board_owner).into_string() == canonical_id)
-                        .map(|e| e.listing.name.clone())
-                        .unwrap_or_default();
-                    hide_directory_board(canonical_id, known_name);
-                    blacklist_input.set(String::new());
-                    blacklist_error.set(None);
-                    crate::components::app::toasts::show(t("Forum added to blacklist."));
-                }
-                Err(err) => {
-                    blacklist_error.set(Some(err));
-                }
+    let mut add_blacklist_entry = move || {
+        let raw = blacklist_input.peek().clone();
+        match parse_board_id_for_blacklist(&raw) {
+            Ok(canonical_id) => {
+                let known_name = DIRECTORY_STATE
+                    .peek()
+                    .entries
+                    .iter()
+                    .find(|e| bs58::encode(e.listing.board_owner).into_string() == canonical_id)
+                    .map(|e| e.listing.name.clone())
+                    .unwrap_or_default();
+                hide_directory_board(canonical_id, known_name);
+                blacklist_input.set(String::new());
+                blacklist_error.set(None);
+                crate::components::app::toasts::show(t("Forum added to blacklist."));
+            }
+            Err(err) => {
+                blacklist_error.set(Some(err));
             }
         }
     };
@@ -1450,7 +1474,7 @@ pub fn ExploreView() -> Element {
                                             blacklist_error.set(None);
                                         },
                                         onkeydown: {
-                                            let mut add_on_enter = add_blacklist_entry.clone();
+                                            let mut add_on_enter = add_blacklist_entry;
                                             move |evt: KeyboardEvent| {
                                                 if evt.key() == Key::Enter {
                                                     evt.prevent_default();
@@ -1480,7 +1504,8 @@ pub fn ExploreView() -> Element {
                                     for (bid, saved_label) in hidden_boards.iter() {
                                         {
                                             let bid_remove = bid.clone();
-                                            let live_name = state
+                                            let live_name = DIRECTORY_STATE
+                                                .read()
                                                 .entries
                                                 .iter()
                                                 .find(|e| bs58::encode(e.listing.board_owner).into_string() == *bid)

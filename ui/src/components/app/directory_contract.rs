@@ -47,6 +47,8 @@ fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
+static CACHED_DIRECTORY_KEY: std::sync::OnceLock<ContractKey> = std::sync::OnceLock::new();
+
 pub fn directory_params() -> DirectoryParametersV1 {
     DirectoryParametersV1::new(format!(
         "fora:public-directory:r{}",
@@ -55,9 +57,11 @@ pub fn directory_params() -> DirectoryParametersV1 {
 }
 
 pub fn directory_key() -> ContractKey {
-    let params = directory_params();
-    let encoded = Parameters::from(to_cbor_vec(&params));
-    contract_key_for(WasmAsset::DirectoryContract, encoded)
+    *CACHED_DIRECTORY_KEY.get_or_init(|| {
+        let params = directory_params();
+        let encoded = Parameters::from(to_cbor_vec(&params));
+        contract_key_for(WasmAsset::DirectoryContract, encoded)
+    })
 }
 
 pub fn directory_contract_id() -> ContractInstanceId {
@@ -93,12 +97,11 @@ fn highest_known_listing_meta(owner_bytes: &[u8; 32]) -> (u64, Option<i64>) {
     let mut best_gen = 0u64;
     let mut first_listed: Option<i64> = None;
     for entry in &state.entries {
-        if &entry.listing.board_owner == owner_bytes {
-            if entry.listing.generation >= best_gen {
+        if &entry.listing.board_owner == owner_bytes
+            && entry.listing.generation >= best_gen {
                 best_gen = entry.listing.generation;
                 first_listed = Some(entry.listing.first_listed_at);
             }
-        }
     }
     for tomb in &state.delisted {
         if &tomb.board_owner == owner_bytes && tomb.generation >= best_gen {
@@ -327,27 +330,6 @@ pub async fn publish_board_listing_with_options(
     })
     .await?;
     Ok(achieved_bits)
-}
-
-/// Sign (with default 18-bit BLAKE3 PoW) and publish or update a public board listing.
-#[allow(dead_code)]
-pub async fn publish_board_listing(
-    owner_sk: ForaSigningKey,
-    name: String,
-    description: String,
-    tag: String,
-) -> Result<(), String> {
-    publish_board_listing_with_options(
-        owner_sk,
-        name,
-        description,
-        tag,
-        LISTING_POW_BITS,
-        None,
-        |_| {},
-    )
-    .await
-    .map(|_| ())
 }
 
 /// Sign and publish an instant delist tombstone removing a board from the directory.

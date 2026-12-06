@@ -44,7 +44,6 @@ enum ExpectedResponseKind {
     Check,
     Access,
     SignForFingerprint(String),
-    SignDefault,
 }
 
 impl ExpectedResponseKind {
@@ -52,7 +51,7 @@ impl ExpectedResponseKind {
         match self {
             Self::Check => ResponseClass::Check,
             Self::Access => ResponseClass::Access,
-            Self::SignForFingerprint(_) | Self::SignDefault => ResponseClass::Sign,
+            Self::SignForFingerprint(_) => ResponseClass::Sign,
         }
     }
 }
@@ -91,10 +90,6 @@ enum GhostkeyRequest {
         #[serde(with = "serde_bytes")]
         message: Vec<u8>,
     },
-    SignWithDefault {
-        #[serde(with = "serde_bytes")]
-        message: Vec<u8>,
-    },
 }
 
 impl GhostkeyRequest {
@@ -105,7 +100,6 @@ impl GhostkeyRequest {
             Self::SignMessage { fingerprint, .. } => {
                 ExpectedResponseKind::SignForFingerprint(fingerprint.clone())
             }
-            Self::SignWithDefault { .. } => ExpectedResponseKind::SignDefault,
         }
     }
 }
@@ -547,18 +541,6 @@ pub async fn bind_ghostkey_with_picker(
     Ok((proof, verified, label))
 }
 
-/// Ask the user's GhostKeys delegate to sign a Fora binding for
-/// `member_id` using `SignWithDefault`, then verify the returned proof locally.
-#[allow(dead_code)]
-pub async fn bind_ghostkey_for_member(
-    member_id: &MemberId,
-) -> Result<(GhostKeyProofV1, VerifiedGhostKey), String> {
-    let message = ghostkey_bind_message(member_id);
-    // Longer timeout because the user may be interacting with the Freenet permission prompt.
-    let resp = send_ghostkey_request(GhostkeyRequest::SignWithDefault { message }, 120_000).await?;
-    verify_sign_response(resp, member_id)
-}
-
 fn verify_directory_sign_response(
     resp: GhostkeyResponse,
     expected_payload: &[u8],
@@ -706,7 +688,7 @@ mod tests {
     fn generic_error_only_matches_when_unambiguous() {
         let mut mixed = VecDeque::new();
         let (w_access, _rx1) = waiter(1, ExpectedResponseKind::Access);
-        let (w_sign, _rx2) = waiter(2, ExpectedResponseKind::SignDefault);
+        let (w_sign, _rx2) = waiter(2, ExpectedResponseKind::SignForFingerprint("fp1".to_string()));
         mixed.push_back(w_access);
         mixed.push_back(w_sign);
 

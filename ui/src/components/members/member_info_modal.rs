@@ -23,8 +23,10 @@ use fora_core::board_state::ChatBoardParametersV1;
 
 #[component]
 pub fn MemberInfoModal() -> Element {
-    // Memos
+    // Memos — short-circuit while closed so this always-mounted modal never
+    // subscribes to `BOARDS` or merges topic/profile shards on idle renders.
     let current_board_data_signal = use_memo(move || {
+        MEMBER_INFO_MODAL.read().member?;
         CURRENT_BOARD
             .read()
             .owner_key
@@ -181,7 +183,7 @@ pub fn MemberInfoModal() -> Element {
         let viewer_can_see_invite_tree =
             viewer_is_owner || viewer_is_admin || viewer_can_assign_roles;
         let (how_joined, invited_by_target) =
-            crate::util::invite_provenance_summary(&board_state, member_id);
+            crate::util::invite_provenance_summary(board_state, member_id);
         let board_roles: Vec<_> = board_state
             .board_state
             .roles

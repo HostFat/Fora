@@ -37,13 +37,13 @@ impl BoardData {
                 match latest {
                     Some((best_version, _best_key)) if best_version >= version => {
                         self.old_category_secrets
-                            .entry(set.category_id.clone())
+                            .entry(set.category_id)
                             .or_default()
                             .insert(version, secret);
                     }
                     Some((best_version, best_key)) => {
                         self.old_category_secrets
-                            .entry(set.category_id.clone())
+                            .entry(set.category_id)
                             .or_default()
                             .insert(best_version, best_key);
                         latest = Some((version, secret));
@@ -53,7 +53,7 @@ impl BoardData {
             }
             if let Some((version, secret)) = latest {
                 self.category_secrets
-                    .insert(set.category_id.clone(), (version, secret));
+                    .insert(set.category_id, (version, secret));
             }
         }
 
@@ -90,7 +90,7 @@ impl BoardData {
                 .current_version(category_id)
                 .unwrap_or(0);
             self.category_secrets
-                .insert(category_id.clone(), (version, *key));
+                .insert(*category_id, (version, *key));
         }
     }
 
@@ -216,7 +216,7 @@ impl BoardData {
         };
 
         CategorySecretSetDelta {
-            category_id: category_id.clone(),
+            category_id: *category_id,
             current_version: version,
             versions,
             encrypted_secrets,
@@ -278,11 +278,11 @@ impl BoardData {
             )
             .map_err(|error| format!("Could not rotate the category key: {error}"))?;
         self.old_category_secrets
-            .entry(category_id.clone())
+            .entry(*category_id)
             .or_default()
             .insert(old_version, old_key);
         self.category_secrets
-            .insert(category_id.clone(), (version, secret));
+            .insert(*category_id, (version, secret));
         self.generate_missing_pq_category_secrets();
         Ok(delta)
     }
@@ -987,44 +987,6 @@ impl BoardData {
         if self.current_secret_version.is_none_or(|v| version >= v) {
             self.current_secret_version = Some(version);
             self.last_secret_rotation = Some(get_current_system_time());
-        }
-    }
-
-    /// Check if the secret needs rotation (weekly rotation or never rotated)
-    /// Only applies to private boards owned by this user
-    pub fn needs_secret_rotation(&self) -> bool {
-        // Only check for private boards
-        if !self.is_private() {
-            return false;
-        }
-
-        // Only the owner can rotate
-        if !self.is_current_owner() {
-            return false;
-        }
-
-        // Check if we have a last rotation time
-        match self.last_secret_rotation {
-            None => {
-                // Never rotated, check if board has been around for a week
-                // Get the creation time from the first secret version
-                if let Some(first_version) = self.board_state.secrets.versions.first() {
-                    let creation_time = first_version.record.created_at;
-                    if let Ok(duration) = get_current_system_time().duration_since(creation_time) {
-                        // Rotate if it's been more than 7 days since creation
-                        return duration.as_secs() > 7 * 24 * 60 * 60;
-                    }
-                }
-                false
-            }
-            Some(last_rotation) => {
-                // Check if it's been more than 7 days since last rotation
-                if let Ok(duration) = get_current_system_time().duration_since(last_rotation) {
-                    duration.as_secs() > 7 * 24 * 60 * 60
-                } else {
-                    false
-                }
-            }
         }
     }
 }

@@ -463,10 +463,7 @@ pub async fn load_section_page(
         return Ok(contract_id);
     }
     SECTION_BOARDS.with_mut(|boards| {
-        if !boards.contains_key(&contract_id) {
-            boards.insert(
-                contract_id,
-                SectionBoard::new(
+        boards.entry(contract_id).or_insert_with(|| SectionBoard::new(
                     SectionParametersV1 {
                         owner,
                         section,
@@ -474,9 +471,7 @@ pub async fn load_section_page(
                     },
                     SectionPageStateV1::default(),
                     false,
-                ),
-            );
-        }
+                ));
         if let Some(board) = boards.get_mut(&contract_id) {
             board.last_used = now_ms();
             board.last_fetch = now_ms();
@@ -647,8 +642,21 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
                 .map(|entry| entry.section.contract)
         })
     };
-    if let Some(recorded) = recorded_section_contract {
-        check_section_contract_compatibility(recorded, contract_id)?;
+    let already_loaded = SECTION_BOARDS
+        .read()
+        .get(&contract_id)
+        .is_some_and(|board| board.ready || board.synced);
+    if !already_loaded {
+        if let Some(recorded) = recorded_section_contract {
+            let is_known_legacy = recorded.is_some_and(|id| {
+                crate::components::app::contract_migration::is_known_legacy_section_contract(
+                    owner, section, id,
+                )
+            });
+            if !is_known_legacy {
+                check_section_contract_compatibility(recorded, contract_id)?;
+            }
+        }
     }
 
     let mut last_error: Option<String> = None;
@@ -664,7 +672,16 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
         }
         // If an initial section PUT was dropped or not yet accepted by the
         // node, retry putting it once (if we hold owner or admin signing rights).
-        if attempt >= 1 && !reput_tried {
+        // Never race an empty re-PUT against an active legacy carry-forward
+        // probe or a section whose parent record points to a legacy contract.
+        let legacy_probe_in_flight = crate::components::app::contract_migration::is_probe_active(
+            crate::components::app::contract_migration::ContractKind::Section,
+            contract_id,
+        );
+        let recorded_matches_current = recorded_section_contract
+            .flatten()
+            .is_none_or(|id| id == contract_id);
+        if attempt >= 1 && !reput_tried && !legacy_probe_in_flight && recorded_matches_current {
             reput_tried = true;
             let parent_info = {
                 let boards = crate::components::app::BOARDS.read();

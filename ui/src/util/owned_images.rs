@@ -390,7 +390,7 @@ pub fn forget(instance: [u8; 32]) {
                     .image
                     .thumb
                     .as_ref()
-                    .map_or(true, |thumb| thumb.instance != instance)
+                    .is_none_or(|thumb| thumb.instance != instance)
         });
     });
     record_tombstones(tombstones);

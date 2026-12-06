@@ -39,21 +39,32 @@ pub fn current_web_version() -> Option<u64> {
         .filter(|v| *v > 0)
 }
 
+static CACHED_WEB_CONTAINER_ID_STR: std::sync::OnceLock<Option<String>> =
+    std::sync::OnceLock::new();
+static CACHED_WEB_CONTAINER_INSTANCE_ID: std::sync::OnceLock<Option<ContractInstanceId>> =
+    std::sync::OnceLock::new();
+
 /// Extract the web-container contract ID string from `/v1/contract/web/<id>/...`.
+/// Cached after first lookup because the SPA pathname does not change without reload.
 pub fn web_container_id_str() -> Option<String> {
-    let path = web_sys::window()?.location().pathname().ok()?;
-    let rest = path.split("/v1/contract/web/").nth(1)?;
-    let id = rest.split('/').next()?.trim();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id.to_string())
-    }
+    CACHED_WEB_CONTAINER_ID_STR
+        .get_or_init(|| {
+            let path = web_sys::window()?.location().pathname().ok()?;
+            let rest = path.split("/v1/contract/web/").nth(1)?;
+            let id = rest.split('/').next()?.trim();
+            if id.is_empty() {
+                None
+            } else {
+                Some(id.to_string())
+            }
+        })
+        .clone()
 }
 
 /// Parsed `ContractInstanceId` of the web container serving this page, if any.
 pub fn web_container_instance_id() -> Option<ContractInstanceId> {
-    web_container_id_str()?.parse::<ContractInstanceId>().ok()
+    *CACHED_WEB_CONTAINER_INSTANCE_ID
+        .get_or_init(|| web_container_id_str()?.parse::<ContractInstanceId>().ok())
 }
 
 /// True when we can check `version.txt` either on a gateway contract path or

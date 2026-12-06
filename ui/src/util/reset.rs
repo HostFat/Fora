@@ -8,7 +8,7 @@ use crate::components::app::chat_delegate::reset_local_data;
 use crate::components::app::{toasts, BOARDS};
 use std::time::Duration;
 
-fn clear_fora_local_storage() {
+fn clear_fora_local_storage(skip_legacy: bool) {
     #[cfg(target_arch = "wasm32")]
     {
         let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
@@ -18,10 +18,10 @@ fn clear_fora_local_storage() {
         let mut keys_to_remove = Vec::new();
         for idx in 0..len {
             if let Ok(Some(key)) = storage.key(idx) {
-                if key.starts_with("fora-")
-                    || key.starts_with("fora_dm_")
-                    || key == "fora_last_auth_reload"
-                {
+                if skip_legacy && key == "fora-skip-legacy" {
+                    continue;
+                }
+                if key.starts_with("fora-") || key.starts_with("fora_") {
                     keys_to_remove.push(key);
                 }
             }
@@ -29,6 +29,10 @@ fn clear_fora_local_storage() {
         for key in keys_to_remove {
             let _ = storage.remove_item(&key);
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = skip_legacy;
     }
 }
 
@@ -71,7 +75,7 @@ pub fn confirm_and_reset(skip_legacy: bool) {
                         crate::board_data::Boards::clear_cached_key_vault();
                         crate::util::hd_wallet::clear_in_memory_hd_seed();
                         crate::util::owned_images::clear_all_tombstones();
-                        clear_fora_local_storage();
+                        clear_fora_local_storage(skip_legacy);
                         crate::components::app::search_index::clear_memory();
                         crate::components::app::select_board(None);
                         toasts::show("Local data cleared. Reloading…");

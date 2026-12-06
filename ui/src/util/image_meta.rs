@@ -118,6 +118,11 @@ fn strip_webp(data: &[u8]) -> Vec<u8> {
         i = end;
     }
     out.extend_from_slice(&data[i.min(data.len())..]);
+    // Clear the EXIF (bit 3 = 0x08) and XMP (bit 2 = 0x04) presence flags in the
+    // VP8X extended header so strict WebP decoders do not reject stripped files.
+    if out.len() >= 21 && &out[12..16] == b"VP8X" {
+        out[20] &= !(0x08 | 0x04);
+    }
     let riff_size = (out.len().saturating_sub(8)) as u32;
     out[4..8].copy_from_slice(&riff_size.to_le_bytes());
     out
@@ -237,5 +242,27 @@ mod tests {
             stripped[7],
         ]) as usize;
         assert_eq!(declared, stripped.len() - 8);
+    }
+
+    #[test]
+    fn webp_clears_vp8x_exif_and_xmp_flags() {
+        let mut vp8x_payload = [0u8; 10];
+        // Set ICC (0x20), Alpha (0x10), EXIF (0x08), XMP (0x04)
+        vp8x_payload[0] = 0x20 | 0x10 | 0x08 | 0x04;
+        let mut body = Vec::new();
+        body.extend_from_slice(&webp_chunk(b"VP8X", &vp8x_payload));
+        body.extend_from_slice(&webp_chunk(b"VP8 ", &[1, 2, 3, 4]));
+        body.extend_from_slice(&webp_chunk(b"EXIF", b"metadata"));
+        body.extend_from_slice(&webp_chunk(b"XMP ", b"xmp"));
+        let mut data = Vec::new();
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+        data.extend_from_slice(b"WEBP");
+        data.extend_from_slice(&body);
+
+        let stripped = strip_metadata(&data).expect("webp");
+        assert_eq!(&stripped[12..16], b"VP8X");
+        // ICC and Alpha remain set; EXIF and XMP are cleared.
+        assert_eq!(stripped[20], 0x20 | 0x10);
     }
 }

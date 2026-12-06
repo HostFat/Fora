@@ -464,6 +464,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
             }
             "--only" => {
                 idx += 1;
+                let before = only_filters.len();
                 while idx < args.len() && !args[idx].starts_with("--") {
                     for part in args[idx].split(',') {
                         if !part.trim().is_empty() {
@@ -471,6 +472,13 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
                         }
                     }
                     idx += 1;
+                }
+                if only_filters.len() == before {
+                    let valid: Vec<&str> = WASM_TARGETS.iter().map(|t| t.package).collect();
+                    return Err(format!(
+                        "--only requires at least one package name. Valid packages: {}",
+                        valid.join(", ")
+                    ));
                 }
             }
             other => {

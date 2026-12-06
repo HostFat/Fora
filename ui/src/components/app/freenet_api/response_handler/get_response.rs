@@ -481,7 +481,9 @@ pub async fn handle_get_response(
                             contract: contract_container,
                             state: wrapped_state,
                             related_contracts: Default::default(),
-                            subscribe: true,
+                            // Never use subscribe:true on PUT; handle_put_response
+                            // subscribes once the node confirms the contract is cached.
+                            subscribe: false,
                             blocking_subscribe: false,
                         };
 
@@ -492,7 +494,7 @@ pub async fn handle_get_response(
                         {
                             Ok(_) => {
                                 info!(
-                                    "Sent PUT+subscribe for invited board {:?}",
+                                    "Sent PUT for invited board {:?}",
                                     MemberId::from(owner_vk)
                                 );
                                 Ok(())

@@ -1480,14 +1480,21 @@ pub async fn ensure_own_inbox_loaded() {
         let identities: Vec<(KeySetId, ForaSigningKey)> = {
             let boards = BOARDS.read();
             let current = CURRENT_BOARD.read().owner_key;
+            let mut seen_identities: HashSet<KeySetId> = HashSet::new();
             let mut list = Vec::new();
             if let Some(owner) = current {
                 if let Some(data) = boards.map.get(&owner).filter(|b| !b.spectator) {
-                    list.push((owner, data.self_sk.clone()));
+                    if seen_identities.insert(data.self_sk.key_set_id()) {
+                        list.push((owner, data.self_sk.clone()));
+                    }
                 }
             }
             for (owner, data) in boards.map.iter() {
-                if Some(*owner) != current && !data.spectator && !boards.is_archived(*owner) {
+                if Some(*owner) != current
+                    && !data.spectator
+                    && !boards.is_archived(*owner)
+                    && seen_identities.insert(data.self_sk.key_set_id())
+                {
                     list.push((*owner, data.self_sk.clone()));
                 }
             }
@@ -1539,12 +1546,13 @@ pub async fn ensure_own_inbox_loaded() {
                 entry.board_owner = Some(board_owner);
                 entry.last_fetch = now;
             });
-            // Additive PUT of an empty personal inbox with `subscribe: true`:
+            // Additive PUT of an empty personal inbox with `subscribe: false`:
             // - If our inbox does not exist yet on Freenet, creates the 2-byte
-            //   personal contract immediately AND subscribes us so first-time
-            //   incoming DMs arrive via instant push UpdateNotification!
-            // - If it already exists, merges additively (keeping all entries)
-            //   and PutResponse triggers an immediate Get to pull pending entries.
+            //   personal contract immediately; PutResponse then sends a single
+            //   subscribing GET to pull pending entries and subscribe for push
+            //   UpdateNotifications without risking Freenet's PUT+subscribe timeout
+            //   or duplicating requests at startup.
+            // - If it already exists, merges additively (keeping all entries).
             match inbox_contract(recipient_id).await {
                 Ok(container) => {
                     let empty_bytes = to_cbor_vec(&DmInboxStateV1::default());
@@ -1552,38 +1560,34 @@ pub async fn ensure_own_inbox_loaded() {
                         contract: container,
                         state: WrappedState::new(empty_bytes),
                         related_contracts: Default::default(),
-                        subscribe: true,
+                        subscribe: false,
                         blocking_subscribe: false,
                     }))
                     .await;
                 }
                 Err(err) => {
                     warn!("Failed to load DM inbox contract WASM for personal inbox PUT: {err}");
+                    let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                        key: contract_id,
+                        return_contract_code: false,
+                        subscribe: true,
+                        blocking_subscribe: false,
+                    }))
+                    .await;
                 }
             }
-            let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
-                key: contract_id,
-                return_contract_code: false,
-                subscribe: true,
-                blocking_subscribe: false,
-            }))
-            .await;
         }
     }
 }
 
-/// Reset DM inbox and conversation sync state when the WebSocket connection drops
+/// Reset DM inbox sync state when the WebSocket connection drops
 /// so reconnect re-subscribes immediately without hitting the retry cooldown.
+/// (`dm_contract::reset_sync_state_on_disconnect()` handles `DM_CONVERSATIONS`.)
 pub fn reset_sync_state_on_disconnect() {
     DM_INBOXES.with_mut(|map| {
         for rec in map.values_mut() {
             rec.synced = false;
             rec.last_fetch = 0;
-        }
-    });
-    dm_contract::DM_CONVERSATIONS.with_mut(|convs| {
-        for conv in convs.values_mut() {
-            conv.synced = false;
         }
     });
 }
@@ -1722,7 +1726,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             });
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
-            if subscribed && is_known_dm_inbox_contract(key.id()) {
+            let already_synced = DM_INBOXES
+                .read()
+                .get(key.id())
+                .is_some_and(|rec| rec.synced);
+            if subscribed && is_known_dm_inbox_contract(key.id()) && !already_synced {
                 let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
                     key: *key.id(),
                     return_contract_code: false,

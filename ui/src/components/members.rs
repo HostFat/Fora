@@ -659,11 +659,10 @@ pub fn MembersView() -> Element {
                     return false;
                 }
             }
-            if only_favorites {
-                if row.is_owner || row.is_self || !board_favorites.contains(&row.member_id.to_string()) {
+            if only_favorites
+                && (row.is_owner || row.is_self || !board_favorites.contains(&row.member_id.to_string())) {
                     return false;
                 }
-            }
             true
         })
         .filter_map(|row| {
@@ -1961,7 +1960,7 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                         category_keys: board_data
                             .category_secrets
                             .iter()
-                            .map(|(id, (_, key))| (id.clone(), *key))
+                            .map(|(id, (_, key))| (*id, *key))
                             .collect(),
                         board_secrets: board_data
                             .secrets
@@ -2121,7 +2120,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 let category_secrets = export
                     .category_keys
                     .iter()
-                    .map(|(id, key)| (id.clone(), (0u32, *key)))
+                    .map(|(id, key)| (*id, (0u32, *key)))
                     .collect();
 
                 let board_data = crate::board_data::BoardData {

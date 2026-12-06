@@ -346,7 +346,7 @@ pub fn PublicForumLinkCard(board_vk: KeySetId, open_join_enabled: bool) -> Eleme
                     r#type: "button",
                     class: "px-3 py-1.5 bg-accent hover:bg-accent/85 text-white text-xs font-medium rounded-lg transition-colors flex-shrink-0",
                     onclick: move |_| {
-                        let _ = crate::util::copy_to_clipboard(&copy_link);
+                        crate::util::copy_to_clipboard(&copy_link);
                         copied.set(true);
                         crate::components::app::toasts::show(t("Public forum link copied."));
                     },

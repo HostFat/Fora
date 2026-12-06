@@ -803,6 +803,9 @@ async fn store_signing_key_vault(boards: &crate::board_data::Boards) -> bool {
             return false;
         }
     };
+    if crate::board_data::Boards::cached_key_vault_matches(&merged_vault) {
+        return true;
+    }
     match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
         key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
         value: vault_bytes,
@@ -1031,30 +1034,6 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
     // them before the reload starts a fresh Get for the same keys.
     crate::util::sleep(std::time::Duration::from_secs(2)).await;
     Ok(())
-}
-
-/// Load boards from the delegate storage (with response waiting - use outside message loop only)
-#[allow(dead_code)]
-pub async fn load_boards_from_delegate() -> Result<(), String> {
-    info!("Loading boards from delegate storage");
-
-    // Create a get request for the boards data
-    let request = ChatDelegateRequestMsg::GetRequest {
-        key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
-    };
-
-    // Send the request to the delegate
-    match send_delegate_request(request).await {
-        Ok(_) => {
-            info!("Sent request to load boards from delegate");
-            Ok(())
-        }
-        Err(e) => {
-            warn!("Failed to load boards from delegate: {}", e);
-            // Don't fail the app if we can't load boards
-            Ok(())
-        }
-    }
 }
 
 /// Serializes delegate saves. A Store and a Get share the pending-request key
@@ -1517,10 +1496,9 @@ async fn merge_stored_boards() {
             }
         }
         boards.profiles.retain(|p| {
-            !boards
+            boards
                 .forgotten_profiles
-                .get(&p.id)
-                .is_some_and(|&rem_ts| rem_ts >= p.updated_at as i64)
+                .get(&p.id).is_none_or(|&rem_ts| rem_ts < p.updated_at as i64)
                 && !p.hd_index.is_some_and(|idx| {
                     boards
                         .forgotten_hd_profiles

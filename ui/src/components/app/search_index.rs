@@ -202,7 +202,19 @@ pub fn record_board_topics(board: &BoardData) {
     if updates.is_empty() {
         return;
     }
-    let mut changed = false;
+    let any_changed = {
+        let index = SEARCH_INDEX.peek();
+        let existing_map = index.get(&owner);
+        updates.iter().any(|summary| {
+            existing_map
+                .and_then(|map| map.get(&summary.topic_id))
+                .map(|existing| *existing != *summary)
+                .unwrap_or(true)
+        })
+    };
+    if !any_changed {
+        return;
+    }
     SEARCH_INDEX.with_mut(|index| {
         let map = index.entry(owner).or_default();
         for summary in updates {
@@ -212,13 +224,10 @@ pub fn record_board_topics(board: &BoardData) {
                 .unwrap_or(true);
             if needs_update {
                 map.insert(summary.topic_id, summary);
-                changed = true;
             }
         }
     });
-    if changed {
-        schedule_search_index_save();
-    }
+    schedule_search_index_save();
 }
 
 pub fn entries_for(owner: KeySetId) -> Vec<IndexedTopicSummary> {

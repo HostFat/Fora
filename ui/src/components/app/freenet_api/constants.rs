@@ -41,9 +41,6 @@ pub const RECONNECT_INITIAL_MS: u64 = 3000;
 /// Maximum retry interval for reconnection attempts in milliseconds
 pub const RECONNECT_MAX_MS: u64 = 60_000;
 
-/// Maximum number of retries for API requests
-pub const MAX_REQUEST_RETRIES: u8 = 3;
-
 /// Delay before re-PUTting a contract when subscription fails (contract not found on network)
 pub const REPUT_DELAY_MS: u64 = 20000;
 

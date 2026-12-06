@@ -86,7 +86,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
             && current_board_data
                 .read()
                 .as_ref()
-                .map_or(false, |board_data| {
+                .is_some_and(|board_data| {
                     !board_data.spectator && board_data.is_active_owner()
                 })
     });

@@ -176,6 +176,7 @@ if ($SkipIfUnchanged) {
             'Cargo.lock',
             'legacy_delegates.toml',
             'legacy_dm_delegates.toml',
+            'legacy_contracts.toml',
             'ui\build.rs',
             'ui\Cargo.toml',
             'ui\Dioxus.toml'

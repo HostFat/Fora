@@ -162,6 +162,129 @@ static ACTIVE_TARGETS: LazyLock<Mutex<HashSet<(ContractKind, ContractInstanceId)
 static EXHAUSTED_PROBES: LazyLock<Mutex<HashSet<(ContractKind, ContractInstanceId)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Current contract IDs that were just carried forward via `Put { subscribe: false }`
+/// and must issue an explicit `ContractRequest::Subscribe` as soon as their
+/// `PutResponse` confirms the node cached the contract.
+static PENDING_CARRY_FORWARD_SUBSCRIPTIONS: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Clear all transient in-flight legacy probe state when the WebSocket
+/// connection resets so `ACTIVE_TARGETS` (cap 3) never leaks across disconnects.
+pub fn reset_on_disconnect() {
+    if let Ok(mut probes) = IN_FLIGHT_PROBES.lock() {
+        probes.clear();
+    }
+    ACTIVE_PROBE_COUNT.store(0, Ordering::Release);
+    if let Ok(mut active) = ACTIVE_TARGETS.lock() {
+        active.clear();
+    }
+    if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
+        pending.clear();
+    }
+}
+
+/// True while a legacy backward probe for `(kind, current_id)` is in flight.
+pub fn is_probe_active(kind: ContractKind, current_id: ContractInstanceId) -> bool {
+    ACTIVE_TARGETS
+        .lock()
+        .map(|active| active.contains(&(kind, current_id)))
+        .unwrap_or(false)
+}
+
+/// True when `recorded` matches the section contract instance ID for `(owner, section, page 0)`
+/// derived from any known historical entry in `LEGACY_SECTION_CONTRACTS`.
+pub fn is_known_legacy_section_contract(
+    owner: KeySetId,
+    section: fora_core::board_state::sections::SectionId,
+    recorded: ContractInstanceId,
+) -> bool {
+    let legacy_sections = ContractKind::Section.raw_legacy_entries();
+    if legacy_sections.is_empty() {
+        return false;
+    }
+    let current_section_hash = ContractKind::Section.wasm_asset().code_hash_bytes();
+    let params = SectionParametersV1 {
+        owner,
+        section,
+        page: 0,
+    };
+    let params_bytes = to_cbor_vec(&params);
+    legacy_sections.iter().any(|gen| {
+        gen.code_hash != current_section_hash
+            && *contract_key_from_code_hash(gen.code_hash, &params_bytes).id() == recorded
+    })
+}
+
+/// If `response` is a `PutResponse` for a contract just carried forward onto its
+/// current key, send `ContractRequest::Subscribe` so live updates stream for all
+/// 8 contract families (board + 7 child contracts).
+pub async fn maybe_subscribe_on_put_response(response: &ContractResponse) {
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = response;
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let ContractResponse::PutResponse { key } = response else {
+            return;
+        };
+        let instance_id = *key.id();
+        let should_subscribe = PENDING_CARRY_FORWARD_SUBSCRIPTIONS
+            .lock()
+            .map(|mut set| set.remove(&instance_id))
+            .unwrap_or(false);
+        if should_subscribe {
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(
+                ContractRequest::Subscribe {
+                    key: instance_id,
+                    summary: None,
+                },
+            ))
+            .await
+            {
+                warn!(
+                    "Failed to subscribe to carried-forward contract {}: {}",
+                    instance_id, err
+                );
+            } else {
+                info!(
+                    "Sent Subscribe for carried-forward contract {}",
+                    instance_id
+                );
+            }
+        }
+    }
+}
+
+/// Handle a text `HostError("contract <id> not found")` that matches an
+/// in-flight legacy probe GET, advancing or finishing the probe so
+/// `ACTIVE_TARGETS` never leaks.
+pub async fn handle_host_error_not_found(contract_id_str: &str) -> bool {
+    if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let matched = {
+        let mut probes = IN_FLIGHT_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+        let found_key = probes
+            .keys()
+            .copied()
+            .find(|id| id.to_string() == contract_id_str);
+        if let Some(legacy_id) = found_key {
+            let probe = probes.remove(&legacy_id);
+            ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
+            probe
+        } else {
+            None
+        }
+    };
+    let Some(probe) = matched else {
+        return false;
+    };
+    let target = (probe.kind, *probe.current_key.id());
+    let _ = advance_or_finish_probe(probe, target).await;
+    true
+}
+
 /// Build the ordered list of historical generations to probe for `kind`,
 /// filtering out `current_code_hash`, prioritizing `hint_version` if present,
 /// and capping to `MAX_AUTO_PROBE_GENERATIONS`.
@@ -505,6 +628,13 @@ pub async fn handle_probe_response(response: ContractResponse) -> Option<Carried
                     // Mark target done so we never probe it again in this session.
                     cleanup_probe(legacy_id, target, true);
 
+                    // Record pending subscription BEFORE sending the PUT so
+                    // `maybe_subscribe_on_put_response` subscribes as soon as
+                    // Freenet confirms the carry-forward PUT.
+                    if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
+                        pending.insert(*probe.current_key.id());
+                    }
+
                     if let Err(err) = put_carried_forward_state(
                         probe.kind,
                         &probe.params_bytes,
@@ -512,6 +642,9 @@ pub async fn handle_probe_response(response: ContractResponse) -> Option<Carried
                     )
                     .await
                     {
+                        if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
+                            pending.remove(probe.current_key.id());
+                        }
                         warn!(
                             "Carry-forward re-PUT failed for {} ({}): {}",
                             probe.kind.label(),

@@ -985,7 +985,7 @@ pub fn BoardSettingsContent(
                                                 r#type: "button",
                                                 class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border transition-colors flex-shrink-0",
                                                 onclick: move |_| {
-                                                    let _ = crate::util::copy_to_clipboard(&preview_link);
+                                                    crate::util::copy_to_clipboard(&preview_link);
                                                     crate::components::app::toasts::show(t("Public preview link copied."));
                                                 },
                                                 {t("Copy")}

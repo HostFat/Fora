@@ -41,8 +41,13 @@ pub fn handle_subscribe_response(key: ContractKey, subscribed: bool) -> bool {
         } else {
             warn!("Failed to subscribe to contract: {}", key.id());
 
-            // Check if we have local state for this board
-            let has_local_state = BOARDS.read().map.contains_key(&owner_vk);
+            // Only re-PUT if we have real non-spectator local state for this board.
+            // Spectator and placeholder boards must not trigger 20s re-PUT loops.
+            let has_local_state = BOARDS
+                .read()
+                .map
+                .get(&owner_vk)
+                .is_some_and(|b| !b.spectator && !b.is_placeholder_state());
 
             if has_local_state {
                 // We have local state but the contract doesn't exist on the network.

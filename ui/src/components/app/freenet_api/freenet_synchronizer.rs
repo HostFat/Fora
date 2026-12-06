@@ -295,6 +295,7 @@ impl FreenetSynchronizer {
                         crate::components::app::dm_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();
                         crate::components::app::vault_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::contract_migration::reset_on_disconnect();
 
                         // Immediately fail in-flight delegate waiters so callers do not
                         // stall until their 30s timeout expires after a disconnect.
@@ -716,6 +717,14 @@ impl FreenetSynchronizer {
                                             contract_id
                                         );
 
+                                        if crate::components::app::contract_migration::handle_host_error_not_found(
+                                            contract_id,
+                                        )
+                                        .await
+                                        {
+                                            continue;
+                                        }
+
                                         // Check if this contract ID exists in our boards
                                         // Collect board information first to avoid nested borrows
                                         let board_matches: Vec<(KeySetId, String)> = {
@@ -745,21 +754,55 @@ impl FreenetSynchronizer {
                                         }
 
                                         if found {
-                                            // If a read-only preview board explicitly returned "contract not found",
-                                            // mark it unavailable right away instead of waiting for further ticks.
-                                            let spectator_not_found: Vec<KeySetId> = {
+                                            // First attempt a lazy backward probe on known legacy
+                                            // board contract generations before treating the board
+                                            // as unavailable or looping retries.
+                                            let mut unmigrated_boards = Vec::new();
+                                            for board_key in matching_boards {
+                                                let current_id =
+                                                    *owner_vk_to_contract_key(&board_key).id();
+                                                if crate::components::app::contract_migration::maybe_start_board_probe(
+                                                    board_key,
+                                                    current_id,
+                                                )
+                                                .await
+                                                {
+                                                    info!(
+                                                        "Started legacy backward probe for board {:?} after text contract-not-found error",
+                                                        MemberId::from(board_key)
+                                                    );
+                                                } else {
+                                                    unmigrated_boards.push(board_key);
+                                                }
+                                            }
+
+                                            // If a read-only preview board explicitly returned "contract not found"
+                                            // and no legacy probe was started, mark it unavailable right away
+                                            // and do not schedule an endless ProcessBoards retry loop for it.
+                                            let mut spectator_not_found = Vec::new();
+                                            let mut boards_to_reset = Vec::new();
+                                            {
                                                 let boards = BOARDS.read();
-                                                matching_boards
-                                                    .iter()
-                                                    .copied()
-                                                    .filter(|bk| {
-                                                        boards.map.get(bk).is_some_and(|bd| {
-                                                            bd.spectator
-                                                                && bd.is_awaiting_initial_sync()
-                                                        })
-                                                    })
-                                                    .collect()
-                                            };
+                                                for bk in unmigrated_boards {
+                                                    if boards
+                                                        .map
+                                                        .get(&bk)
+                                                        .is_some_and(|bd| bd.spectator)
+                                                    {
+                                                        if boards
+                                                            .map
+                                                            .get(&bk)
+                                                            .is_some_and(|bd| {
+                                                                bd.is_awaiting_initial_sync()
+                                                            })
+                                                        {
+                                                            spectator_not_found.push(bk);
+                                                        }
+                                                    } else {
+                                                        boards_to_reset.push(bk);
+                                                    }
+                                                }
+                                            }
                                             if !spectator_not_found.is_empty() {
                                                 crate::util::defer(move || {
                                                     for bk in spectator_not_found {
@@ -768,44 +811,45 @@ impl FreenetSynchronizer {
                                                 });
                                             }
 
-                                            // This is likely a race condition where the contract creation
-                                            // hasn't completed before we try to access it
-                                            // see: https://github.com/freenet/freenet-core/issues/1470
-                                            info!("Detected race condition with contract creation. Scheduling retry...");
+                                            if !boards_to_reset.is_empty() {
+                                                // This is likely a race condition where the contract creation
+                                                // hasn't completed before we try to access it
+                                                // see: https://github.com/freenet/freenet-core/issues/1470
+                                                info!("Detected race condition with contract creation. Scheduling retry...");
 
-                                            // Reset the board's sync status to Disconnected so it will be retried
-                                            let boards_to_reset = matching_boards.clone();
-                                            crate::util::defer(move || {
-                                                let mut sync_info = SYNC_INFO.write();
-                                                for board_key in &boards_to_reset {
+                                                // Reset the board's sync status to Disconnected so it will be retried
+                                                crate::util::defer(move || {
+                                                    let mut sync_info = SYNC_INFO.write();
+                                                    for board_key in &boards_to_reset {
+                                                        info!(
+                                                            "Resetting sync status for board {:?} to Disconnected for retry",
+                                                            MemberId::from(*board_key)
+                                                        );
+                                                        sync_info.update_sync_status(
+                                                            board_key,
+                                                            BoardSyncStatus::Disconnected,
+                                                        );
+                                                    }
+                                                });
+
+                                                // Schedule a retry after a delay
+                                                let tx = message_tx.clone();
+                                                spawn_local(async move {
                                                     info!(
-                                                        "Resetting sync status for board {:?} to Disconnected for retry",
-                                                        MemberId::from(*board_key)
+                                                        "Waiting before retrying board processing..."
                                                     );
-                                                    sync_info.update_sync_status(
-                                                        board_key,
-                                                        BoardSyncStatus::Disconnected,
-                                                    );
-                                                }
-                                            });
-
-                                            // Schedule a retry after a delay
-                                            let tx = message_tx.clone();
-                                            spawn_local(async move {
-                                                info!(
-                                                    "Waiting before retrying board processing..."
-                                                );
-                                                sleep(Duration::from_millis(
-                                                    super::constants::POST_PUT_DELAY_MS,
-                                                ))
-                                                .await;
-                                                info!("Retrying board processing after contract not found error");
-                                                if let Err(e) = tx.unbounded_send(
-                                                    SynchronizerMessage::ProcessBoards,
-                                                ) {
-                                                    error!("Failed to schedule retry: {}", e);
-                                                }
-                                            });
+                                                    sleep(Duration::from_millis(
+                                                        super::constants::POST_PUT_DELAY_MS,
+                                                    ))
+                                                    .await;
+                                                    info!("Retrying board processing after contract not found error");
+                                                    if let Err(e) = tx.unbounded_send(
+                                                        SynchronizerMessage::ProcessBoards,
+                                                    ) {
+                                                        error!("Failed to schedule retry: {}", e);
+                                                    }
+                                                });
+                                            }
                                         } else if crate::components::app::vault_contract::evict_gap_probe_by_id_str(
                                             contract_id,
                                         ) {

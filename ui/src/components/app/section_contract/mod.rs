@@ -455,20 +455,27 @@ fn merge_entries(
     dst: &mut Vec<fora_core::board_state::topics::AuthorizedTopicEntryV1>,
     src: &[fora_core::board_state::topics::AuthorizedTopicEntryV1],
 ) {
+    if src.is_empty() {
+        return;
+    }
+    let mut index_by_id: HashMap<_, usize> = dst
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| (e.entry.topic_id, idx))
+        .collect();
     for entry in src {
-        match dst
-            .iter_mut()
-            .find(|existing| existing.entry.topic_id == entry.entry.topic_id)
-        {
-            Some(existing) => {
-                let take = entry.entry.generation > existing.entry.generation
-                    || (entry.entry.generation == existing.entry.generation
-                        && entry.digest() < existing.digest());
-                if take {
-                    *existing = entry.clone();
-                }
+        if let Some(&idx) = index_by_id.get(&entry.entry.topic_id) {
+            let existing = &mut dst[idx];
+            let take = entry.entry.generation > existing.entry.generation
+                || (entry.entry.generation == existing.entry.generation
+                    && entry.digest() < existing.digest());
+            if take {
+                *existing = entry.clone();
             }
-            None => dst.push(entry.clone()),
+        } else {
+            let idx = dst.len();
+            index_by_id.insert(entry.entry.topic_id, idx);
+            dst.push(entry.clone());
         }
     }
 }
@@ -477,23 +484,32 @@ fn merge_flags(
     dst: &mut Vec<fora_core::board_state::topics::AuthorizedTopicFlagV1>,
     src: &[fora_core::board_state::topics::AuthorizedTopicFlagV1],
 ) {
+    if src.is_empty() {
+        return;
+    }
+    let mut index_by_key: HashMap<_, usize> = dst
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| ((f.flag.topic_id, f.flag.kind), idx))
+        .collect();
     for entry in src {
-        match dst.iter_mut().find(|existing| {
-            existing.flag.topic_id == entry.flag.topic_id && existing.flag.kind == entry.flag.kind
-        }) {
-            Some(existing) => {
-                let take = entry.flag.generation > existing.flag.generation
-                    || (entry.flag.generation == existing.flag.generation
-                        && !entry.flag.value
-                        && existing.flag.value)
-                    || (entry.flag.generation == existing.flag.generation
-                        && entry.flag.value == existing.flag.value
-                        && entry.digest() < existing.digest());
-                if take {
-                    *existing = entry.clone();
-                }
+        let key = (entry.flag.topic_id, entry.flag.kind);
+        if let Some(&idx) = index_by_key.get(&key) {
+            let existing = &mut dst[idx];
+            let take = entry.flag.generation > existing.flag.generation
+                || (entry.flag.generation == existing.flag.generation
+                    && !entry.flag.value
+                    && existing.flag.value)
+                || (entry.flag.generation == existing.flag.generation
+                    && entry.flag.value == existing.flag.value
+                    && entry.digest() < existing.digest());
+            if take {
+                *existing = entry.clone();
             }
-            None => dst.push(entry.clone()),
+        } else {
+            let idx = dst.len();
+            index_by_key.insert(key, idx);
+            dst.push(entry.clone());
         }
     }
 }

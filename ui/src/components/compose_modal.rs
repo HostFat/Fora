@@ -118,7 +118,7 @@ pub fn ComposeTopicModal(
     };
 
     let mut trigger_publish = {
-        let navigator = navigator.clone();
+        let navigator = navigator;
         move || {
             let cur_owner = *owner.peek();
             let cur_board_id = board_id.peek().clone();
@@ -202,7 +202,7 @@ pub fn ComposeTopicModal(
             let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
             pow_cancel.set(Some(cancel_flag.clone()));
             pow_progress.set(None);
-            let navigator = navigator.clone();
+            let navigator = navigator;
             spawn(async move {
                 match topic_contract::create_topic_with_pow(
                     cur_owner,
@@ -323,7 +323,7 @@ pub fn ComposeTopicModal(
 
     // Auto-send once all pending image uploads finish cleanly.
     use_effect({
-        let mut trigger_publish = trigger_publish.clone();
+        let mut trigger_publish = trigger_publish;
         move || {
             let waiting = *auto_send.read();
             let is_open = *open.read();
@@ -482,12 +482,12 @@ pub fn ComposeTopicModal(
     };
 
     // A2 + B1: Dedicated full-width in-page "Start new topic" view.
-    let home_nav = navigator.clone();
+    let home_nav = navigator;
     let home_board_id = board_id.clone();
-    let home_cb = on_navigate.clone();
-    let sec_nav = navigator.clone();
+    let home_cb = on_navigate;
+    let sec_nav = navigator;
     let sec_board_id = board_id.clone();
-    let sec_cb = on_navigate.clone();
+    let sec_cb = on_navigate;
     rsx! {
         div { class: "{width_class} py-3 sm:py-4 flex flex-col gap-3",
             // Breadcrumb bar (SMF style)
@@ -770,7 +770,7 @@ pub fn ComposeTopicModal(
                             },
                             onkeydown: {
                                 let items = mention_items.clone();
-                                let mut trigger_publish = trigger_publish.clone();
+                                let mut trigger_publish = trigger_publish;
                                 move |event: KeyboardEvent| {
                                     let current_ctx = mention_autocomplete.read().clone();
                                     if let Some(ctx) = current_ctx {

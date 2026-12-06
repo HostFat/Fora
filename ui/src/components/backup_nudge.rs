@@ -165,7 +165,7 @@ pub fn BackupNudgeModal() -> Element {
                                                     r#type: "button",
                                                     class: "px-2.5 py-1 rounded-md bg-accent/15 hover:bg-accent/25 border border-accent/40 text-xs text-accent font-medium",
                                                     onclick: move |_| {
-                                                        let _ = crate::util::copy_to_clipboard(&phrase_for_copy);
+                                                        crate::util::copy_to_clipboard(&phrase_for_copy);
                                                         copied.set(true);
                                                         crate::components::app::toasts::show(t("24-word recovery phrase copied."));
                                                     },
@@ -274,7 +274,7 @@ pub fn BackupNudgeModal() -> Element {
                                             r#type: "button",
                                             class: "px-2.5 py-1 rounded-md bg-accent/15 hover:bg-accent/25 border border-accent/40 text-xs text-accent font-medium",
                                             onclick: move |_| {
-                                                let _ = crate::util::copy_to_clipboard(&phrase_for_copy);
+                                                crate::util::copy_to_clipboard(&phrase_for_copy);
                                                 copied.set(true);
                                                 crate::components::app::toasts::show(t("24-word key copied."));
                                             },

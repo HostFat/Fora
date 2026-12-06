@@ -441,15 +441,12 @@ pub async fn publish_delta(
         }
     });
 
+    let _ = &params;
     send_contract_request(ContractRequest::Update {
         key,
         data: UpdateData::Delta(bytes.into()),
     })
     .await
-    .map_err(|error| {
-        let _ = &params;
-        error
-    })
 }
 
 fn is_dm_instance_id(id: &ContractInstanceId) -> bool {
@@ -796,7 +793,7 @@ pub fn parse_join_link(input: &str) -> Result<DmJoinLink, String> {
             let rest = rest.split(['&', '#']).next().unwrap_or(rest);
             format!("dm/join/{rest}")
         })
-        .unwrap_or_else(|| trimmed.split('#').last().unwrap_or(trimmed).to_string());
+        .unwrap_or_else(|| trimmed.split('#').next_back().unwrap_or(trimmed).to_string());
     let parts: Vec<&str> = fragment
         .trim_start_matches('#')
         .trim_start_matches('/')

@@ -447,7 +447,7 @@ fn TopicSearchView() -> Element {
                             for (topic_id, title, preview, author_name, last_at, section_name, _) in hits {
                                 {
                                     let topic = bs58::encode(topic_id.as_bytes()).into_string();
-                                    let nav = navigator.clone();
+                                    let nav = navigator;
                                     let nav_board = board_id.clone();
                                     rsx! {
                                         button {

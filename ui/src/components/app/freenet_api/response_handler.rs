@@ -78,6 +78,10 @@ impl ResponseHandler {
                 info!("Received OK response from API");
             }
             HostResponse::ContractResponse(contract_response) => {
+                crate::components::app::contract_migration::maybe_subscribe_on_put_response(
+                    &contract_response,
+                )
+                .await;
                 if crate::components::app::contract_migration::is_legacy_probe_response(
                     &contract_response,
                 ) {
@@ -419,15 +423,14 @@ impl ResponseHandler {
 
                                 // Route legacy delegate responses to legacy migration waiters first
                                 // so they never collide with current-delegate pending requests.
-                                if is_legacy_delegate {
-                                    if complete_legacy_pending_response(
+                                if is_legacy_delegate
+                                    && complete_legacy_pending_response(
                                         key.bytes(),
                                         response.clone(),
                                     ) {
                                         info!("Completed pending legacy delegate migration request");
                                         continue;
                                     }
-                                }
 
                                 // Try to complete any pending request waiting for this response
                                 let completed = if is_legacy_delegate {
@@ -992,6 +995,14 @@ impl ResponseHandler {
                             "Initiated sync for loaded board {:?}",
                             owner_vk_to_contract_key(&board_key).id()
                         );
+                        if !crate::board_data::is_placeholder_board_state(state, &board_key) {
+                            let synced_snapshot = state.clone();
+                            crate::util::defer(move || {
+                                SYNC_INFO
+                                    .write()
+                                    .update_last_synced_state(&board_key, &synced_snapshot);
+                            });
+                        }
                         flags.subscriptions_initiated = true;
                     }
                     Err(e) => {

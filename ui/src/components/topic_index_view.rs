@@ -547,7 +547,7 @@ pub fn TopicIndexView(
                                         class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
                                         onclick: {
                                             let target = crumb.id;
-                                            let nav = navigator.clone();
+                                            let nav = navigator;
                                             let bid = board_id.clone();
                                             move |_| {
                                                 active_section_filter.set(target);
@@ -719,7 +719,7 @@ pub fn TopicIndexView(
                                                         on_move_up: move_up_handler,
                                                         on_move_down: move_down_handler,
                                                         on_child_click: {
-                                                            let nav = navigator.clone();
+                                                            let nav = navigator;
                                                             let bid = board_id.clone();
                                                             move |target: MessageId| {
                                                                 active_section_filter.set(Some(target));
@@ -731,7 +731,7 @@ pub fn TopicIndexView(
                                                             }
                                                         },
                                                         on_click: {
-                                                            let nav = navigator.clone();
+                                                            let nav = navigator;
                                                             let bid = board_id.clone();
                                                             move |_| {
                                                                 active_section_filter.set(Some(cid));
@@ -1306,7 +1306,7 @@ pub fn TopicIndexView(
                                                                             reorder_mode: in_reorder,
                                                                             reorder_busy: is_reorder_busy,
                                                                             on_child_click: {
-                                                                                let nav = navigator.clone();
+                                                                                let nav = navigator;
                                                                                 let bid = board_id.clone();
                                                                                 move |target: MessageId| {
                                                                                     active_section_filter.set(Some(target));
@@ -1318,7 +1318,7 @@ pub fn TopicIndexView(
                                                                                 }
                                                                             },
                                                                             on_click: {
-                                                                                let nav = navigator.clone();
+                                                                                let nav = navigator;
                                                                                 let bid = board_id.clone();
                                                                                 move |_| {
                                                                                     active_section_filter.set(Some(cid));
@@ -1506,7 +1506,7 @@ pub fn TopicIndexView(
                                                             reorder_mode: in_reorder,
                                                             reorder_busy: is_reorder_busy,
                                                             on_child_click: {
-                                                                let nav = navigator.clone();
+                                                                let nav = navigator;
                                                                 let bid = board_id.clone();
                                                                 move |target: MessageId| {
                                                                     active_section_filter.set(Some(target));
@@ -1518,7 +1518,7 @@ pub fn TopicIndexView(
                                                                 }
                                                             },
                                                             on_click: {
-                                                                let nav = navigator.clone();
+                                                                let nav = navigator;
                                                                 let bid = board_id.clone();
                                                                 move |_| {
                                                                     active_section_filter.set(Some(sid));
@@ -1554,7 +1554,7 @@ pub fn TopicIndexView(
                                 let ttitle = topic_contract::read_text(&board_data, &ann.entry.title)
                                     .unwrap_or_else(|| t("Announcement"));
                                 let bid = board_id.clone();
-                                let nav = navigator.clone();
+                                let nav = navigator;
                                 rsx! {
                                     button {
                                         key: "ann-{tid}",
@@ -1675,7 +1675,7 @@ pub fn TopicIndexView(
                                     .any(|q| q.target == tid_val);
                                 let bid_nav = board_id.clone();
                                 let tid_nav = topic_id_str.clone();
-                                let nav = navigator.clone();
+                                let nav = navigator;
                                 let bid_link = board_id.clone();
                                 let tid_link = topic_id_str.clone();
                                 let author_quote = author.clone();

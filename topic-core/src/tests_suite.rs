@@ -816,6 +816,7 @@ mod phase1_extra_tests {
                 member_id: member_id(),
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner(),
         ));
@@ -2944,6 +2945,7 @@ mod phase4c_security_tests {
                 member_id: new_owner.member_id(),
                 generation: 1,
                 signed_at: at(10),
+                can_edit_news: false,
             },
             &owner(),
         ));
@@ -3024,6 +3026,7 @@ mod phase4c_security_tests {
                 member_id: owner_p.member_id(),
                 generation: 1,
                 signed_at: at(150),
+                can_edit_news: false,
             },
             &owner_b,
         ));
@@ -3334,6 +3337,7 @@ mod phase4c_security_tests {
                 member_id: mgr.member_id(),
                 generation: 1,
                 signed_at: at(100),
+                can_edit_news: false,
             },
             &owner(),
         );
@@ -3594,6 +3598,7 @@ mod phase4c_security_tests {
                 member_id: member_id(),
                 generation: 1,
                 signed_at: at(100),
+                can_edit_news: false,
             },
             &owner(),
         ));

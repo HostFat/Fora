@@ -360,7 +360,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                                 {
                                     let topic_id = topic_id.clone();
                                     let board_id = board_id.clone();
-                                    let nav = navigator.clone();
+                                    let nav = navigator;
                                     let timestamp = *timestamp;
                                     rsx! {
                                         button {

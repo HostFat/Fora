@@ -471,10 +471,11 @@ pub fn apply_to_index(
         }
         merge_report(index, &entry);
     }
-    let reports = index.reports.clone();
+    let report_keys: std::collections::HashSet<_> =
+        index.reports.iter().map(report_key).collect();
     for entry in all_resolutions {
         let key = resolution_key(&entry);
-        if !reports.iter().any(|report| report_key(report) == key) {
+        if !report_keys.contains(&key) {
             continue;
         }
         let Some(signer_key) = entry.signer_key.as_ref() else {

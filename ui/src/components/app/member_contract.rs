@@ -573,12 +573,9 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
     if signer_id == owner.to_member_id() {
         return None;
     }
-    let board = crate::components::app::BOARDS
-        .read()
-        .map
-        .get(&owner)
-        .cloned()?;
-    let ownership_transfers = ownership_proof_for(&board);
+    let boards = crate::components::app::BOARDS.read();
+    let board = boards.map.get(&owner)?;
+    let ownership_transfers = ownership_proof_for(board);
     if ownership_transfers
         .iter()
         .any(|transfer| &transfer.transfer.to_key == signer_vk)
@@ -601,7 +598,7 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
                 .as_ref()
                 .filter(|member| &member.member.member_vk == signer_vk)
                 .cloned()
-                .map(|member| build_member_shard_entry(&board, member))
+                .map(|member| build_member_shard_entry(board, member))
         })
         .or_else(|| {
             board
@@ -611,7 +608,7 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
                 .iter()
                 .find(|member| &member.member.member_vk == signer_vk)
                 .cloned()
-                .map(|member| build_member_shard_entry(&board, member))
+                .map(|member| build_member_shard_entry(board, member))
         })?;
     Some(MemberProofV1 {
         ownership_transfers,

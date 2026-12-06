@@ -1697,7 +1697,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     r#type: "button",
                                                     class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
                                                     onclick: move |_| {
-                                                        let _ = crate::util::copy_to_clipboard(&hd_phrase_copy);
+                                                        crate::util::copy_to_clipboard(&hd_phrase_copy);
                                                         hd_phrase_copied.set(true);
                                                         crate::components::app::toasts::show(t("24-word recovery phrase copied."));
                                                     },
@@ -2290,7 +2290,9 @@ fn change_mail_visibility(
         }
     };
     BOARDS.with_mut(|boards| {
-        boards.set_profile_mail_address(&profile_id, value.clone());
+        if let Some(ref addr) = value {
+            boards.set_profile_mail_address(&profile_id, Some(addr.clone()));
+        }
         if let Some(board) = boards.map.get_mut(&board_key) {
             board.mail_visibility = next;
         }

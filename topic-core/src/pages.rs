@@ -3084,6 +3084,7 @@ mod page_tests {
                 member_id: MemberId::from(&admin_key().verifying_key()),
                 generation: 1,
                 signed_at: system_time_from_ms(100),
+                can_edit_news: false,
             },
             &owner(),
         );

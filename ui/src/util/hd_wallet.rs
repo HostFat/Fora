@@ -659,7 +659,7 @@ pub fn build_vault_payload(
         let category_secrets: BTreeMap<MessageId, (u32, [u8; 32])> = bd
             .category_secrets
             .iter()
-            .map(|(k, &v)| (k.clone(), v))
+            .map(|(k, &v)| (*k, v))
             .collect();
         let cached_name = crate::util::ecies::unseal_bytes_with_secrets(
             &bd.board_state.configuration.configuration.display.name,
@@ -859,7 +859,7 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                 }
                 for (cid, &(v, sec)) in &b.category_secrets {
                     ex.category_secrets
-                        .entry(cid.clone())
+                        .entry(*cid)
                         .and_modify(|cur| {
                             if v > cur.0 {
                                 *cur = (v, sec);
@@ -882,11 +882,10 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                 if ex.self_member_info.is_none() {
                     ex.self_member_info = b.self_member_info.clone();
                 }
-                if ex.cached_name.is_none() || (b.cached_name.is_some() && b_is_newer) {
-                    if b.cached_name.is_some() {
+                if (ex.cached_name.is_none() || (b.cached_name.is_some() && b_is_newer))
+                    && b.cached_name.is_some() {
                         ex.cached_name = b.cached_name.clone();
                     }
-                }
             })
             .or_insert_with(|| b.clone());
     }
@@ -1349,11 +1348,34 @@ fn apply_vault_payload_to_local_inner(
                     }
                 }
                 for (cid, &(ver, sec)) in &vb.category_secrets {
-                    if let std::collections::hash_map::Entry::Vacant(e) =
-                        existing.category_secrets.entry(cid.clone())
-                    {
-                        e.insert((ver, sec));
-                        stats.changed = true;
+                    match existing.category_secrets.entry(*cid) {
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert((ver, sec));
+                            stats.changed = true;
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            let (cur_ver, cur_sec) = *e.get();
+                            if ver > cur_ver {
+                                existing
+                                    .old_category_secrets
+                                    .entry(*cid)
+                                    .or_default()
+                                    .insert(cur_ver, cur_sec);
+                                *e.get_mut() = (ver, sec);
+                                stats.changed = true;
+                            } else if ver < cur_ver {
+                                let archived = existing
+                                    .old_category_secrets
+                                    .entry(*cid)
+                                    .or_default();
+                                if let std::collections::hash_map::Entry::Vacant(old_e) =
+                                    archived.entry(ver)
+                                {
+                                    old_e.insert(sec);
+                                    stats.changed = true;
+                                }
+                            }
+                        }
                     }
                 }
                 if existing.self_authorized_member.is_none() && vb.self_authorized_member.is_some()
@@ -1375,7 +1397,7 @@ fn apply_vault_payload_to_local_inner(
                 let category_secrets: HashMap<MessageId, (u32, [u8; 32])> = vb
                     .category_secrets
                     .iter()
-                    .map(|(k, &v)| (k.clone(), v))
+                    .map(|(k, &v)| (*k, v))
                     .collect();
                 let mut board_state = ChatBoardStateV1::default();
                 if let Some(ref name) = vb.cached_name {
