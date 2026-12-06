@@ -8,7 +8,8 @@
 //!   hash <file>                        print code_hash and delegate_key
 //!   add [--dm] <version> <description> append the committed delegate WASM to its registry
 //!   check [--staged | --ci <base> <head>] fail when a committed delegate WASM changed without a registry entry
-//!   sync [--changed] [--only <pkg>...] build WASMs reproducibly and copy to committed paths
+//!   verify-committed                   verify every committed WASM exists, is valid WASM, and leaks no machine paths
+//!   sync [--changed] [--dry-run] [--only <pkg>...] build WASMs reproducibly (copying to committed paths unless --dry-run)
 //!
 //! Exits non-zero on any error so `cargo make` tasks and CI stop.
 
@@ -53,6 +54,7 @@ fn main() {
         Some("add") => cmd_add(&args[1..]),
         Some("add-contracts") => cmd_add_contracts(&args[1..]),
         Some("check") => cmd_check(&args[1..]),
+        Some("verify-committed") => cmd_verify_committed(&args[1..]),
         Some("sync") => cmd_sync(&args[1..]),
         _ => usage(),
     };
@@ -64,7 +66,7 @@ fn main() {
 
 fn usage() -> Result<(), String> {
     eprintln!(
-        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool sync [--changed] [--only <package>...]"
+        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool verify-committed\n  wasm-tool sync [--changed] [--dry-run] [--only <package>...]"
     );
     Err("no subcommand".into())
 }
@@ -513,12 +515,17 @@ fn matches_only_filter(target: &WasmTarget, filter: &str) -> bool {
 fn cmd_sync(args: &[String]) -> Result<(), String> {
     let root = repo_root();
     let mut changed_only = false;
+    let mut dry_run = false;
     let mut only_filters: Vec<String> = Vec::new();
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
             "--changed" => {
                 changed_only = true;
+                idx += 1;
+            }
+            "--dry-run" => {
+                dry_run = true;
                 idx += 1;
             }
             "--only" => {
@@ -623,24 +630,63 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
             .join(target.wasm_file);
         let opt = optimize_wasm(&src)?;
         let verify_and_copy = (|| -> Result<(), String> {
-            refuse_machine_paths(&opt, &probes)?;
-            for dst in target.destinations {
-                let dst = root.join(dst);
-                if let Some(parent) = dst.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            let opt_bytes =
+                fs::read(&opt).map_err(|e| format!("cannot read {}: {e}", opt.display()))?;
+            verify_wasm_magic(&opt, &opt_bytes)?;
+            refuse_machine_paths_bytes(&opt, &opt_bytes, &probes)?;
+            if dry_run {
+                println!(
+                    "verified {} ({} bytes, dry-run)",
+                    target.package,
+                    opt_bytes.len()
+                );
+            } else {
+                for dst in target.destinations {
+                    let dst = root.join(dst);
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                    }
+                    fs::copy(&opt, &dst).map_err(|e| {
+                        format!("cannot copy {} to {}: {e}", opt.display(), dst.display())
+                    })?;
+                    println!("copied {} -> {}", opt.display(), dst.display());
                 }
-                fs::copy(&opt, &dst).map_err(|e| {
-                    format!("cannot copy {} to {}: {e}", opt.display(), dst.display())
-                })?;
-                println!("copied {} -> {}", opt.display(), dst.display());
             }
             Ok(())
         })();
         let _ = fs::remove_file(&opt);
         verify_and_copy?;
     }
-    println!("\nVerify with: cargo make check-migration");
+    if dry_run {
+        println!("\nDry-run complete: all selected WASMs built, optimized, and passed path checks.");
+    } else {
+        println!("\nVerify with: cargo make check-migration");
+    }
+    Ok(())
+}
+
+fn cmd_verify_committed(args: &[String]) -> Result<(), String> {
+    if let Some(extra) = args.first() {
+        return Err(format!("unexpected argument for verify-committed: {extra}"));
+    }
+    let root = repo_root();
+    let mut count = 0usize;
+    for target in WASM_TARGETS {
+        for dst in target.destinations {
+            let path = root.join(dst);
+            let bytes = fs::read(&path).map_err(|e| {
+                format!(
+                    "committed WASM missing or unreadable at {}: {e}",
+                    path.display()
+                )
+            })?;
+            verify_wasm_magic(&path, &bytes)?;
+            refuse_machine_paths_bytes(&path, &bytes, &[])?;
+            count += 1;
+        }
+    }
+    println!("Verified {count} committed WASM file(s): valid headers, no leaked machine paths.");
     Ok(())
 }
 
@@ -927,20 +973,35 @@ fn path_probes(root: &Path) -> Vec<String> {
     probes
 }
 
-fn refuse_machine_paths(path: &Path, probes: &[String]) -> Result<(), String> {
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+fn verify_wasm_magic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 8 || &bytes[..4] != b"\0asm" {
+        return Err(format!(
+            "REFUSING: {} is not a valid WebAssembly binary (missing \\0asm magic header)",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_machine_paths_bytes(path: &Path, bytes: &[u8], probes: &[String]) -> Result<(), String> {
     for probe in probes {
-        if contains_bytes(&bytes, probe.as_bytes()) {
+        if contains_bytes(bytes, probe.as_bytes()) {
             return Err(format!(
                 "REFUSING: {} contains the build-machine path '{probe}'",
                 path.display()
             ));
         }
     }
-    for pattern in [b"/home/" as &[u8], b"/Users/", b"C:\\Users\\", b"C:/Users/"] {
-        if contains_bytes(&bytes, pattern) {
+    for pattern in [
+        b"/home/" as &[u8],
+        b"/Users/",
+        b"C:\\Users\\",
+        b"C:/Users/",
+        b"/nix/store/",
+    ] {
+        if contains_bytes(bytes, pattern) {
             return Err(format!(
-                "REFUSING: {} contains a home-directory path ({})",
+                "REFUSING: {} contains a build-machine path ({})",
                 path.display(),
                 String::from_utf8_lossy(pattern)
             ));
@@ -1091,5 +1152,18 @@ code_hash = "hash-b" # note
         ));
         assert!(!wasm_opt_version_matches("wasm-opt version 1250", "wasm-opt version 125"));
         assert!(!wasm_opt_version_matches("wasm-opt version 125.1", "wasm-opt version 125"));
+    }
+
+    #[test]
+    fn wasm_magic_and_machine_path_checks_enforce_invariants() {
+        let p = Path::new("test.wasm");
+        assert!(verify_wasm_magic(p, b"\0asm\x01\0\0\0").is_ok());
+        assert!(verify_wasm_magic(p, b"not-wasm").is_err());
+        assert!(verify_wasm_magic(p, b"\0asm").is_err());
+
+        assert!(refuse_machine_paths_bytes(p, b"/build/common/src/lib.rs", &[]).is_ok());
+        assert!(refuse_machine_paths_bytes(p, b"/home/runner/work/Fora", &[]).is_err());
+        assert!(refuse_machine_paths_bytes(p, b"/nix/store/abc-rust", &[]).is_err());
+        assert!(refuse_machine_paths_bytes(p, b"C:\\Users\\dev\\Fora", &[]).is_err());
     }
 }

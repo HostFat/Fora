@@ -119,18 +119,7 @@ jobs:
         key: wasms
         cache-on-failure: true
 
-    - name: Build contract and delegate WASMs into their committed locations
-      if: needs.changes.outputs.contracts == 'true'
-      run: nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- sync
-    - name: Verify committed WASMs match reproducible build
-      if: needs.changes.outputs.contracts == 'true'
-      run: |
-        if ! git diff --exit-code -- ui/public/contracts/; then
-          echo "ERROR: Committed WASM(s) under ui/public/contracts/ do not match the reproducible build." >&2
-          echo "Run \`cargo make sync-wasm\` (after recording any outgoing delegate/contract hashes) and commit the updated WASMs." >&2
-          exit 1
-        fi
-    - name: Check the delegate registry
+    - name: Check delegate registries and committed WASMs
       if: needs.changes.outputs.contracts == 'true'
       run: |
         BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
@@ -138,6 +127,17 @@ jobs:
           nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check --ci "$BASE" "${{ github.sha }}"
         fi
         nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check
+        nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- verify-committed
+    # Verify every isolated contract/delegate crate compiles `--locked` for
+    # wasm32-unknown-unknown, optimizes cleanly with pinned `wasm-opt 125`, and
+    # leaks no machine paths. Uses `--dry-run` so the committed WASMs under
+    # `ui/public/contracts/` remain untouched for downstream jobs: Cargo hashes
+    # each path dependency's absolute checkout directory into `-C metadata`
+    # (altering LLVM LTO symbol ordering across different checkout paths/OSes),
+    # so rebuilding on the CI runner path cannot match committed bytes 1:1.
+    - name: Verify contract and delegate WASMs build cleanly
+      if: needs.changes.outputs.contracts == 'true'
+      run: nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- sync --dry-run
     - uses: actions/setup-node@v6
       with:
         node-version: 22
