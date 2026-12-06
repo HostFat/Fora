@@ -35,3 +35,10 @@ description = "Pre-Phase-4 PQ board delegate before handler hardening"
 date = "2026-12-05"
 delegate_key = "97164d95b31f2c483c9f1168f49a3fa817d08b018ac927c123306440e97cb10d"
 code_hash = "f14879f27dc38cdeaaf25649375f81e4e8381894867a5039fa9b9722c3b30a5d"
+
+[[entry]]
+version = "V4"
+description = "Pre-audit-fix board delegate (CBOR cap + secret zeroization)"
+date = "2026-12-06"
+delegate_key = "728b5a25bf5b3cf3645f64caa4c4b93ca319ee721daaa4ee2acbaad00b56b216"
+code_hash = "422270900564961be6f0294e8145a58c86cf1ab6217638c8bca787d07c2b6441"

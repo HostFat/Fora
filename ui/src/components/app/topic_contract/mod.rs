@@ -715,6 +715,8 @@ pub async fn continue_topic(
         images_allowed,
         prev_previous_hash,
         carried_post_pow_bits,
+        head_created_at,
+        head_proof,
     ) = match &conversation.state {
         TopicPartState::Head(head) => {
             let header = head
@@ -735,6 +737,54 @@ pub async fn continue_topic(
                 .map(|s| s.images_allowed)
                 .unwrap_or(true);
             let (_, topic_pow, _) = head.current_post_pow();
+            let proof = if is_owner {
+                None
+            } else {
+                let target_id = header.header.id();
+                let move_action = head.latest_action(target_id, TopicActionKind::Move).cloned();
+                let section_snapshot = if move_action.is_none() {
+                    head.section.clone()
+                } else {
+                    None
+                };
+                let post_pow_action = if header.header.auto_moderated {
+                    head.actions
+                        .iter()
+                        .filter(|a| {
+                            a.action.target == target_id
+                                && a.action.kind == TopicActionKind::SetPostPow
+                        })
+                        .max_by(|a, b| {
+                            a.action
+                                .created_at
+                                .cmp(&b.action.created_at)
+                                .then_with(|| a.action.generation.cmp(&b.action.generation))
+                                .then_with(|| a.id().cmp(&b.id()))
+                        })
+                        .cloned()
+                } else {
+                    None
+                };
+                let topic_author_participant = if header.header.author != board.current_owner_id()
+                    && header.header.author != MemberId::from(&owner)
+                    && header.header.author != creator
+                {
+                    head.participants
+                        .iter()
+                        .find(|p| p.record.member_id == header.header.author)
+                        .cloned()
+                        .or_else(|| participant_for(&board, header.header.author))
+                } else {
+                    None
+                };
+                Some(Box::new(fora_topic_core::TopicPageHeadProofV1 {
+                    topic_header: header.clone(),
+                    topic_author_participant,
+                    section_snapshot,
+                    move_action,
+                    post_pow_action,
+                }))
+            };
             (
                 header.hash(),
                 head.state_hash()?,
@@ -745,6 +795,8 @@ pub async fn continue_topic(
                 images_allowed,
                 head.generation.previous_hash,
                 topic_pow,
+                header.header.created_at,
+                proof,
             )
         }
         TopicPartState::Page(page) => {
@@ -770,6 +822,63 @@ pub async fn continue_topic(
                 .as_ref()
                 .map(|head| head.current_post_pow().1)
                 .unwrap_or(page_header.header.initial_post_pow_bits);
+            let proof = if is_owner {
+                None
+            } else if let Some(head) = loaded_head.as_ref() {
+                head.header.as_ref().map(|header| {
+                    let target_id = header.header.id();
+                    let move_action = head.latest_action(target_id, TopicActionKind::Move).cloned();
+                    let section_snapshot = if move_action.is_none() {
+                        head.section.clone()
+                    } else {
+                        None
+                    };
+                    let post_pow_action = if header.header.auto_moderated {
+                        head.actions
+                            .iter()
+                            .filter(|a| {
+                                a.action.target == target_id
+                                    && a.action.kind == TopicActionKind::SetPostPow
+                            })
+                            .max_by(|a, b| {
+                                a.action
+                                    .created_at
+                                    .cmp(&b.action.created_at)
+                                    .then_with(|| a.action.generation.cmp(&b.action.generation))
+                                    .then_with(|| a.id().cmp(&b.id()))
+                            })
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    let topic_author_participant = if header.header.author
+                        != board.current_owner_id()
+                        && header.header.author != MemberId::from(&owner)
+                        && header.header.author != creator
+                    {
+                        head.participants
+                            .iter()
+                            .find(|p| p.record.member_id == header.header.author)
+                            .cloned()
+                            .or_else(|| participant_for(&board, header.header.author))
+                    } else {
+                        None
+                    };
+                    Box::new(fora_topic_core::TopicPageHeadProofV1 {
+                        topic_header: header.clone(),
+                        topic_author_participant,
+                        section_snapshot,
+                        move_action,
+                        post_pow_action,
+                    })
+                })
+            } else {
+                page.head_proof.clone()
+            };
+            let min_ts = loaded_head
+                .as_ref()
+                .and_then(|h| h.header.as_ref().map(|hdr| hdr.header.created_at))
+                .unwrap_or(page_header.header.created_at);
             (
                 page_header.header.header_hash,
                 page.state_hash()?,
@@ -780,10 +889,13 @@ pub async fn continue_topic(
                 images_allowed,
                 page.generation.previous_hash,
                 carried_pow,
+                min_ts,
+                proof,
             )
         }
     };
 
+    let page_created_at = now.max(head_created_at);
     let page_header = TopicPageHeaderV1 {
         topic_id: *topic_id.as_bytes(),
         part: next_part,
@@ -796,7 +908,7 @@ pub async fn continue_topic(
         images_allowed,
         max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
         creator,
-        created_at: now,
+        created_at: page_created_at,
         initial_post_pow_bits: if auto_moderated {
             carried_post_pow_bits
         } else {
@@ -812,10 +924,17 @@ pub async fn continue_topic(
         member_ids.insert(creator);
     }
     let authority = authority_from_board(&board, is_owner, &member_ids)?;
+    let mut auth_header = AuthorizedTopicPageHeaderV1::new(page_header, &signer_sk);
+    if !is_owner {
+        if let Some(admin_proof) = admin_authority_proof(&board.board_state, &creator) {
+            auth_header = auth_header.with_authority(admin_proof);
+        }
+    }
     let next_page = TopicPageStateV1 {
         version: fora_topic_core::PROTOCOL_VERSION,
         board_owner_keys: board.owner_verifying_keys(),
-        header: Some(AuthorizedTopicPageHeaderV1::new(page_header, &signer_sk)),
+        header: Some(auth_header),
+        head_proof,
         authority,
         participants,
         trust: Vec::new(),
@@ -1539,7 +1658,21 @@ pub async fn delete_post(
 ) -> Result<(), String> {
     let board = board_for_peek(owner)?;
     let conversation = conversation_for_peek(owner, topic_id, part)?;
-    let now = system_time_ms(get_current_system_time());
+    let target_created_at = conversation
+        .state
+        .posts()
+        .get(&target)
+        .map(|post| post.post.created_at)
+        .or_else(|| {
+            conversation
+                .state
+                .as_head()
+                .and_then(|head| head.header.as_ref())
+                .filter(|header| header.header.id() == target)
+                .map(|header| header.header.created_at)
+        })
+        .unwrap_or(0);
+    let now = system_time_ms(get_current_system_time()).max(target_created_at);
     let self_id = MemberId::from(&board.self_sk.verifying_key());
     let target_author = conversation
         .state
@@ -1635,7 +1768,7 @@ pub async fn set_flag(
         }
     };
     let action_kind = if value { kind_on } else { kind_off };
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let owner_key = board.owner_key();
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = [kind_on, kind_off]

@@ -141,75 +141,72 @@ pub(crate) fn build_board_view(
     participants: &[AuthorizedParticipantV1],
     params: &TopicParamsV1,
 ) -> ChatBoardStateV1 {
-    let mut configuration = Configuration::default();
-    configuration.max_admins = 1_000_000;
-    configuration.max_user_bans = 1_000_000;
-    configuration.max_message_size = MAX_POST_BYTES;
-    configuration.owner_member_id = params.owner_id();
+    let mut configuration = Configuration {
+        max_admins: 1_000_000,
+        max_user_bans: 1_000_000,
+        max_message_size: MAX_POST_BYTES,
+        owner_member_id: params.owner_id(),
+        ..Default::default()
+    };
     let config_sig = if let Some(src) = &authority.source_configuration {
         configuration.required_sig_algs = src.configuration.required_sig_algs.clone();
         src.signature.clone()
     } else {
         dummy_view_config_sig()
     };
-    let mut view = ChatBoardStateV1 {
-        owner_keys: OwnerKeysV1(board_owner_keys.clone()),
-        configuration: AuthorizedConfigurationV1::with_signature(configuration, config_sig),
-        ownership: authority.ownership.clone(),
-        admin: authority.admins.clone(),
-        roles: authority.roles.clone(),
-        bans: authority.bans.clone(),
-        ban_revocations: authority.ban_revocations.clone(),
-        suspensions: authority.suspensions.clone(),
-        ..Default::default()
-    };
+    let mut roles = authority.roles.clone();
+    let mut bans = authority.bans.clone();
+    let mut ban_revocations = authority.ban_revocations.clone();
+    let mut suspensions = authority.suspensions.clone();
     let mut members: Vec<AuthorizedMember> = participants
         .iter()
         .map(|p| p.record.certificate.member.clone())
         .collect();
     if authority.root.is_some() {
         for proof in &authority.member_proofs {
-            view.roles.roles.extend(proof.status.roles.iter().cloned());
-            view.roles
-                .assignments
-                .extend(proof.status.assignments.iter().cloned());
-            view.bans.0.extend(proof.status.bans.iter().cloned());
-            view.ban_revocations
-                .revocations
-                .extend(proof.status.revocations.iter().cloned());
-            view.suspensions
-                .suspensions
-                .extend(proof.status.suspensions.iter().cloned());
+            if !proof.status.roles.is_empty() || !proof.status.assignments.is_empty() {
+                let proof_roles = RolesV1 {
+                    roles: proof.status.roles.clone(),
+                    assignments: proof.status.assignments.clone(),
+                };
+                roles = merge_roles(&roles, &proof_roles);
+            }
+            if !proof.status.bans.is_empty() {
+                bans = merge_bans(&bans, &BansV1(proof.status.bans.clone()));
+            }
+            if !proof.status.revocations.is_empty() {
+                ban_revocations = merge_revocations(
+                    &ban_revocations,
+                    &BanRevocationsV1 {
+                        revocations: proof.status.revocations.clone(),
+                    },
+                );
+            }
+            if !proof.status.suspensions.is_empty() {
+                suspensions = merge_suspensions(
+                    &suspensions,
+                    &SuspensionsV1 {
+                        suspensions: proof.status.suspensions.clone(),
+                    },
+                );
+            }
             members.push(proof.status.member.clone());
         }
     }
     let mut seen_members = HashSet::new();
     members.retain(|member| seen_members.insert(member.member.id()));
-    view.members = MembersV1 { members };
-    let mut seen_roles = HashSet::new();
-    view.roles.roles.retain(|role| seen_roles.insert(role.role.id));
-    let mut seen_assignments = HashSet::new();
-    view.roles.assignments.retain(|assignment| {
-        seen_assignments.insert((
-            assignment.assignment.role_id,
-            assignment.assignment.member_id,
-            assignment.assignment.generation,
-        ))
-    });
-    let mut seen_bans = HashSet::new();
-    view.bans.0.retain(|ban| seen_bans.insert(ban.id()));
-    let mut seen_revocations = HashSet::new();
-    view.ban_revocations
-        .revocations
-        .retain(|revocation| seen_revocations.insert(revocation.revocation.ban_id.clone()));
-    let mut seen_suspensions = HashSet::new();
-    view.suspensions.suspensions.retain(|suspension| {
-        seen_suspensions.insert((
-            suspension.suspension.target,
-            suspension.suspension.generation,
-        ))
-    });
-    view
+    ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1(board_owner_keys.clone()),
+        configuration: AuthorizedConfigurationV1::with_signature(configuration, config_sig),
+        ownership: authority.ownership.clone(),
+        admin: authority.admins.clone(),
+        roles,
+        bans,
+        ban_revocations,
+        suspensions,
+        members: MembersV1 { members },
+        ..Default::default()
+    }
 }
 
 pub(crate) fn verify_participant_record(
@@ -470,7 +467,6 @@ pub(crate) fn verify_participant_certificate(
             )
             .map_err(|error| format!("invalid join proof: {error}"))?;
 
-        let signer = token.signer.unwrap_or(owner_id);
         let manager_at = system_time_from_ms(
             token
                 .token
@@ -478,20 +474,18 @@ pub(crate) fn verify_participant_certificate(
                 .map(system_time_ms)
                 .unwrap_or(joined_at),
         );
-        if signer == owner_id {
-            let token_owner_key =
-                authority
-                    .ownership
-                    .owner_key_at(view, board_params, manager_at)?;
-            token
-                .verify_signature_with_algs(&token_owner_key, &required)
-                .map_err(|error| format!("invalid invite token signature: {error}"))?;
+        let active_owner = authority.ownership.owner_at(board_params, manager_at);
+        let signer = token.signer.unwrap_or(active_owner);
+        let key = if signer == active_owner {
+            authority
+                .ownership
+                .owner_key_at(view, board_params, manager_at)?
         } else {
-            let key = resolve_signer_key(view, board_params, &signer, token.signer_key.as_ref())?;
-            token
-                .verify_signature_with_algs(&key, &required)
-                .map_err(|error| format!("invalid invite token signature: {error}"))?;
-        }
+            resolve_signer_key(view, board_params, &signer, token.signer_key.as_ref())?
+        };
+        token
+            .verify_signature_with_algs(&key, &required)
+            .map_err(|error| format!("invalid invite token signature: {error}"))?;
         verify_token_manager_for(authority, view, &signer, token, board_params, manager_at)?;
         verify_invite_join_credential(authority, member, joined_at, join_cfg, true)?;
         return Ok(());
@@ -663,33 +657,46 @@ pub(crate) fn verify_token_manager_for(
                     return Err("the invite token signer's role assignment was revoked".to_string());
                 }
                 let required = view.required_sig_algs()?;
-                let role_signer = grant.role.signer_id(board_params);
-                let role_key = resolve_signer_key(
-                    view,
-                    board_params,
-                    &role_signer,
-                    grant.role.signer_key.as_ref(),
-                )?;
+                let role_at = grant.role.role.signed_at;
+                let role_owner = authority.ownership.owner_at(board_params, role_at);
+                let role_signer = grant.role.signer.unwrap_or(role_owner);
+                let role_key = if role_signer == role_owner {
+                    authority.ownership.owner_key_at(view, board_params, role_at)?
+                } else {
+                    resolve_signer_key(
+                        view,
+                        board_params,
+                        &role_signer,
+                        grant.role.signer_key.as_ref(),
+                    )?
+                };
                 grant.role.verify_signature_with_algs(&role_key, &required)?;
                 verify_owner_or_admin(
                     view,
                     board_params,
                     &role_signer,
                     grant.role.authority.as_deref(),
-                    grant.role.role.signed_at,
+                    role_at,
                 )?;
-                let assignment_signer = grant.assignment.signer_id(board_params);
-                let assignment_key = resolve_signer_key(
-                    view,
-                    board_params,
-                    &assignment_signer,
-                    grant.assignment.signer_key.as_ref(),
-                )?;
+                let assign_at = grant.assignment.assignment.signed_at;
+                let assign_owner = authority.ownership.owner_at(board_params, assign_at);
+                let assignment_signer = grant.assignment.signer.unwrap_or(assign_owner);
+                let assignment_key = if assignment_signer == assign_owner {
+                    authority
+                        .ownership
+                        .owner_key_at(view, board_params, assign_at)?
+                } else {
+                    resolve_signer_key(
+                        view,
+                        board_params,
+                        &assignment_signer,
+                        grant.assignment.signer_key.as_ref(),
+                    )?
+                };
                 grant
                     .assignment
                     .verify_signature_with_algs(&assignment_key, &required)
                     .map_err(|error| format!("invalid role assignment signature: {error}"))?;
-                let assign_at = grant.assignment.assignment.signed_at;
                 let assign_at_ms = system_time_ms(assign_at);
                 if !view.ownership.is_deactivated_at(&assignment_signer, assign_at)
                     && (verify_owner_or_admin(
@@ -758,43 +765,35 @@ pub(crate) fn verify_authority_records(
             if !seen_members.insert(proof.status.member_id()) {
                 return Err("duplicate authority proof".to_string());
             }
-            proof_roles.roles.extend(proof.status.roles.iter().cloned());
-            proof_roles
-                .assignments
-                .extend(proof.status.assignments.iter().cloned());
-            proof_bans.0.extend(proof.status.bans.iter().cloned());
-            proof_revocations
-                .revocations
-                .extend(proof.status.revocations.iter().cloned());
-            proof_suspensions
-                .suspensions
-                .extend(proof.status.suspensions.iter().cloned());
+            if !proof.status.roles.is_empty() || !proof.status.assignments.is_empty() {
+                proof_roles = merge_roles(
+                    &proof_roles,
+                    &RolesV1 {
+                        roles: proof.status.roles.clone(),
+                        assignments: proof.status.assignments.clone(),
+                    },
+                );
+            }
+            if !proof.status.bans.is_empty() {
+                proof_bans = merge_bans(&proof_bans, &BansV1(proof.status.bans.clone()));
+            }
+            if !proof.status.revocations.is_empty() {
+                proof_revocations = merge_revocations(
+                    &proof_revocations,
+                    &BanRevocationsV1 {
+                        revocations: proof.status.revocations.clone(),
+                    },
+                );
+            }
+            if !proof.status.suspensions.is_empty() {
+                proof_suspensions = merge_suspensions(
+                    &proof_suspensions,
+                    &SuspensionsV1 {
+                        suspensions: proof.status.suspensions.clone(),
+                    },
+                );
+            }
         }
-        let mut seen_roles = HashSet::new();
-        proof_roles
-            .roles
-            .retain(|role| seen_roles.insert(role.role.id));
-        let mut seen_assignments = HashSet::new();
-        proof_roles.assignments.retain(|assignment| {
-            seen_assignments.insert((
-                assignment.assignment.role_id,
-                assignment.assignment.member_id,
-                assignment.assignment.generation,
-            ))
-        });
-        let mut seen_bans = HashSet::new();
-        proof_bans.0.retain(|ban| seen_bans.insert(ban.id()));
-        let mut seen_revocations = HashSet::new();
-        proof_revocations
-            .revocations
-            .retain(|revocation| seen_revocations.insert(revocation.revocation.ban_id.clone()));
-        let mut seen_suspensions = HashSet::new();
-        proof_suspensions.suspensions.retain(|suspension| {
-            seen_suspensions.insert((
-                suspension.suspension.target,
-                suspension.suspension.generation,
-            ))
-        });
         proof_roles.verify(view, board_params)?;
         proof_bans.verify(view, board_params)?;
         proof_revocations.verify(view, board_params)?;
@@ -1028,6 +1027,22 @@ pub(crate) fn participant_has_valid_ghostkey_cached(
     valid
 }
 
+type SuspensionRank = (
+    u64,
+    std::cmp::Reverse<[u8; 32]>,
+    std::cmp::Reverse<[u8; 32]>,
+    std::cmp::Reverse<[u8; 32]>,
+);
+
+fn suspension_rank(entry: &AuthorizedSuspension) -> SuspensionRank {
+    (
+        entry.suspension.generation,
+        std::cmp::Reverse(value_hash(&entry.suspension)),
+        std::cmp::Reverse(sig_tie_hash(&entry.signature)),
+        std::cmp::Reverse(value_hash(entry)),
+    )
+}
+
 pub(crate) fn is_member_suspended(
     authority: &TopicAuthorityV1,
     member: MemberId,
@@ -1048,7 +1063,7 @@ pub(crate) fn is_member_suspended(
                 .flat_map(|proof| proof.status.suspensions.iter()),
         )
         .filter(|entry| entry.suspension.target == member && entry.suspension.created_at <= at_ms)
-        .max_by_key(|entry| entry.suspension.generation)
+        .max_by_key(|entry| suspension_rank(entry))
         .map(|entry| entry.suspension.until > at_ms)
         .unwrap_or(false)
 }
@@ -1085,20 +1100,36 @@ pub(crate) fn verify_owner_or_admin(
         return Ok(());
     }
     let at_ms = system_time_ms(at);
-    let revoked_at = |min_gen: u64| {
+    let revoked_at = |min_epoch: usize, min_gen: u64| {
         view.admin.revoked.iter().any(|revocation| {
+            let rev_epoch = view.ownership.epoch_at(revocation.revocation.signed_at);
             revocation.id() == *signer
-                && revocation.revocation.generation >= min_gen
+                && (rev_epoch, revocation.revocation.generation) >= (min_epoch, min_gen)
                 && (at == SystemTime::UNIX_EPOCH
                     || revocation.revocation.signed_at == SystemTime::UNIX_EPOCH
                     || system_time_ms(revocation.revocation.signed_at) <= at_ms)
         })
     };
     if view.admin.admins.iter().any(|admin| {
+        let grant_epoch = view.ownership.epoch_at(admin.admin.signed_at);
+        let appointed = admin.admin.effective_appointed_at();
         admin.admin.id() == *signer
-            && system_time_ms(admin.admin.signed_at) <= at_ms
-            && !revoked_at(admin.admin.generation)
+            && (appointed == SystemTime::UNIX_EPOCH || system_time_ms(appointed) <= at_ms)
+            && !revoked_at(grant_epoch, admin.admin.generation)
     }) {
+        return Ok(());
+    }
+    if at != SystemTime::UNIX_EPOCH
+        && view.admin.revoked.iter().any(|rev| {
+            rev.id() == *signer
+                && rev.revocation.signed_at != SystemTime::UNIX_EPOCH
+                && system_time_ms(rev.revocation.signed_at) > at_ms
+                && rev
+                    .revocation
+                    .appointed_at
+                    .is_some_and(|appointed| system_time_ms(appointed) <= at_ms)
+        })
+    {
         return Ok(());
     }
     if let Some(proof) = proof {
@@ -1108,10 +1139,11 @@ pub(crate) fn verify_owner_or_admin(
                 .owner_key_at(view, board_params, admin.admin.signed_at)?;
             let required = view.required_sig_algs()?;
             admin.verify_signature_with_algs(&owner_key, &required)?;
+            let grant_epoch = view.ownership.epoch_at(admin.admin.signed_at);
+            let appointed = admin.admin.effective_appointed_at();
             if admin.admin.id() == *signer
-                && (admin.admin.signed_at == SystemTime::UNIX_EPOCH
-                    || system_time_ms(admin.admin.signed_at) <= at_ms)
-                && !revoked_at(admin.admin.generation)
+                && (appointed == SystemTime::UNIX_EPOCH || system_time_ms(appointed) <= at_ms)
+                && !revoked_at(grant_epoch, admin.admin.generation)
             {
                 return Ok(());
             }
@@ -1168,11 +1200,21 @@ pub(crate) fn merge_authority_root(
         (None, None) => None,
         (Some(root), None) | (None, Some(root)) => Some(root.clone()),
         (Some(left), Some(right)) => {
-            if right.root.epoch > left.root.epoch
-                || (right.root.epoch == left.root.epoch
-                    && (right.root.digest, sig_tie_hash(&right.signature))
-                        < (left.root.digest, sig_tie_hash(&left.signature)))
-            {
+            let left_rank = (
+                left.root.epoch,
+                std::cmp::Reverse(left.root.digest),
+                std::cmp::Reverse(value_hash(&left.root)),
+                std::cmp::Reverse(sig_tie_hash(&left.signature)),
+                std::cmp::Reverse(value_hash(left)),
+            );
+            let right_rank = (
+                right.root.epoch,
+                std::cmp::Reverse(right.root.digest),
+                std::cmp::Reverse(value_hash(&right.root)),
+                std::cmp::Reverse(sig_tie_hash(&right.signature)),
+                std::cmp::Reverse(value_hash(right)),
+            );
+            if right_rank > left_rank {
                 Some(right.clone())
             } else {
                 Some(left.clone())
@@ -1189,7 +1231,13 @@ pub(crate) fn merge_authority_root(
         .chain(right.member_proofs.iter())
     {
         if proof.verify(&root.root).is_ok() {
-            proofs.insert(proof.status.member_id(), proof.clone());
+            let id = proof.status.member_id();
+            match proofs.get(&id) {
+                Some(existing) if value_hash(existing) <= value_hash(proof) => {}
+                _ => {
+                    proofs.insert(id, proof.clone());
+                }
+            }
         }
     }
     (Some(root), proofs.into_values().collect())
@@ -1206,12 +1254,18 @@ pub(crate) fn merge_policy(
             let left_rank = (
                 ownership.epoch_at(system_time_from_ms(left.policy.updated_at)),
                 left.policy.generation,
+                left.policy.updated_at,
+                std::cmp::Reverse(value_hash(&left.policy)),
                 std::cmp::Reverse(sig_tie_hash(&left.signature)),
+                std::cmp::Reverse(value_hash(left)),
             );
             let right_rank = (
                 ownership.epoch_at(system_time_from_ms(right.policy.updated_at)),
                 right.policy.generation,
+                right.policy.updated_at,
+                std::cmp::Reverse(value_hash(&right.policy)),
                 std::cmp::Reverse(sig_tie_hash(&right.signature)),
+                std::cmp::Reverse(value_hash(right)),
             );
             if right_rank > left_rank {
                 Some(right.clone())
@@ -1233,12 +1287,18 @@ pub(crate) fn merge_source_configuration(
             let left_rank = (
                 ownership.epoch_at(left.configuration.updated_at),
                 left.configuration.configuration_version,
+                system_time_ms(left.configuration.updated_at),
+                std::cmp::Reverse(value_hash(&left.configuration)),
                 std::cmp::Reverse(sig_tie_hash(&left.signature)),
+                std::cmp::Reverse(value_hash(left)),
             );
             let right_rank = (
                 ownership.epoch_at(right.configuration.updated_at),
                 right.configuration.configuration_version,
+                system_time_ms(right.configuration.updated_at),
+                std::cmp::Reverse(value_hash(&right.configuration)),
                 std::cmp::Reverse(sig_tie_hash(&right.signature)),
+                std::cmp::Reverse(value_hash(right)),
             );
             if right_rank > left_rank {
                 Some(right.clone())
@@ -1256,8 +1316,15 @@ pub(crate) fn merge_ownership(left: &OwnershipV1, right: &OwnershipV1) -> Owners
         let generation = entry.transfer.generation;
         match transfers.get(&generation) {
             Some(existing)
-                if (value_hash(&existing.transfer), sig_tie_hash(&existing.signature))
-                    <= (value_hash(&entry.transfer), sig_tie_hash(&entry.signature)) => {}
+                if (
+                    value_hash(&existing.transfer),
+                    sig_tie_hash(&existing.signature),
+                    value_hash(existing),
+                ) <= (
+                    value_hash(&entry.transfer),
+                    sig_tie_hash(&entry.signature),
+                    value_hash(entry),
+                ) => {}
             _ => {
                 transfers.insert(generation, entry.clone());
             }
@@ -1274,7 +1341,12 @@ pub(crate) fn merge_ownership(left: &OwnershipV1, right: &OwnershipV1) -> Owners
                 if (
                     value_hash(&existing.deactivation),
                     sig_tie_hash(&existing.signature),
-                ) <= (value_hash(&entry.deactivation), sig_tie_hash(&entry.signature)) => {}
+                    value_hash(existing),
+                ) <= (
+                    value_hash(&entry.deactivation),
+                    sig_tie_hash(&entry.signature),
+                    value_hash(entry),
+                ) => {}
             _ => {
                 deactivations.insert(key, entry.clone());
             }
@@ -1298,14 +1370,18 @@ pub(crate) fn merge_admins(
         let incoming_rank = (
             ownership.epoch_at(admin.admin.signed_at),
             admin.admin.generation,
+            std::cmp::Reverse(value_hash(&admin.admin)),
             std::cmp::Reverse(sig_tie_hash(&admin.signature)),
+            std::cmp::Reverse(value_hash(admin)),
         );
         match grants.get(&id) {
             Some(existing) => {
                 let existing_rank = (
                     ownership.epoch_at(existing.admin.signed_at),
                     existing.admin.generation,
+                    std::cmp::Reverse(value_hash(&existing.admin)),
                     std::cmp::Reverse(sig_tie_hash(&existing.signature)),
+                    std::cmp::Reverse(value_hash(existing)),
                 );
                 if incoming_rank > existing_rank {
                     grants.insert(id, admin.clone());
@@ -1325,14 +1401,18 @@ pub(crate) fn merge_admins(
         let incoming_rank = (
             ownership.epoch_at(revocation.revocation.signed_at),
             revocation.revocation.generation,
+            std::cmp::Reverse(value_hash(&revocation.revocation)),
             std::cmp::Reverse(sig_tie_hash(&revocation.signature)),
+            std::cmp::Reverse(value_hash(revocation)),
         );
         match revocations.get(&id) {
             Some(existing) => {
                 let existing_rank = (
                     ownership.epoch_at(existing.revocation.signed_at),
                     existing.revocation.generation,
+                    std::cmp::Reverse(value_hash(&existing.revocation)),
                     std::cmp::Reverse(sig_tie_hash(&existing.signature)),
+                    std::cmp::Reverse(value_hash(existing)),
                 );
                 if incoming_rank > existing_rank {
                     revocations.insert(id, revocation.clone());
@@ -1344,7 +1424,9 @@ pub(crate) fn merge_admins(
         }
     }
     let mut admins = AdminsV1::default();
+    let mut seen_ids: HashSet<MemberId> = HashSet::with_capacity(grants.len() + revocations.len());
     for (id, grant) in grants {
+        seen_ids.insert(id);
         match revocations.get(&id) {
             Some(revocation)
                 if (
@@ -1361,9 +1443,7 @@ pub(crate) fn merge_admins(
         }
     }
     for (id, revocation) in revocations {
-        if !admins.revoked.iter().any(|entry| entry.id() == id)
-            && !admins.admins.iter().any(|entry| entry.admin.id() == id)
-        {
+        if !seen_ids.contains(&id) {
             admins.revoked.push(revocation);
         }
     }
@@ -1376,17 +1456,27 @@ pub(crate) fn merge_roles(left: &RolesV1, right: &RolesV1) -> RolesV1 {
     let mut roles: BTreeMap<RoleId, AuthorizedRole> = BTreeMap::new();
     for role in left.roles.iter().chain(right.roles.iter()) {
         let id = role.role.id;
+        let incoming_rank = (
+            role.role.generation,
+            role.role.deleted,
+            std::cmp::Reverse(value_hash(&role.role)),
+            std::cmp::Reverse(sig_tie_hash(&role.signature)),
+            std::cmp::Reverse(value_hash(role)),
+        );
         match roles.get(&id) {
-            Some(existing) if existing.role.generation > role.role.generation => {}
-            Some(existing)
-                if existing.role.generation == role.role.generation
-                    && existing.role.deleted == role.role.deleted
-                    && sig_tie_hash(&existing.signature) <= sig_tie_hash(&role.signature) => {}
-            Some(existing)
-                if existing.role.generation == role.role.generation
-                    && existing.role.deleted
-                    && !role.role.deleted => {}
-            _ => {
+            Some(existing) => {
+                let existing_rank = (
+                    existing.role.generation,
+                    existing.role.deleted,
+                    std::cmp::Reverse(value_hash(&existing.role)),
+                    std::cmp::Reverse(sig_tie_hash(&existing.signature)),
+                    std::cmp::Reverse(value_hash(existing)),
+                );
+                if incoming_rank > existing_rank {
+                    roles.insert(id, role.clone());
+                }
+            }
+            None => {
                 roles.insert(id, role.clone());
             }
         }
@@ -1397,19 +1487,27 @@ pub(crate) fn merge_roles(left: &RolesV1, right: &RolesV1) -> RolesV1 {
             assignment.assignment.role_id,
             assignment.assignment.member_id,
         );
+        let incoming_rank = (
+            assignment.assignment.generation,
+            assignment.assignment.revoked,
+            std::cmp::Reverse(value_hash(&assignment.assignment)),
+            std::cmp::Reverse(sig_tie_hash(&assignment.signature)),
+            std::cmp::Reverse(value_hash(assignment)),
+        );
         match assignments.get(&key) {
-            Some(existing)
-                if existing.assignment.generation > assignment.assignment.generation => {}
-            Some(existing)
-                if existing.assignment.generation == assignment.assignment.generation
-                    && existing.assignment.revoked
-                    && !assignment.assignment.revoked => {}
-            Some(existing)
-                if existing.assignment.generation == assignment.assignment.generation
-                    && existing.assignment.revoked == assignment.assignment.revoked
-                    && sig_tie_hash(&existing.signature) <= sig_tie_hash(&assignment.signature) => {
+            Some(existing) => {
+                let existing_rank = (
+                    existing.assignment.generation,
+                    existing.assignment.revoked,
+                    std::cmp::Reverse(value_hash(&existing.assignment)),
+                    std::cmp::Reverse(sig_tie_hash(&existing.signature)),
+                    std::cmp::Reverse(value_hash(existing)),
+                );
+                if incoming_rank > existing_rank {
+                    assignments.insert(key, assignment.clone());
+                }
             }
-            _ => {
+            None => {
                 assignments.insert(key, assignment.clone());
             }
         }
@@ -1420,9 +1518,9 @@ pub(crate) fn merge_roles(left: &RolesV1, right: &RolesV1) -> RolesV1 {
     }
 }
 
-fn ban_tie_key(
-    ban: &fora_core::board_state::ban::AuthorizedUserBan,
-) -> ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) {
+type BanTieKey = ([u8; 32], [u8; 32], [u8; 32], [u8; 32]);
+
+fn ban_tie_key(ban: &fora_core::board_state::ban::AuthorizedUserBan) -> BanTieKey {
     (
         value_hash(&ban.ban),
         ban.banned_by.0 .0,
@@ -1445,9 +1543,11 @@ pub(crate) fn merge_bans(left: &BansV1, right: &BansV1) -> BansV1 {
     BansV1(bans.into_values().collect())
 }
 
+type RevocationTieKey = (i64, [u8; 32], Option<[u8; 32]>, [u8; 32], [u8; 32]);
+
 fn revocation_tie_key(
     entry: &fora_core::board_state::ban::AuthorizedBanRevocation,
-) -> (i64, [u8; 32], Option<[u8; 32]>, [u8; 32], [u8; 32]) {
+) -> RevocationTieKey {
     (
         system_time_ms(entry.revocation.revoked_at),
         entry.revocation.banned_user.0 .0,
@@ -1482,11 +1582,7 @@ pub(crate) fn merge_suspensions(left: &SuspensionsV1, right: &SuspensionsV1) -> 
     for entry in left.suspensions.iter().chain(right.suspensions.iter()) {
         let target = entry.suspension.target;
         match suspensions.get(&target) {
-            Some(existing)
-                if existing.suspension.generation > entry.suspension.generation => {}
-            Some(existing)
-                if existing.suspension.generation == entry.suspension.generation
-                    && sig_tie_hash(&existing.signature) <= sig_tie_hash(&entry.signature) => {}
+            Some(existing) if suspension_rank(existing) >= suspension_rank(entry) => {}
             _ => {
                 suspensions.insert(target, entry.clone());
             }
@@ -1507,7 +1603,8 @@ pub(crate) fn merge_participant(
     {
         if incoming.record.joined_at < existing.record.joined_at
             || (incoming.record.joined_at == existing.record.joined_at
-                && incoming.hash() < existing.hash())
+                && (incoming.hash(), value_hash(incoming))
+                    < (existing.hash(), value_hash(existing)))
         {
             *existing = incoming.clone();
         }
@@ -1522,7 +1619,9 @@ pub(crate) fn merge_action(
 ) {
     let id = incoming.id();
     if let Some(existing) = actions.iter_mut().find(|entry| entry.id() == id) {
-        if sig_tie_hash(&incoming.signature) < sig_tie_hash(&existing.signature) {
+        if (sig_tie_hash(&incoming.signature), value_hash(incoming))
+            < (sig_tie_hash(&existing.signature), value_hash(existing))
+        {
             *existing = incoming.clone();
         }
     } else {
@@ -1685,55 +1784,243 @@ pub(crate) fn enforce_posts_rate_limit_and_cap(
     }
 }
 
+pub(crate) enum MoveSnapshotPayload {
+    Authorized(AuthorizedSectionSnapshotV1),
+    LegacyRaw(SectionSnapshotV1),
+}
+
+impl MoveSnapshotPayload {
+    pub(crate) fn snapshot(&self) -> &SectionSnapshotV1 {
+        match self {
+            Self::Authorized(auth) => &auth.snapshot,
+            Self::LegacyRaw(snap) => snap,
+        }
+    }
+}
+
+pub(crate) fn decode_move_snapshot(
+    payload: &fora_core::board_state::privacy::SealedBytes,
+) -> Result<MoveSnapshotPayload, String> {
+    let fora_core::board_state::privacy::SealedBytes::Public { value } = payload else {
+        return Err("a section move payload must be public".to_string());
+    };
+    if let Ok(auth) = ciborium::de::from_reader::<AuthorizedSectionSnapshotV1, _>(value.as_slice()) {
+        return Ok(MoveSnapshotPayload::Authorized(auth));
+    }
+    let raw: SectionSnapshotV1 = ciborium::de::from_reader(value.as_slice())
+        .map_err(|error| format!("decode section move: {error}"))?;
+    Ok(MoveSnapshotPayload::LegacyRaw(raw))
+}
+
+pub(crate) fn verify_authorized_section_snapshot(
+    snapshot: &AuthorizedSectionSnapshotV1,
+    header_id: MessageId,
+    authority: &TopicAuthorityV1,
+    view: &ChatBoardStateV1,
+    board_params: &ChatBoardParametersV1,
+) -> Result<(), String> {
+    if !snapshot.snapshot.chain.contains(&snapshot.snapshot.section) {
+        return Err("section snapshot chain does not include the section".to_string());
+    }
+    if snapshot.snapshot.chain.len() > MAX_JOIN_DEPTH {
+        return Err("section snapshot chain is too deep".to_string());
+    }
+    if snapshot.snapshot.section == header_id {
+        return Err("a topic cannot be its own section".to_string());
+    }
+    let snap_at = system_time_from_ms(snapshot.snapshot.signed_at);
+    let active_owner = authority.ownership.owner_at(board_params, snap_at);
+    let signer = snapshot.signer.unwrap_or(active_owner);
+    let key = if signer == active_owner {
+        authority
+            .ownership
+            .owner_key_at(view, board_params, snap_at)?
+    } else {
+        resolve_signer_key(view, board_params, &signer, snapshot.signer_key.as_ref())?
+    };
+    let required = view.required_sig_algs()?;
+    verify_topic_struct_with_algs(&snapshot.snapshot, &snapshot.signature, &key, &required)
+        .map_err(|error| format!("invalid section snapshot signature: {error}"))?;
+    verify_owner_or_admin(
+        view,
+        board_params,
+        &signer,
+        snapshot.authority.as_deref(),
+        snap_at,
+    )?;
+    Ok(())
+}
+
 pub(crate) fn enforce_participants_cap(
     participants: &mut Vec<AuthorizedParticipantV1>,
-    protected: &HashSet<MemberId>,
+    core_protected: &HashSet<MemberId>,
+    secondary_protected: &HashSet<MemberId>,
     max_participants: usize,
 ) {
     if participants.len() <= max_participants {
         return;
     }
     participants.sort_by_key(|p| {
-        (
-            !protected.contains(&p.record.member_id),
-            p.record.joined_at,
-            p.record.member_id,
-        )
+        let tier: u8 = if core_protected.contains(&p.record.member_id) {
+            0
+        } else if secondary_protected.contains(&p.record.member_id) {
+            1
+        } else {
+            2
+        };
+        (tier, p.record.joined_at, p.record.member_id)
     });
     participants.truncate(max_participants);
 }
 
-fn action_priority(kind: TopicActionKind) -> u8 {
+const MAX_EDITS_PER_TARGET: usize = 16;
+const MAX_POW_UPDATES_PER_TARGET: usize = 16;
+const MAX_MOVES_PER_TARGET: usize = 16;
+const MAX_REACTIONS_PER_MEMBER_TARGET: usize = 16;
+
+#[derive(Hash, PartialEq, Eq)]
+enum ActionBucket {
+    SingleKind(MessageId, TopicActionKind),
+    Vote(MessageId, MemberId),
+    Edits(MessageId, TopicActionKind),
+    PowUpdates(MessageId),
+    Moves(MessageId),
+    Reactions(MessageId, MemberId),
+}
+
+fn action_bucket_and_cap(entry: &AuthorizedTopicActionV1) -> (ActionBucket, usize) {
+    let target = entry.action.target;
+    let kind = entry.action.kind;
     match kind {
-        TopicActionKind::Purge => 2,
+        TopicActionKind::Edit | TopicActionKind::EditPoll => {
+            (ActionBucket::Edits(target, kind), MAX_EDITS_PER_TARGET)
+        }
+        TopicActionKind::SetPostPow => (ActionBucket::PowUpdates(target), MAX_POW_UPDATES_PER_TARGET),
+        TopicActionKind::Move => (ActionBucket::Moves(target), MAX_MOVES_PER_TARGET),
+        TopicActionKind::React | TopicActionKind::Unreact => (
+            ActionBucket::Reactions(target, entry.action.signer),
+            MAX_REACTIONS_PER_MEMBER_TARGET,
+        ),
+        TopicActionKind::Vote => (ActionBucket::Vote(target, entry.action.signer), 1),
+        _ => (ActionBucket::SingleKind(target, kind), 1),
+    }
+}
+
+pub(crate) fn actions_would_compact(
+    actions: &[AuthorizedTopicActionV1],
+    max_actions: usize,
+) -> bool {
+    if actions.len() > max_actions {
+        return true;
+    }
+    let mut counts: HashMap<ActionBucket, usize> = HashMap::with_capacity(actions.len());
+    for entry in actions {
+        let (bucket, cap) = action_bucket_and_cap(entry);
+        let count = counts.entry(bucket).or_insert(0);
+        *count += 1;
+        if *count > cap {
+            return true;
+        }
+    }
+    false
+}
+
+fn action_priority(
+    entry: &AuthorizedTopicActionV1,
+    target_authors: &HashMap<MessageId, MemberId>,
+) -> u8 {
+    match entry.action.kind {
+        TopicActionKind::Purge => 3,
         TopicActionKind::React | TopicActionKind::Unreact | TopicActionKind::Vote => 0,
-        _ => 1,
+        TopicActionKind::Edit
+        | TopicActionKind::EditPoll
+        | TopicActionKind::Delete
+        | TopicActionKind::SetPostPow => {
+            if target_authors.get(&entry.action.target) == Some(&entry.action.signer) {
+                1
+            } else {
+                2
+            }
+        }
+        _ => 2,
     }
 }
 
 pub(crate) fn enforce_actions_cap(
     actions: &mut Vec<AuthorizedTopicActionV1>,
+    target_authors: &HashMap<MessageId, MemberId>,
     max_actions: usize,
 ) {
-    if actions.len() <= max_actions {
+    if !actions_would_compact(actions, max_actions) {
         return;
     }
-    actions.sort_by(|a, b| {
-        let a_key = (
-            action_priority(a.action.kind),
-            a.action.created_at,
-            a.action.generation,
-            std::cmp::Reverse(a.id()),
-        );
-        let b_key = (
-            action_priority(b.action.kind),
-            b.action.created_at,
-            b.action.generation,
-            std::cmp::Reverse(b.id()),
-        );
-        b_key.cmp(&a_key)
-    });
-    actions.truncate(max_actions);
+    // Step 1: Deterministic per-bucket compaction so repeated edits, votes,
+    // reactions, or superseded flags on one target cannot exhaust the global cap.
+    let mut buckets: HashMap<ActionBucket, (usize, Vec<AuthorizedTopicActionV1>)> = HashMap::new();
+    for entry in std::mem::take(actions) {
+        let (bucket, cap) = action_bucket_and_cap(&entry);
+        buckets
+            .entry(bucket)
+            .or_insert_with(|| (cap, Vec::new()))
+            .1
+            .push(entry);
+    }
+    let mut compacted = Vec::new();
+    for (bucket, (cap, mut list)) in buckets {
+        if list.len() > cap {
+            match bucket {
+                ActionBucket::PowUpdates(_) => {
+                    list.sort_by_cached_key(|a| {
+                        (
+                            std::cmp::Reverse(a.action.created_at),
+                            std::cmp::Reverse(a.action.generation),
+                            a.id(),
+                            sig_tie_hash(&a.signature),
+                        )
+                    });
+                }
+                ActionBucket::Moves(_) => {
+                    list.sort_by_cached_key(|a| {
+                        (
+                            std::cmp::Reverse(a.action.generation),
+                            std::cmp::Reverse(a.action.created_at),
+                            a.id(),
+                            sig_tie_hash(&a.signature),
+                        )
+                    });
+                }
+                _ => {
+                    list.sort_by_cached_key(|a| {
+                        (
+                            std::cmp::Reverse(a.action.generation),
+                            a.id(),
+                            sig_tie_hash(&a.signature),
+                        )
+                    });
+                }
+            }
+            list.truncate(cap);
+        }
+        compacted.extend(list);
+    }
+
+    // Step 2: Global priority-tiered cap. Purge (3) > Moderation/Governance (2) >
+    // Author self-actions (1) > Engagement (0). Within the same tier, keep
+    // earlier timestamps first so future-dated spam (created_at = i64::MAX) is
+    // evicted first.
+    if compacted.len() > max_actions {
+        compacted.sort_by_cached_key(|a| {
+            (
+                std::cmp::Reverse(action_priority(a, target_authors)),
+                a.action.created_at,
+                std::cmp::Reverse(a.action.generation),
+                a.id(),
+                sig_tie_hash(&a.signature),
+            )
+        });
+        compacted.truncate(max_actions);
+    }
+    *actions = compacted;
 }
 
 pub(crate) fn enforce_approvals_cap(
@@ -1897,16 +2184,20 @@ pub(crate) fn resolve_author_key(
 pub(crate) fn verify_trust_records(
     trust: &[AuthorizedTrustV1],
     participants: &[AuthorizedParticipantV1],
-    section_chain: &[SectionId],
+    section_chain_at: impl Fn(i64) -> Vec<SectionId>,
     view: &ChatBoardStateV1,
     board_params: &ChatBoardParametersV1,
 ) -> Result<(), String> {
+    if trust.is_empty() {
+        return Ok(());
+    }
     let required = view.required_sig_algs()?;
+    let participant_ids: HashSet<MemberId> = participants
+        .iter()
+        .map(|p| p.record.member_id)
+        .collect();
     for entry in trust {
-        if !participants
-            .iter()
-            .any(|p| p.record.member_id == entry.trust.member_id)
-        {
+        if !participant_ids.contains(&entry.trust.member_id) {
             return Err("trust targets a non-participant".to_string());
         }
         if entry.trust.generation == 0 {
@@ -1916,12 +2207,13 @@ pub(crate) fn verify_trust_records(
         let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
         verify_topic_struct_with_algs(&entry.trust, &entry.signature, &key, &required)
             .map_err(|error| format!("invalid trust signature: {error}"))?;
+        let chain = section_chain_at(entry.trust.created_at);
         verify_moderation_authority(
             view,
             board_params,
             &signer,
             ModerationPower::Delete,
-            section_chain,
+            &chain,
             entry.authority.as_deref(),
             system_time_from_ms(entry.trust.created_at),
         )?;

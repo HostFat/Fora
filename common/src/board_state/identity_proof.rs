@@ -151,6 +151,7 @@ pub fn post_pow_bits(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn grind_post_pow_chunk(
     board_owner: &KeySetId,
     topic_id: &[u8; 32],
@@ -397,8 +398,8 @@ struct GhostkeyScopedPayloadWire {
 
 #[derive(Deserialize)]
 enum GhostkeyRequestorWire {
-    WebApp(#[allow(dead_code)] ciborium::Value),
-    Delegate(#[allow(dead_code)] ciborium::Value),
+    WebApp(#[allow(dead_code)] serde::de::IgnoredAny),
+    Delegate(#[allow(dead_code)] serde::de::IgnoredAny),
 }
 
 /// Cryptographic proof binding a Freenet GhostKey certificate to `member_id`.
@@ -430,6 +431,7 @@ pub struct VerifiedGhostKey {
 /// integer `"amount"` field without being fooled by nested objects, escaped
 /// string contents, or malformed JSON.
 struct StrictJsonCursor<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -437,6 +439,7 @@ struct StrictJsonCursor<'a> {
 impl<'a> StrictJsonCursor<'a> {
     fn new(input: &'a str) -> Self {
         Self {
+            input,
             bytes: input.as_bytes(),
             pos: 0,
         }
@@ -493,11 +496,13 @@ impl<'a> StrictJsonCursor<'a> {
                     }
                 }
                 0x00..=0x1F => return None,
+                0x20..=0x7F => out.push(b as char),
                 _ => {
-                    // Advance through valid UTF-8 scalar from `self.pos - 1`.
+                    // `self.input` is already valid UTF-8 and `start` is on a
+                    // UTF-8 char boundary because previous steps advance by
+                    // whole scalars.
                     let start = self.pos - 1;
-                    let rest = std::str::from_utf8(&self.bytes[start..]).ok()?;
-                    let ch = rest.chars().next()?;
+                    let ch = self.input.get(start..)?.chars().next()?;
                     out.push(ch);
                     self.pos = start + ch.len_utf8();
                 }

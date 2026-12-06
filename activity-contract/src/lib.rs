@@ -4,7 +4,7 @@
 //! latest `MAX_ACTIVITY_ENTRIES` topics; the client overlays it on the board
 //! index for reply counts, pending approvals and the recent ordering.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -12,6 +12,7 @@ use freenet_stdlib::prelude::{
 use fora_core::board_state::activity::{
     ActivityDeltaV1, ActivityParametersV1, ActivityStateV1, ActivitySummaryV1,
 };
+use fora_core::util::decode_cbor_exact;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
@@ -26,6 +27,12 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
     Ok(())
 }
 
+macro_rules! decode_exact {
+    ($ty:ty, $bytes:expr) => {
+        decode_cbor_exact::<$ty>($bytes).map_err(ContractError::Deser)
+    };
+}
+
 #[allow(dead_code)]
 struct ActivityContract;
 
@@ -37,19 +44,21 @@ impl ContractInterface for ActivityContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<ActivityParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params = decode_exact!(ActivityParametersV1, parameters.as_ref())?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
-        let activity = from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let activity = decode_exact!(ActivityStateV1, state.as_ref())?;
         activity
             .verify(&params)
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("activity state does not verify: {error}"),
             })?;
+        let mut canonical = Vec::new();
+        into_writer(&activity, &mut canonical)
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&canonical, MAX_STATE_BYTES, "canonical activity state")?;
         Ok(ValidateResult::Valid)
     }
 
@@ -59,15 +68,15 @@ impl ContractInterface for ActivityContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<ActivityParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
-        let mut activity = if state.as_ref().is_empty() {
+        let params = decode_exact!(ActivityParametersV1, parameters.as_ref())?;
+        let has_existing = !state.as_ref().is_empty();
+        let mut activity = if !has_existing {
             ActivityStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
-            from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ActivityStateV1, state.as_ref())?
         };
+        let mut applied = false;
         for update in data {
             match update {
                 UpdateData::State(bytes) => {
@@ -78,8 +87,7 @@ impl ContractInterface for ActivityContract {
                     // A state update is additive: it lets a client create the
                     // contract or repair it without dropping entries written
                     // by other clients. The recent window caps the result.
-                    let next = from_reader::<ActivityStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let next = decode_exact!(ActivityStateV1, bytes.as_ref())?;
                     activity
                         .apply_delta(
                             &params,
@@ -91,19 +99,20 @@ impl ContractInterface for ActivityContract {
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
                             reason: format!("activity state does not verify: {error}"),
                         })?;
+                    applied = true;
                 }
                 UpdateData::Delta(bytes) => {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "activity delta")?;
-                    let delta = from_reader::<ActivityDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let delta = decode_exact!(ActivityDeltaV1, bytes.as_ref())?;
                     activity.apply_delta(&params, &delta).map_err(|error| {
                         ContractError::InvalidUpdateWithInfo {
                             reason: format!("activity delta does not verify: {error}"),
                         }
                     })?;
+                    applied = true;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
@@ -115,8 +124,7 @@ impl ContractInterface for ActivityContract {
                             MAX_STATE_BYTES,
                             "incoming activity state",
                         )?;
-                        let next = from_reader::<ActivityStateV1, &[u8]>(state_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let next = decode_exact!(ActivityStateV1, state_bytes.as_ref())?;
                         activity
                             .apply_delta(
                                 &params,
@@ -128,20 +136,31 @@ impl ContractInterface for ActivityContract {
                             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                                 reason: format!("activity state does not verify: {error}"),
                             })?;
+                        applied = true;
                     }
                     if !delta_bytes.as_ref().is_empty() {
                         check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "activity delta")?;
-                        let delta = from_reader::<ActivityDeltaV1, &[u8]>(delta_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let delta = decode_exact!(ActivityDeltaV1, delta_bytes.as_ref())?;
                         activity.apply_delta(&params, &delta).map_err(|error| {
                             ContractError::InvalidUpdateWithInfo {
                                 reason: format!("activity delta does not verify: {error}"),
                             }
                         })?;
+                        applied = true;
                     }
                 }
                 _ => {}
             }
+        }
+        if !applied {
+            if !has_existing {
+                return Ok(UpdateModification::valid(Vec::new().into()));
+            }
+            activity
+                .verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("activity state does not verify: {error}"),
+                })?;
         }
         let mut updated = Vec::new();
         into_writer(&activity, &mut updated)
@@ -155,12 +174,12 @@ impl ContractInterface for ActivityContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let _params = decode_exact!(ActivityParametersV1, parameters.as_ref())?;
         let activity = if state.as_ref().is_empty() {
             ActivityStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
-            from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ActivityStateV1, state.as_ref())?
         };
         let summary = activity.summarize();
         let mut bytes = Vec::new();
@@ -175,18 +194,17 @@ impl ContractInterface for ActivityContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let _params = decode_exact!(ActivityParametersV1, parameters.as_ref())?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "activity summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        let activity = from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let activity = decode_exact!(ActivityStateV1, state.as_ref())?;
         let old_summary = if summary.as_ref().is_empty() {
             ActivitySummaryV1::default()
         } else {
-            from_reader::<ActivitySummaryV1, &[u8]>(summary.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ActivitySummaryV1, summary.as_ref())?
         };
         match activity.delta(&old_summary) {
             Some(delta) => {
@@ -208,6 +226,7 @@ pub extern "C" fn fora_activity_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ciborium::de::from_reader;
     use fora_core::board_state::activity::ActivityEntryV1;
     use fora_core::board_state::message::MessageId;
     use fora_core::board_state::topics::{AuthorizedTopicActivityV1, TopicActivityV1};

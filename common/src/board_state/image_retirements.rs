@@ -16,13 +16,14 @@ use crate::board_state::roles::{
 };
 use crate::board_state::ChatBoardParametersV1;
 use crate::crypto::{
-    payload_id_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+    payload_id_hash, sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, SignatureSet,
+    VerifyingKeySet, SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest accepted reason. The record is public board state.
 pub const MAX_RETIREMENT_REASON: usize = 280;
@@ -131,6 +132,8 @@ pub struct ImageRetirementsV1 {
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct ImageRetirementsSummary {
     pub entries: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entry_ties: BTreeMap<MessageId, u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -161,7 +164,8 @@ impl ImageRetirementsV1 {
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
         self.retirements
             .retain(|entry| verify_retirement(state, parameters, entry).is_ok());
-        self.retirements.sort_by_key(|entry| entry.id().0 .0);
+        self.retirements
+            .sort_by_cached_key(|entry| (entry.id().0 .0, sig_tie_hash(&entry.signature)));
         self.retirements.dedup_by_key(|entry| entry.id());
     }
 }
@@ -194,6 +198,11 @@ impl ComposableState for ImageRetirementsV1 {
     ) -> Self::Summary {
         ImageRetirementsSummary {
             entries: self.retirements.iter().map(|entry| entry.id()).collect(),
+            entry_ties: self
+                .retirements
+                .iter()
+                .map(|entry| (entry.id(), sig_tie_u64(&entry.signature)))
+                .collect(),
         }
     }
 
@@ -206,7 +215,16 @@ impl ComposableState for ImageRetirementsV1 {
         let retirements: Vec<AuthorizedImageRetirement> = self
             .retirements
             .iter()
-            .filter(|entry| !old_state.entries.contains(&entry.id()))
+            .filter(|entry| {
+                let id = entry.id();
+                if !old_state.entries.contains(&id) {
+                    return true;
+                }
+                old_state
+                    .entry_ties
+                    .get(&id)
+                    .is_some_and(|&tie| sig_tie_u64(&entry.signature) < tie)
+            })
             .cloned()
             .collect();
         if retirements.is_empty() {
@@ -225,17 +243,21 @@ impl ComposableState for ImageRetirementsV1 {
         let Some(delta) = delta else {
             return Ok(());
         };
+        let mut next = self.clone();
         for entry in &delta.retirements {
             verify_retirement(parent_state, parameters, entry)?;
-            if !self
-                .retirements
-                .iter()
-                .any(|existing| existing.id() == entry.id())
-            {
-                self.retirements.push(entry.clone());
+            let id = entry.id();
+            match next.retirements.iter_mut().find(|existing| existing.id() == id) {
+                Some(existing) => {
+                    if sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature) {
+                        *existing = entry.clone();
+                    }
+                }
+                None => next.retirements.push(entry.clone()),
             }
         }
-        self.retirements.sort_by_key(|entry| entry.id().0 .0);
+        next.retirements.sort_by_cached_key(|entry| entry.id().0 .0);
+        *self = next;
         Ok(())
     }
 }

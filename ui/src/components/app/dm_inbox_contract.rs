@@ -27,8 +27,6 @@ use fora_core::dm_inbox::{
     DmInboxParametersV1, DmInboxPayloadV1, DmInboxPolicyV1, DmInboxStateV1,
     MAX_DM_INBOX_COMMITMENTS,
 };
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -2017,10 +2015,14 @@ async fn process_incoming_entries(
             });
             schedule_persist_ui_state();
             let entry_id_bytes = entry.id;
+            let entry_created_at = entry.created_at;
             let own_sk_for_dismiss = own_sk.clone();
             crate::util::safe_spawn_local(async move {
+                let dismissed_at = now_ms()
+                    .max(entry_created_at)
+                    .clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
                 let dismissal =
-                    DmInboxDismissalV1::new(entry_id_bytes, now_ms(), &own_sk_for_dismiss);
+                    DmInboxDismissalV1::new(entry_id_bytes, dismissed_at, &own_sk_for_dismiss);
                 let delta = DmInboxDeltaV1 {
                     recipient_keys: Some(own_sk_for_dismiss.verifying_key()),
                     entries: Vec::new(),
@@ -2103,6 +2105,7 @@ async fn process_incoming_entries(
         let name_for_peer = sender_name.clone();
         let title_for_delegate = Some(sender_name);
         let entry_id_bytes = entry.id;
+        let entry_created_at = entry.created_at;
         let own_sk_for_dismiss = own_sk.clone();
         crate::util::safe_spawn_local(async move {
             let join_res = dm_contract::join_from_link_with_meta_for_seed(
@@ -2150,8 +2153,11 @@ async fn process_incoming_entries(
                         let _ = dm_contract::fetch_conversation(dm_contract_id).await;
                     }
                     // Dismiss the consumed entry from our personal inbox contract.
+                    let dismissed_at = now_ms()
+                        .max(entry_created_at)
+                        .clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
                     let dismissal =
-                        DmInboxDismissalV1::new(entry_id_bytes, now_ms(), &own_sk_for_dismiss);
+                        DmInboxDismissalV1::new(entry_id_bytes, dismissed_at, &own_sk_for_dismiss);
                     let delta = DmInboxDeltaV1 {
                         recipient_keys: Some(own_sk_for_dismiss.verifying_key()),
                         entries: Vec::new(),
@@ -2372,8 +2378,6 @@ pub async fn ensure_dm_with_member(
         let (ciphertext, nonce, ephemeral_pk) =
             crate::util::ecies::try_encrypt(&target_vks, &payload_bytes)?;
 
-        let mut entry_id = [0u8; 32];
-        OsRng.fill_bytes(&mut entry_id);
         let board_secret: Option<[u8; 32]> = if board_data.is_private() {
             board_data.current_secret().copied().or_else(|| {
                 board_data
@@ -2385,11 +2389,11 @@ pub async fn ensure_dm_with_member(
         } else {
             None
         };
+        let created_at = now_ms().clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
         let entry = DmInboxEntryV1::new_with_board_proof(
             &target_id,
-            entry_id,
             &board_data.self_sk,
-            now_ms(),
+            created_at,
             ephemeral_pk.to_bytes(),
             nonce,
             ciphertext,

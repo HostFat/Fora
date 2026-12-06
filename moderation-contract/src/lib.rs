@@ -5,7 +5,7 @@
 //! their resolutions instead. The client verifies the reporter signature and
 //! the resolver authority against the board before showing an entry.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -13,6 +13,7 @@ use freenet_stdlib::prelude::{
 use fora_core::board_state::report_feed::{
     ModerationParametersV1, ReportFeedDeltaV1, ReportFeedStateV1, ReportFeedSummaryV1,
 };
+use fora_core::util::decode_cbor_exact;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
@@ -27,6 +28,12 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
     Ok(())
 }
 
+macro_rules! decode_exact {
+    ($ty:ty, $bytes:expr) => {
+        decode_cbor_exact::<$ty>($bytes).map_err(ContractError::Deser)
+    };
+}
+
 #[allow(dead_code)]
 struct ModerationContract;
 
@@ -38,18 +45,20 @@ impl ContractInterface for ModerationContract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<ModerationParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let params = decode_exact!(ModerationParametersV1, parameters.as_ref())?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
-        let feed = from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let feed = decode_exact!(ReportFeedStateV1, state.as_ref())?;
         feed.verify(&params)
             .map_err(|error| ContractError::InvalidUpdateWithInfo {
                 reason: format!("moderation state does not verify: {error}"),
             })?;
+        let mut canonical = Vec::new();
+        into_writer(&feed, &mut canonical)
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&canonical, MAX_STATE_BYTES, "canonical moderation state")?;
         Ok(ValidateResult::Valid)
     }
 
@@ -59,15 +68,15 @@ impl ContractInterface for ModerationContract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = from_reader::<ModerationParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
-        let mut feed = if state.as_ref().is_empty() {
+        let params = decode_exact!(ModerationParametersV1, parameters.as_ref())?;
+        let has_existing = !state.as_ref().is_empty();
+        let mut feed = if !has_existing {
             ReportFeedStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
-            from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ReportFeedStateV1, state.as_ref())?
         };
+        let mut applied = false;
         for update in data {
             match update {
                 UpdateData::State(bytes) => {
@@ -77,8 +86,7 @@ impl ContractInterface for ModerationContract {
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming moderation state")?;
                     // Additive, so creating or repairing the contract never
                     // drops entries written by another client.
-                    let next = from_reader::<ReportFeedStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let next = decode_exact!(ReportFeedStateV1, bytes.as_ref())?;
                     feed.apply_delta(
                         &params,
                         &ReportFeedDeltaV1 {
@@ -94,19 +102,20 @@ impl ContractInterface for ModerationContract {
                     .map_err(|error| ContractError::InvalidUpdateWithInfo {
                         reason: format!("moderation state does not verify: {error}"),
                     })?;
+                    applied = true;
                 }
                 UpdateData::Delta(bytes) => {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
                     check_size(bytes.as_ref(), MAX_STATE_BYTES, "moderation delta")?;
-                    let delta = from_reader::<ReportFeedDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
+                    let delta = decode_exact!(ReportFeedDeltaV1, bytes.as_ref())?;
                     feed.apply_delta(&params, &delta).map_err(|error| {
                         ContractError::InvalidUpdateWithInfo {
                             reason: format!("moderation delta does not verify: {error}"),
                         }
                     })?;
+                    applied = true;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
@@ -118,8 +127,7 @@ impl ContractInterface for ModerationContract {
                             MAX_STATE_BYTES,
                             "incoming moderation state",
                         )?;
-                        let next = from_reader::<ReportFeedStateV1, &[u8]>(state_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let next = decode_exact!(ReportFeedStateV1, state_bytes.as_ref())?;
                         feed.apply_delta(
                             &params,
                             &ReportFeedDeltaV1 {
@@ -135,20 +143,30 @@ impl ContractInterface for ModerationContract {
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
                             reason: format!("moderation state does not verify: {error}"),
                         })?;
+                        applied = true;
                     }
                     if !delta_bytes.as_ref().is_empty() {
                         check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "moderation delta")?;
-                        let delta = from_reader::<ReportFeedDeltaV1, &[u8]>(delta_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
+                        let delta = decode_exact!(ReportFeedDeltaV1, delta_bytes.as_ref())?;
                         feed.apply_delta(&params, &delta).map_err(|error| {
                             ContractError::InvalidUpdateWithInfo {
                                 reason: format!("moderation delta does not verify: {error}"),
                             }
                         })?;
+                        applied = true;
                     }
                 }
                 _ => {}
             }
+        }
+        if !applied {
+            if !has_existing {
+                return Ok(UpdateModification::valid(Vec::new().into()));
+            }
+            feed.verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("moderation state does not verify: {error}"),
+                })?;
         }
         let mut updated = Vec::new();
         into_writer(&feed, &mut updated)
@@ -162,12 +180,12 @@ impl ContractInterface for ModerationContract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let _params = decode_exact!(ModerationParametersV1, parameters.as_ref())?;
         let feed = if state.as_ref().is_empty() {
             ReportFeedStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
-            from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ReportFeedStateV1, state.as_ref())?
         };
         let summary = feed.summarize();
         let mut bytes = Vec::new();
@@ -182,18 +200,17 @@ impl ContractInterface for ModerationContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let _params = decode_exact!(ModerationParametersV1, parameters.as_ref())?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "moderation summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        let feed = from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
-            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        let feed = decode_exact!(ReportFeedStateV1, state.as_ref())?;
         let old_summary = if summary.as_ref().is_empty() {
             ReportFeedSummaryV1::default()
         } else {
-            from_reader::<ReportFeedSummaryV1, &[u8]>(summary.as_ref())
-                .map_err(|error| ContractError::Deser(error.to_string()))?
+            decode_exact!(ReportFeedSummaryV1, summary.as_ref())?
         };
         match feed.delta(&old_summary) {
             Some(delta) => {
@@ -215,6 +232,7 @@ pub extern "C" fn fora_moderation_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ciborium::de::from_reader;
     use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
     use fora_core::board_state::message::MessageId;

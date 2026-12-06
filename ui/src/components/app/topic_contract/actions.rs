@@ -83,7 +83,18 @@ pub async fn toggle_reaction(
         return Err("the reaction is not valid".to_string());
     }
     let signer = MemberId::from(&board.self_sk.verifying_key());
-    let now = system_time_ms(get_current_system_time());
+    let target_created_at = match &conversation.state {
+        TopicPartState::Head(head) if target == topic_id => {
+            head.header.as_ref().map(|h| h.header.created_at).unwrap_or(0)
+        }
+        _ => conversation
+            .state
+            .posts()
+            .get(&target)
+            .map(|p| p.post.created_at)
+            .unwrap_or(0),
+    };
+    let now = system_time_ms(get_current_system_time()).max(target_created_at);
     let generation = conversation
         .state
         .all_actions()
@@ -219,7 +230,13 @@ pub async fn vote(
     let Some(TopicPostContentV1::Poll(poll)) = read_post_content(&board, &content) else {
         return Err("the target is not a poll".to_string());
     };
-    let now = system_time_ms(get_current_system_time());
+    let poll_created_at = conversation
+        .state
+        .posts()
+        .get(&poll_id)
+        .map(|p| p.post.created_at)
+        .unwrap_or(0);
+    let now = system_time_ms(get_current_system_time()).max(poll_created_at);
     if poll.closes_at.is_some_and(|closes| closes <= now) {
         return Err("the poll is closed".to_string());
     }
@@ -484,7 +501,7 @@ pub async fn edit_topic(
     if title.trim().is_empty() {
         return Err("the topic needs a title".to_string());
     }
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let edit = TopicEditV1 {
         title: seal_text(&board, &title)?,
         body: seal_text(&board, &body)?,
@@ -560,7 +577,7 @@ pub async fn edit_post(
         return Err("only the author or the owner can edit this reply".to_string());
     };
     let signer = MemberId::from(&signer_sk.verifying_key());
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(post.post.created_at);
     let edit = PostEditV1 {
         content: seal_text(&board, &text)?,
     };
@@ -624,7 +641,7 @@ pub async fn edit_poll(
         return Err("only the author or the owner can edit this poll".to_string());
     };
     let signer = MemberId::from(&signer_sk.verifying_key());
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(post.post.created_at);
     let edit = PostEditV1 {
         content: encode_content(&board, &TopicPostContentV1::Poll(poll))?,
     };
@@ -856,7 +873,7 @@ pub async fn set_topic_post_pow(
         );
     };
     let target = header.header.id();
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let generation = head
         .actions
         .iter()

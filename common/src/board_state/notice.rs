@@ -359,9 +359,11 @@ mod tests {
         let params = ChatBoardParametersV1 {
             owner: identity_key_set_id(&owner_vk),
         };
-        let mut config = Configuration::default();
-        config.owner_member_id = params.owner_id();
-        config.privacy_mode = privacy_mode.clone();
+        let mut config = Configuration {
+            owner_member_id: params.owner_id(),
+            privacy_mode: privacy_mode.clone(),
+            ..Default::default()
+        };
         if privacy_mode == PrivacyMode::Private {
             config.display = crate::board_state::privacy::BoardDisplayMetadata::private(
                 vec![1; 32],
@@ -371,9 +373,11 @@ mod tests {
                 1,
             );
         }
-        let mut state = ChatBoardStateV1::default();
-        state.owner_keys = OwnerKeysV1::new(owner_vk);
-        state.configuration = AuthorizedConfigurationV1::new(config, &owner_sk);
+        let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_vk),
+            configuration: AuthorizedConfigurationV1::new(config, &owner_sk),
+            ..Default::default()
+        };
         (state, params, owner_sk)
     }
 
@@ -431,6 +435,7 @@ mod tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: t0,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_sk,
@@ -464,6 +469,7 @@ mod tests {
                 member_id: admin_id,
                 generation: 2,
                 signed_at: t0 + Duration::from_secs(20),
+                appointed_at: None,
                 can_edit_news: true,
             },
             &owner_sk,
@@ -494,6 +500,7 @@ mod tests {
                 member_id: admin_id,
                 generation: 3,
                 signed_at: t0 + Duration::from_secs(40),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_sk,

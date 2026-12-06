@@ -791,10 +791,13 @@ mod tests {
         assert!(stale.delta(&full_summary).is_none());
 
         // 3) Unsorted state fails verify() fixpoint check
-        let mut unsorted = ActivityStateV1::default();
-        unsorted.owner_keys = Some(owner.verifying_key());
-        unsorted.entries.push(activity(&owner, 1, 1, 10, 1));
-        unsorted.entries.push(activity(&owner, 2, 1, 20, 1));
+        let unsorted = ActivityStateV1 {
+            owner_keys: Some(owner.verifying_key()),
+            entries: vec![
+                activity(&owner, 1, 1, 10, 1),
+                activity(&owner, 2, 1, 20, 1),
+            ],
+        };
         assert!(unsorted.verify(&params).is_err());
     }
 }

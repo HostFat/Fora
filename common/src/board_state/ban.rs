@@ -291,12 +291,13 @@ impl BansV1 {
         }
 
         // Check for excess bans
-        self.identify_excess_bans(parent_state, &mut invalid_bans);
+        self.identify_excess_bans(parent_state, parameters, &mut invalid_bans);
 
         invalid_bans
     }
 
     /// Validates a single ban and adds any validation errors to the invalid_bans map
+    #[allow(clippy::too_many_arguments)]
     fn validate_single_ban(
         &self,
         ban: &AuthorizedUserBan,
@@ -476,26 +477,28 @@ impl BansV1 {
         ))
     }
 
-    /// Identifies bans that exceed the maximum allowed limit.
-    /// When timestamps are equal, uses BanId as a secondary sort key
-    /// for deterministic ordering (CRDT convergence requirement).
+    /// Identifies bans that exceed the maximum allowed limit using the same
+    /// priority order as `enforce_cap` and `summarize` (`(is_owner, banned_at_ms, ban_id)`).
     fn identify_excess_bans(
         &self,
         parent_state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
         invalid_bans: &mut BTreeMap<BanId, BanValidationError>,
     ) {
         let max_bans = parent_state.configuration.configuration.max_user_bans;
         let extra_bans = self.0.len().saturating_sub(max_bans);
 
         if extra_bans > 0 {
-            // Add oldest extra bans to invalid bans
-            // Sort by timestamp (oldest first), with BanId as tie-breaker
+            let owner_id = parameters.owner_id();
+            let current_owner = parent_state.ownership.current_owner(parameters);
             let mut extra_bans_vec = self.0.clone();
-            extra_bans_vec.sort_by(|a, b| {
-                a.ban
-                    .banned_at
-                    .cmp(&b.ban.banned_at)
-                    .then_with(|| a.id().cmp(&b.id()))
+            extra_bans_vec.sort_by_cached_key(|b| {
+                let is_owner = b.banned_by == owner_id || b.banned_by == current_owner;
+                (
+                    is_owner,
+                    crate::board_state::rate_limit::system_time_ms(b.ban.banned_at),
+                    b.id(),
+                )
             });
 
             for ban in extra_bans_vec.iter().take(extra_bans) {
@@ -672,8 +675,9 @@ impl ComposableState for BansV1 {
     /// Applies changes from a delta to the current ban state
     ///
     /// This method:
-    /// - Deduplicates bans idempotently
+    /// - Deduplicates bans deterministically by lowest `sig_tie_hash`
     /// - Verifies all new bans are cryptographically valid and authorized
+    /// - Drops already-revoked bans BEFORE enforcing rate limits and caps
     /// - Deterministically enforces per-banner rate limits (union-then-choose)
     /// - Removes oldest bans if the total exceeds max_user_bans (keeping owner bans)
     fn apply_delta(
@@ -683,16 +687,26 @@ impl ComposableState for BansV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            // Skip bans already present (and deduplicate within the delta) so
-            // delta application is idempotent on retries and concurrent syncs.
-            let mut existing_ban_ids: std::collections::HashSet<_> =
-                self.0.iter().map(|ban| ban.id()).collect();
-            let mut new_bans = Vec::new();
+            let mut existing_by_id: HashMap<BanId, &AuthorizedUserBan> =
+                self.0.iter().map(|ban| (ban.id(), ban)).collect();
+            let mut incoming_by_id: BTreeMap<BanId, AuthorizedUserBan> = BTreeMap::new();
             for new_ban in delta {
-                if existing_ban_ids.insert(new_ban.id()) {
-                    new_bans.push(new_ban.clone());
+                let id = new_ban.id();
+                if existing_by_id
+                    .get(&id)
+                    .is_some_and(|existing| *existing == new_ban)
+                {
+                    continue;
+                }
+                match incoming_by_id.get(&id) {
+                    Some(prev)
+                        if sig_tie_hash(&prev.signature) <= sig_tie_hash(&new_ban.signature) => {}
+                    _ => {
+                        incoming_by_id.insert(id, new_ban.clone());
+                    }
                 }
             }
+            let new_bans: Vec<AuthorizedUserBan> = incoming_by_id.into_values().collect();
             if new_bans.is_empty() {
                 return Ok(());
             }
@@ -757,9 +771,33 @@ impl ComposableState for BansV1 {
                 }
             }
 
-            // Create a temporary BansV1 with the new bans
-            let mut temp_bans = self.clone();
-            temp_bans.0.extend(new_bans);
+            // Merge existing + verified incoming bans, deterministically
+            // breaking duplicate BanId ties by lowest `sig_tie_hash`.
+            let mut merged_by_id: BTreeMap<BanId, AuthorizedUserBan> = self
+                .0
+                .iter()
+                .map(|b| (b.id(), b.clone()))
+                .collect();
+            for ban in new_bans {
+                let id = ban.id();
+                match merged_by_id.get(&id) {
+                    Some(existing)
+                        if sig_tie_hash(&existing.signature) <= sig_tie_hash(&ban.signature) => {}
+                    _ => {
+                        merged_by_id.insert(id, ban);
+                    }
+                }
+            }
+            let _ = existing_by_id.drain();
+
+            // Drop already-revoked bans BEFORE enforcing rate limits and caps
+            // so revoked bans cannot consume slots or evict active bans.
+            let mut temp_bans = BansV1(
+                merged_by_id
+                    .into_values()
+                    .filter(|ban| !parent_state.ban_revocations.revoked(&ban.id()))
+                    .collect(),
+            );
 
             // Deterministically keep canonical allowed bans per banner window
             // (union-then-choose instead of failing on valid concurrent merges).
@@ -1171,7 +1209,7 @@ impl BanRevocationsV1 {
         if self.revocations.len() > MAX_BAN_REVOCATIONS {
             // Retain the newest revocations deterministically by (revoked_at desc, ban_id asc).
             self.revocations
-                .sort_by(|a, b| revocation_retention_rank(b).cmp(&revocation_retention_rank(a)));
+                .sort_by_key(|r| std::cmp::Reverse(revocation_retention_rank(r)));
             self.revocations.truncate(MAX_BAN_REVOCATIONS);
         }
         self.revocations
@@ -2062,6 +2100,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_sk,
@@ -2206,6 +2245,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_sk,
@@ -2256,9 +2296,11 @@ mod revocation_tests {
         let params = ChatBoardParametersV1 {
             owner: owner_sk.key_set_id(),
         };
-        let mut cfg = Configuration::default();
-        cfg.owner_member_id = owner_id;
-        cfg.max_user_bans = 4;
+        let cfg = Configuration {
+            owner_member_id: owner_id,
+            max_user_bans: 4,
+            ..Configuration::default()
+        };
         let mut base = ChatBoardStateV1 {
             owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(cfg, &owner_sk),
@@ -2553,6 +2595,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_sk,

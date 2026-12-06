@@ -31,18 +31,13 @@ pub const PQ_MIN_SEALED_LEN: usize = 48;
 /// Cap for a sealed payload in a set. Board and category secrets are 32 bytes.
 pub const PQ_MAX_SEALED_LEN: usize = 4096;
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub enum PqScope {
+    #[default]
     Board,
     Category(MessageId),
     /// Key for the moderator trash, shared only with `can_manage_trash`.
     Trash,
-}
-
-impl Default for PqScope {
-    fn default() -> Self {
-        PqScope::Board
-    }
 }
 
 impl PqScope {
@@ -127,7 +122,7 @@ impl AuthorizedPqMemberKey {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub enum PqSuite {
     /// Hybrid `X25519 + ML-KEM-768` (`freenet-crypto`).
     #[default]
@@ -253,6 +248,8 @@ pub struct PqSecretSetSummary {
 pub struct PqSecretsSummary {
     pub keys: BTreeMap<MemberId, u64>,
     pub sets: BTreeMap<PqScope, PqSecretSetSummary>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_ties: BTreeMap<MemberId, u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -266,6 +263,12 @@ pub struct PqSecretsDelta {
 fn key_map(keys: &[AuthorizedPqMemberKey]) -> BTreeMap<MemberId, u64> {
     keys.iter()
         .map(|entry| (entry.key.member_id, entry.key.version))
+        .collect()
+}
+
+fn key_tie_map(keys: &[AuthorizedPqMemberKey]) -> BTreeMap<MemberId, u64> {
+    keys.iter()
+        .map(|entry| (entry.key.member_id, crate::crypto::sig_tie_u64(&entry.signature)))
         .collect()
 }
 
@@ -301,6 +304,20 @@ fn verify_key(
     let signer = entry.signer_id(parameters);
     if signer != entry.key.member_id {
         return Err("A PQ member key must be signed by its member".to_string());
+    }
+    if state.ownership.is_deactivated_now(&signer) {
+        return Err("A deactivated member cannot publish a PQ member key".to_string());
+    }
+    let current_owner = state.ownership.current_owner(parameters);
+    if entry.key.member_id != parameters.owner_id()
+        && entry.key.member_id != current_owner
+        && !state
+            .members
+            .members
+            .iter()
+            .any(|m| m.member.id() == entry.key.member_id)
+    {
+        return Err("PQ member key belongs to a non-member".to_string());
     }
     let verifying = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
     entry.verify_signature_with_algs(&verifying, &required_algs)?;
@@ -435,22 +452,13 @@ impl PqSecretsV1 {
     }
 
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
-        let current_owner = state.ownership.current_owner(parameters);
-        self.keys.retain(|entry| {
-            (entry.key.member_id == parameters.owner_id()
-                || entry.key.member_id == current_owner
-                || state
-                    .members
-                    .members
-                    .iter()
-                    .any(|member| member.member.id() == entry.key.member_id))
-                && verify_key(state, parameters, entry).is_ok()
-        });
-        self.keys.sort_by_key(|entry| {
+        self.keys
+            .retain(|entry| verify_key(state, parameters, entry).is_ok());
+        self.keys.sort_by_cached_key(|entry| {
             (
                 entry.key.member_id.0 .0,
                 std::cmp::Reverse(entry.key.version),
-                entry.signer_id(parameters).0 .0,
+                crate::crypto::sig_tie_hash(&entry.signature),
             )
         });
         self.keys.dedup_by_key(|entry| entry.key.member_id);
@@ -460,20 +468,14 @@ impl PqSecretsV1 {
         // be trimmed without breaking the signature. `verify_set` rejects the
         // whole set instead, and a client that still holds the key republishes
         // it for the remaining managers.
-        self.sets.retain(|entry| {
-            verify_set(
-                state,
-                parameters,
-                &self
-                    .keys
-                    .iter()
-                    .map(|key| (key.key.member_id, key))
-                    .collect(),
-                entry,
-            )
-            .is_ok()
-        });
-        self.sets.sort_by_key(|entry| {
+        let key_lookup: BTreeMap<MemberId, &AuthorizedPqMemberKey> = self
+            .keys
+            .iter()
+            .map(|key| (key.key.member_id, key))
+            .collect();
+        self.sets
+            .retain(|entry| verify_set(state, parameters, &key_lookup, entry).is_ok());
+        self.sets.sort_by_cached_key(|entry| {
             (
                 entry.set.scope.clone(),
                 std::cmp::Reverse(entry.set.version),
@@ -526,6 +528,7 @@ impl ComposableState for PqSecretsV1 {
         PqSecretsSummary {
             keys: key_map(&self.keys),
             sets: set_map(&self.sets),
+            key_ties: key_tie_map(&self.keys),
         }
     }
 
@@ -538,12 +541,16 @@ impl ComposableState for PqSecretsV1 {
         let keys: Vec<AuthorizedPqMemberKey> = self
             .keys
             .iter()
-            .filter(|entry| {
-                old_state
-                    .keys
+            .filter(|entry| match old_state.keys.get(&entry.key.member_id).copied() {
+                None => true,
+                Some(old_ver) if old_ver < entry.key.version => true,
+                Some(old_ver) if old_ver == entry.key.version => old_state
+                    .key_ties
                     .get(&entry.key.member_id)
-                    .map(|old| *old < entry.key.version)
-                    .unwrap_or(true)
+                    .is_some_and(|&peer_tie| {
+                        crate::crypto::sig_tie_u64(&entry.signature) < peer_tie
+                    }),
+                Some(_) => false,
             })
             .cloned()
             .collect();
@@ -557,7 +564,7 @@ impl ComposableState for PqSecretsV1 {
                     .map(|old| {
                         old.version < entry.set.version
                             || (old.version == entry.set.version
-                                && old.digest != set_digest(entry))
+                                && set_digest(entry) != old.digest)
                     })
                     .unwrap_or(true)
             })
@@ -587,7 +594,11 @@ impl ComposableState for PqSecretsV1 {
                 .iter()
                 .find(|existing| existing.key.member_id == entry.key.member_id)
             {
-                Some(existing) if existing.key.version >= entry.key.version => {}
+                Some(existing)
+                    if existing.key.version > entry.key.version
+                        || (existing.key.version == entry.key.version
+                            && crate::crypto::sig_tie_hash(&existing.signature)
+                                <= crate::crypto::sig_tie_hash(&entry.signature)) => {}
                 _ => {
                     candidate
                         .keys

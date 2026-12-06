@@ -1267,6 +1267,7 @@ impl Boards {
                 member_id: profile_key_id.into(),
                 generation: 0,
                 signed_at: get_current_system_time(),
+                appointed_at: None,
                 can_edit_news: false,
             };
             board_state

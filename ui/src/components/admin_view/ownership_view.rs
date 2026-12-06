@@ -129,6 +129,7 @@ fn start_transfer(
                     member_id: target,
                     generation: ctx.board_state.admin.next_generation(&target),
                     signed_at,
+                    appointed_at: None,
                     can_edit_news: false,
                 };
                 Some(AdminsDelta::new(vec![AuthorizedAdmin::new(
@@ -273,6 +274,7 @@ fn start_transfer(
                         member_id: outgoing_id,
                         generation: next_admin_generation,
                         signed_at,
+                        appointed_at: None,
                         can_edit_news: false,
                     },
                     &ctx.owner_sk,
@@ -289,7 +291,7 @@ fn start_transfer(
                 .admins
                 .iter()
                 .find(|admin| admin.admin.id() == outgoing_id)
-                .map(|admin| admin.admin.signed_at);
+                .map(|admin| admin.admin.effective_appointed_at());
             let revocation = AdminRevocation {
                 member_id: outgoing_id,
                 generation: next_admin_generation,

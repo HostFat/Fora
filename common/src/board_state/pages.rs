@@ -103,7 +103,7 @@ impl AuthorizedTopicPageListV1 {
         if self.data.pages.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err("topic pages are not sorted and unique".to_string());
         }
-        if self.data.pages.iter().any(|page| *page == 0) {
+        if self.data.pages.contains(&0) {
             return Err("page 0 is the section manifest".to_string());
         }
         Ok(())
@@ -370,6 +370,7 @@ mod tests {
                 member_id: admin.member_id(),
                 signed_at: system_time_from_ms(1),
                 generation: 1,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,

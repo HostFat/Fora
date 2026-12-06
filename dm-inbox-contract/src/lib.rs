@@ -248,7 +248,6 @@ mod tests {
 
         let e1 = DmInboxEntryV1::new(
             &params.recipient_id,
-            [0u8; 32],
             &sender_a,
             1_000,
             [1u8; 32],
@@ -257,7 +256,6 @@ mod tests {
         );
         let e2 = DmInboxEntryV1::new(
             &params.recipient_id,
-            [0u8; 32],
             &sender_b,
             2_000,
             [2u8; 32],
@@ -342,7 +340,6 @@ mod tests {
 
         let valid_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_member,
             2_000,
             [1u8; 32],
@@ -352,7 +349,6 @@ mod tests {
         );
         let unproved_entry = DmInboxEntryV1::new(
             &params.recipient_id,
-            [0u8; 32],
             &sender_outsider,
             1_000,
             [2u8; 32],
@@ -361,7 +357,6 @@ mod tests {
         );
         let wrong_board_entry = DmInboxEntryV1::new_with_board_proof(
             &params.recipient_id,
-            [0u8; 32],
             &sender_outsider,
             3_000,
             [3u8; 32],

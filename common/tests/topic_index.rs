@@ -446,7 +446,8 @@ fn scale_board(topics: usize, members: usize, reports: usize) -> ChatBoardStateV
 fn measure(label: &str, iterations: usize, mut f: impl FnMut()) {
     let start = Instant::now();
     for _ in 0..iterations {
-        black_box(f());
+        f();
+        black_box(());
     }
     let elapsed = start.elapsed().as_secs_f64();
     println!(
@@ -649,15 +650,25 @@ fn the_topics_fast_path_enforces_the_creation_rate() {
             .entries
             .push(topic_entry_at(index as u8, section_id, 1_000 + index as i64));
     }
+    let extra = topic_entry_at(
+        fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW as u8,
+        section_id,
+        1_100,
+    );
     let delta = TopicIndexDelta {
-        entries: vec![topic_entry_at(
-            fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW as u8,
-            section_id,
-            1_100,
-        )],
+        entries: vec![extra.clone()],
         ..Default::default()
     };
-    assert!(state.apply_topics_delta(&params(), &delta).is_err());
+    state.apply_topics_delta(&params(), &delta).unwrap();
+    assert_eq!(
+        state.topics.entries.len(),
+        fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW
+    );
+    state.verify(&state, &params()).unwrap();
+
+    // Direct state exceeding the window limit is still rejected by verify_limits().
+    state.topics.entries.push(extra);
+    assert!(state.topics.verify_limits().is_err());
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             // re-added member gets their rights back.
             generation: board_data.board_state.admin.next_generation(&member_id),
             signed_at: get_current_system_time(),
+            appointed_at: None,
             can_edit_news: *can_edit_news.read(),
         };
 

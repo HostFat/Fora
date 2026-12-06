@@ -62,6 +62,17 @@ impl ComposableState for AdminsV1 {
             }
 
             for admin in &self.admins {
+                if admin.admin.generation == u64::MAX {
+                    return Err("Admin generation cannot be u64::MAX".to_string());
+                }
+                if let Some(appointed_at) = admin.admin.appointed_at {
+                    if appointed_at != SystemTime::UNIX_EPOCH
+                        && admin.admin.signed_at != SystemTime::UNIX_EPOCH
+                        && appointed_at > admin.admin.signed_at
+                    {
+                        return Err("Admin appointed_at cannot be after signed_at".to_string());
+                    }
+                }
                 if admin.admin.id() == owner_id && parent_state.ownership.transfers.is_empty() {
                     return Err("Owner should not be included in the admins list".to_string());
                 }
@@ -76,6 +87,19 @@ impl ComposableState for AdminsV1 {
         }
 
         for revocation in &self.revoked {
+            if revocation.revocation.generation == u64::MAX {
+                return Err("Admin revocation generation cannot be u64::MAX".to_string());
+            }
+            if let Some(appointed_at) = revocation.revocation.appointed_at {
+                if appointed_at != SystemTime::UNIX_EPOCH
+                    && revocation.revocation.signed_at != SystemTime::UNIX_EPOCH
+                    && appointed_at > revocation.revocation.signed_at
+                {
+                    return Err(
+                        "Admin revocation appointed_at cannot be after signed_at".to_string()
+                    );
+                }
+            }
             let owner_key = parent_state.ownership.owner_key_at(
                 parent_state,
                 parameters,
@@ -223,6 +247,17 @@ impl ComposableState for AdminsV1 {
         if let Some(delta) = delta {
             let required = parent_state.required_sig_algs()?;
             for admin in &delta.added {
+                if admin.admin.generation == u64::MAX {
+                    return Err("Admin generation cannot be u64::MAX".to_string());
+                }
+                if let Some(appointed_at) = admin.admin.appointed_at {
+                    if appointed_at != SystemTime::UNIX_EPOCH
+                        && admin.admin.signed_at != SystemTime::UNIX_EPOCH
+                        && appointed_at > admin.admin.signed_at
+                    {
+                        return Err("Admin appointed_at cannot be after signed_at".to_string());
+                    }
+                }
                 let owner_key = parent_state.ownership.owner_key_at(
                     parent_state,
                     parameters,
@@ -231,6 +266,19 @@ impl ComposableState for AdminsV1 {
                 admin.verify_signature_with_algs(&owner_key, &required)?;
             }
             for revocation in &delta.revoked {
+                if revocation.revocation.generation == u64::MAX {
+                    return Err("Admin revocation generation cannot be u64::MAX".to_string());
+                }
+                if let Some(appointed_at) = revocation.revocation.appointed_at {
+                    if appointed_at != SystemTime::UNIX_EPOCH
+                        && revocation.revocation.signed_at != SystemTime::UNIX_EPOCH
+                        && appointed_at > revocation.revocation.signed_at
+                    {
+                        return Err(
+                            "Admin revocation appointed_at cannot be after signed_at".to_string()
+                        );
+                    }
+                }
                 let owner_key = parent_state.ownership.owner_key_at(
                     parent_state,
                     parameters,
@@ -355,7 +403,7 @@ impl AdminsV1 {
     /// Generation the owner should use for the next change to this member.
     pub fn next_generation(&self, member_id: &MemberId) -> u64 {
         self.record_for(member_id)
-            .map(|(generation, _)| generation + 1)
+            .map(|(generation, _)| generation.checked_add(1).unwrap_or(u64::MAX - 1))
             .unwrap_or(1)
     }
 
@@ -529,6 +577,11 @@ pub struct Admin {
     /// the founding owner as their authority.
     #[serde(default = "epoch_system_time", skip_serializing_if = "is_epoch")]
     pub signed_at: SystemTime,
+    /// Original appointment time, preserved across subsequent permission edits
+    /// (e.g. toggling `can_edit_news`) so historical transfer and succession
+    /// quorum checks keep recognizing the admin's original tenure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appointed_at: Option<SystemTime>,
     /// Whether the owner explicitly authorized this admin to edit the board's
     /// top news banner. Omitted when false so older records stay byte-identical.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -556,6 +609,7 @@ impl fmt::Debug for Admin {
         f.debug_struct("Admin")
             .field("member_id", &format_args!("{}", self.member_id))
             .field("generation", &self.generation)
+            .field("appointed_at", &self.appointed_at)
             .field("can_edit_news", &self.can_edit_news)
             .finish()
     }
@@ -563,7 +617,12 @@ impl fmt::Debug for Admin {
 
 impl Admin {
     pub fn id(&self) -> MemberId {
-        self.member_id.into()
+        self.member_id
+    }
+
+    /// Original appointment timestamp (falls back to `signed_at` when omitted).
+    pub fn effective_appointed_at(&self) -> SystemTime {
+        self.appointed_at.unwrap_or(self.signed_at)
     }
 }
 
@@ -629,7 +688,7 @@ impl AuthorizedAdminRevocation {
             appointed_at,
         };
         Self {
-            signature: sign_struct(&revocation, owner_sk),
+            signature: sign_struct(revocation, owner_sk),
             revocation,
         }
     }
@@ -699,6 +758,7 @@ mod revocation_tests {
                 member_id,
                 generation,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             owner,
@@ -844,6 +904,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -853,6 +914,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner,
@@ -905,6 +967,7 @@ mod revocation_tests {
                     member_id: admin_id,
                     generation: 1,
                     signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+                    appointed_at: None,
                     can_edit_news: false,
                 },
                 &owner,
@@ -915,6 +978,7 @@ mod revocation_tests {
                     member_id: admin_id,
                     generation: 1,
                     signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+                    appointed_at: None,
                     can_edit_news: false,
                 },
                 &owner,
@@ -989,6 +1053,7 @@ mod revocation_tests {
                     member_id: m1,
                     generation: 1,
                     signed_at: t_after,
+                    appointed_at: None,
                     can_edit_news: false,
                 },
                 &new_owner,

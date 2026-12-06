@@ -9,7 +9,6 @@ pub mod util;
 /// wasm (and therefore the contract key) changes, and clients exercise the
 /// migration/upgrade-pointer path.
 pub const CONTRACT_REVISION: u32 = 2;
-pub mod web_container;
 
 #[cfg(all(target_arch = "wasm32", feature = "contract-wasm"))]
 fn contract_getrandom_unsupported(_buf: &mut [u8]) -> Result<(), getrandom::Error> {
@@ -20,4 +19,3 @@ fn contract_getrandom_unsupported(_buf: &mut [u8]) -> Result<(), getrandom::Erro
 getrandom::register_custom_getrandom!(contract_getrandom_unsupported);
 
 pub use board_state::ChatBoardStateV1;
-pub use web_container::WebContainerMetadata;

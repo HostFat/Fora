@@ -47,9 +47,10 @@ pub async fn move_topic(
         .as_ref()
         .ok_or("the topic is still loading")?;
     let snapshot = section_snapshot_from_board(&board, section_id)?;
-    let payload = SealedBytes::public(encode(&snapshot)?);
-    let now = system_time_ms(get_current_system_time());
     let owner_key = board.owner_key();
+    let authorized_snapshot = AuthorizedSectionSnapshotV1::new(snapshot.clone(), owner_key, None);
+    let payload = SealedBytes::public(encode(&authorized_snapshot)?);
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = head
         .latest_action(header.header.id(), TopicActionKind::Move)
@@ -165,7 +166,7 @@ pub async fn merge_topic(
         .header
         .as_ref()
         .ok_or("the topic is still loading")?;
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
     let owner_key = board.owner_key();
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = head
@@ -261,7 +262,7 @@ pub async fn split_reply(
         None => return Err("the reply content could not be read".to_string()),
     };
     let new_topic = create_topic(owner, title, body, section).await?;
-    let now = system_time_ms(get_current_system_time());
+    let now = system_time_ms(get_current_system_time()).max(post.post.created_at);
     let owner_key = board.owner_key();
     let signer = MemberId::from(&owner_key.verifying_key());
     let generation = conversation

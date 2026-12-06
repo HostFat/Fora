@@ -11,7 +11,8 @@ use crate::board_state::reports::ReportReason;
 use crate::board_state::roles::{resolve_signer_key, AuthorityProof};
 use crate::board_state::ChatBoardParametersV1;
 use crate::crypto::{
-    payload_id_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+    payload_id_hash, sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, SignatureSet,
+    VerifyingKeySet, SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
@@ -105,6 +106,8 @@ pub struct WarningsSummary {
     pub warnings: BTreeMap<MemberId, WarningState>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub warning_ids: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub warning_ties: BTreeMap<MessageId, u64>,
     /// Per-member oldest retained `(created_at, id)` when that member is at
     /// `MAX_WARNINGS_PER_MEMBER`, stopping anti-entropy spin on evicted warnings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -136,19 +139,19 @@ fn verify_warning(
     let signer = entry.signer_id(parameters);
     let key = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
     entry.verify_signature_with_algs(&key, &required_algs)?;
+    let at = crate::board_state::rate_limit::system_time_from_ms(entry.warning.created_at);
     crate::board_state::roles::verify_admin_authority(
         state,
         parameters,
         &signer,
         entry.authority.as_deref(),
         8,
-        crate::board_state::rate_limit::system_time_from_ms(entry.warning.created_at),
+        at,
     )
     .map_err(|_| "Only the owner or an admin can warn a member".to_string())?;
-    if entry.warning.target == state.ownership.owner_at(
-        parameters,
-        crate::board_state::rate_limit::system_time_from_ms(entry.warning.created_at),
-    ) {
+    if entry.warning.target == state.ownership.current_owner(parameters)
+        || entry.warning.target == state.ownership.owner_at(parameters, at)
+    {
         return Err("The owner cannot be warned".to_string());
     }
     if !state
@@ -180,51 +183,46 @@ impl WarningsV1 {
         list
     }
 
-    pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
-        let current_owner = state.ownership.current_owner(parameters);
-        self.warnings.retain(|entry| {
-            entry.warning.target != current_owner
-                && state
-                    .members
-                    .members
-                    .iter()
-                    .any(|member| member.member.id() == entry.warning.target)
-                && verify_warning(state, parameters, entry).is_ok()
-        });
-        self.warnings.sort_by_key(|entry| entry.id().0 .0);
+    fn enforce_per_member_cap(&mut self) {
+        self.warnings
+            .sort_by_cached_key(|entry| (entry.id().0 .0, sig_tie_hash(&entry.signature)));
         self.warnings.dedup_by_key(|entry| entry.id());
 
-        // Keep the newest warnings for each member.
-        let mut per_member: HashMap<MemberId, Vec<MessageId>> = HashMap::new();
-        for entry in &self.warnings {
-            per_member
+        let mut by_member: BTreeMap<MemberId, Vec<AuthorizedWarning>> = BTreeMap::new();
+        for entry in std::mem::take(&mut self.warnings) {
+            by_member
                 .entry(entry.warning.target)
                 .or_default()
-                .push(entry.id());
+                .push(entry);
         }
-        let mut keep: HashSet<MessageId> = HashSet::new();
-        for ids in per_member.values() {
-            if ids.len() <= MAX_WARNINGS_PER_MEMBER {
-                keep.extend(ids.iter().copied());
-                continue;
+        let mut kept = Vec::new();
+        for mut list in by_member.into_values() {
+            if list.len() > MAX_WARNINGS_PER_MEMBER {
+                list.sort_by_cached_key(|entry| {
+                    (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
+                });
+                list.truncate(MAX_WARNINGS_PER_MEMBER);
             }
-            let mut entries: Vec<&AuthorizedWarning> = self
-                .warnings
-                .iter()
-                .filter(|entry| ids.contains(&entry.id()))
-                .collect();
-            entries.sort_by_key(|entry| {
-                (std::cmp::Reverse(entry.warning.created_at), entry.id().0 .0)
-            });
-            keep.extend(
-                entries
-                    .iter()
-                    .take(MAX_WARNINGS_PER_MEMBER)
-                    .map(|entry| entry.id()),
-            );
+            kept.extend(list);
         }
-        self.warnings.retain(|entry| keep.contains(&entry.id()));
-        self.warnings.sort_by_key(|entry| entry.id().0 .0);
+        kept.sort_by_cached_key(|entry| entry.id().0 .0);
+        self.warnings = kept;
+    }
+
+    pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
+        let current_owner = state.ownership.current_owner(parameters);
+        let member_ids: HashSet<MemberId> = state
+            .members
+            .members
+            .iter()
+            .map(|member| member.member.id())
+            .collect();
+        self.warnings.retain(|entry| {
+            entry.warning.target != current_owner
+                && member_ids.contains(&entry.warning.target)
+                && verify_warning(state, parameters, entry).is_ok()
+        });
+        self.enforce_per_member_cap();
     }
 }
 
@@ -239,10 +237,16 @@ impl ComposableState for WarningsV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
-        let mut ids = HashSet::new();
+        let mut ids = HashSet::with_capacity(self.warnings.len());
+        let mut per_member: HashMap<MemberId, usize> = HashMap::new();
         for entry in &self.warnings {
             if !ids.insert(entry.id()) {
                 return Err("Duplicate warning".to_string());
+            }
+            let count = per_member.entry(entry.warning.target).or_insert(0);
+            *count += 1;
+            if *count > MAX_WARNINGS_PER_MEMBER {
+                return Err("Too many warnings for one member".to_string());
             }
             verify_warning(parent_state, parameters, entry)?;
         }
@@ -275,6 +279,11 @@ impl ComposableState for WarningsV1 {
         WarningsSummary {
             warnings: warning_map(&self.warnings),
             warning_ids: self.warnings.iter().map(|entry| entry.id()).collect(),
+            warning_ties: self
+                .warnings
+                .iter()
+                .map(|entry| (entry.id(), sig_tie_u64(&entry.signature)))
+                .collect(),
             member_floors,
         }
     }
@@ -292,7 +301,10 @@ impl ComposableState for WarningsV1 {
             .filter(|entry| {
                 let id = entry.id();
                 if old_state.warning_ids.contains(&id) {
-                    return false;
+                    return old_state
+                        .warning_ties
+                        .get(&id)
+                        .is_some_and(|&tie| sig_tie_u64(&entry.signature) < tie);
                 }
                 if let Some(&(floor_at, floor_id)) =
                     old_state.member_floors.get(&entry.warning.target)
@@ -327,17 +339,21 @@ impl ComposableState for WarningsV1 {
         let Some(delta) = delta else {
             return Ok(());
         };
+        let mut next = self.clone();
         for entry in &delta.warnings {
             verify_warning(parent_state, parameters, entry)?;
-            if !self
-                .warnings
-                .iter()
-                .any(|existing| existing.id() == entry.id())
-            {
-                self.warnings.push(entry.clone());
+            let id = entry.id();
+            match next.warnings.iter_mut().find(|existing| existing.id() == id) {
+                Some(existing) => {
+                    if sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature) {
+                        *existing = entry.clone();
+                    }
+                }
+                None => next.warnings.push(entry.clone()),
             }
         }
-        self.warnings.sort_by_key(|entry| entry.id().0 .0);
+        next.enforce_per_member_cap();
+        *self = next;
         Ok(())
     }
 }
@@ -415,6 +431,8 @@ pub struct SuspensionState {
     pub generation: u64,
     #[serde(default)]
     pub digest: i64,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 fn record_digest<T: serde::Serialize>(value: &T) -> i64 {
@@ -448,6 +466,7 @@ fn suspension_map(suspensions: &[AuthorizedSuspension]) -> BTreeMap<MemberId, Su
                     until: entry.suspension.until,
                     generation: entry.suspension.generation,
                     digest: record_digest(&entry.suspension),
+                    sig_tie: sig_tie_u64(&entry.signature),
                 },
             )
         })
@@ -459,23 +478,26 @@ fn verify_suspension(
     parameters: &ChatBoardParametersV1,
     entry: &AuthorizedSuspension,
 ) -> Result<(), String> {
+    if entry.suspension.generation == 0 || entry.suspension.generation == u64::MAX {
+        return Err("Suspension generation is out of range".to_string());
+    }
     let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let key = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
     entry.verify_signature_with_algs(&key, &required_algs)?;
+    let at = crate::board_state::rate_limit::system_time_from_ms(entry.suspension.created_at);
     crate::board_state::roles::verify_admin_authority(
         state,
         parameters,
         &signer,
         entry.authority.as_deref(),
         8,
-        crate::board_state::rate_limit::system_time_from_ms(entry.suspension.created_at),
+        at,
     )
     .map_err(|_| "Only the owner or an admin can suspend a member".to_string())?;
-    if entry.suspension.target == state.ownership.owner_at(
-        parameters,
-        crate::board_state::rate_limit::system_time_from_ms(entry.suspension.created_at),
-    ) {
+    if entry.suspension.target == state.ownership.current_owner(parameters)
+        || entry.suspension.target == state.ownership.owner_at(parameters, at)
+    {
         return Err("The owner cannot be suspended".to_string());
     }
     if entry.suspension.until <= entry.suspension.created_at {
@@ -498,27 +520,36 @@ impl SuspensionsV1 {
         self.suspensions
             .iter()
             .filter(|entry| entry.suspension.target == member)
-            .max_by_key(|entry| entry.suspension.generation)
+            .max_by_key(|entry| {
+                (
+                    entry.suspension.generation,
+                    std::cmp::Reverse(record_digest(&entry.suspension)),
+                    std::cmp::Reverse(sig_tie_hash(&entry.signature)),
+                )
+            })
             .filter(|entry| entry.suspension.until > now_ms)
             .map(|entry| entry.suspension.until)
     }
 
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
         let current_owner = state.ownership.current_owner(parameters);
+        let member_ids: HashSet<MemberId> = state
+            .members
+            .members
+            .iter()
+            .map(|member| member.member.id())
+            .collect();
         self.suspensions.retain(|entry| {
             entry.suspension.target != current_owner
-                && state
-                    .members
-                    .members
-                    .iter()
-                    .any(|member| member.member.id() == entry.suspension.target)
+                && member_ids.contains(&entry.suspension.target)
                 && verify_suspension(state, parameters, entry).is_ok()
         });
-        self.suspensions.sort_by_key(|entry| {
+        self.suspensions.sort_by_cached_key(|entry| {
             (
                 entry.suspension.target.0 .0,
                 std::cmp::Reverse(entry.suspension.generation),
                 record_digest(&entry.suspension),
+                sig_tie_hash(&entry.signature),
             )
         });
         self.suspensions
@@ -539,7 +570,7 @@ impl ComposableState for SuspensionsV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
-        let mut targets = HashSet::new();
+        let mut targets = HashSet::with_capacity(self.suspensions.len());
         for entry in &self.suspensions {
             if !targets.insert(entry.suspension.target) {
                 return Err("Duplicate suspension for one member".to_string());
@@ -583,9 +614,12 @@ impl ComposableState for SuspensionsV1 {
                     .suspensions
                     .get(&entry.suspension.target)
                     .map(|old| {
+                        let dig = record_digest(&entry.suspension);
                         old.generation < entry.suspension.generation
                             || (old.generation == entry.suspension.generation
-                                && record_digest(&entry.suspension) < old.digest)
+                                && (dig < old.digest
+                                    || (dig == old.digest
+                                        && sig_tie_u64(&entry.signature) < old.sig_tie)))
                     })
                     .unwrap_or(true)
             })
@@ -607,25 +641,35 @@ impl ComposableState for SuspensionsV1 {
         let Some(delta) = delta else {
             return Ok(());
         };
+        let mut next = self.clone();
         for entry in &delta.suspensions {
             verify_suspension(parent_state, parameters, entry)?;
-            match self
+            match next
                 .suspensions
-                .iter()
+                .iter_mut()
                 .find(|existing| existing.suspension.target == entry.suspension.target)
             {
-                Some(existing)
-                    if existing.suspension.generation > entry.suspension.generation
-                        || (existing.suspension.generation == entry.suspension.generation
-                            && record_digest(&existing.suspension)
-                                <= record_digest(&entry.suspension)) => {}
-                _ => {
-                    self.suspensions
-                        .retain(|existing| existing.suspension.target != entry.suspension.target);
-                    self.suspensions.push(entry.clone());
+                Some(existing) => {
+                    let inc_rank = (
+                        entry.suspension.generation,
+                        std::cmp::Reverse(record_digest(&entry.suspension)),
+                        std::cmp::Reverse(sig_tie_hash(&entry.signature)),
+                    );
+                    let cur_rank = (
+                        existing.suspension.generation,
+                        std::cmp::Reverse(record_digest(&existing.suspension)),
+                        std::cmp::Reverse(sig_tie_hash(&existing.signature)),
+                    );
+                    if inc_rank > cur_rank {
+                        *existing = entry.clone();
+                    }
                 }
+                None => next.suspensions.push(entry.clone()),
             }
         }
+        next.suspensions
+            .sort_by_key(|entry| entry.suspension.target.0 .0);
+        *self = next;
         Ok(())
     }
 }

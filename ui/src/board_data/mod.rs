@@ -1565,6 +1565,7 @@ mod secret_and_ownership_tests {
                                 member_id: new_owner_id,
                                 generation: 0,
                                 signed_at: now,
+                                appointed_at: None,
                                 can_edit_news: false,
                             },
                             &founding_sk,

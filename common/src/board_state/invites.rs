@@ -13,8 +13,8 @@ use crate::board_state::member::MemberId;
 use crate::board_state::roles::{AuthorityProof, RoleId};
 use crate::board_state::ChatBoardParametersV1;
 use crate::crypto::{
-    sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet,
-    REQUIRED_DEFAULT, SIGNING_DOMAIN_BOARD,
+    sig_tie_u64, AlgId, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet, REQUIRED_DEFAULT,
+    SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
@@ -182,12 +182,36 @@ fn token_retention_rank(t: &AuthorizedInviteToken) -> (bool, i64, std::cmp::Reve
     (!t.token.deleted, token_created_ms(t), std::cmp::Reverse(t.token.id))
 }
 
+fn token_epoch_u32(state: &ChatBoardStateV1, t: &AuthorizedInviteToken) -> u32 {
+    let at = t.token.created_at.unwrap_or(SystemTime::UNIX_EPOCH);
+    u32::try_from(state.ownership.epoch_at(at)).unwrap_or(u32::MAX)
+}
+
+fn token_rank(
+    state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    t: &AuthorizedInviteToken,
+) -> (bool, u32, u64, bool, std::cmp::Reverse<u64>) {
+    let signer = t.signer_id(parameters);
+    let active = crate::board_state::roles::is_active_manager_signer(state, parameters, &signer);
+    (
+        active,
+        token_epoch_u32(state, t),
+        t.token.generation,
+        t.token.deleted,
+        std::cmp::Reverse(sig_tie_u64(&t.signature)),
+    )
+}
+
 fn verify_single_token(
     token: &AuthorizedInviteToken,
     parent_state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
     required_algs: &[AlgId],
 ) -> Result<(), String> {
+    if token.token.generation == u64::MAX {
+        return Err("Invite token generation cannot be u64::MAX".to_string());
+    }
     if token.token.verifying_key.get(AlgId::ED25519).is_none()
         || token.token.verifying_key.get(AlgId::ML_DSA_65).is_none()
     {
@@ -258,16 +282,23 @@ impl ComposableState for InviteTokensV1 {
     fn summarize(
         &self,
         parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parameters: &Self::Parameters,
     ) -> Self::Summary {
         let mut states = BTreeMap::new();
         for token in &self.tokens {
+            let signer = token.signer_id(parameters);
             states.insert(
                 token.token.id,
                 TokenState {
                     generation: token.token.generation,
                     deleted: token.token.deleted,
                     sig_tie: sig_tie_u64(&token.signature),
+                    signer_active: crate::board_state::roles::is_active_manager_signer(
+                        parent_state,
+                        parameters,
+                        &signer,
+                    ),
+                    owner_epoch: token_epoch_u32(parent_state, token),
                 },
             );
         }
@@ -292,7 +323,7 @@ impl ComposableState for InviteTokensV1 {
     fn delta(
         &self,
         parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         let referenced_by_self: std::collections::HashSet<TokenId> = parent_state
@@ -306,11 +337,15 @@ impl ComposableState for InviteTokensV1 {
             .iter()
             .filter(|t| match old_state_summary.states.get(&t.token.id) {
                 Some(s) => {
-                    s.generation < t.token.generation
-                        || (s.generation == t.token.generation
-                            && ((!s.deleted && t.token.deleted)
-                                || (s.deleted == t.token.deleted
-                                    && sig_tie_u64(&t.signature) < s.sig_tie)))
+                    let my_rank = token_rank(parent_state, parameters, t);
+                    let peer_rank = (
+                        s.signer_active,
+                        s.owner_epoch,
+                        s.generation,
+                        s.deleted,
+                        std::cmp::Reverse(s.sig_tie),
+                    );
+                    my_rank > peer_rank
                 }
                 None => {
                     if let Some((floor_active, floor_ts, floor_id)) =
@@ -364,18 +399,14 @@ impl ComposableState for InviteTokensV1 {
 
             let mut combined = self.clone();
             for token in &delta.tokens {
+                let incoming_rank = token_rank(parent_state, parameters, token);
                 match combined
                     .tokens
                     .iter()
                     .find(|t| t.token.id == token.token.id)
                 {
                     Some(existing)
-                        if existing.token.generation > token.token.generation
-                            || (existing.token.generation == token.token.generation
-                                && ((existing.token.deleted && !token.token.deleted)
-                                    || (existing.token.deleted == token.token.deleted
-                                        && sig_tie_hash(&existing.signature)
-                                            <= sig_tie_hash(&token.signature)))) => {}
+                        if token_rank(parent_state, parameters, existing) >= incoming_rank => {}
                     _ => {
                         combined.tokens.retain(|t| t.token.id != token.token.id);
                         combined.tokens.push(token.clone());
@@ -394,7 +425,7 @@ impl InviteTokensV1 {
     fn enforce_cap_and_sort(&mut self) {
         if self.tokens.len() > MAX_INVITE_TOKENS {
             self.tokens
-                .sort_by(|a, b| token_retention_rank(b).cmp(&token_retention_rank(a)));
+                .sort_by_key(|t| std::cmp::Reverse(token_retention_rank(t)));
             self.tokens.truncate(MAX_INVITE_TOKENS);
         }
         self.tokens.sort_by_key(|t| t.token.id);
@@ -416,15 +447,8 @@ impl InviteTokensV1 {
             let replace = match best.get(&id) {
                 None => true,
                 Some(existing) => {
-                    (
-                        token.token.generation,
-                        token.token.deleted,
-                        std::cmp::Reverse(sig_tie_hash(&token.signature)),
-                    ) > (
-                        existing.token.generation,
-                        existing.token.deleted,
-                        std::cmp::Reverse(sig_tie_hash(&existing.signature)),
-                    )
+                    token_rank(parent_state, parameters, &token)
+                        > token_rank(parent_state, parameters, existing)
                 }
             };
             if replace {
@@ -453,7 +477,7 @@ impl InviteTokensV1 {
         self.tokens
             .iter()
             .find(|t| t.token.id == *id)
-            .map(|t| t.token.generation + 1)
+            .map(|t| t.token.generation.checked_add(1).unwrap_or(u64::MAX - 1))
             .unwrap_or(1)
     }
 
@@ -505,6 +529,10 @@ pub struct TokenState {
     pub deleted: bool,
     #[serde(default)]
     pub sig_tie: u64,
+    #[serde(default)]
+    pub signer_active: bool,
+    #[serde(default)]
+    pub owner_epoch: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]

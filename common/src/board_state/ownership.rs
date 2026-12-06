@@ -25,6 +25,7 @@ use std::time::SystemTime;
 
 pub const MAX_OWNER_TRANSFERS: usize = 32;
 pub const MAX_SUCCESSION_VOTES: usize = 64;
+pub const MAX_KEY_DEACTIVATIONS: usize = 256;
 
 /// Minimum admin votes required for an emergency succession transfer.
 /// Requires at least 2 active admins and a strict majority (`N / 2 + 1`), so a
@@ -284,8 +285,7 @@ impl OwnershipV1 {
         let at_ms = system_time_ms(at);
         self.transfers
             .iter()
-            .filter(|entry| system_time_ms(entry.transfer.transferred_at) <= at_ms)
-            .last()
+            .rfind(|entry| system_time_ms(entry.transfer.transferred_at) <= at_ms)
             .map(|entry| entry.transfer.to)
             .unwrap_or_else(|| parameters.owner_id())
     }
@@ -300,8 +300,7 @@ impl OwnershipV1 {
         if let Some(entry) = self
             .transfers
             .iter()
-            .filter(|entry| system_time_ms(entry.transfer.transferred_at) <= at_ms)
-            .last()
+            .rfind(|entry| system_time_ms(entry.transfer.transferred_at) <= at_ms)
         {
             Ok(entry.transfer.to_key.clone())
         } else {
@@ -338,6 +337,20 @@ impl OwnershipV1 {
             .map(|entry| entry.transfer.to_key.clone())
     }
 
+    /// Return the verifying key set of `member` if `member` is either the
+    /// founding owner or any post-transfer owner in `self.transfers`.
+    pub fn owner_key_if_owner(
+        &self,
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+        member: &MemberId,
+    ) -> Result<Option<VerifyingKeySet>, String> {
+        if *member == parameters.owner_id() {
+            return state.founding_owner_keys(parameters).map(Some);
+        }
+        Ok(self.owner_key_of(member))
+    }
+
     /// Latest deactivation for a member.
     pub fn deactivation_of(&self, member: &MemberId) -> Option<&AuthorizedKeyDeactivation> {
         self.deactivations
@@ -347,6 +360,7 @@ impl OwnershipV1 {
                 (
                     entry.deactivation.generation,
                     system_time_ms(entry.deactivation.deactivated_at),
+                    std::cmp::Reverse(sig_tie_hash(&entry.signature)),
                 )
             })
     }
@@ -433,7 +447,7 @@ impl OwnershipV1 {
             if id == current_owner || self.is_deactivated_at(&id, at) {
                 continue;
             }
-            if system_time_ms(admin.admin.signed_at) > at_ms {
+            if system_time_ms(admin.admin.effective_appointed_at()) > at_ms {
                 continue;
             }
             let revoked_by_then = state.admin.revoked.iter().any(|rev| {
@@ -548,6 +562,12 @@ impl OwnershipV1 {
     ) -> Result<(), String> {
         if self.is_empty() {
             return Ok(());
+        }
+        if self.transfers.len() > MAX_OWNER_TRANSFERS {
+            return Err("Too many owner transfers".to_string());
+        }
+        if self.deactivations.len() > MAX_KEY_DEACTIVATIONS {
+            return Err("Too many key deactivations".to_string());
         }
         let required_algs = state.required_sig_algs()?;
         let gov_algs = state.governance_sig_algs()?;
@@ -665,7 +685,7 @@ impl OwnershipV1 {
                         .iter()
                         .find(|a| a.admin.id() == vote.voter)
                     {
-                        if vote_ms < system_time_ms(admin_record.admin.signed_at) {
+                        if vote_ms < system_time_ms(admin_record.admin.effective_appointed_at()) {
                             return Err(
                                 "Succession approval predates the voter's admin appointment"
                                     .to_string(),
@@ -730,7 +750,7 @@ impl OwnershipV1 {
                 .iter()
                 .find(|admin| admin.admin.id() == transfer.to)
             {
-                Some(admin) => Some(system_time_ms(admin.admin.signed_at)),
+                Some(admin) => Some(system_time_ms(admin.admin.effective_appointed_at())),
                 // A revocation recorded after the transfer removed the record,
                 // but the appointment still existed at the transfer time (unless
                 // the revocation itself records a later appointment).
@@ -740,7 +760,7 @@ impl OwnershipV1 {
                         && revocation
                             .revocation
                             .appointed_at
-                            .map_or(true, |appointed| system_time_ms(appointed) <= at)
+                            .is_none_or(|appointed| system_time_ms(appointed) <= at)
                 }) => None,
                 // The founding owner is the board's root authority and needs
                 // no appointment of its own.
@@ -773,7 +793,14 @@ impl OwnershipV1 {
 
         // Deactivations name their key, sign with it, and cannot retire the
         // current owner (the board would lose its only authority).
+        let mut seen_deactivated = std::collections::HashSet::new();
         for entry in &self.deactivations {
+            if entry.deactivation.generation == 0 {
+                return Err("Key deactivation generation must be positive".to_string());
+            }
+            if !seen_deactivated.insert(entry.deactivation.member) {
+                return Err("Duplicate key deactivation for the same member".to_string());
+            }
             entry.verify_signature_with_algs(&gov_algs)?;
             if entry.deactivation.member == from {
                 return Err("The current owner cannot deactivate its key".to_string());
@@ -815,7 +842,7 @@ impl OwnershipV1 {
         let mut pending_deactivations = std::mem::take(&mut self.deactivations);
         let mut candidate_transfers = std::mem::take(&mut self.transfers);
 
-        candidate_transfers.sort_by_key(|entry| {
+        candidate_transfers.sort_by_cached_key(|entry| {
             (
                 entry.transfer.generation,
                 entry.transfer.digest(),
@@ -840,27 +867,51 @@ impl OwnershipV1 {
             }
         }
 
-        pending_deactivations.sort_by(|a, b| {
-            a.deactivation
-                .member
-                .0
-                 .0
-                .cmp(&b.deactivation.member.0 .0)
-                .then(b.deactivation.generation.cmp(&a.deactivation.generation))
-                .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
+        pending_deactivations.sort_by_cached_key(|entry| {
+            (
+                entry.deactivation.member.0 .0,
+                std::cmp::Reverse(entry.deactivation.generation),
+                std::cmp::Reverse(system_time_ms(entry.deactivation.deactivated_at)),
+                sig_tie_hash(&entry.signature),
+            )
         });
 
         let mut kept = Vec::new();
-        let mut seen_deactivated = std::collections::HashSet::new();
-        for entry in pending_deactivations {
-            if seen_deactivated.contains(&entry.deactivation.member) {
-                continue;
+        if let Ok(gov_algs) = state.governance_sig_algs() {
+            let current_owner = self.current_owner(parameters);
+            let mut known_owner_keys = std::collections::HashMap::new();
+            if let Ok(founding) = state.founding_owner_keys(parameters) {
+                known_owner_keys.insert(parameters.owner_id(), founding);
             }
-            self.deactivations = kept.clone();
-            self.deactivations.push(entry.clone());
-            if self.verify(state, parameters).is_ok() {
-                seen_deactivated.insert(entry.deactivation.member);
-                kept.push(entry);
+            for entry in &self.transfers {
+                known_owner_keys.insert(entry.transfer.to, entry.transfer.to_key.clone());
+            }
+            let mut seen_deactivated = std::collections::HashSet::new();
+            for entry in pending_deactivations {
+                if kept.len() >= MAX_KEY_DEACTIVATIONS {
+                    break;
+                }
+                if entry.deactivation.generation == 0
+                    || entry.deactivation.member == current_owner
+                    || seen_deactivated.contains(&entry.deactivation.member)
+                {
+                    continue;
+                }
+                if entry.verify_signature_with_algs(&gov_algs).is_ok()
+                    && Self::verify_member_key(
+                        state,
+                        parameters,
+                        &known_owner_keys,
+                        &entry.deactivation.member,
+                        &entry.deactivation.key,
+                        "Deactivation targets an unknown key",
+                        "Deactivation key does not match the member",
+                    )
+                    .is_ok()
+                {
+                    seen_deactivated.insert(entry.deactivation.member);
+                    kept.push(entry);
+                }
             }
         }
         self.deactivations = kept;
@@ -873,14 +924,13 @@ impl OwnershipV1 {
                     && self.verify_pending_vote(vote, state, parameters).is_ok()
             })
             .collect();
-        votes.sort_by(|a, b| {
-            a.vote
-                .voter
-                .0
-                 .0
-                .cmp(&b.vote.voter.0 .0)
-                .then(system_time_ms(b.vote.signed_at).cmp(&system_time_ms(a.vote.signed_at)))
-                .then(a.vote.digest().cmp(&b.vote.digest()))
+        votes.sort_by_cached_key(|entry| {
+            (
+                entry.vote.voter.0 .0,
+                std::cmp::Reverse(system_time_ms(entry.vote.signed_at)),
+                entry.vote.digest(),
+                sig_tie_hash(&entry.signature),
+            )
         });
         votes.dedup_by_key(|entry| entry.vote.voter);
         votes.truncate(MAX_SUCCESSION_VOTES);
@@ -905,10 +955,24 @@ pub struct OwnershipDelta {
 }
 
 impl OwnershipV1 {
+    fn authorized_transfer_digest(entry: &AuthorizedOwnerTransfer) -> u64 {
+        let mut bytes = [0u8; 40];
+        bytes[..8].copy_from_slice(&entry.transfer.digest().to_le_bytes());
+        bytes[8..].copy_from_slice(&sig_tie_hash(&entry.signature));
+        freenet_scaffold::util::fast_hash(&bytes).0 as u64
+    }
+
+    fn authorized_vote_digest(entry: &AuthorizedSuccessionVoteV1) -> u64 {
+        let mut bytes = [0u8; 40];
+        bytes[..8].copy_from_slice(&entry.vote.digest().to_le_bytes());
+        bytes[8..].copy_from_slice(&sig_tie_hash(&entry.signature));
+        freenet_scaffold::util::fast_hash(&bytes).0 as u64
+    }
+
     fn transfer_digests(&self) -> Vec<u64> {
         self.transfers
             .iter()
-            .map(|entry| entry.transfer.digest())
+            .map(Self::authorized_transfer_digest)
             .collect()
     }
 
@@ -929,7 +993,7 @@ impl OwnershipV1 {
     fn succession_vote_digests(&self) -> Vec<u64> {
         self.succession_votes
             .iter()
-            .map(|entry| entry.vote.digest())
+            .map(Self::authorized_vote_digest)
             .collect()
     }
 }
@@ -969,7 +1033,11 @@ impl ComposableState for OwnershipV1 {
         let transfers: Vec<_> = self
             .transfers
             .iter()
-            .filter(|entry| !old_state_summary.transfers.contains(&entry.transfer.digest()))
+            .filter(|entry| {
+                !old_state_summary
+                    .transfers
+                    .contains(&Self::authorized_transfer_digest(entry))
+            })
             .cloned()
             .collect();
         let current_deactivations = self.deactivation_digests();
@@ -995,7 +1063,7 @@ impl ComposableState for OwnershipV1 {
             .filter(|entry| {
                 !old_state_summary
                     .succession_votes
-                    .contains(&entry.vote.digest())
+                    .contains(&Self::authorized_vote_digest(entry))
             })
             .cloned()
             .collect();
@@ -1029,8 +1097,8 @@ impl ComposableState for OwnershipV1 {
             .extend(delta.succession_votes.iter().cloned());
         trial.cleanup(parent_state, parameters);
         // A delta may extend the chain or replace a concurrent fork at the same
-        // generation with a strictly lower canonical digest, never shorten an
-        // accepted chain.
+        // generation with a strictly lower canonical (digest, sig_tie_hash),
+        // never shorten an accepted chain.
         let keeps_or_canonically_beats = trial.transfers.len() >= self.transfers.len()
             && match self
                 .transfers
@@ -1041,7 +1109,8 @@ impl ComposableState for OwnershipV1 {
                 None => true,
                 Some((existing, incoming)) => {
                     existing.transfer.generation == incoming.transfer.generation
-                        && incoming.transfer.digest() < existing.transfer.digest()
+                        && (incoming.transfer.digest(), sig_tie_hash(&incoming.signature))
+                            < (existing.transfer.digest(), sig_tie_hash(&existing.signature))
                 }
             };
         if keeps_or_canonically_beats && trial.verify(parent_state, parameters).is_ok() {
@@ -1101,6 +1170,7 @@ mod tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &owner_sk,
@@ -1263,6 +1333,7 @@ mod tests {
                 member_id: fixture.admin_id,
                 generation: 2,
                 signed_at: fixture.now + std::time::Duration::from_secs(3600),
+                appointed_at: None,
                 can_edit_news: false,
             },
             &fixture.owner_sk,
@@ -1303,6 +1374,7 @@ mod tests {
                 member_id: fixture.owner_id,
                 generation: 1,
                 signed_at: fixture.now,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &fixture.owner_sk,
@@ -1418,6 +1490,7 @@ mod tests {
                             member_id: fixture.owner_id,
                             generation: fixture.state.admin.next_generation(&fixture.owner_id),
                             signed_at: first_sign,
+                            appointed_at: None,
                             can_edit_news: false,
                         },
                         &fixture.owner_sk,
@@ -1458,8 +1531,8 @@ mod tests {
                     }),
                     admin: Some(AdminsDelta::revocation(vec![
                         AuthorizedAdminRevocation::with_signature(
-                            revocation.clone(),
-                            sign_struct(&revocation, &fixture.admin_sk),
+                            revocation,
+                            sign_struct(revocation, &fixture.admin_sk),
                         ),
                     ])),
                     ..Default::default()
@@ -1601,8 +1674,8 @@ mod tests {
                     }),
                     admin: Some(AdminsDelta::revocation(vec![
                         AuthorizedAdminRevocation::with_signature(
-                            revocation.clone(),
-                            sign_struct(&revocation, &fixture.admin_sk),
+                            revocation,
+                            sign_struct(revocation, &fixture.admin_sk),
                         ),
                     ])),
                     ..Default::default()
@@ -1710,6 +1783,7 @@ mod tests {
                 member_id: second_id,
                 generation: 1,
                 signed_at: fixture.now,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &fixture.admin_sk,
@@ -1770,6 +1844,7 @@ mod tests {
                                 member_id: fixture.admin_id,
                                 generation: 1,
                                 signed_at: now,
+                                appointed_at: None,
                                 can_edit_news: false,
                             },
                             &fixture.owner_sk,
@@ -1906,6 +1981,7 @@ mod tests {
                 member_id: id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                appointed_at: None,
                 can_edit_news: false,
             },
             &fixture.owner_sk,
@@ -2153,8 +2229,8 @@ mod tests {
                 &Some(ChatBoardStateV1Delta {
                     admin: Some(AdminsDelta::revocation(vec![
                         AuthorizedAdminRevocation::with_signature(
-                            rev.clone(),
-                            sign_struct(&rev, &fixture.owner_sk),
+                            rev,
+                            sign_struct(rev, &fixture.owner_sk),
                         ),
                     ])),
                     ..Default::default()
@@ -2239,6 +2315,7 @@ mod tests {
                     member_id: id,
                     generation: 1,
                     signed_at: appointed_later,
+                    appointed_at: None,
                     can_edit_news: false,
                 },
                 &admin2_sk,

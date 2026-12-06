@@ -101,3 +101,59 @@ version = "v842"
 description = "Pre-audit-4A forum contracts (before sealed section admin verify fix, notice cleanup, and topic-core CRDT fixes)"
 date = "2026-12-06"
 code_hash = "093120782ca123b75eb625f4f6742190a5df22ce95841fc627262232125a7405"
+
+[[entry]]
+kind = "board"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "26aa7f7e3d1c07dd51f1090fc907d82e601a39cbdd6b8a3d6782348152a092e0"
+
+[[entry]]
+kind = "section"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "ea20e886fd157c753a6980cc0cdae8308a580942dfd8a4349c733ca4503407dd"
+
+[[entry]]
+kind = "topic"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "4ad67ea7e77edbf9dfb8d2f9f2c178e6c058f4cb4a9437124cf7352beb6af4d7"
+
+[[entry]]
+kind = "member"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "d6e5425554886f41003acdc97e569c788ebb6df7fd390299a639a9823bc30d30"
+
+[[entry]]
+kind = "profile"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "af14cc7b788e2be4fc28cd5eca12dadabd5ca539c2f2d3672e63c8ffaea7dd3c"
+
+[[entry]]
+kind = "secret"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "af02a8798f722fd072e09abc32556420a9dc9cbfb8096ed5fc915ffeea0746ba"
+
+[[entry]]
+kind = "moderation"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "cf0574ce0f13ec7cdb033540552fe78d57e79e4d93ee511c8d603cc0c256e1e6"
+
+[[entry]]
+kind = "activity"
+version = "v843"
+description = "Pre-audit-fix forum contracts (CRDT/security hardening)"
+date = "2026-12-06"
+code_hash = "eff00b15cf08221df1f8e6bc9967949b2a2e7f7ccebfabec4db107970c250bf1"

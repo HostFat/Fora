@@ -233,14 +233,15 @@ pub struct ChatBoardStateV1 {
     /// Administrator can ban, remove content
     pub admin: AdminsV1,
 
-    /// A list of recently banned members, a banned member can't be present in the
-    /// members list and will be removed from it ifc necessary.
-    pub bans: BansV1,
-
-    /// Signed records that lift a ban. Kept as tombstones so a stale peer
-    /// cannot put the ban back.
+    /// Signed records that lift a ban. Applied before `bans` so newly revoked
+    /// bans never consume rate-limit slots or evict active bans during cap
+    /// enforcement, and kept as tombstones so stale peers cannot restore them.
     #[serde(default)]
     pub ban_revocations: crate::board_state::ban::BanRevocationsV1,
+
+    /// A list of recently banned members, a banned member can't be present in the
+    /// members list and will be removed from it if necessary.
+    pub bans: BansV1,
 
     /// Named roles and their members, used for access control.
     #[serde(default)]
@@ -682,10 +683,22 @@ impl ChatBoardStateV1 {
             self.invites.verify(self, parameters)?;
         }
         if let Some(records) = delta.member_info.as_ref() {
-            // Verify the records the delta carries, not every nickname on
-            // the board.
-            self.member_info
-                .verify_records(self, parameters, records)?;
+            // Verify only the delta records actually retained after apply/cleanup
+            // (skipped/banned members' records were legitimately dropped).
+            let retained: Vec<_> = records
+                .iter()
+                .filter(|incoming| {
+                    self.member_info
+                        .member_info
+                        .iter()
+                        .any(|present| present == *incoming)
+                })
+                .cloned()
+                .collect();
+            if !retained.is_empty() {
+                self.member_info
+                    .verify_records(self, parameters, &retained)?;
+            }
         }
 
         if delta.sections.is_some() {
@@ -738,7 +751,8 @@ impl ChatBoardStateV1Delta {
     /// or member changes. The contract can verify it without re-verifying the
     /// whole board.
     pub fn is_topics_only(&self) -> bool {
-        self.configuration.is_none()
+        self.owner_keys.is_none()
+            && self.configuration.is_none()
             && self.admin.is_none()
             && self.ownership.is_none()
             && self.bans.is_none()

@@ -434,7 +434,8 @@ fn moderation_feed(section: Option<MessageId>) -> ReportFeedStateV1 {
 fn verify_time(state: &ChatBoardStateV1, section: Option<MessageId>) -> f64 {
     let params = params();
     let start = Instant::now();
-    black_box(state.verify_with_section(&params, section).unwrap());
+    state.verify_with_section(&params, section).unwrap();
+    black_box(());
     start.elapsed().as_secs_f64() * 1000.0
 }
 
@@ -687,7 +688,8 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
     let compact_open_summary_kib =
         serialized_len_value(&compact_open.summarize()) as f64 / 1024.0;
     let start = Instant::now();
-    black_box(compact_open.verify(&compact_params).unwrap());
+    compact_open.verify(&compact_params).unwrap();
+    black_box(());
     let compact_open_verify = start.elapsed().as_secs_f64() * 1000.0;
 
     // Incremental 1-topic delta on an open compact page.
@@ -755,7 +757,8 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
     let compact_sealed_summary_kib =
         serialized_len_value(&compact_sealed.summarize()) as f64 / 1024.0;
     let start = Instant::now();
-    black_box(compact_sealed.verify(&compact_params).unwrap());
+    compact_sealed.verify(&compact_params).unwrap();
+    black_box(());
     let compact_sealed_verify = start.elapsed().as_secs_f64() * 1000.0;
 
     let legacy_total_mib = (page_kib * page_count as f64) / 1024.0;
