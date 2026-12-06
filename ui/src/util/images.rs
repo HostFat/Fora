@@ -440,7 +440,7 @@ async fn send_blob_with_retry(
                 last = error;
                 if attempt < 2 {
                     crate::util::sleep(delay).await;
-                    delay = delay * 2;
+                    delay *= 2;
                 }
             }
         }
