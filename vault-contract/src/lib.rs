@@ -67,7 +67,8 @@ impl ContractInterface for VaultContract {
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
 
-        let mut vault = if state.as_ref().is_empty() {
+        let is_initial = state.as_ref().is_empty();
+        let mut vault = if is_initial {
             VaultContractStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_VAULT_STATE_BYTES, "state")?;
@@ -76,9 +77,9 @@ impl ContractInterface for VaultContract {
         };
 
         let apply_state =
-            |vault: &mut VaultContractStateV1, bytes: &[u8]| -> Result<(), ContractError> {
+            |vault: &mut VaultContractStateV1, bytes: &[u8]| -> Result<bool, ContractError> {
                 if bytes.is_empty() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 check_size(bytes, MAX_VAULT_STATE_BYTES, "incoming state")?;
                 let next = from_reader::<VaultContractStateV1, &[u8]>(bytes)
@@ -87,13 +88,12 @@ impl ContractInterface for VaultContract {
                     ContractError::InvalidUpdateWithInfo {
                         reason: format!("vault state does not verify: {error}"),
                     }
-                })?;
-                Ok(())
+                })
             };
         let apply_delta =
-            |vault: &mut VaultContractStateV1, bytes: &[u8]| -> Result<(), ContractError> {
+            |vault: &mut VaultContractStateV1, bytes: &[u8]| -> Result<bool, ContractError> {
                 if bytes.is_empty() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 check_size(bytes, MAX_VAULT_STATE_BYTES, "delta")?;
                 let delta = from_reader::<VaultDeltaV1, &[u8]>(bytes)
@@ -102,30 +102,38 @@ impl ContractInterface for VaultContract {
                     ContractError::InvalidUpdateWithInfo {
                         reason: format!("vault delta does not verify: {error}"),
                     }
-                })?;
-                Ok(())
+                })
             };
 
+        let mut replaced = false;
         for update in data {
             match update {
-                UpdateData::State(bytes) => apply_state(&mut vault, bytes.as_ref())?,
-                UpdateData::Delta(bytes) => apply_delta(&mut vault, bytes.as_ref())?,
+                UpdateData::State(bytes) => {
+                    replaced |= apply_state(&mut vault, bytes.as_ref())?;
+                }
+                UpdateData::Delta(bytes) => {
+                    replaced |= apply_delta(&mut vault, bytes.as_ref())?;
+                }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    apply_state(&mut vault, state_bytes.as_ref())?;
-                    apply_delta(&mut vault, delta_bytes.as_ref())?;
+                    replaced |= apply_state(&mut vault, state_bytes.as_ref())?;
+                    replaced |= apply_delta(&mut vault, delta_bytes.as_ref())?;
                 }
                 _ => {}
             }
         }
 
-        vault
-            .verify(&params)
-            .map_err(|error| ContractError::InvalidUpdateWithInfo {
-                reason: format!("vault state does not verify: {error}"),
-            })?;
+        // `merge_state` / `apply_delta` already verified the newly installed
+        // snapshot; only verify when the previous state remained in place.
+        if !replaced && !is_initial {
+            vault
+                .verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("vault state does not verify: {error}"),
+                })?;
+        }
         let mut encoded = Vec::new();
         into_writer(&vault, &mut encoded)
             .map_err(|error| ContractError::Other(error.to_string()))?;

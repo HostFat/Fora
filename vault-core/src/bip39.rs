@@ -146,7 +146,7 @@ pub fn decode_24_words_with_wordlist(
 
     let mut entropy = [0u8; 32];
     entropy.copy_from_slice(&bits.0[..32]);
-    let expected_checksum = Sha256::digest(&entropy)[0];
+    let expected_checksum = Sha256::digest(entropy)[0];
     if bits.0[32] != expected_checksum {
         crate::wipe_bytes(&mut entropy);
         return Err(

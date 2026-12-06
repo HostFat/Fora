@@ -1587,7 +1587,6 @@ impl TopicPageStateV1 {
             return Err("a topic page without a header cannot carry content".to_string());
         }
 
-        let already_closed = was_sealed || self.generation.closed_at.is_some();
         let closing_without_seal = delta.seal.is_none()
             && delta.generation.as_ref().is_some_and(|generation| {
                 generation.closed_at.is_some()
@@ -1603,8 +1602,9 @@ impl TopicPageStateV1 {
         {
             return Err("unsealed topic page close requires a signed close_proof".to_string());
         }
-        if delta.seal.is_none() && (already_closed || closing_without_seal) && !delta.posts.is_empty()
-        {
+        // Only sealed pages reject incoming posts outright; unsealed closes must
+        // converge commutatively with concurrent posts (matching `merge()`).
+        if delta.seal.is_none() && was_sealed && !delta.posts.is_empty() {
             return Err("the topic page is closed to new posts".to_string());
         }
 
@@ -2012,6 +2012,12 @@ impl TopicPageStateV1 {
             for entry in &self.actions {
                 protected.insert(entry.action.signer);
             }
+            for entry in &self.approvals {
+                protected.insert(entry.approval.signed_by);
+            }
+            for entry in &self.trust {
+                protected.insert(entry.trust.signed_by);
+            }
             if let Some(proof) = &self.generation.close_proof {
                 protected.insert(proof.close.signer);
             }
@@ -2090,7 +2096,7 @@ impl TopicPageStateV1 {
             .iter()
             .any(|entry| entry.action.kind == TopicActionKind::Purge);
         if let Some(proof) = &self.generation.close_proof {
-            if delta.generation.is_some() || has_purge {
+            if delta.generation.is_some() || has_purge || !delta.posts.is_empty() {
                 let view = self.board_view(params);
                 let at_ms = self.deterministic_closed_at();
                 verify_close_proof_authority(

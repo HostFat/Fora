@@ -721,7 +721,11 @@ impl ChatBoardStateV1 {
         if delta.topic_pages.is_some() {
             self.topic_pages.verify(self, parameters)?;
         }
-        if delta.notice.is_some() {
+        if delta.notice.is_some()
+            || delta.configuration.is_some()
+            || delta.admin.is_some()
+            || delta.ownership.is_some()
+        {
             self.notice.verify(self, parameters)?;
         }
         self.topics.verify_limits()?;
@@ -914,6 +918,13 @@ impl ChatBoardStateV1 {
         topics.cleanup(self, parameters);
         self.topics = topics;
 
+        // 5e. Drop any board notice whose signer lost news-edit authority, was
+        // deactivated, or whose sealing no longer matches `privacy_mode`, so
+        // authority/config deltas cannot leave an unverifiable state behind.
+        if self.notice.0.is_some() && self.notice.verify(self, parameters).is_err() {
+            self.notice.0 = None;
+        }
+
         // 6. Re-sort and deduplicate deterministically before checking the
         // authority root and deterministic pruning watermark.
         self.members.members.sort_by(|a, b| {
@@ -949,16 +960,18 @@ impl ChatBoardStateV1 {
         // Deterministic long-term pruning of expired suspensions and expired/
         // deleted unreferenced invite tokens, anchored to the state's own max
         // signed timestamp (never wall clock) so all peers converge identically.
-        self.prune_expired_records(parameters);
+        let pruned_suspensions = self.prune_expired_records(parameters);
 
         // If pruning removed expired suspensions, re-check the authority root
         // so it still commits to the post-prune authority tree.
-        if let Some(root) = &self.authority_root.0 {
-            let tree = crate::board_state::authority::AuthorityTreeV1::from_board(self);
-            if tree.root(root.root.epoch).digest != root.root.digest
-                || tree.content_hash() != root.root.content_hash
-            {
-                self.authority_root.0 = None;
+        if pruned_suspensions {
+            if let Some(root) = &self.authority_root.0 {
+                let tree = crate::board_state::authority::AuthorityTreeV1::from_board(self);
+                if tree.root(root.root.epoch).digest != root.root.digest
+                    || tree.content_hash() != root.root.content_hash
+                {
+                    self.authority_root.0 = None;
+                }
             }
         }
 
@@ -987,15 +1000,18 @@ impl ChatBoardStateV1 {
 
     /// Deterministically prune long-expired suspensions and deleted/expired
     /// invite tokens not referenced by any member in `self.members`.
-    pub fn prune_expired_records(&mut self, _parameters: &ChatBoardParametersV1) {
+    /// Returns `true` if any suspension was removed (which affects `AuthorityTreeV1`).
+    pub fn prune_expired_records(&mut self, _parameters: &ChatBoardParametersV1) -> bool {
         let watermark = self.deterministic_watermark_ms();
         if watermark <= Self::EXPIRED_RECORD_RETENTION_MS {
-            return;
+            return false;
         }
         let cutoff = watermark - Self::EXPIRED_RECORD_RETENTION_MS;
+        let suspensions_before = self.suspensions.suspensions.len();
         self.suspensions
             .suspensions
             .retain(|entry| entry.suspension.until >= cutoff);
+        let pruned_suspensions = self.suspensions.suspensions.len() != suspensions_before;
 
         let referenced_tokens: HashSet<[u8; 16]> = self
             .members
@@ -1021,6 +1037,7 @@ impl ChatBoardStateV1 {
             }
             true
         });
+        pruned_suspensions
     }
 
     /// Keep at most `max_uses` members per invite link, choosing the lowest

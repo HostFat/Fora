@@ -921,14 +921,17 @@ pub(crate) fn is_ghostkey_banned(
             if !matches {
                 return false;
             }
+            let expired = ban
+                .ban
+                .expires_at
+                .map(|expires| system_time_ms(expires) <= joined_at)
+                .unwrap_or(false);
+            if expired {
+                return false;
+            }
             if ban.ban.banned_user == member_id {
                 let banned_at = system_time_ms(ban.ban.banned_at);
-                let expired = ban
-                    .ban
-                    .expires_at
-                    .map(|expires| system_time_ms(expires) <= joined_at)
-                    .unwrap_or(false);
-                banned_at <= joined_at && !expired
+                banned_at <= joined_at
             } else {
                 true
             }
@@ -979,14 +982,17 @@ pub(crate) fn is_viso_pk_banned(
             if !matches {
                 return false;
             }
+            let expired = ban
+                .ban
+                .expires_at
+                .map(|expires| system_time_ms(expires) <= joined_at)
+                .unwrap_or(false);
+            if expired {
+                return false;
+            }
             if ban.ban.banned_user == member_id {
                 let banned_at = system_time_ms(ban.ban.banned_at);
-                let expired = ban
-                    .ban
-                    .expires_at
-                    .map(|expires| system_time_ms(expires) <= joined_at)
-                    .unwrap_or(false);
-                banned_at <= joined_at && !expired
+                banned_at <= joined_at
             } else {
                 true
             }
@@ -1053,7 +1059,7 @@ pub(crate) fn post_cycle(
 ) -> bool {
     let mut seen = HashSet::new();
     let mut current = Some(start);
-    for _ in 0..MAX_POSTS {
+    for _ in 0..=MAX_POSTS {
         let Some(id) = current else {
             return false;
         };

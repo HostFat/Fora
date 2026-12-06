@@ -3802,4 +3802,133 @@ mod phase4c_security_tests {
 
         assert_eq!(left, right, "merge_post_entry must be commutative");
     }
+
+    #[test]
+    fn max_length_reply_chain_is_not_flagged_as_cycle() {
+        let mut posts = BTreeMap::new();
+        let mut parent = None;
+        let mut last_id = MessageId::from_bytes([0u8; 32]);
+        for i in 0..MAX_POSTS {
+            let mut nonce = [0u8; 16];
+            nonce[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            let post = AuthorizedTopicPostV1::new(
+                TopicPostV1 {
+                    author: owner_id(),
+                    parent,
+                    content: SealedBytes::public(format!("post {i}").into_bytes()),
+                    images: Vec::new(),
+                    post_pow_nonce: None,
+                    created_at: 100 + i as i64,
+                    nonce,
+                },
+                &owner(),
+            );
+            last_id = post.id();
+            parent = Some(last_id);
+            posts.insert(last_id, post);
+        }
+        assert!(
+            !post_cycle(&posts, last_id),
+            "valid {MAX_POSTS}-post linear reply chain must not be rejected as a cycle"
+        );
+    }
+
+    #[test]
+    fn expired_ghostkey_ban_does_not_permanently_block_alt_identity() {
+        let fp = [0xABu8; 8];
+        let alt_member = other().member_id();
+        let mut authority = TopicAuthorityV1::default();
+        authority.bans.0.push(AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id(),
+                banned_at: at(100),
+                banned_user: member_id(),
+                expires_at: Some(at(500)),
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: Some(fp),
+                banned_viso_pk: None,
+            },
+            owner_id(),
+            &owner(),
+        ));
+        // Before expiry: alt is blocked.
+        assert!(is_ghostkey_banned(&authority, &fp, alt_member, 300));
+        // At/after expiry: expired ban must NOT permanently block alt.
+        assert!(!is_ghostkey_banned(&authority, &fp, alt_member, 500));
+        assert!(!is_ghostkey_banned(&authority, &fp, alt_member, 900));
+    }
+
+    #[test]
+    fn unsealed_close_and_concurrent_post_converge_via_apply_delta() {
+        let mut base = base_state();
+        for i in 0..DEFAULT_TOPIC_PAGE_SIZE {
+            let mut nonce = [0u8; 16];
+            nonce[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            let post = AuthorizedTopicPostV1::new(
+                TopicPostV1 {
+                    author: owner_id(),
+                    parent: None,
+                    content: SealedBytes::public(format!("seed {i}").into_bytes()),
+                    images: Vec::new(),
+                    post_pow_nonce: None,
+                    created_at: 200 + i as i64,
+                    nonce,
+                },
+                &owner(),
+            );
+            base.posts.insert(post.id(), post);
+        }
+        base.normalize();
+        base.verify(&params()).unwrap();
+
+        let close_proof = AuthorizedTopicCloseV1::new(
+            TopicCloseV1 {
+                topic_id: params().topic_id,
+                part: 0,
+                next_part: 1,
+                signer: owner_id(),
+            },
+            &owner(),
+        );
+        let close_delta = TopicDeltaV1 {
+            generation: Some(TopicGenerationV1 {
+                part: 0,
+                closed_at: Some(base.deterministic_closed_at()),
+                next_part: Some(1),
+                previous_hash: None,
+                close_proof: Some(close_proof),
+            }),
+            ..Default::default()
+        };
+        let concurrent_post = AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author: owner_id(),
+                parent: None,
+                content: SealedBytes::public(b"concurrent post".to_vec()),
+                images: Vec::new(),
+                post_pow_nonce: None,
+                created_at: 9_000,
+                nonce: [0xEEu8; 16],
+            },
+            &owner(),
+        );
+        let post_delta = TopicDeltaV1 {
+            posts: vec![concurrent_post],
+            ..Default::default()
+        };
+
+        let mut peer_a = base.clone();
+        peer_a.apply_delta(&params(), &close_delta).unwrap();
+        peer_a.apply_delta(&params(), &post_delta).unwrap();
+        peer_a.verify(&params()).unwrap();
+
+        let mut peer_b = base;
+        peer_b.apply_delta(&params(), &post_delta).unwrap();
+        peer_b.apply_delta(&params(), &close_delta).unwrap();
+        peer_b.verify(&params()).unwrap();
+
+        assert_eq!(peer_a, peer_b, "unsealed close + concurrent post must converge identically");
+        assert_eq!(peer_a.generation.closed_at, Some(9_000));
+    }
 }

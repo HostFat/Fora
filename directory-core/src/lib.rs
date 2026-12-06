@@ -1165,7 +1165,13 @@ impl DirectoryStateV1 {
     /// Deterministically compact directory state using `params` (when available)
     /// to prioritize higher-PoW pings and delist tombstones during eviction.
     pub fn compact_with_params(&mut self, params: Option<&DirectoryParametersV1>) {
-        // 1. Canonicalize delisted tombstones and cap to MAX_DELISTED_TOMBSTONES.
+        type PingGkRankKey = (u32, i64, u32, [u8; 16], [u8; 32]);
+        type ByteBudgetPingGk = ((u32, i64, u32, [u8; 16], [u8; 32], [u8; 32]), usize, usize);
+        type TombstoneOrderKey = ((u32, i64, u64, [u8; 32], [u8; 32]), [u8; 32]);
+        type EntryOrderKey = ((std::cmp::Reverse<usize>, bool, [u8; 32]), [u8; 32]);
+
+        // 1. Collect all delisted tombstones and all active entries independently
+        //    so reconciliation against tombstones never depends on iteration order.
         let mut delisted_map: BTreeMap<[u8; 32], DirectoryListingV1> = BTreeMap::new();
         for tomb in self.delisted.drain(..) {
             if !tomb.delisted {
@@ -1179,17 +1185,10 @@ impl DirectoryStateV1 {
             }
         }
 
-        // 2. Canonicalize active entries and reconcile against delisted tombstones.
         let mut active_map: BTreeMap<[u8; 32], DirectoryBoardEntryV1> = BTreeMap::new();
         for entry in self.entries.drain(..) {
             let owner = entry.listing.board_owner;
             if entry.listing.delisted {
-                if let Some(active) = active_map.get(&owner) {
-                    if active.listing.version_key() > entry.listing.version_key() {
-                        continue;
-                    }
-                    active_map.remove(&owner);
-                }
                 match delisted_map.get(&owner) {
                     Some(existing) if existing.version_key() >= entry.listing.version_key() => {}
                     _ => {
@@ -1197,13 +1196,6 @@ impl DirectoryStateV1 {
                     }
                 }
                 continue;
-            }
-            if let Some(tomb) = delisted_map.get(&owner) {
-                if tomb.version_key() >= entry.listing.version_key() {
-                    continue;
-                } else {
-                    delisted_map.remove(&owner);
-                }
             }
             match active_map.get_mut(&owner) {
                 Some(existing) => {
@@ -1214,6 +1206,22 @@ impl DirectoryStateV1 {
                 }
                 None => {
                     active_map.insert(owner, entry);
+                }
+            }
+        }
+
+        // 2. Reconcile active entries against delisted tombstones in a single
+        //    order-independent pass per owner.
+        let delisted_owners: Vec<[u8; 32]> = delisted_map.keys().copied().collect();
+        for owner in delisted_owners {
+            if let Some(active) = active_map.get(&owner) {
+                let tomb_wins = delisted_map
+                    .get(&owner)
+                    .is_some_and(|tomb| tomb.version_key() >= active.listing.version_key());
+                if tomb_wins {
+                    active_map.remove(&owner);
+                } else {
+                    delisted_map.remove(&owner);
                 }
             }
         }
@@ -1267,7 +1275,7 @@ impl DirectoryStateV1 {
                 .filter_map(|(idx, p)| p.ghostkey_proof.as_ref().map(|_| idx))
                 .collect();
             if gk_indices.len() > MAX_GHOSTKEY_PINGS_PER_BOARD {
-                let mut ranked_gk: Vec<(usize, (u32, i64, u32, [u8; 16], [u8; 32]))> = gk_indices
+                let mut ranked_gk: Vec<(usize, PingGkRankKey)> = gk_indices
                     .into_iter()
                     .map(|idx| {
                         let p = &pings[idx];
@@ -1422,11 +1430,7 @@ impl DirectoryStateV1 {
         if cur_len > MAX_DIRECTORY_STATE_BYTES {
             // Stage A: strip lowest-ranked ping GhostKey proofs first (pings remain intact as
             // lightweight PoW records, preserving all board rankings).
-            let mut ping_gks: Vec<(
-                (u32, i64, u32, [u8; 16], [u8; 32], [u8; 32]),
-                usize,
-                usize,
-            )> = Vec::new();
+            let mut ping_gks: Vec<ByteBudgetPingGk> = Vec::new();
             for (e_idx, entry) in self.entries.iter().enumerate() {
                 for (p_idx, ping) in entry.recent_pings.iter().enumerate() {
                     if let Some(ref gk) = ping.ghostkey_proof {
@@ -1468,7 +1472,7 @@ impl DirectoryStateV1 {
 
             // Stage B: if still over budget, evict lowest-ranked delisted tombstones.
             if cur_len > MAX_DIRECTORY_STATE_BYTES && !self.delisted.is_empty() {
-                let mut tomb_order: Vec<((u32, i64, u64, [u8; 32], [u8; 32]), [u8; 32])> = self
+                let mut tomb_order: Vec<TombstoneOrderKey> = self
                     .delisted
                     .iter()
                     .map(|l| {
@@ -1507,7 +1511,7 @@ impl DirectoryStateV1 {
             // Stage C: if still over budget (e.g. 100 boards all carrying max 8 KiB listing
             // certificates), trim lowest-ranked boards evenly from the bottom of both buckets.
             if cur_len > MAX_DIRECTORY_STATE_BYTES && !self.entries.is_empty() {
-                let mut entry_order: Vec<((std::cmp::Reverse<usize>, bool, [u8; 32]), [u8; 32])> =
+                let mut entry_order: Vec<EntryOrderKey> =
                     self.entries
                         .iter()
                         .map(|e| {
@@ -3387,5 +3391,42 @@ mod tests {
         assert_eq!(newer_active_then_old_delist.entries.len(), 1);
         assert_eq!(newer_active_then_old_delist.entries[0].listing.generation, 3);
         assert!(newer_active_then_old_delist.delisted.is_empty());
+
+        // Case 3: relisted active (gen 3) + older active with ping (gen 1) alongside
+        // an intermediate delist tombstone (gen 2) must retain the ping identically
+        // regardless of entry order.
+        let sample_ping = DirectoryActivityPingV1 {
+            board_owner: owner,
+            day: 500,
+            author_tag: [7u8; 16],
+            timestamp_ms: ts + 5_000,
+            pow_nonce: 42,
+            ghostkey_proof: None,
+        };
+        let mut old_active_with_ping = make(1, false);
+        old_active_with_ping.recent_pings.push(sample_ping.clone());
+        let relisted = make(3, false);
+        let tombstone = make(2, true).listing;
+
+        let mut order_a = DirectoryStateV1 {
+            entries: vec![relisted.clone(), old_active_with_ping.clone()],
+            delisted: vec![tombstone.clone()],
+        };
+        order_a.compact_with_params(Some(&params));
+
+        let mut order_b = DirectoryStateV1 {
+            entries: vec![old_active_with_ping, relisted],
+            delisted: vec![tombstone],
+        };
+        order_b.compact_with_params(Some(&params));
+
+        assert_eq!(
+            order_a, order_b,
+            "delist-and-relist compaction must be strictly order-independent"
+        );
+        assert_eq!(order_a.entries.len(), 1);
+        assert_eq!(order_a.entries[0].listing.generation, 3);
+        assert_eq!(order_a.entries[0].recent_pings.len(), 1);
+        assert!(order_a.delisted.is_empty());
     }
 }

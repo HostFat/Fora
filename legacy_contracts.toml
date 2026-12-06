@@ -80,3 +80,24 @@ version = "v838"
 description = "Pre-show-label forum contracts (BoardNoticeV1 without show_label)"
 date = "2026-12-05"
 code_hash = "7b3408686ce8122c985ecde8db2e152c5f7ab40b4437c0bdd7b6f421d72785ce"
+
+[[entry]]
+kind = "board"
+version = "v842"
+description = "Pre-audit-4A forum contracts (before sealed section admin verify fix, notice cleanup, and topic-core CRDT fixes)"
+date = "2026-12-06"
+code_hash = "827c335c45be64201224fee02ea29fbbdb20e6d5a848e104d4ec191b85dadb13"
+
+[[entry]]
+kind = "section"
+version = "v842"
+description = "Pre-audit-4A forum contracts (before sealed section admin verify fix, notice cleanup, and topic-core CRDT fixes)"
+date = "2026-12-06"
+code_hash = "18044f305bbf0765ccc2772c098e6cf4f3b93a0fde84b83bc89466f4011f9917"
+
+[[entry]]
+kind = "topic"
+version = "v842"
+description = "Pre-audit-4A forum contracts (before sealed section admin verify fix, notice cleanup, and topic-core CRDT fixes)"
+date = "2026-12-06"
+code_hash = "093120782ca123b75eb625f4f6742190a5df22ce95841fc627262232125a7405"

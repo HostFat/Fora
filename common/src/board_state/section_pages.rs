@@ -1840,7 +1840,26 @@ impl SectionPageStateV1 {
                         next.upsert_sealed_edit(local_entry.clone());
                     }
                 }
-            } else if delta.topic_pages.is_some() || !delta.flags.is_empty() {
+            } else if ownership_or_admin_changed
+                || delta.topic_pages.is_some()
+                || !delta.flags.is_empty()
+            {
+                if ownership_or_admin_changed && !next.ownership.is_empty() {
+                    for author in &delta.authors {
+                        if !next
+                            .authors
+                            .iter()
+                            .any(|m| m.member.id() == author.member.id())
+                        {
+                            next.authors.push(author.clone());
+                        }
+                    }
+                    for token in &delta.invites {
+                        if !next.invites.iter().any(|t| t.token.id == token.token.id) {
+                            next.invites.push(token.clone());
+                        }
+                    }
+                }
                 let board = next.verification_board();
                 if ownership_or_admin_changed {
                     board.admin.verify(&board, &board_params)?;
@@ -1849,9 +1868,33 @@ impl SectionPageStateV1 {
                         board.members.verify(&board, &board_params)?;
                         next.verify_ownership(&board, &board_params)?;
                     }
+                    header.verify_with_admins(
+                        params,
+                        &owner_keys,
+                        &next.ownership,
+                        &next.admin,
+                    )?;
+                    if let Some(seal) = &next.seal {
+                        seal.verify_with_admins(
+                            params,
+                            &owner_keys,
+                            &next.ownership,
+                            &next.admin,
+                            &next.entries,
+                        )?;
+                    }
                 }
-                next.apply_page0_manifest_delta(params, &owner_keys, &board, &header, delta, None)?;
-                next.prune_orphaned_page0_flags(params);
+                if delta.topic_pages.is_some() || !delta.flags.is_empty() {
+                    next.apply_page0_manifest_delta(
+                        params,
+                        &owner_keys,
+                        &board,
+                        &header,
+                        delta,
+                        None,
+                    )?;
+                    next.prune_orphaned_page0_flags(params);
+                }
                 next.compact_for_seal(params);
             }
             // Apply any edits included alongside or on top of the seal.
@@ -4542,5 +4585,60 @@ mod tests {
             peer_b.verify(&params).unwrap();
         }
         assert!(peer_a.delta(&peer_b.summarize()).is_none());
+    }
+
+    #[test]
+    fn losing_seal_delta_cannot_inject_forged_admin_on_sealed_page() {
+        use crate::board_state::admin::{Admin, AuthorizedAdmin};
+
+        let owner_sk = owner();
+        let attacker = member_sk(82);
+        let params = page_params(0);
+        let mut state = make_open_page(0, 2);
+        let winning_seal =
+            AuthorizedSectionPageSealV1::new(&params, &state.entries, &owner_sk, 200).unwrap();
+        state
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    seal: Some(winning_seal),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+
+        // Attacker crafts a losing seal (higher sealed_at) alongside a forged
+        // admin record signed by attacker (NOT the owner) with no topic_pages/flags.
+        let losing_seal =
+            AuthorizedSectionPageSealV1::new(&params, &state.entries, &attacker, 999_999).unwrap();
+        let forged_admin = AuthorizedAdmin::new(
+            Admin {
+                member_id: attacker.member_id(),
+                generation: 1,
+                signed_at: system_time_from_ms(300),
+                can_edit_news: true,
+            },
+            &attacker,
+        );
+        let err = state
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    seal: Some(losing_seal),
+                    admin: Some(AdminsV1 {
+                        admins: vec![forged_admin],
+                        revoked: Vec::new(),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect_err("forged admin accompanying a losing seal must be rejected");
+        assert!(
+            !err.is_empty(),
+            "expected verification error for forged admin"
+        );
+        assert!(state.admin.admins.is_empty());
+        state.verify(&params).unwrap();
     }
 }

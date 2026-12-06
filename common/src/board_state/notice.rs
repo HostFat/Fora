@@ -636,4 +636,58 @@ mod tests {
 
         assert_eq!(left, right);
     }
+
+    #[test]
+    fn post_apply_cleanup_drops_notice_when_privacy_mode_flips() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        use crate::board_state::ChatBoardStateV1Delta;
+
+        let (mut state, params, owner_sk) = make_board(PrivacyMode::Public);
+        let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let notice = AuthorizedBoardNoticeV1::new(
+            BoardNoticeV1 {
+                enabled: true,
+                text: SealedBytes::public(b"Public announcement".to_vec()),
+                version: 1,
+                updated_at: t1,
+                show_label: true,
+            },
+            &owner_sk,
+        );
+        state
+            .apply_delta(
+                &state.clone(),
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    notice: Some(OptionalBoardNoticeV1(Some(notice))),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert!(state.notice.0.is_some());
+        state.verify(&state, &params).unwrap();
+
+        // Owner switches the board to Private without touching `notice`:
+        // post_apply_cleanup must drop the now-plaintext notice so verify() passes.
+        let mut next_cfg: Configuration = state.configuration.configuration.clone();
+        next_cfg.privacy_mode = PrivacyMode::Private;
+        next_cfg.configuration_version += 1;
+        next_cfg.updated_at = t1 + Duration::from_secs(10);
+        let auth_cfg = AuthorizedConfigurationV1::new(next_cfg, &owner_sk);
+        state
+            .apply_delta(
+                &state.clone(),
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    configuration: Some(auth_cfg),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            state.notice.0.is_none(),
+            "plaintext notice must be dropped when board switches to Private"
+        );
+        state.verify(&state, &params).unwrap();
+    }
 }

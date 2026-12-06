@@ -606,7 +606,7 @@ impl TopicStateV1 {
             .any(|entry| entry.action.kind == TopicActionKind::Purge);
         let need_close_proof_check = self.posts_seal.is_none()
             && self.generation.close_proof.is_some()
-            && (delta.generation.is_some() || has_purge);
+            && (delta.generation.is_some() || has_purge || !delta.posts.is_empty());
 
         if delta.section.is_some() || need_close_proof_check {
             let board_params = params.board_parameters();
@@ -1184,7 +1184,6 @@ impl TopicStateV1 {
         {
             return Err("a topic without a header cannot carry content".to_string());
         }
-        let already_closed = self.posts_seal.is_some() || self.generation.closed_at.is_some();
         let closing_without_seal = delta.posts_seal.is_none()
             && delta.generation.as_ref().is_some_and(|generation| {
                 generation.closed_at.is_some()
@@ -1200,10 +1199,11 @@ impl TopicStateV1 {
         {
             return Err("unsealed topic close requires a signed close_proof".to_string());
         }
-        if delta.posts_seal.is_none()
-            && (already_closed || closing_without_seal)
-            && !delta.posts.is_empty()
-        {
+        // Only sealed topics reject incoming posts outright; unsealed closes
+        // must converge commutatively with concurrent posts (matching `merge()`),
+        // letting `enforce_caps()` trim deterministically and `normalize()`
+        // recompute `deterministic_closed_at()`.
+        if delta.posts_seal.is_none() && self.posts_seal.is_some() && !delta.posts.is_empty() {
             return Err("the topic is closed to new posts".to_string());
         }
         if let Some(section) = &delta.section {
@@ -1509,6 +1509,17 @@ impl TopicStateV1 {
         }
         for entry in &self.actions {
             protected.insert(entry.action.signer);
+        }
+        for entry in &self.approvals {
+            protected.insert(entry.approval.signed_by);
+        }
+        for entry in &self.trust {
+            protected.insert(entry.trust.signed_by);
+        }
+        if let Some(section) = &self.section {
+            if let Some(signer) = section.signer {
+                protected.insert(signer);
+            }
         }
         if let Some(proof) = &self.generation.close_proof {
             protected.insert(proof.close.signer);

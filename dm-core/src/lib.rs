@@ -91,11 +91,6 @@ pub fn signing_key_set_from_seed(seed: &[u8; 32]) -> SigningKeySet {
     SigningKeySet::from_seed(seed, HYBRID_DEFAULT).expect("HYBRID_DEFAULT is always supported")
 }
 
-pub fn derive_identity_signing_key(profile_seed: &[u8; 32]) -> SigningKeySet {
-    let seed = derive_identity_seed(profile_seed);
-    signing_key_set_from_seed(&seed)
-}
-
 pub fn kem_secret_from_seed(seed: &[u8; 32]) -> KemSecretKey {
     KemSecretKey::from_seed(AlgId::X25519_ML_KEM_768, seed)
         .expect("X25519_ML_KEM_768 is always supported")
@@ -246,10 +241,6 @@ pub fn device_id(signing_key: &SigningKeySet) -> DmDeviceId {
 
 pub fn identity_id_from_seed(identity_seed: &[u8; 32]) -> DmIdentityId {
     identity_id(&signing_key_set_from_seed(identity_seed))
-}
-
-pub fn device_id_from_seed(signing_seed: &[u8; 32]) -> DmDeviceId {
-    device_id(&signing_key_set_from_seed(signing_seed))
 }
 
 /// Derive the 32-byte Ed25519 verifying key stored in [`DmInvite::invite_verifying_key`]
@@ -436,7 +427,7 @@ pub enum DmRole {
     Member,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmMetaV1 {
     pub conversation_id: [u8; 32],
     pub created_at: i64,
@@ -444,17 +435,6 @@ pub struct DmMetaV1 {
     pub state_version: u32,
     /// Optional conversation name, already sealed by the client.
     pub name: Option<Vec<u8>>,
-}
-
-impl Default for DmMetaV1 {
-    fn default() -> Self {
-        Self {
-            conversation_id: [0u8; 32],
-            created_at: 0,
-            state_version: 0,
-            name: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1028,9 +1008,6 @@ pub struct DmStateSummaryV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<(u32, [u8; 32])>,
 }
-
-pub type DmSummaryV1 = DmStateSummaryV1;
-pub type DmDeltaV1 = DmStateDeltaV1;
 
 impl DmStateV1 {
     pub fn new(
@@ -2228,7 +2205,7 @@ impl DmStateV1 {
             };
             self.invites
                 .invites
-                .sort_by(|a, b| retention_key(b).cmp(&retention_key(a)));
+                .sort_by_key(|b| std::cmp::Reverse(retention_key(b)));
             self.invites.invites.truncate(MAX_INVITES);
         }
         self.invites.invites.sort_by_key(|invite| invite.invite_id);

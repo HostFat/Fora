@@ -10,7 +10,6 @@ license = "LGPL-3.0"
 [dependencies]
 ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
-freenet-scaffold = "0.2.2"
 fora-core = { path = "../common", features = ["contract-wasm"] }
 
 [dev-dependencies]
