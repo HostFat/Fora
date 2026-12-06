@@ -647,9 +647,17 @@ pub async fn sign_directory_ping_ghostkey_for_fingerprint(
     board_owner: &[u8; 32],
     day: u32,
     author_tag: &[u8; 16],
+    timestamp_ms: i64,
+    pow_nonce: u64,
 ) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
-    let expected_payload =
-        fora_directory_core::ghostkey_ping_bind_message(namespace, board_owner, day, author_tag);
+    let expected_payload = fora_directory_core::ghostkey_ping_bind_message(
+        namespace,
+        board_owner,
+        day,
+        author_tag,
+        timestamp_ms,
+        pow_nonce,
+    );
     let resp = send_ghostkey_request(
         GhostkeyRequest::SignMessage {
             fingerprint: fingerprint.to_string(),

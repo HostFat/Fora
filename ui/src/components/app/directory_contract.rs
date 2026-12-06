@@ -509,6 +509,16 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                 })
             };
 
+            let pow_nonce = grind_ping_pow_async(
+                &params.namespace,
+                &owner_bytes,
+                ping_day,
+                &ping_tag,
+                ping_ts,
+                ping_pow_bits,
+            )
+            .await;
+
             let gk_proof = if let Some(fp) = eligible_gk_fingerprint {
                 match crate::components::app::ghostkey::sign_directory_ping_ghostkey_for_fingerprint(
                     &fp,
@@ -516,6 +526,8 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                     &owner_bytes,
                     ping_day,
                     &ping_tag,
+                    ping_ts,
+                    pow_nonce,
                 )
                 .await
                 {
@@ -528,16 +540,6 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
             } else {
                 None
             };
-
-            let pow_nonce = grind_ping_pow_async(
-                &params.namespace,
-                &owner_bytes,
-                ping_day,
-                &ping_tag,
-                ping_ts,
-                ping_pow_bits,
-            )
-            .await;
 
             match DirectoryActivityPingV1::new_with_options(
                 &params,
