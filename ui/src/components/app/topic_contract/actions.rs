@@ -586,7 +586,7 @@ pub async fn edit_post(
     let generation = conversation
         .state
         .latest_action(post_id, TopicActionKind::Edit)
-        .map(|entry| entry.action.generation + 1)
+        .map(|entry| entry.action.generation.saturating_add(1))
         .unwrap_or(1);
     let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Edit,
@@ -650,7 +650,7 @@ pub async fn edit_poll(
     let generation = conversation
         .state
         .latest_action(post_id, TopicActionKind::EditPoll)
-        .map(|entry| entry.action.generation + 1)
+        .map(|entry| entry.action.generation.saturating_add(1))
         .unwrap_or(1);
     let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::EditPoll,
@@ -720,7 +720,7 @@ pub async fn approve_post(
         .approvals()
         .iter()
         .filter(|entry| entry.approval.target == post_id)
-        .map(|entry| entry.approval.generation + 1)
+        .map(|entry| entry.approval.generation.saturating_add(1))
         .max()
         .unwrap_or(1);
     let approval = TopicApprovalV1 {
@@ -740,7 +740,7 @@ pub async fn approve_post(
             .trust()
             .iter()
             .filter(|entry| entry.trust.member_id == author)
-            .map(|entry| entry.trust.generation + 1)
+            .map(|entry| entry.trust.generation.saturating_add(1))
             .max()
             .unwrap_or(1);
         let trust = TrustV1 {
@@ -791,7 +791,7 @@ pub async fn approve_post(
             last_post_id: current.last_post_id,
             reply_count: current.reply_count,
             pending_approvals: current.pending_approvals.saturating_sub(1),
-            generation: current.generation + 1,
+            generation: current.generation.saturating_add(1),
         };
         let authorized_activity = AuthorizedTopicActivityV1 {
             signature: fora_core::util::sign_struct(&activity, &signer_sk),
@@ -881,7 +881,7 @@ pub async fn set_topic_post_pow(
         .filter(|entry| {
             entry.action.target == target && entry.action.kind == TopicActionKind::SetPostPow
         })
-        .map(|entry| entry.action.generation + 1)
+        .map(|entry| entry.action.generation.saturating_add(1))
         .max()
         .unwrap_or(1);
     let update = fora_topic_core::TopicPowUpdateV1 { pow_bits: clamped };

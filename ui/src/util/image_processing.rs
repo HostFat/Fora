@@ -447,8 +447,8 @@ fn is_animated_webp(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return false;
     }
-    let mut i = 12;
-    while i + 8 <= bytes.len() {
+    let mut i: usize = 12;
+    while i.checked_add(8).is_some_and(|end| end <= bytes.len()) {
         let kind = &bytes[i..i + 4];
         if kind == b"ANIM" {
             return true;
@@ -465,6 +465,9 @@ fn is_animated_webp(bytes: &[u8]) -> bool {
         else {
             return false;
         };
+        if next > bytes.len() {
+            return false;
+        }
         i = next;
     }
     false
@@ -527,5 +530,14 @@ mod tests {
         assert_eq!(mime_webp, "image/webp");
 
         assert!(decode_canvas_data_url("data:image/svg+xml;base64,PHN2Zz4=").is_err());
+    }
+
+    #[test]
+    fn is_animated_webp_handles_overflowing_chunk_size_without_panic() {
+        // Crafted 20-byte WebP with chunk size 0xFFFF_FFE4 (would wrap i + 8 to 0 on wasm32).
+        let crafted = b"RIFF\x0c\x00\x00\x00WEBPXXXX\xe4\xff\xff\xff";
+        assert!(!is_animated_webp(crafted));
+        let max_chunk = b"RIFF\x0c\x00\x00\x00WEBPXXXX\xff\xff\xff\xff";
+        assert!(!is_animated_webp(max_chunk));
     }
 }

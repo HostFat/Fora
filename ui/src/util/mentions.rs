@@ -198,7 +198,9 @@ impl MentionDirectory {
                                     // Closing fence must use same char, >= length, and only whitespace after.
                                     let valid_close = fch == open_ch
                                         && run >= open_len
-                                        && rest_of_line.iter().all(|&c| c == ' ' || c == '\t');
+                                        && rest_of_line
+                                            .iter()
+                                            .all(|&c| c == ' ' || c == '\t' || c == '\r');
                                     if valid_close {
                                         fence = None;
                                         for &c in &chars[i..line_end] {
@@ -250,6 +252,29 @@ impl MentionDirectory {
                 }
             }
 
+            // Skip bare/markdown http(s) URLs verbatim so `@Nickname` inside URL
+            // paths/queries (e.g. `https://example.com/@Alice`) is never masked
+            // with PUA delimiters that markdown-rs would percent-encode.
+            if fence.is_none()
+                && (ch == 'h' || ch == 'H')
+                && (i == 0 || !chars[i - 1].is_alphanumeric())
+                && starts_with_http_scheme(&chars[i..])
+            {
+                let mut end = i;
+                while end < chars.len()
+                    && !chars[end].is_whitespace()
+                    && !matches!(chars[end], ')' | ']' | '>' | '"' | '\'' | '<')
+                {
+                    end += 1;
+                }
+                for &c in &chars[i..end] {
+                    out.push(c);
+                }
+                i = end;
+                line_start = false;
+                continue;
+            }
+
             if fence.is_none() && ch == '@' {
                 if let Some((end, id, name)) = parse_explicit(&chars, i) {
                     out.push_str(open_delim);
@@ -262,7 +287,7 @@ impl MentionDirectory {
                 }
                 let prev_ok = i == 0 || {
                     let prev = chars[i - 1];
-                    !prev.is_alphanumeric() && prev != '_' && prev != '@'
+                    !prev.is_alphanumeric() && prev != '_' && prev != '@' && prev != '/'
                 };
                 if prev_ok {
                     let rest = &chars[i + 1..];
@@ -315,9 +340,9 @@ fn find_matching_backtick_run(chars: &[char], start: usize, target_run: usize) -
     let mut j = start;
     while j < chars.len() {
         if chars[j] == '\n' {
-            // Stop at blank line (optional spaces/tabs between two newlines).
+            // Stop at blank line (optional spaces/tabs/CR between two newlines).
             let mut k = j + 1;
-            while k < chars.len() && (chars[k] == ' ' || chars[k] == '\t') {
+            while k < chars.len() && (chars[k] == ' ' || chars[k] == '\t' || chars[k] == '\r') {
                 k += 1;
             }
             if k < chars.len() && chars[k] == '\n' {
@@ -360,11 +385,27 @@ fn match_case_insensitive_prefix(rest: &[char], lower_target: &[char]) -> Option
     Some(ri)
 }
 
+/// Case-insensitive check for `http://` or `https://` at the start of `slice`.
+fn starts_with_http_scheme(slice: &[char]) -> bool {
+    const HTTP: &[u8] = b"http://";
+    const HTTPS: &[u8] = b"https://";
+    let matches_ascii = |prefix: &[u8]| {
+        slice.len() >= prefix.len()
+            && slice[..prefix.len()]
+                .iter()
+                .zip(prefix.iter())
+                .all(|(&c, &p)| c.is_ascii() && (c as u8).to_ascii_lowercase() == p)
+    };
+    matches_ascii(HTTPS) || matches_ascii(HTTP)
+}
+
 /// Parse `@[Name](mention:<id>)` starting at `start` (the `@`).
 /// Handles backslash-escaped brackets (`\]`, `\[`, `\\`) and `@` inside `Name`,
 /// returning the unescaped display name.
 fn parse_explicit(chars: &[char], start: usize) -> Option<(usize, MemberId, String)> {
     const MAX_EXPLICIT_NAME_CHARS: usize = 256;
+    // Base58-encoded 32-byte MemberId is at most 44 chars; cap scan to prevent O(N^2) DoS.
+    const MAX_EXPLICIT_ID_CHARS: usize = 64;
     if start + 2 >= chars.len() || chars[start + 1] != '[' {
         return None;
     }
@@ -398,8 +439,10 @@ fn parse_explicit(chars: &[char], start: usize) -> Option<(usize, MemberId, Stri
     if opener != "(mention:" {
         return None;
     }
-    let mut end = close + 10;
-    while end < chars.len() && chars[end] != ')' {
+    let id_start = close + 10;
+    let id_limit = (id_start + MAX_EXPLICIT_ID_CHARS).min(chars.len());
+    let mut end = id_start;
+    while end < id_limit && chars[end] != ')' {
         if chars[end] == '\n' || chars[end] == ' ' {
             return None;
         }
@@ -408,7 +451,7 @@ fn parse_explicit(chars: &[char], start: usize) -> Option<(usize, MemberId, Stri
     if end >= chars.len() || chars[end] != ')' {
         return None;
     }
-    let id_text: String = chars[close + 10..end].iter().collect();
+    let id_text: String = chars[id_start..end].iter().collect();
     let id = MemberId::from_str(&id_text).ok()?;
     Some((end + 1, id, name))
 }
@@ -820,5 +863,29 @@ mod tests {
         assert!(html.contains("\u{E000}0\u{E001}"), "{html}");
         assert!(html.contains("\u{E000}FM0X0X0MF\u{E001}"), "{html}");
         assert!(html.contains(">@Alice</span>"), "{html}");
+    }
+
+    #[test]
+    fn crlf_code_fences_and_urls_and_unclosed_explicit_mentions_behave_safely() {
+        // CRLF closing fence must close the code block so subsequent mentions render.
+        let crlf = "```rust\r\n@Alice\r\n```\r\nping @Bob";
+        let html = directory().render_html(crlf, None);
+        assert!(!html.contains(">@Alice</span>"), "{html}");
+        assert!(html.contains(">@Bob</span>"), "{html}");
+
+        // Plain @Nickname inside a URL must NOT be masked/corrupted into percent-encoded PUA.
+        let url_md = "see [profile](https://example.com/@Alice) and https://x.com/?u=@Alice ping @Bob";
+        let html_url = directory().render_html(url_md, None);
+        assert!(
+            html_url.contains(r#"href="https://example.com/@Alice""#),
+            "{html_url}"
+        );
+        assert!(!html_url.contains("%EE%80%80"), "{html_url}");
+        assert!(html_url.contains(">@Bob</span>"), "{html_url}");
+
+        // Repeated unclosed explicit mention prefixes must stay linear time.
+        let hostile = format!("{} @Alice", "@[a](mention:".repeat(2_000));
+        let html_hostile = directory().render_html(&hostile, None);
+        assert!(html_hostile.contains(">@Alice</span>"), "{html_hostile}");
     }
 }

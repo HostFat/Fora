@@ -1830,8 +1830,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         .as_ref()
                                                         .is_some_and(|existing| existing.master_seed != incoming_seed);
                                                     let run_restore = move || {
-                                                        restore_24_busy.set(true);
-                                                        restore_24_error.set(None);
+                                                        if let Ok(mut busy) = restore_24_busy.try_write() {
+                                                            *busy = true;
+                                                        }
+                                                        if let Ok(mut e) = restore_24_error.try_write() {
+                                                            *e = None;
+                                                        }
                                                         crate::util::safe_spawn_local(async move {
                                                             match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
                                                                 Ok(stats) => {

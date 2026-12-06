@@ -1176,9 +1176,7 @@ pub fn OwnershipView() -> Element {
                         for entry in history.iter() {
                             {
                                 let change = &entry.transfer;
-                                let when = chrono::DateTime::<chrono::Utc>::from(change.transferred_at)
-                                    .format("%Y-%m-%d %H:%M UTC")
-                                    .to_string();
+                                let when = format_transfer_time_utc(change.transferred_at);
                                 let outgoing = match change.outgoing {
                                     OutgoingOwnerAction::KeepAdmin => t("kept as admin"),
                                     OutgoingOwnerAction::Member => t("became a member"),
@@ -1240,6 +1238,44 @@ pub fn OwnershipView() -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+fn format_unix_secs_utc(secs: u64) -> String {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|s| chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0))
+        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| "—".to_string())
+}
+
+fn format_transfer_time_utc(at: std::time::SystemTime) -> String {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| format_unix_secs_utc(d.as_secs()))
+        .unwrap_or_else(|| "—".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn format_transfer_time_utc_handles_out_of_range_system_time() {
+        assert_eq!(
+            format_transfer_time_utc(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            "2023-11-14 22:13 UTC"
+        );
+        // Far-future timestamp beyond chrono::NaiveDate::MAX must not panic on any target.
+        assert_eq!(format_unix_secs_utc(10_000_000_000_000), "—");
+        assert_eq!(format_unix_secs_utc(u64::MAX), "—");
+        if let Some(far_future) = UNIX_EPOCH.checked_add(Duration::from_secs(10_000_000_000_000)) {
+            assert_eq!(format_transfer_time_utc(far_future), "—");
+        }
+        if let Some(pre_epoch) = UNIX_EPOCH.checked_sub(Duration::from_secs(1)) {
+            assert_eq!(format_transfer_time_utc(pre_epoch), "—");
         }
     }
 }

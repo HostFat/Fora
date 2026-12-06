@@ -28,7 +28,7 @@ static NEXT_DIALOG_ID: AtomicU64 = AtomicU64::new(1);
 type ConfirmCallback = Box<dyn FnOnce(String)>;
 
 struct ActionSlot {
-    pending: Option<(u64, ConfirmCallback)>,
+    pending: Option<(u64, Option<dioxus::dioxus_core::ScopeId>, ConfirmCallback)>,
 }
 
 impl ActionSlot {
@@ -36,21 +36,33 @@ impl ActionSlot {
         Self { pending: None }
     }
 
-    fn set(&mut self, id: u64, cb: ConfirmCallback) {
-        self.pending = Some((id, cb));
+    fn set(
+        &mut self,
+        id: u64,
+        origin_scope: Option<dioxus::dioxus_core::ScopeId>,
+        cb: ConfirmCallback,
+    ) {
+        self.pending = Some((id, origin_scope, cb));
     }
 
-    fn take_matching(&mut self, expected_id: Option<u64>) -> Option<ConfirmCallback> {
-        let (stored_id, cb) = self.pending.take()?;
+    fn take_matching(
+        &mut self,
+        expected_id: Option<u64>,
+    ) -> Option<(Option<dioxus::dioxus_core::ScopeId>, ConfirmCallback)> {
+        let (stored_id, origin_scope, cb) = self.pending.take()?;
         match expected_id {
             Some(id) if id != stored_id => None,
-            _ => Some(cb),
+            _ => Some((origin_scope, cb)),
         }
     }
 
     fn clear(&mut self) {
         self.pending = None;
     }
+}
+
+fn current_scope_id() -> Option<dioxus::dioxus_core::ScopeId> {
+    dioxus::dioxus_core::Runtime::try_current().and_then(|rt| rt.try_current_scope_id())
 }
 
 thread_local! {
@@ -73,9 +85,11 @@ pub fn ask_confirm(
     on_confirm: impl FnOnce() + 'static,
 ) {
     let id = next_id();
+    let origin_scope = current_scope_id();
     CONFIRM_ACTION.with(|slot| {
         slot.borrow_mut().set(
             id,
+            origin_scope,
             Box::new(move |_| {
                 on_confirm();
             }),
@@ -106,8 +120,9 @@ pub fn ask_confirm_with_input(
     on_confirm: impl FnOnce(String) + 'static,
 ) {
     let id = next_id();
+    let origin_scope = current_scope_id();
     CONFIRM_ACTION.with(|slot| {
-        slot.borrow_mut().set(id, Box::new(on_confirm));
+        slot.borrow_mut().set(id, origin_scope, Box::new(on_confirm));
     });
     *CONFIRM_DIALOG.write() = Some(ConfirmDialogState {
         id,
@@ -125,8 +140,15 @@ pub fn ask_confirm_with_input(
 /// callback.
 pub fn confirm_active(input_value: String) {
     let active_id = CONFIRM_DIALOG.write().take().map(|d| d.id);
-    let cb = CONFIRM_ACTION.with(|slot| slot.borrow_mut().take_matching(active_id));
-    if let Some(cb) = cb {
+    let pending = CONFIRM_ACTION.with(|slot| slot.borrow_mut().take_matching(active_id));
+    if let Some((origin_scope, cb)) = pending {
+        if let (Some(scope), Some(rt)) = (origin_scope, dioxus::dioxus_core::Runtime::try_current())
+        {
+            if scope == dioxus::dioxus_core::ScopeId::ROOT || rt.parent_scope(scope).is_some() {
+                rt.in_scope(scope, move || cb(input_value));
+                return;
+            }
+        }
         cb(input_value);
     }
 }
@@ -280,12 +302,13 @@ mod tests {
 
         slot.set(
             7,
+            None,
             Box::new(move |val| {
                 captured_cb.borrow_mut().push(val);
             }),
         );
 
-        let cb = slot.take_matching(Some(7)).expect("matching callback");
+        let (_, cb) = slot.take_matching(Some(7)).expect("matching callback");
         cb("spam".to_string());
         assert_eq!(*captured.borrow(), vec!["spam".to_string()]);
         assert!(slot.take_matching(Some(7)).is_none());
@@ -299,6 +322,7 @@ mod tests {
 
         slot.set(
             11,
+            None,
             Box::new(move |_| {
                 *fired_cb.borrow_mut() = true;
             }),
@@ -312,7 +336,7 @@ mod tests {
     #[test]
     fn action_slot_rejects_stale_dialog_id() {
         let mut slot = ActionSlot::new();
-        slot.set(2, Box::new(|_| {}));
+        slot.set(2, None, Box::new(|_| {}));
         assert!(slot.take_matching(Some(1)).is_none());
     }
 }

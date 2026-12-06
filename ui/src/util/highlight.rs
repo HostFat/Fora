@@ -116,6 +116,10 @@ pub fn highlight_html(lang: &str, code: &str) -> Option<String> {
     let mut out = String::with_capacity(code.len() + code.len() / 2);
     let mut index = 0usize;
     let mut plain = String::new();
+    // Bounds up to which an unclosed single/double quote scan already proved no
+    // unescaped closing quote exists on the current line (keeps worst-case O(N)).
+    let mut no_close_single_until = 0usize;
+    let mut no_close_double_until = 0usize;
 
     let flush = |plain: &mut String, out: &mut String| {
         if !plain.is_empty() {
@@ -138,32 +142,44 @@ pub fn highlight_html(lang: &str, code: &str) -> Option<String> {
 
         if ch == '"' || ch == '\'' || (ch == '`' && !json) {
             let quote = ch;
-            let mut end = index + ch.len_utf8();
-            let mut escaped = false;
-            let mut closed = false;
-            for next in code[end..].chars() {
-                end += next.len_utf8();
-                if escaped {
-                    escaped = false;
+            let known_unclosed = match quote {
+                '\'' => index < no_close_single_until,
+                '"' => index < no_close_double_until,
+                _ => false,
+            };
+            if !known_unclosed {
+                let mut end = index + ch.len_utf8();
+                let mut escaped = false;
+                let mut closed = false;
+                for next in code[end..].chars() {
+                    end += next.len_utf8();
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if next == '\\' && quote != '`' {
+                        escaped = true;
+                        continue;
+                    }
+                    if next == quote {
+                        closed = true;
+                        break;
+                    }
+                    if next == '\n' && quote != '`' {
+                        break;
+                    }
+                }
+                if closed || quote == '`' {
+                    flush(&mut plain, &mut out);
+                    span(Kind::String, &code[index..end], &mut out);
+                    index = end;
                     continue;
                 }
-                if next == '\\' && quote != '`' {
-                    escaped = true;
-                    continue;
+                if quote == '\'' {
+                    no_close_single_until = end;
+                } else if quote == '"' {
+                    no_close_double_until = end;
                 }
-                if next == quote {
-                    closed = true;
-                    break;
-                }
-                if next == '\n' && quote != '`' {
-                    break;
-                }
-            }
-            if closed || quote == '`' {
-                flush(&mut plain, &mut out);
-                span(Kind::String, &code[index..end], &mut out);
-                index = end;
-                continue;
             }
         }
 
@@ -257,5 +273,12 @@ mod tests {
         let html = highlight_html("python", "x = 1  # note\ndef f(): pass").unwrap();
         assert!(html.contains("tok-comment\"># note</span>"), "{html}");
         assert!(html.contains("tok-keyword\">def</span>"), "{html}");
+    }
+
+    #[test]
+    fn unclosed_escaped_quotes_highlight_in_linear_time() {
+        let hostile = format!("'{}\nlet ok = \"hi\";", "\\'".repeat(5_000));
+        let html = highlight_html("rust", &hostile).unwrap();
+        assert!(html.contains("tok-string\">&quot;hi&quot;</span>"), "{html}");
     }
 }

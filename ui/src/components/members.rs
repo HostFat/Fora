@@ -1299,10 +1299,12 @@ pub fn MembersView() -> Element {
                                         onpointerup: move |_| {
                                             bump_hold_seq(hold_seq);
                                             if *suppress_next_click.peek() {
-                                                crate::util::defer(move || {
-                                                    if let Ok(mut w) = suppress_next_click.try_write() {
-                                                        *w = false;
-                                                    }
+                                                spawn(async move {
+                                                    crate::util::sleep(
+                                                        std::time::Duration::from_millis(0),
+                                                    )
+                                                    .await;
+                                                    suppress_next_click.set(false);
                                                 });
                                             }
                                         },

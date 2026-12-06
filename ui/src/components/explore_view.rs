@@ -269,10 +269,13 @@ fn format_short_date(ts_ms: i64) -> String {
 }
 
 fn format_short_board_id(id: &str) -> String {
-    if id.len() <= 16 {
+    let chars: Vec<char> = id.chars().collect();
+    if chars.len() <= 16 {
         id.to_string()
     } else {
-        format!("{}…{}", &id[..8], &id[id.len() - 6..])
+        let prefix: String = chars[..8].iter().collect();
+        let suffix: String = chars[chars.len() - 6..].iter().collect();
+        format!("{prefix}…{suffix}")
     }
 }
 
@@ -1810,5 +1813,18 @@ mod tests {
         let weighted = rank_top_30d(&items, &prefs);
         assert_eq!(weighted[0].entry.listing.name, "Board D");
         assert_eq!(weighted.len(), 4);
+    }
+
+    #[test]
+    fn format_short_board_id_is_utf8_safe() {
+        assert_eq!(format_short_board_id("日本語テスト掲示板"), "日本語テスト掲示板");
+        assert_eq!(
+            format_short_board_id("🚀🌟✨🔥💧🌊🌍🌕⭐🎯🎨🎭🎪🎫🎬🎮🎲🎳"),
+            "🚀🌟✨🔥💧🌊🌍🌕…🎪🎫🎬🎮🎲🎳"
+        );
+        assert_eq!(
+            format_short_board_id("BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW"),
+            "BvbQPohf…dyaLMW"
+        );
     }
 }

@@ -306,30 +306,14 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
                 .filter(|ms| current_seed.is_some_and(|cur| cur != ms.master_seed))
                 .map(|ms| ms.master_seed);
 
-            if let Some(ref ms) = backup.master_seed {
-                let merged_ms = match &prev_hd_store {
-                    Some(cur) if cur.master_seed == ms.master_seed => {
-                        let mut merged = cur.clone();
-                        merged.next_profile_index =
-                            merged.next_profile_index.max(ms.next_profile_index);
-                        merged.next_board_owner_index = merged
-                            .next_board_owner_index
-                            .max(ms.next_board_owner_index);
-                        merged.last_vault_revision =
-                            merged.last_vault_revision.max(ms.last_vault_revision);
-                        merged.backup_confirmed_at =
-                            merged.backup_confirmed_at.or(ms.backup_confirmed_at);
-                        merged.backup_nudge_dismissed_at = merged
-                            .backup_nudge_dismissed_at
-                            .or(ms.backup_nudge_dismissed_at);
-                        merged.vault_sync_enabled = ms.vault_sync_enabled;
-                        merged
-                    }
-                    _ => ms.clone(),
-                };
+            let merged_master_seed = if let Some(ref ms) = backup.master_seed {
+                let merged_ms = merge_hd_master_seed(prev_hd_store.as_ref(), ms);
                 crate::components::app::chat_delegate::store_master_seed_to_delegate(&merged_ms)
                     .await?;
-            }
+                Some(merged_ms)
+            } else {
+                None
+            };
 
             // Step 3: Apply boards snapshot with rollback on delegate write failure.
             let prev_boards = BOARDS.peek().clone();
@@ -420,7 +404,7 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
                 return Err(err);
             }
 
-            if let Some(ms) = backup.master_seed {
+            if let Some(ms) = merged_master_seed {
                 crate::util::hd_wallet::apply_loaded_hd_store(Some(ms));
             }
             if had_dm_backup {
@@ -650,6 +634,34 @@ pub fn clear_selected_file(input_id: &str) {
     input.set_value("");
 }
 
+/// Merge an imported HD master seed with the device's current store when both
+/// share the same 32-byte seed so derivation counters and vault revision never
+/// regress in either delegate storage or in-memory `HD_STORE`.
+fn merge_hd_master_seed(
+    prev: Option<&crate::util::hd_wallet::MasterSeedStoreV1>,
+    incoming: &crate::util::hd_wallet::MasterSeedStoreV1,
+) -> crate::util::hd_wallet::MasterSeedStoreV1 {
+    match prev {
+        Some(cur) if cur.master_seed == incoming.master_seed => {
+            let mut merged = cur.clone();
+            merged.next_profile_index = merged.next_profile_index.max(incoming.next_profile_index);
+            merged.next_board_owner_index = merged
+                .next_board_owner_index
+                .max(incoming.next_board_owner_index);
+            merged.last_vault_revision =
+                merged.last_vault_revision.max(incoming.last_vault_revision);
+            merged.backup_confirmed_at =
+                merged.backup_confirmed_at.or(incoming.backup_confirmed_at);
+            merged.backup_nudge_dismissed_at = merged
+                .backup_nudge_dismissed_at
+                .or(incoming.backup_nudge_dismissed_at);
+            merged.vault_sync_enabled = incoming.vault_sync_enabled;
+            merged
+        }
+        _ => incoming.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,5 +749,27 @@ mod tests {
             }
             DecodedBackup::Current(_) => panic!("expected legacy decode"),
         }
+    }
+
+    #[test]
+    fn merge_hd_master_seed_preserves_higher_counters_for_same_seed() {
+        let mut cur = crate::util::hd_wallet::MasterSeedStoreV1::from_seed([7u8; 32]);
+        cur.next_profile_index = 5;
+        cur.next_board_owner_index = 4;
+        cur.last_vault_revision = 9;
+        cur.backup_confirmed_at = Some(200);
+
+        let mut incoming = crate::util::hd_wallet::MasterSeedStoreV1::from_seed([7u8; 32]);
+        incoming.next_profile_index = 2;
+        incoming.next_board_owner_index = 6;
+        incoming.last_vault_revision = 3;
+        incoming.vault_sync_enabled = false;
+
+        let merged = merge_hd_master_seed(Some(&cur), &incoming);
+        assert_eq!(merged.next_profile_index, 5);
+        assert_eq!(merged.next_board_owner_index, 6);
+        assert_eq!(merged.last_vault_revision, 9);
+        assert_eq!(merged.backup_confirmed_at, Some(200));
+        assert!(!merged.vault_sync_enabled);
     }
 }

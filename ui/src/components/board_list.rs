@@ -556,11 +556,14 @@ pub(super) fn finish_board_drag(
     // Defer clearing `suppress_next_click` until after the browser dispatches
     // any trailing click event from this pointerup, so drags released outside
     // the originating button never leave the flag stuck on `true`.
-    crate::util::defer(move || {
-        if let Ok(mut w) = suppress_next_click.try_write() {
-            *w = false;
-        }
-    });
+    // Using Dioxus `spawn` stays inside the owning component's ScopeId and
+    // auto-cancels on unmount (avoiding cross-scope `copy_value_hoisted` warnings).
+    if *suppress_next_click.peek() {
+        spawn(async move {
+            crate::util::sleep(std::time::Duration::from_millis(0)).await;
+            suppress_next_click.set(false);
+        });
+    }
     if let (Some(key), Some(target_idx)) = (dragged, target) {
         if origin != Some(target_idx) {
             BOARDS.with_mut(|boards| boards.reorder_board(key, target_idx));

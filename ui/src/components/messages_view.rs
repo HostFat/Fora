@@ -393,7 +393,8 @@ pub fn MessagesView() -> Element {
     // and clear selection if switching to a board where the selected DM does not belong.
     use_effect(move || {
         let owner = CURRENT_BOARD.read().owner_key;
-        if let Some(sel) = *DM_SELECTED.peek() {
+        let selected = *DM_SELECTED.peek();
+        if let Some(sel) = selected {
             if !dm_inbox_contract::conversation_belongs_to_current_board(sel) {
                 *DM_SELECTED.write() = None;
             }
@@ -443,7 +444,8 @@ pub fn MessagesView() -> Element {
                 let delay_secs = if active_unsynced { 10 } else { 45 };
                 crate::util::sleep(std::time::Duration::from_secs(delay_secs)).await;
                 dm_inbox_contract::refresh_own_inbox().await;
-                if let Some(active_id) = *DM_SELECTED.peek() {
+                let active_id = *DM_SELECTED.peek();
+                if let Some(active_id) = active_id {
                     let _ = dm_contract::fetch_conversation(active_id).await;
                 }
             }

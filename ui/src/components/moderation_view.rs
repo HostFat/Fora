@@ -566,11 +566,15 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                                                         }
                                                     });
                                                     if let Some(e) = failure {
-                                                        error.set(Some(e));
+                                                        if let Ok(mut w) = error.try_write() {
+                                                            *w = Some(e);
+                                                        }
                                                         return;
                                                     }
                                                     if changed {
-                                                        error.set(None);
+                                                        if let Ok(mut w) = error.try_write() {
+                                                            *w = None;
+                                                        }
                                                         crate::components::app::mark_needs_sync(board_key);
                                                         crate::util::safe_spawn_local(async move {
                                                             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;

@@ -1711,7 +1711,7 @@ pub async fn delete_post(
         generation: conversation
             .state
             .latest_action(target, TopicActionKind::Delete)
-            .map(|entry| entry.action.generation + 1)
+            .map(|entry| entry.action.generation.saturating_add(1))
             .unwrap_or(1),
         created_at: now,
         signer,
@@ -2259,14 +2259,14 @@ where
                     && !head_trusted
                     && !conversation.state.is_trusted(author)
                 {
-                    current_pending + 1
+                    current_pending.saturating_add(1)
                 } else {
                     current_pending
                 }
             },
             generation: current
                 .as_ref()
-                .map(|activity| activity.generation + 1)
+                .map(|activity| activity.generation.saturating_add(1))
                 .unwrap_or(1),
         };
         AuthorizedTopicActivityV1 {
