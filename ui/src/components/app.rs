@@ -2347,31 +2347,52 @@ pub fn AppFooter() -> Element {
                             }
                         }
                     }
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
-                        title: t("Choose theme"),
-                        onclick: move |_| {
-                            let next = !*open.peek();
-                            open.set(next);
-                            if next {
-                                lang_open.set(false);
-                            }
-                        },
-                        if current.is_dark() {
-                            crate::components::icons::Ld {
-                                icon: dioxus_free_icons::icons::ld_icons::LdMoon,
-                                size: 13,
-                                class: "text-accent",
-                            }
-                        } else {
-                            crate::components::icons::Ld {
-                                icon: dioxus_free_icons::icons::ld_icons::LdSun,
-                                size: 13,
-                                class: "text-accent",
+                    {
+                        let (cur_bg_sw, cur_ac_sw) = current.swatches();
+                        let theme_label = format!("{} ({})", t("Choose theme"), current.short_label());
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 sm:py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                                title: "{theme_label}",
+                                aria_label: "{theme_label}",
+                                onclick: move |_| {
+                                    let next = !*open.peek();
+                                    open.set(next);
+                                    if next {
+                                        lang_open.set(false);
+                                    }
+                                },
+                                // Mobile: show only the two theme color swatches (bg + accent).
+                                span { class: "inline-flex sm:hidden items-center gap-0.5 flex-shrink-0",
+                                    span {
+                                        class: "w-3 h-3 rounded-sm border border-border",
+                                        style: "background-color: {cur_bg_sw};",
+                                    }
+                                    span {
+                                        class: "w-3 h-3 rounded-sm border border-border",
+                                        style: "background-color: {cur_ac_sw};",
+                                    }
+                                }
+                                // Desktop: keep mode icon + short theme label.
+                                span { class: "hidden sm:inline-flex items-center gap-1.5",
+                                    if current.is_dark() {
+                                        crate::components::icons::Ld {
+                                            icon: dioxus_free_icons::icons::ld_icons::LdMoon,
+                                            size: 13,
+                                            class: "text-accent",
+                                        }
+                                    } else {
+                                        crate::components::icons::Ld {
+                                            icon: dioxus_free_icons::icons::ld_icons::LdSun,
+                                            size: 13,
+                                            class: "text-accent",
+                                        }
+                                    }
+                                    span { "{current.short_label()}" }
+                                }
                             }
                         }
-                        span { "{current.short_label()}" }
                     }
                 }
                 span { class: "text-border", "–" }

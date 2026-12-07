@@ -12,8 +12,8 @@ use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdQuote, LdSearch, LdSettings,
-    LdUsers,
+    LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdQuote, LdSearch,
+    LdSlidersHorizontal, LdUsers,
 };
 use fora_core::board_state::member::MemberId;
 
@@ -372,7 +372,7 @@ pub fn TopBar() -> Element {
                                         let _ = win.location().set_hash(&nav_admin);
                                     }
                                 },
-                                Ld { icon: LdSettings, size: 16, class: tab_icon_class(admin_active) }
+                                Ld { icon: LdSlidersHorizontal, size: 16, class: tab_icon_class(admin_active) }
                             }
                         }
                     }

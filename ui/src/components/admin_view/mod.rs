@@ -186,7 +186,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                 }
                 h1 { class: "text-xl sm:text-2xl font-bold text-text inline-flex items-center gap-2",
                     crate::components::icons::Ld {
-                        icon: dioxus_free_icons::icons::ld_icons::LdSettings,
+                        icon: dioxus_free_icons::icons::ld_icons::LdSlidersHorizontal,
                         size: 20,
                         class: "text-accent",
                     }
@@ -233,16 +233,15 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                             title: t("Forum Settings"),
                             aria_label: t("Forum Settings"),
                             class: if is_settings_tab {
-                                "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center gap-1.5 justify-center transition-colors"
+                                "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center justify-center transition-colors"
                             } else {
-                                "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text inline-flex items-center gap-1.5 justify-center transition-colors"
+                                "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text inline-flex items-center justify-center transition-colors"
                             },
                             onclick: move |_| navigate_admin_tab(&tab_board_settings, "settings"),
                             crate::components::icons::Ld {
                                 icon: dioxus_free_icons::icons::ld_icons::LdSettings,
-                                size: 15,
+                                size: 16,
                             }
-                            span { {t("Settings")} }
                         }
                     }
                 }

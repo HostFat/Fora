@@ -32,7 +32,7 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdBell, LdCheck, LdChevronDown, LdCrown, LdDownload,
     LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdKeyRound, LdMessageSquare,
-    LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdTrash2, LdUsers, LdX,
+    LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdSlidersHorizontal, LdTrash2, LdUsers, LdX,
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::crypto::KeySetId;
@@ -1085,7 +1085,7 @@ pub fn BoardList() -> Element {
                                                         let _ = win.location().set_hash(&nav_admin_d);
                                                     }
                                                 },
-                                                Ld { icon: LdSettings, size: 16, class: tab_icon_class(admin_active) }
+                                                Ld { icon: LdSlidersHorizontal, size: 16, class: tab_icon_class(admin_active) }
                                             }
                                         }
                                     }
@@ -1242,7 +1242,7 @@ pub fn BoardList() -> Element {
                                                         let _ = win.location().set_hash(&nav_admin);
                                                     }
                                                 },
-                                                Ld { icon: LdSettings, size: 16, class: "text-accent" }
+                                                Ld { icon: LdSlidersHorizontal, size: 16, class: "text-accent" }
                                                 span { {t("Manage")} }
                                             }
                                         }
