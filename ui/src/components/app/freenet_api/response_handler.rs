@@ -45,10 +45,14 @@ pub struct ResponseHandler {
 /// Response flags returned from handle_api_response
 #[derive(Default)]
 pub struct ResponseFlags {
-    /// True if a re-PUT should be scheduled (subscription failed but we have local state)
-    pub needs_reput: bool,
+    /// Backoff delay (ms) if a re-PUT should be scheduled (subscription failed
+    /// but we have local state and are within the retry cap).
+    pub reput_delay_ms: Option<u64>,
     /// True if subscriptions were initiated and need timeout monitoring
     pub subscriptions_initiated: bool,
+    /// True when more `Disconnected` boards are ready and waiting for a
+    /// `MAX_CONCURRENT_BOARD_PUTS` slot to open.
+    pub has_more_disconnected: bool,
 }
 
 impl ResponseHandler {
@@ -77,6 +81,9 @@ impl ResponseHandler {
                 info!("Received OK response from API");
             }
             HostResponse::ContractResponse(contract_response) => {
+                if let ContractResponse::PutResponse { key } = &contract_response {
+                    crate::components::app::put_guard::note_put_completed(key.id());
+                }
                 crate::components::app::contract_migration::maybe_subscribe_on_put_response(
                     &contract_response,
                 )
@@ -249,7 +256,9 @@ impl ResponseHandler {
                             .and_then(|owner_vk| sync_info.sync_status_of(&owner_vk))
                             == Some(BoardSyncStatus::Subscribed)
                     };
-                    flags.needs_reput = handle_subscribe_response(key, subscribed);
+                    flags.reput_delay_ms = handle_subscribe_response(key, subscribed);
+                    flags.has_more_disconnected =
+                        SYNC_INFO.peek().has_disconnected_boards_ready();
                     if subscribed && !already_subscribed {
                         // Fetch current contract state after transitioning into
                         // Subscribed. On reconnect, boards loaded from delegate
@@ -992,12 +1001,23 @@ impl ResponseHandler {
             update_document_title();
         });
 
-        // Subscribe to each loaded board's contract
+        // Subscribe to loaded boards with bounded concurrency so opening a tab
+        // with many boards never fires an unbounded wave of 1 MiB PUTs at once.
+        let mut ordered_keys = board_keys;
+        if let Some(active_key) = crate::components::app::CURRENT_BOARD.peek().owner_key {
+            if let Some(pos) = ordered_keys.iter().position(|k| *k == active_key) {
+                if pos > 0 {
+                    let active = ordered_keys.remove(pos);
+                    ordered_keys.insert(0, active);
+                }
+            }
+        }
         info!(
-            "Subscribing to {} boards loaded from delegate",
-            board_keys.len()
+            "Subscribing to {} boards loaded from delegate (max {} concurrent PUTs)",
+            ordered_keys.len(),
+            super::constants::MAX_CONCURRENT_BOARD_PUTS
         );
-        for board_key in board_keys {
+        for board_key in ordered_keys {
             crate::components::app::vault_contract::evict_gap_probe_for_owner(&board_key);
             if matches!(
                 SYNC_INFO.peek().sync_status_of(&board_key),
@@ -1009,10 +1029,20 @@ impl ResponseHandler {
                 );
                 continue;
             }
-            // Register the board synchronously BEFORE sending Put/Get so an immediate
-            // PutResponse / GetResponse always finds the mapping in SYNC_INFO.
-            let sent_revision = SYNC_INFO.with_mut(|sync_info| {
+            // Register every loaded board synchronously in SYNC_INFO so any
+            // deferred batch picks it up via ProcessBoards once a slot frees.
+            SYNC_INFO.with_mut(|sync_info| {
                 sync_info.register_new_board(board_key);
+            });
+            if SYNC_INFO.peek().subscribing_count() >= super::constants::MAX_CONCURRENT_BOARD_PUTS {
+                info!(
+                    "Deferring initial republish for board {:?} until an active PUT slot completes",
+                    owner_vk_to_contract_key(&board_key).id()
+                );
+                flags.subscriptions_initiated = true;
+                continue;
+            }
+            let sent_revision = SYNC_INFO.with_mut(|sync_info| {
                 sync_info.update_sync_status(&board_key, BoardSyncStatus::Subscribing);
                 sync_info.local_revision_of(&board_key)
             });

@@ -41,8 +41,25 @@ pub const RECONNECT_INITIAL_MS: u64 = 3000;
 /// Maximum retry interval for reconnection attempts in milliseconds
 pub const RECONNECT_MAX_MS: u64 = 60_000;
 
-/// Delay before re-PUTting a contract when subscription fails (contract not found on network)
-pub const REPUT_DELAY_MS: u64 = 20000;
+/// Initial delay before re-PUTting a contract whose PUT/Subscribe has not been
+/// confirmed yet. Must exceed Freenet's `OPERATION_TTL` (60s) so healthy
+/// streaming PUTs are not duplicated while still in flight.
+pub const REPUT_DELAY_MS: u64 = 90_000;
+
+/// Maximum exponential backoff delay between re-PUT attempts for one board.
+pub const REPUT_MAX_DELAY_MS: u64 = 300_000;
+
+/// Initial backoff delay before retrying a board after a "contract not found"
+/// error (scales exponentially up to `REPUT_MAX_DELAY_MS`).
+pub const NOT_FOUND_RETRY_INITIAL_MS: u64 = 15_000;
+
+/// Maximum consecutive automatic re-PUT attempts per board before pausing in
+/// `BoardSyncStatus::Error` (cleared on reconnect, local edit, or manual retry).
+pub const MAX_CONSECUTIVE_REPUTS: u32 = 5;
+
+/// Cap simultaneous in-flight board `PUT`s so opening a tab with many boards
+/// never saturates the local node's UDP streaming layer.
+pub const MAX_CONCURRENT_BOARD_PUTS: usize = 2;
 
 /// Timeout for pending invitation GET requests (ms).
 /// Must be > Freenet's OPERATION_TTL (60s) to avoid premature retry.

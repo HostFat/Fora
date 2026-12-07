@@ -207,6 +207,27 @@ impl FreenetSynchronizer {
                 });
             };
 
+            // Single deduplicated retry timer so multiple board timeouts / errors
+            // never spawn overlapping ProcessBoards loops.
+            static REPUT_CHECK_SCHEDULED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            let schedule_reput_check = |delay_ms: u64, tx: &UnboundedSender<SynchronizerMessage>| {
+                if !REPUT_CHECK_SCHEDULED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let tx = tx.clone();
+                    spawn_local(async move {
+                        sleep(Duration::from_millis(delay_ms)).await;
+                        REPUT_CHECK_SCHEDULED.store(false, std::sync::atomic::Ordering::SeqCst);
+                        let sync_info = crate::components::app::sync_info::SYNC_INFO.peek();
+                        if sync_info.has_subscribing_boards()
+                            || sync_info.has_disconnected_boards_ready()
+                        {
+                            info!("Scheduled board retry/timeout check elapsed ({delay_ms}ms), running ProcessBoards");
+                            let _ = tx.unbounded_send(SynchronizerMessage::ProcessBoards);
+                        }
+                    });
+                }
+            };
+
             info!("Entering message loop");
             while let Some(msg) = message_rx.next().await {
                 match msg {
@@ -242,34 +263,11 @@ impl FreenetSynchronizer {
                             }
                         } else {
                             info!("Successfully processed boards");
-                            if crate::components::app::sync_info::SYNC_INFO
+                            if let Some(delay_ms) = crate::components::app::sync_info::SYNC_INFO
                                 .peek()
-                                .has_subscribing_boards()
+                                .next_reput_check_delay_ms()
                             {
-                                static REPUT_CHECK_SCHEDULED: std::sync::atomic::AtomicBool =
-                                    std::sync::atomic::AtomicBool::new(false);
-                                if !REPUT_CHECK_SCHEDULED
-                                    .swap(true, std::sync::atomic::Ordering::SeqCst)
-                                {
-                                    let tx = message_tx.clone();
-                                    spawn_local(async move {
-                                        sleep(Duration::from_millis(
-                                            super::constants::REPUT_DELAY_MS + 1000,
-                                        ))
-                                        .await;
-                                        REPUT_CHECK_SCHEDULED
-                                            .store(false, std::sync::atomic::Ordering::SeqCst);
-                                        if crate::components::app::sync_info::SYNC_INFO
-                                            .peek()
-                                            .has_subscribing_boards()
-                                        {
-                                            info!("Board still in Subscribing after timeout window, scheduling ProcessBoards retry");
-                                            let _ = tx.unbounded_send(
-                                                SynchronizerMessage::ProcessBoards,
-                                            );
-                                        }
-                                    });
-                                }
+                                schedule_reput_check(delay_ms, &message_tx);
                             }
                         }
                     }
@@ -289,6 +287,7 @@ impl FreenetSynchronizer {
                             }
                         }
                         SYNC_INFO.with_mut(|sync_info| {
+                            sync_info.reset_all_retries_on_reconnect();
                             for owner_vk in &board_keys {
                                 sync_info.update_sync_status(
                                     owner_vk,
@@ -296,6 +295,7 @@ impl FreenetSynchronizer {
                                 );
                             }
                         });
+                        crate::components::app::put_guard::reset_on_disconnect();
 
                         // Reset all feature contract sync caches so reconnect re-subscribes
                         // and refreshes cleanly without hitting stale in-flight or cooldown guards.
@@ -603,44 +603,32 @@ impl FreenetSynchronizer {
 
                                 match response_handler.handle_api_response(host_response).await {
                                     Ok(flags) => {
-                                        if flags.needs_reput {
-                                            // Subscription failed but we have local state - schedule a re-PUT
-                                            info!("Scheduling re-PUT after subscription failure (waiting {}ms)",
-                                                  super::constants::REPUT_DELAY_MS);
+                                        if flags.has_more_disconnected {
+                                            // Drain queued boards as soon as the deferred
+                                            // Subscribed status update commits.
                                             let tx = message_tx.clone();
-                                            spawn_local(async move {
-                                                sleep(Duration::from_millis(
-                                                    super::constants::REPUT_DELAY_MS,
-                                                ))
-                                                .await;
-                                                info!("Re-PUT delay elapsed, triggering ProcessBoards to PUT contract");
-                                                if let Err(e) = tx.unbounded_send(
+                                            crate::util::defer(move || {
+                                                let _ = tx.unbounded_send(
                                                     SynchronizerMessage::ProcessBoards,
-                                                ) {
-                                                    error!("Failed to schedule re-PUT: {}", e);
-                                                }
+                                                );
                                             });
                                         }
-                                        if flags.subscriptions_initiated {
-                                            // Subscriptions were initiated - schedule a timeout check
-                                            info!("Scheduling subscription timeout check (waiting {}ms)",
-                                                  super::constants::REPUT_DELAY_MS);
-                                            let tx = message_tx.clone();
-                                            spawn_local(async move {
-                                                sleep(Duration::from_millis(
-                                                    super::constants::REPUT_DELAY_MS + 1000, // Add 1s buffer
-                                                ))
-                                                .await;
-                                                info!("Subscription timeout check triggered");
-                                                if let Err(e) = tx.unbounded_send(
-                                                    SynchronizerMessage::ProcessBoards,
-                                                ) {
-                                                    error!(
-                                                        "Failed to schedule timeout check: {}",
-                                                        e
-                                                    );
-                                                }
-                                            });
+                                        if let Some(delay_ms) = flags.reput_delay_ms {
+                                            info!(
+                                                "Scheduling backoff re-PUT after subscription failure (waiting {}ms)",
+                                                delay_ms
+                                            );
+                                            schedule_reput_check(delay_ms + 500, &message_tx);
+                                        } else if flags.subscriptions_initiated {
+                                            let delay_ms = crate::components::app::sync_info::SYNC_INFO
+                                                .peek()
+                                                .next_reput_check_delay_ms()
+                                                .unwrap_or(super::constants::REPUT_DELAY_MS + 1000);
+                                            info!(
+                                                "Scheduling subscription timeout check (waiting {}ms)",
+                                                delay_ms
+                                            );
+                                            schedule_reput_check(delay_ms, &message_tx);
                                         }
                                     }
                                     Err(e) => {
@@ -828,43 +816,40 @@ impl FreenetSynchronizer {
                                             }
 
                                             if !boards_to_reset.is_empty() {
-                                                // This is likely a race condition where the contract creation
-                                                // hasn't completed before we try to access it
-                                                // see: https://github.com/freenet/freenet-core/issues/1470
-                                                info!("Detected race condition with contract creation. Scheduling retry...");
-
-                                                // Reset the board's sync status to Disconnected so it will be retried
-                                                crate::util::defer(move || {
-                                                    let mut sync_info = SYNC_INFO.write();
+                                                // Use bounded exponential backoff instead of a fixed
+                                                // 3s loop so missing/migrating contracts cannot
+                                                // storm the local Freenet node with repeated PUTs.
+                                                let mut min_delay: Option<u64> = None;
+                                                SYNC_INFO.with_mut(|sync_info| {
                                                     for board_key in &boards_to_reset {
-                                                        info!(
-                                                            "Resetting sync status for board {:?} to Disconnected for retry",
-                                                            MemberId::from(*board_key)
-                                                        );
-                                                        sync_info.update_sync_status(
-                                                            board_key,
-                                                            BoardSyncStatus::Disconnected,
-                                                        );
+                                                        if let Some(delay_ms) = sync_info
+                                                            .schedule_retry_with_backoff(
+                                                                board_key,
+                                                                super::constants::NOT_FOUND_RETRY_INITIAL_MS,
+                                                            )
+                                                        {
+                                                            info!(
+                                                                "Contract not found for board {:?} — scheduled backoff retry in {}ms",
+                                                                MemberId::from(*board_key),
+                                                                delay_ms
+                                                            );
+                                                            min_delay = Some(
+                                                                min_delay.map_or(delay_ms, |d| d.min(delay_ms)),
+                                                            );
+                                                        } else {
+                                                            warn!(
+                                                                "Contract not found for board {:?} and retry cap reached — paused automatic re-PUT",
+                                                                MemberId::from(*board_key)
+                                                            );
+                                                        }
                                                     }
                                                 });
-
-                                                // Schedule a retry after a delay
-                                                let tx = message_tx.clone();
-                                                spawn_local(async move {
-                                                    info!(
-                                                        "Waiting before retrying board processing..."
+                                                if let Some(delay_ms) = min_delay {
+                                                    schedule_reput_check(
+                                                        delay_ms + 500,
+                                                        &message_tx,
                                                     );
-                                                    sleep(Duration::from_millis(
-                                                        super::constants::POST_PUT_DELAY_MS,
-                                                    ))
-                                                    .await;
-                                                    info!("Retrying board processing after contract not found error");
-                                                    if let Err(e) = tx.unbounded_send(
-                                                        SynchronizerMessage::ProcessBoards,
-                                                    ) {
-                                                        error!("Failed to schedule retry: {}", e);
-                                                    }
-                                                });
+                                                }
                                             }
                                         } else if crate::components::app::vault_contract::evict_gap_probe_by_id_str(
                                             contract_id,

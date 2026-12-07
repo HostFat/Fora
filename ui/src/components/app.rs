@@ -37,6 +37,8 @@ pub mod freenet_api;
 #[cfg(all(target_arch = "wasm32", any(debug_assertions, feature = "example-data")))]
 pub mod notifications;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
+pub mod put_guard;
+#[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod sync_info;
 pub mod toasts;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
@@ -1458,11 +1460,38 @@ pub static WEB_API: GlobalSignal<Option<SharedWebApi>> = Global::new(|| None);
 pub async fn send_client_request(
     request: ClientRequest<'static>,
 ) -> Result<(), freenet_stdlib::client_api::Error> {
+    let put_contract_id = match &request {
+        ClientRequest::ContractOp(freenet_stdlib::client_api::ContractRequest::Put {
+            contract,
+            state,
+            ..
+        }) => {
+            let id = *contract.key().id();
+            if !put_guard::try_begin_put(id, state.as_ref()) {
+                dioxus::logger::tracing::warn!(
+                    "Suppressed duplicate in-flight PUT for contract {id}"
+                );
+                return Ok(());
+            }
+            Some(id)
+        }
+        _ => None,
+    };
+
     let Some(api) = WEB_API.read().clone() else {
+        if let Some(id) = put_contract_id {
+            put_guard::abort_put(&id);
+        }
         return Err(freenet_stdlib::client_api::Error::ConnectionClosed);
     };
     let mut api = api.lock().await;
-    api.send(request).await
+    let res = api.send(request).await;
+    if res.is_err() {
+        if let Some(id) = put_contract_id {
+            put_guard::abort_put(&id);
+        }
+    }
+    res
 }
 pub static AUTH_TOKEN: GlobalSignal<Option<String>> = Global::new(|| None);
 

@@ -1,5 +1,7 @@
-use crate::components::app::freenet_api::constants::REPUT_DELAY_MS;
-use crate::components::app::BOARDS;
+use crate::components::app::freenet_api::constants::{
+    MAX_CONCURRENT_BOARD_PUTS, MAX_CONSECUTIVE_REPUTS, REPUT_DELAY_MS, REPUT_MAX_DELAY_MS,
+};
+use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::util::owner_vk_to_contract_key;
 use dioxus::logger::tracing::{debug, warn};
 use dioxus::prelude::{Global, GlobalSignal, ReadableExt};
@@ -69,6 +71,22 @@ pub struct BoardSyncInfo {
     pub acked_revision: u64,
     /// When the last local change was marked.
     pub last_change_at: Option<f64>,
+    /// Consecutive automatic re-PUT attempts since the last confirmed sync.
+    pub reput_attempts: u32,
+    /// Earliest timestamp (ms) at which this board may issue its next automatic retry.
+    pub next_retry_at: Option<f64>,
+}
+
+/// Exponential backoff delay (ms) for a board retry attempt starting from `initial_ms`.
+pub fn retry_backoff_ms(initial_ms: u64, attempt: u32) -> u64 {
+    initial_ms
+        .saturating_mul(1u64 << attempt.min(10))
+        .min(REPUT_MAX_DELAY_MS)
+}
+
+/// Exponential backoff timeout (ms) before re-PUTting a `Subscribing` board.
+pub fn reput_backoff_ms(attempt: u32) -> u64 {
+    retry_backoff_ms(REPUT_DELAY_MS, attempt)
 }
 
 impl SyncInfo {
@@ -99,6 +117,8 @@ impl SyncInfo {
                 sent_revision: None,
                 acked_revision: 0,
                 last_change_at: None,
+                reput_attempts: 0,
+                next_retry_at: None,
             });
 
             self.instances.insert(*contract_id, owner_key);
@@ -120,8 +140,13 @@ impl SyncInfo {
             // Track when subscription starts for timeout detection
             if status == BoardSyncStatus::Subscribing {
                 sync_info.subscribing_since = Some(now_ms());
+                sync_info.next_retry_at = None;
             } else {
                 sync_info.subscribing_since = None;
+            }
+            if status == BoardSyncStatus::Subscribed {
+                sync_info.reput_attempts = 0;
+                sync_info.next_retry_at = None;
             }
             if matches!(status, BoardSyncStatus::Disconnected | BoardSyncStatus::Error(_)) {
                 sync_info.in_flight_state = None;
@@ -152,6 +177,8 @@ impl SyncInfo {
         if let Some(info) = self.map.get_mut(owner_key) {
             info.local_revision += 1;
             info.last_change_at = Some(now_ms());
+            info.reput_attempts = 0;
+            info.next_retry_at = None;
         }
     }
 
@@ -188,6 +215,8 @@ impl SyncInfo {
             if let Some(acked_state) = info.in_flight_state.take() {
                 info.last_synced_state = Some(acked_state);
             }
+            info.reput_attempts = 0;
+            info.next_retry_at = None;
             if matches!(info.sync_status, BoardSyncStatus::Error(_)) {
                 info.sync_status = BoardSyncStatus::Subscribed;
             }
@@ -207,6 +236,103 @@ impl SyncInfo {
         self.map
             .values()
             .any(|info| info.sync_status == BoardSyncStatus::Subscribing)
+    }
+
+    /// Number of boards currently in `BoardSyncStatus::Subscribing`.
+    pub fn subscribing_count(&self) -> usize {
+        self.map
+            .values()
+            .filter(|info| info.sync_status == BoardSyncStatus::Subscribing)
+            .count()
+    }
+
+    /// True when at least one `Disconnected` board is ready to be dispatched
+    /// (cooldown elapsed, if any).
+    pub fn has_disconnected_boards_ready(&self) -> bool {
+        let now = now_ms();
+        self.map.values().any(|info| {
+            info.sync_status == BoardSyncStatus::Disconnected
+                && info.next_retry_at.is_none_or(|at| now >= at)
+        })
+    }
+
+    /// Schedule a backoff retry for `owner_key` after a `not found` or failed
+    /// subscription. Returns `Some(delay_ms)` when a retry was scheduled, or
+    /// `None` if the board hit `MAX_CONSECUTIVE_REPUTS` and was paused in `Error`.
+    pub fn schedule_retry_with_backoff(
+        &mut self,
+        owner_key: &KeySetId,
+        initial_delay_ms: u64,
+    ) -> Option<u64> {
+        self.schedule_retry_with_backoff_at(owner_key, initial_delay_ms, now_ms())
+    }
+
+    fn schedule_retry_with_backoff_at(
+        &mut self,
+        owner_key: &KeySetId,
+        initial_delay_ms: u64,
+        current_time: f64,
+    ) -> Option<u64> {
+        let info = self.map.get_mut(owner_key)?;
+        if info.reput_attempts >= MAX_CONSECUTIVE_REPUTS {
+            info.sync_status = BoardSyncStatus::Error(
+                "Sync paused after repeated retries — click Retry to try again".to_string(),
+            );
+            info.subscribing_since = None;
+            info.in_flight_state = None;
+            info.sent_revision = None;
+            info.next_retry_at = None;
+            return None;
+        }
+        let delay_ms = retry_backoff_ms(initial_delay_ms, info.reput_attempts);
+        info.reput_attempts = info.reput_attempts.saturating_add(1);
+        info.sync_status = BoardSyncStatus::Disconnected;
+        info.subscribing_since = None;
+        info.in_flight_state = None;
+        info.sent_revision = None;
+        info.next_retry_at = Some(current_time + delay_ms as f64);
+        Some(delay_ms)
+    }
+
+    /// Clear retry counters/cooldowns for all boards after a fresh WebSocket reconnect.
+    pub fn reset_all_retries_on_reconnect(&mut self) {
+        for info in self.map.values_mut() {
+            info.reput_attempts = 0;
+            info.next_retry_at = None;
+        }
+    }
+
+    /// Clear retry counters/cooldown for one board (used by manual Retry).
+    pub fn reset_retries_for_board(&mut self, owner_key: &KeySetId) {
+        if let Some(info) = self.map.get_mut(owner_key) {
+            info.reput_attempts = 0;
+            info.next_retry_at = None;
+        }
+    }
+
+    /// Next delay (ms) until either a `Subscribing` board hits its backoff timeout
+    /// or a cooled-down `Disconnected` board becomes eligible to retry.
+    pub fn next_reput_check_delay_ms(&self) -> Option<u64> {
+        let now = now_ms();
+        let mut earliest: Option<u64> = None;
+        for info in self.map.values() {
+            let candidate = match info.sync_status {
+                BoardSyncStatus::Subscribing => info.subscribing_since.map(|started| {
+                    let timeout = reput_backoff_ms(info.reput_attempts) as f64;
+                    let remaining = (started + timeout - now).max(1_000.0);
+                    (remaining as u64).saturating_add(1_000)
+                }),
+                BoardSyncStatus::Disconnected => info.next_retry_at.map(|at| {
+                    let remaining = (at - now).max(1_000.0);
+                    (remaining as u64).saturating_add(500)
+                }),
+                _ => None,
+            };
+            if let Some(ms) = candidate {
+                earliest = Some(earliest.map_or(ms, |cur| cur.min(ms)));
+            }
+        }
+        earliest
     }
 
     /// True while a local change has not been confirmed by the node.
@@ -247,9 +373,13 @@ impl SyncInfo {
     }
 
     pub fn boards_awaiting_subscription(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
-        let mut boards_awaiting_subscription = HashMap::new();
+        let mut eligible: Vec<(KeySetId, ChatBoardStateV1)> = Vec::new();
+        let mut timed_out_retry: Vec<KeySetId> = Vec::new();
+        let mut timed_out_exhausted: Vec<KeySetId> = Vec::new();
         let boards = BOARDS.peek();
+        let current_board_key = CURRENT_BOARD.peek().owner_key;
         let current_time = now_ms();
+        let mut active_subscribing = 0usize;
 
         for (key, board_data) in boards.map.iter() {
             // A read-only visitor never puts its empty state: the board is
@@ -271,36 +401,97 @@ impl SyncInfo {
 
             let sync_info = self.map.get(key).unwrap();
 
-            // Add board to awaiting list if it's disconnected
+            // Add board to awaiting list if it's disconnected and cooldown elapsed.
             if sync_info.sync_status == BoardSyncStatus::Disconnected {
-                boards_awaiting_subscription
-                    .insert(*key, slim_root_state(&board_data.board_state));
+                if sync_info
+                    .next_retry_at
+                    .is_none_or(|retry_at| current_time >= retry_at)
+                {
+                    eligible.push((*key, slim_root_state(&board_data.board_state)));
+                }
+                continue;
             }
 
-            // Check for subscription timeout - if subscribing for longer than REPUT_DELAY_MS,
-            // reset to Disconnected to trigger a re-PUT
+            // Check for subscription timeout using exponential backoff; cap total
+            // consecutive retries so a stuck contract cannot storm the node forever.
             if sync_info.sync_status == BoardSyncStatus::Subscribing {
+                let timeout_ms = reput_backoff_ms(sync_info.reput_attempts) as f64;
                 if let Some(started_at) = sync_info.subscribing_since {
                     let elapsed_ms = current_time - started_at;
-                    if elapsed_ms >= REPUT_DELAY_MS as f64 {
-                        warn!(
-                            "Subscription timeout for board {:?} after {:.1}s - will re-PUT contract",
-                            MemberId::from(*key),
-                            elapsed_ms / 1000.0
-                        );
-                        // Reset to disconnected to trigger re-PUT
-                        // We can't modify the map while iterating, so collect for later
-                        boards_awaiting_subscription
-                            .insert(*key, slim_root_state(&board_data.board_state));
+                    if elapsed_ms >= timeout_ms {
+                        if sync_info.reput_attempts >= MAX_CONSECUTIVE_REPUTS {
+                            warn!(
+                                "Subscription timeout for board {:?} after {:.1}s ({} retries exhausted) — pausing automatic re-PUT",
+                                MemberId::from(*key),
+                                elapsed_ms / 1000.0,
+                                sync_info.reput_attempts
+                            );
+                            timed_out_exhausted.push(*key);
+                        } else {
+                            warn!(
+                                "Subscription timeout for board {:?} after {:.1}s (attempt {}/{}) - will re-PUT contract",
+                                MemberId::from(*key),
+                                elapsed_ms / 1000.0,
+                                sync_info.reput_attempts + 1,
+                                MAX_CONSECUTIVE_REPUTS
+                            );
+                            timed_out_retry.push(*key);
+                            eligible.push((*key, slim_root_state(&board_data.board_state)));
+                        }
+                        continue;
                     }
+                }
+                active_subscribing += 1;
+            }
+        }
+
+        for key in &timed_out_exhausted {
+            if let Some(sync_info) = self.map.get_mut(key) {
+                sync_info.sync_status = BoardSyncStatus::Error(
+                    "Sync timed out after repeated retries — click Retry to try again".to_string(),
+                );
+                sync_info.subscribing_since = None;
+                sync_info.in_flight_state = None;
+                sync_info.sent_revision = None;
+                sync_info.next_retry_at = None;
+            }
+        }
+
+        // Prioritize the currently active board first so it never waits behind
+        // background boards when MAX_CONCURRENT_BOARD_PUTS throttles startup.
+        if let Some(active_key) = current_board_key {
+            if let Some(pos) = eligible.iter().position(|(k, _)| *k == active_key) {
+                if pos > 0 {
+                    let item = eligible.remove(pos);
+                    eligible.insert(0, item);
                 }
             }
         }
 
-        // Now update the status for timed-out boards
-        for key in boards_awaiting_subscription.keys() {
-            if let Some(sync_info) = self.map.get_mut(key) {
+        let available_slots = MAX_CONCURRENT_BOARD_PUTS.saturating_sub(active_subscribing);
+        let mut boards_awaiting_subscription = HashMap::new();
+        for (key, state) in eligible.into_iter().take(available_slots) {
+            if let Some(sync_info) = self.map.get_mut(&key) {
+                if timed_out_retry.contains(&key) {
+                    sync_info.reput_attempts = sync_info.reput_attempts.saturating_add(1);
+                }
                 if sync_info.sync_status == BoardSyncStatus::Subscribing {
+                    sync_info.sync_status = BoardSyncStatus::Disconnected;
+                    sync_info.subscribing_since = None;
+                    sync_info.in_flight_state = None;
+                    sync_info.sent_revision = None;
+                }
+                sync_info.next_retry_at = None;
+            }
+            boards_awaiting_subscription.insert(key, state);
+        }
+
+        // Any timed-out board that did not fit into this concurrency batch still
+        // transitions to Disconnected so the next batch picks it up once a slot frees.
+        for key in &timed_out_retry {
+            if !boards_awaiting_subscription.contains_key(key) {
+                if let Some(sync_info) = self.map.get_mut(key) {
+                    sync_info.reput_attempts = sync_info.reput_attempts.saturating_add(1);
                     sync_info.sync_status = BoardSyncStatus::Disconnected;
                     sync_info.subscribing_since = None;
                     sync_info.in_flight_state = None;
@@ -459,7 +650,10 @@ impl SyncInfo {
 /// Resetting to `Disconnected` makes `ProcessBoards` send the whole state with
 /// a PUT; that also recovers boards that never finished subscribing.
 pub fn retry_board_sync(owner_key: KeySetId) {
+    let contract_id = *owner_vk_to_contract_key(&owner_key).id();
+    crate::components::app::put_guard::clear_contract(&contract_id);
     SYNC_INFO.with_mut(|info| {
+        info.reset_retries_for_board(&owner_key);
         info.update_sync_status(&owner_key, BoardSyncStatus::Disconnected);
     });
     crate::components::app::mark_needs_sync(owner_key);
@@ -575,5 +769,46 @@ mod tests {
         info.mark_acked(&board);
         assert_eq!(info.last_synced_state(&board), Some(slim_root_state(&modified)));
         assert!(!info.has_unacked(&board));
+    }
+
+    #[test]
+    fn retry_backoff_scales_and_caps_then_pauses_after_max_attempts() {
+        let mut info = SyncInfo::new();
+        let b = board();
+        info.register_new_board(b);
+
+        let mut delays = Vec::new();
+        for i in 0..MAX_CONSECUTIVE_REPUTS {
+            let d = info
+                .schedule_retry_with_backoff_at(&b, 15_000, 1_000.0 + (i as f64) * 100.0)
+                .expect("should schedule retry under cap");
+            delays.push(d);
+            assert_eq!(info.sync_status_of(&b), Some(BoardSyncStatus::Disconnected));
+        }
+        assert_eq!(delays, vec![15_000, 30_000, 60_000, 120_000, 240_000]);
+
+        // Attempt beyond MAX_CONSECUTIVE_REPUTS transitions to Error and stops retrying.
+        assert_eq!(
+            info.schedule_retry_with_backoff_at(&b, 15_000, 500_000.0),
+            None
+        );
+        assert!(matches!(
+            info.sync_status_of(&b),
+            Some(BoardSyncStatus::Error(_))
+        ));
+
+        // Reconnect / ACK / manual reset clears the counter cleanly.
+        info.reset_retries_for_board(&b);
+        assert_eq!(
+            info.schedule_retry_with_backoff_at(&b, 15_000, 600_000.0),
+            Some(15_000)
+        );
+    }
+
+    #[test]
+    fn reput_backoff_caps_at_reput_max_delay() {
+        assert_eq!(reput_backoff_ms(0), REPUT_DELAY_MS);
+        assert_eq!(reput_backoff_ms(1), (REPUT_DELAY_MS * 2).min(REPUT_MAX_DELAY_MS));
+        assert_eq!(reput_backoff_ms(5), REPUT_MAX_DELAY_MS);
     }
 }
