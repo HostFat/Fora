@@ -3252,6 +3252,7 @@ mod page_tests {
                 token: None,
                 join_proof: None,
                 board_config: None,
+                grandfathered_proof: None,
             },
             joined_at: 500,
         };
@@ -4999,6 +5000,7 @@ mod page_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 50,
             },

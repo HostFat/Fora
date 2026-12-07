@@ -26,15 +26,26 @@ use crate::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Fixed number of deterministic member buckets per board.
-pub const MEMBER_SHARD_COUNT: u16 = 64;
-/// Hard cap on entries in one shard, enforced by the contract.
+pub use crate::board_state::identity_proof::{member_shard_bucket, MEMBER_SHARD_COUNT};
+/// Hard cap on entries in one shard page, enforced by the contract.
 pub const MAX_MEMBERS_PER_SHARD: usize = 400;
+/// 50/50 slot reservation: open-join (unpromoted) entries may occupy at most
+/// half of a shard page so a PoW flood can never crowd out invited or promoted
+/// full members.
+pub const MAX_OPEN_JOIN_PER_SHARD: usize = 200;
+/// Maximum number of shard pages per bucket (`64 * 400 * 1_000 = 25.6M` members).
+pub const MAX_MEMBER_SHARD_PAGES: u32 = 1_000;
+/// Maximum number of grandfathered `MemberId`s stored on page 0 of a bucket.
+pub const MAX_GRANDFATHERED_PER_SHARD: usize = 2_000;
 /// Maximum invite-chain depth accepted inside one shard entry.
 pub const MAX_MEMBER_INVITE_CHAIN: usize = 16;
 /// Maximum nested authority proof depth when verifying delegated invite tokens
 /// inside a standalone shard contract.
 const MAX_SHARD_AUTHORITY_DEPTH: u8 = 8;
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
 
 /// Verify that `keys` is a valid hybrid verifying key set bound to the
 /// 32-byte `expected_owner: KeySetId` from contract parameters.
@@ -74,21 +85,33 @@ pub fn merge_owner_keys(
     Ok(false)
 }
 
-/// Deterministic bucket index for a member id.
-pub fn member_shard_bucket(member_id: &MemberId) -> u16 {
-    let digest = blake3::hash(member_id.as_bytes());
-    let prefix = u16::from_le_bytes([digest.as_bytes()[0], digest.as_bytes()[1]]);
-    prefix % MEMBER_SHARD_COUNT
-}
-
-/// Contract parameters for one member shard of a board.
+/// Contract parameters for one member shard (bucket + optional page) of a board.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct MemberShardParametersV1 {
     pub owner: KeySetId,
     pub bucket: u16,
+    /// Zero-based overflow page within `bucket` (`0` for normal boards).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub page: u32,
 }
 
 impl MemberShardParametersV1 {
+    pub fn new(owner: KeySetId, bucket: u16) -> Self {
+        Self {
+            owner,
+            bucket,
+            page: 0,
+        }
+    }
+
+    pub fn with_page(owner: KeySetId, bucket: u16, page: u32) -> Self {
+        Self {
+            owner,
+            bucket,
+            page,
+        }
+    }
+
     pub fn owner_id(&self) -> MemberId {
         self.owner.to_member_id()
     }
@@ -99,6 +122,13 @@ impl MemberShardParametersV1 {
                 "member shard bucket {} out of range (max {})",
                 self.bucket,
                 MEMBER_SHARD_COUNT - 1
+            ));
+        }
+        if self.page >= MAX_MEMBER_SHARD_PAGES {
+            return Err(format!(
+                "member shard page {} out of range (max {})",
+                self.page,
+                MAX_MEMBER_SHARD_PAGES - 1
             ));
         }
         Ok(())
@@ -128,6 +158,10 @@ pub struct MemberShardEntryV1 {
     /// entry independently inside a standalone shard or topic contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_config: Option<AuthorizedConfigurationV1>,
+    /// Optional BLAKE3 Merkle inclusion proof proving this open-join member is
+    /// included in `Configuration::open_join_grandfathered_roots[bucket]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grandfathered_proof: Option<crate::board_state::identity_proof::OpenJoinMerkleProofV1>,
 }
 
 /// Self-contained cryptographic proof that a member belongs to `board_owner`,
@@ -766,6 +800,7 @@ impl MemberShardEntryV1 {
                     &self.member,
                     open_join,
                     self.board_config.as_ref(),
+                    self.grandfathered_proof.as_ref(),
                     founding_owner,
                     owner_epochs,
                 );
@@ -818,6 +853,11 @@ impl MemberShardEntryV1 {
                         current,
                         open_join,
                         self.board_config.as_ref(),
+                        if current_id == member_id {
+                            self.grandfathered_proof.as_ref()
+                        } else {
+                            None
+                        },
                         founding_owner,
                         owner_epochs,
                     );
@@ -1081,10 +1121,20 @@ impl MemberShardEntryV1 {
         )
     }
 
+    /// True when this entry is an unpromoted self-signed open-join member
+    /// (subject to the 50/50 open-join slot cap and epoch/Merkle retention).
+    pub fn is_self_open_join(&self) -> bool {
+        self.member.member.invited_by == self.member.member.id()
+            && self.member.member.join_proof.is_none()
+            && self.invite_token.is_none()
+            && self.member.member.open_join.is_some()
+    }
+
     fn verify_open_join_member(
         member: &AuthorizedMember,
         cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
         board_config: Option<&AuthorizedConfigurationV1>,
+        grandfathered_proof: Option<&crate::board_state::identity_proof::OpenJoinMerkleProofV1>,
         founding_owner: &VerifyingKeySet,
         owner_epochs: &[OwnerEpoch],
     ) -> Result<(), String> {
@@ -1126,18 +1176,12 @@ impl MemberShardEntryV1 {
             .verify_signature_with_algs(&member.member.member_vk, &required_algs)
             .map_err(|error| format!("invalid open-joined member signature: {error}"))?;
 
-        if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
-            return Err("open join is only allowed on public boards".to_string());
-        }
-        if !cfg.open_join_enabled {
-            return Err("open join is not enabled in the signed board configuration".to_string());
-        }
-
-        cred.verify_against_policy(
+        let board_owner = identity_key_set_id(founding_owner);
+        cred.verify_open_join_admission(
+            &board_owner,
             &member.member.id(),
-            cfg.min_identity_pow_bits,
-            cfg.ghostkey_bypass_min_usd,
-            cfg.ghostkey_only_join,
+            cfg,
+            grandfathered_proof,
         )?;
         Ok(())
     }
@@ -1150,6 +1194,18 @@ pub struct MemberShardStateV1 {
     pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<MemberShardEntryV1>,
+    /// Founding-to-current ownership transfer chain used to verify
+    /// `board_config` updates on post-transfer boards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+    /// Latest owner-signed board configuration pushed to this shard. Drives
+    /// deterministic purging of revoked/closed open-join entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config: Option<AuthorizedConfigurationV1>,
+    /// Canonical sorted unique `MemberId`s in `params.bucket` whose BLAKE3
+    /// Merkle root matches `board_config.open_join_grandfathered_roots[bucket]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grandfathered_ids: Vec<MemberId>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -1158,26 +1214,160 @@ pub struct MemberShardDeltaV1 {
     pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<MemberShardEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config: Option<AuthorizedConfigurationV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grandfathered_ids: Vec<MemberId>,
 }
 
-fn entry_tie(e: &MemberShardEntryV1) -> ([u8; 32], [u8; 32]) {
+/// Canonical per-member tie-breaker: full/promoted entries (`priority = 0`)
+/// strictly beat self-signed open-join entries (`priority = 1`).
+fn entry_tie(e: &MemberShardEntryV1) -> (u8, [u8; 32], [u8; 32]) {
+    let priority = if e.is_self_open_join() { 1u8 } else { 0u8 };
     let sig = sig_tie_hash(&e.member.signature);
     let mut bytes = Vec::new();
     let _ = ciborium::ser::into_writer(e, &mut bytes);
-    (sig, *blake3::hash(&bytes).as_bytes())
+    (priority, sig, *blake3::hash(&bytes).as_bytes())
+}
+
+fn shard_config_rank(
+    auth_cfg: &AuthorizedConfigurationV1,
+    owner_epochs: &[OwnerEpoch],
+) -> (u32, u32, [u8; 32]) {
+    let cfg_ms = system_time_ms(auth_cfg.configuration.updated_at);
+    let epoch_idx = owner_epochs
+        .iter()
+        .rposition(|e| e.valid_from <= cfg_ms)
+        .unwrap_or(0) as u32;
+    (
+        epoch_idx,
+        auth_cfg.configuration.configuration_version,
+        sig_tie_hash(&auth_cfg.signature),
+    )
+}
+
+fn verify_shard_board_config(
+    auth_cfg: &AuthorizedConfigurationV1,
+    founding_owner: &VerifyingKeySet,
+    owner_epochs: &[OwnerEpoch],
+) -> Result<(), String> {
+    let cfg = &auth_cfg.configuration;
+    if cfg.owner_member_id != MemberId::from(founding_owner) {
+        return Err("member shard board_config belongs to another board".to_string());
+    }
+    cfg.validate()?;
+    let required_algs = cfg.required_sig_algs()?;
+    let cfg_ms = system_time_ms(cfg.updated_at);
+    let owner_at_cfg = owner_key_at_epochs(owner_epochs, cfg_ms)
+        .ok_or_else(|| "ownership epochs are empty".to_string())?;
+    verify_struct_with_algs(
+        SIGNING_DOMAIN_BOARD,
+        &auth_cfg.configuration,
+        &auth_cfg.signature,
+        owner_at_cfg,
+        &required_algs,
+    )
+    .map_err(|error| format!("invalid member shard board_config signature: {error}"))
+}
+
+fn verify_grandfathered_ids(
+    ids: &[MemberId],
+    bucket: u16,
+    board_config: Option<&AuthorizedConfigurationV1>,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if ids.len() > MAX_GRANDFATHERED_PER_SHARD {
+        return Err(format!(
+            "grandfathered_ids exceeds cap: {} > {}",
+            ids.len(),
+            MAX_GRANDFATHERED_PER_SHARD
+        ));
+    }
+    if ids.windows(2).any(|pair| pair[0].as_bytes() >= pair[1].as_bytes()) {
+        return Err("grandfathered_ids must be strictly sorted and deduplicated".to_string());
+    }
+    for id in ids {
+        if member_shard_bucket(id) != bucket {
+            return Err("grandfathered_ids contains a member from another bucket".to_string());
+        }
+    }
+    let expected_root = board_config
+        .and_then(|c| c.configuration.open_join_grandfathered_roots.get(&bucket))
+        .ok_or_else(|| {
+            "grandfathered_ids present without matching open_join_grandfathered_roots entry"
+                .to_string()
+        })?;
+    let actual_root = crate::board_state::identity_proof::compute_open_join_merkle_root(ids);
+    if actual_root.as_ref() != Some(expected_root) {
+        return Err("grandfathered_ids Merkle root does not match signed board_config".to_string());
+    }
+    Ok(())
+}
+
+fn open_join_entry_retained_under_config(
+    entry: &MemberShardEntryV1,
+    params: &MemberShardParametersV1,
+    auth_cfg: &AuthorizedConfigurationV1,
+    grandfathered_ids: &[MemberId],
+) -> bool {
+    if !entry.is_self_open_join() {
+        return true;
+    }
+    let cfg = &auth_cfg.configuration;
+    if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
+        return false;
+    }
+    let id = entry.member_id();
+    if let Some(root) = cfg.open_join_grandfathered_roots.get(&params.bucket) {
+        if !grandfathered_ids.is_empty()
+            && grandfathered_ids
+                .binary_search_by_key(id.as_bytes(), |m| *m.as_bytes())
+                .is_ok()
+        {
+            return true;
+        }
+        if entry.grandfathered_proof.as_ref().is_some_and(|proof| {
+            crate::board_state::identity_proof::verify_open_join_merkle_proof(root, &id, proof)
+        }) {
+            return true;
+        }
+    }
+    let Some(cred) = &entry.member.member.open_join else {
+        return false;
+    };
+    cred.verify_open_join_admission(
+        &params.owner,
+        &id,
+        cfg,
+        entry.grandfathered_proof.as_ref(),
+    )
+    .is_ok()
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct MemberShardSummaryV1 {
     #[serde(default)]
     pub has_owner_keys: bool,
-    /// Map from `MemberId` to canonical `entry_tie` `(sig_tie_hash, cbor_blake3)`
-    /// so concurrent entries for the same member converge directionally over delta sync.
+    /// Map from `MemberId` to canonical `entry_tie` `(priority, sig_tie_hash, cbor_blake3)`
+    /// so promoted entries beat open-join entries and concurrent records converge.
     #[serde(default)]
-    pub member_ties: BTreeMap<MemberId, ([u8; 32], [u8; 32])>,
-    /// Maximum retained `MemberId` when the shard is at `MAX_MEMBERS_PER_SHARD`.
+    pub member_ties: BTreeMap<MemberId, (u8, [u8; 32], [u8; 32])>,
+    /// Maximum retained full-member `MemberId` when full members reach `MAX_MEMBERS_PER_SHARD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<MemberId>,
+    /// Maximum retained open-join `MemberId` when open-join slots are at cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_join_retention_floor: Option<MemberId>,
+    /// Rank of `board_config` currently held by this peer (`(owner_epoch, version, sig_hash)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config_rank: Option<(u32, u32, [u8; 32])>,
+    /// True when `grandfathered_ids` is already populated for the current root.
+    #[serde(default)]
+    pub has_grandfathered_ids: bool,
 }
 
 impl MemberShardStateV1 {
@@ -1193,6 +1383,32 @@ impl MemberShardStateV1 {
                 MAX_MEMBERS_PER_SHARD
             ));
         }
+        let open_join_count = self
+            .entries
+            .iter()
+            .filter(|e| e.is_self_open_join())
+            .count();
+        if open_join_count > MAX_OPEN_JOIN_PER_SHARD {
+            return Err(format!(
+                "member shard open-join entries exceed 50/50 cap: {} > {}",
+                open_join_count, MAX_OPEN_JOIN_PER_SHARD
+            ));
+        }
+        if let Some(auth_cfg) = &self.board_config {
+            let owner_keys = self
+                .owner_keys
+                .as_ref()
+                .ok_or_else(|| "member shard board_config requires founding owner_keys".to_string())?;
+            let owner_epochs = verify_ownership_epochs(owner_keys, &self.ownership_transfers)?;
+            verify_shard_board_config(auth_cfg, owner_keys, &owner_epochs)?;
+        } else if !self.grandfathered_ids.is_empty() {
+            return Err("grandfathered_ids requires board_config".to_string());
+        }
+        verify_grandfathered_ids(
+            &self.grandfathered_ids,
+            params.bucket,
+            self.board_config.as_ref(),
+        )?;
         if self.entries.is_empty() {
             return Ok(());
         }
@@ -1206,6 +1422,19 @@ impl MemberShardStateV1 {
                 return Err("duplicate member in member shard".to_string());
             }
             entry.verify(params, owner_keys)?;
+            if let Some(auth_cfg) = &self.board_config {
+                if !open_join_entry_retained_under_config(
+                    entry,
+                    params,
+                    auth_cfg,
+                    &self.grandfathered_ids,
+                ) {
+                    return Err(
+                        "member shard contains an open-join entry invalidated by board_config"
+                            .to_string(),
+                    );
+                }
+            }
         }
         MembersV1::verify_unique_external_credentials(self.entries.iter().map(|e| &e.member))?;
         if self
@@ -1218,11 +1447,11 @@ impl MemberShardStateV1 {
         Ok(())
     }
 
-    /// Apply a delta verifying only the incoming entries. Existing entries are
-    /// already verified; duplicate member ids and duplicate external credentials
-    /// (GhostKey / Viso) are resolved deterministically and union exceeding
-    /// `MAX_MEMBERS_PER_SHARD` is capped deterministically (lowest `MemberId`
-    /// bytes) for total, convergent merges.
+    /// Apply a delta verifying only incoming changes. Enforces promotion
+    /// priority (full/promoted entries replace open-join entries for the same
+    /// `MemberId`), deterministic purging of revoked/closed open-join entries
+    /// under the latest owner-signed `board_config`, and 50/50 slot reservation
+    /// (`MAX_OPEN_JOIN_PER_SHARD = 200` out of `MAX_MEMBERS_PER_SHARD = 400`).
     pub fn apply_delta(
         &mut self,
         params: &MemberShardParametersV1,
@@ -1231,6 +1460,80 @@ impl MemberShardStateV1 {
         params.verify()?;
         let mut next_owner_keys = self.owner_keys.clone();
         merge_owner_keys(&mut next_owner_keys, &delta.owner_keys, &params.owner)?;
+
+        let mut next_transfers = self.ownership_transfers.clone();
+        let mut next_board_config = self.board_config.clone();
+        let mut next_grandfathered_ids = self.grandfathered_ids.clone();
+
+        if delta.board_config.is_some() || !delta.ownership_transfers.is_empty() {
+            let owner_keys = next_owner_keys
+                .as_ref()
+                .ok_or_else(|| "member shard board_config delta requires founding owner_keys".to_string())?;
+            let merged_transfers = if delta.ownership_transfers.len() > next_transfers.len() {
+                let _ = verify_ownership_epochs(owner_keys, &delta.ownership_transfers)?;
+                delta.ownership_transfers.clone()
+            } else {
+                next_transfers.clone()
+            };
+            let owner_epochs = verify_ownership_epochs(owner_keys, &merged_transfers)?;
+            next_transfers = merged_transfers;
+            if let Some(incoming_cfg) = &delta.board_config {
+                verify_shard_board_config(incoming_cfg, owner_keys, &owner_epochs)?;
+                let take_incoming = match &next_board_config {
+                    None => true,
+                    Some(cur) => {
+                        shard_config_rank(incoming_cfg, &owner_epochs)
+                            > shard_config_rank(cur, &owner_epochs)
+                    }
+                };
+                if take_incoming {
+                    next_board_config = Some(incoming_cfg.clone());
+                }
+            }
+        }
+
+        // Reconcile `grandfathered_ids` against the winning `next_board_config`.
+        let expected_root = next_board_config
+            .as_ref()
+            .and_then(|c| c.configuration.open_join_grandfathered_roots.get(&params.bucket))
+            .copied();
+        match expected_root {
+            None => {
+                next_grandfathered_ids.clear();
+            }
+            Some(root) => {
+                if !delta.grandfathered_ids.is_empty() {
+                    let canonical = crate::board_state::identity_proof::canonical_sorted_member_ids(
+                        &delta.grandfathered_ids,
+                    );
+                    if verify_grandfathered_ids(
+                        &canonical,
+                        params.bucket,
+                        next_board_config.as_ref(),
+                    )
+                    .is_ok()
+                    {
+                        next_grandfathered_ids = canonical;
+                    } else if delta.board_config.is_some()
+                        && next_board_config.as_ref() == delta.board_config.as_ref()
+                    {
+                        // Delta carried the winning config with an invalid grandfathered list.
+                        verify_grandfathered_ids(
+                            &delta.grandfathered_ids,
+                            params.bucket,
+                            next_board_config.as_ref(),
+                        )?;
+                    }
+                }
+                if !next_grandfathered_ids.is_empty()
+                    && crate::board_state::identity_proof::compute_open_join_merkle_root(
+                        &next_grandfathered_ids,
+                    ) != Some(root)
+                {
+                    next_grandfathered_ids.clear();
+                }
+            }
+        }
 
         let mut by_id: std::collections::BTreeMap<[u8; 32], MemberShardEntryV1> = self
             .entries
@@ -1260,12 +1563,57 @@ impl MemberShardStateV1 {
             }
         }
 
-        // Enforce GhostKey & Viso uniqueness deterministically across the shard
-        // in canonical MemberId order (lowest MemberId wins on concurrent collision).
+        // Purge any open-join entries invalidated by the authoritative board_config.
+        if let Some(auth_cfg) = &next_board_config {
+            by_id.retain(|_, entry| {
+                open_join_entry_retained_under_config(
+                    entry,
+                    params,
+                    auth_cfg,
+                    &next_grandfathered_ids,
+                )
+            });
+        }
+
+        // Enforce GhostKey & Viso uniqueness deterministically (full/promoted
+        // members claim credentials first, then open-join in canonical MemberId
+        // order) and enforce 50/50 slot reservation.
         let mut seen_ghostkeys: HashSet<[u8; 8]> = HashSet::new();
         let mut seen_visos: HashSet<[u8; 32]> = HashSet::new();
-        let mut deduped = Vec::with_capacity(by_id.len().min(MAX_MEMBERS_PER_SHARD));
+        let mut full_entries = Vec::new();
+        let mut open_join_candidates = Vec::new();
+
         for entry in by_id.into_values() {
+            if entry.is_self_open_join() {
+                open_join_candidates.push(entry);
+            } else {
+                if let Some(oj) = &entry.member.member.open_join {
+                    let gk = oj.ghostkey_fingerprint_if_valid();
+                    let vp = oj.viso_pk().map(|k| k.to_bytes());
+                    if gk.is_some_and(|fp| seen_ghostkeys.contains(&fp))
+                        || vp.is_some_and(|pk| seen_visos.contains(&pk))
+                    {
+                        continue;
+                    }
+                    if let Some(fp) = gk {
+                        seen_ghostkeys.insert(fp);
+                    }
+                    if let Some(pk) = vp {
+                        seen_visos.insert(pk);
+                    }
+                }
+                if full_entries.len() < MAX_MEMBERS_PER_SHARD {
+                    full_entries.push(entry);
+                }
+            }
+        }
+
+        let open_join_cap = MAX_OPEN_JOIN_PER_SHARD.min(MAX_MEMBERS_PER_SHARD - full_entries.len());
+        let mut open_join_entries = Vec::with_capacity(open_join_candidates.len().min(open_join_cap));
+        for entry in open_join_candidates {
+            if open_join_entries.len() >= open_join_cap {
+                break;
+            }
             if let Some(oj) = &entry.member.member.open_join {
                 let gk = oj.ghostkey_fingerprint_if_valid();
                 let vp = oj.viso_pk().map(|k| k.to_bytes());
@@ -1281,26 +1629,49 @@ impl MemberShardStateV1 {
                     seen_visos.insert(pk);
                 }
             }
-            deduped.push(entry);
-            if deduped.len() >= MAX_MEMBERS_PER_SHARD {
-                break;
-            }
+            open_join_entries.push(entry);
         }
 
+        let mut deduped = Vec::with_capacity(full_entries.len() + open_join_entries.len());
+        deduped.extend(full_entries);
+        deduped.extend(open_join_entries);
+        deduped.compact_sort_by_key(|e| *e.member_id().as_bytes());
+
         self.owner_keys = next_owner_keys;
+        self.ownership_transfers = next_transfers;
+        self.board_config = next_board_config;
+        self.grandfathered_ids = next_grandfathered_ids;
         self.entries = deduped;
         Ok(())
     }
 
     pub fn summarize(&self) -> MemberShardSummaryV1 {
-        let retention_floor = if self.entries.len() >= MAX_MEMBERS_PER_SHARD {
+        let full_count = self.entries.iter().filter(|e| !e.is_self_open_join()).count();
+        let open_join_count = self.entries.len() - full_count;
+        let retention_floor = if full_count >= MAX_MEMBERS_PER_SHARD {
             self.entries
                 .iter()
+                .filter(|e| !e.is_self_open_join())
                 .map(MemberShardEntryV1::member_id)
                 .max_by_key(|id| *id.as_bytes())
         } else {
             None
         };
+        let open_join_cap = MAX_OPEN_JOIN_PER_SHARD.min(MAX_MEMBERS_PER_SHARD - full_count);
+        let open_join_retention_floor = if open_join_count >= open_join_cap {
+            self.entries
+                .iter()
+                .filter(|e| e.is_self_open_join())
+                .map(MemberShardEntryV1::member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
+        let board_config_rank = self.board_config.as_ref().and_then(|cfg| {
+            let owner_keys = self.owner_keys.as_ref()?;
+            let epochs = verify_ownership_epochs(owner_keys, &self.ownership_transfers).ok()?;
+            Some(shard_config_rank(cfg, &epochs))
+        });
         MemberShardSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
             member_ties: self
@@ -1309,6 +1680,9 @@ impl MemberShardStateV1 {
                 .map(|entry| (entry.member_id(), entry_tie(entry)))
                 .collect(),
             retention_floor,
+            open_join_retention_floor,
+            board_config_rank,
+            has_grandfathered_ids: !self.grandfathered_ids.is_empty(),
         }
     }
 
@@ -1316,6 +1690,19 @@ impl MemberShardStateV1 {
         let owner_keys = (!summary.has_owner_keys)
             .then(|| self.owner_keys.clone())
             .flatten();
+        let my_rank = self.board_config.as_ref().and_then(|cfg| {
+            let owner_keys = self.owner_keys.as_ref()?;
+            let epochs = verify_ownership_epochs(owner_keys, &self.ownership_transfers).ok()?;
+            Some(shard_config_rank(cfg, &epochs))
+        });
+        let send_config = match (my_rank, summary.board_config_rank) {
+            (Some(mine), Some(theirs)) => mine > theirs,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let send_grandfathered = !self.grandfathered_ids.is_empty()
+            && (send_config || (!summary.has_grandfathered_ids && my_rank == summary.board_config_rank));
+
         let missing: Vec<MemberShardEntryV1> = self
             .entries
             .iter()
@@ -1324,7 +1711,13 @@ impl MemberShardStateV1 {
                 if let Some(peer_tie) = summary.member_ties.get(&id) {
                     return entry_tie(entry) < *peer_tie;
                 }
-                if let Some(max_id) = summary.retention_floor {
+                if entry.is_self_open_join() {
+                    if let Some(max_oj) = summary.open_join_retention_floor {
+                        if id.as_bytes() > max_oj.as_bytes() {
+                            return false;
+                        }
+                    }
+                } else if let Some(max_id) = summary.retention_floor {
                     if id.as_bytes() > max_id.as_bytes() {
                         return false;
                     }
@@ -1333,12 +1726,27 @@ impl MemberShardStateV1 {
             })
             .cloned()
             .collect();
-        if owner_keys.is_none() && missing.is_empty() {
+        if owner_keys.is_none() && !send_config && !send_grandfathered && missing.is_empty() {
             None
         } else {
             Some(MemberShardDeltaV1 {
                 owner_keys,
                 entries: missing,
+                ownership_transfers: if send_config {
+                    self.ownership_transfers.clone()
+                } else {
+                    Vec::new()
+                },
+                board_config: if send_config {
+                    self.board_config.clone()
+                } else {
+                    None
+                },
+                grandfathered_ids: if send_grandfathered {
+                    self.grandfathered_ids.clone()
+                } else {
+                    Vec::new()
+                },
             })
         }
     }
@@ -1388,7 +1796,27 @@ pub fn merge_into_members<'a>(
 
     for entry in sorted_entries {
         let id = entry.member_id();
-        if id == current_owner || known.contains(&id) || banned_ids.contains(&id) {
+        if id == current_owner || banned_ids.contains(&id) {
+            continue;
+        }
+        if known.contains(&id) {
+            // If the shard holds a promoted/invited full-member record for an
+            // identity that is currently stored as a self-signed open-join in
+            // `target`, upgrade it in place.
+            if !entry.is_self_open_join() {
+                if let Some(slot) = target
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member.id() == id)
+                {
+                    let slot_is_open_join = slot.member.invited_by == id
+                        && slot.member.join_proof.is_none()
+                        && slot.member.open_join.is_some();
+                    if slot_is_open_join {
+                        *slot = entry.member.clone();
+                    }
+                }
+            }
             continue;
         }
         if entry.member.member.owner_member_id != owner_id {
@@ -1550,6 +1978,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket,
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member,
@@ -1557,6 +1986,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
 
         let mut state = MemberShardStateV1::default();
@@ -1566,6 +1996,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry.clone()],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1579,6 +2010,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: None,
                     entries: vec![entry],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1594,6 +2026,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: wrong_bucket,
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member,
@@ -1601,6 +2034,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
@@ -1609,6 +2043,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry],
+                    ..Default::default()
                 },
             )
             .is_err());
@@ -1634,6 +2069,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_member.member.id()),
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member: bob_member,
@@ -1641,6 +2077,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let mut state = MemberShardStateV1::default();
         state
@@ -1649,6 +2086,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1698,6 +2136,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_id),
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member: bob_member,
@@ -1705,6 +2144,7 @@ mod tests {
             invite_token: Some(token.clone()),
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let mut state = MemberShardStateV1::default();
         state
@@ -1713,6 +2153,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1783,6 +2224,7 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 board_config: None,
+                grandfathered_proof: None,
             },
             MemberShardEntryV1 {
                 member: owner_invited(&owner, &sk2),
@@ -1790,11 +2232,13 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 board_config: None,
+                grandfathered_proof: None,
             },
         ];
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket,
+            page: 0,
         };
 
         let mut peer_a = MemberShardStateV1::default();
@@ -1804,6 +2248,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![bucket_entries[0].clone()],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1814,6 +2259,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: bucket_entries.clone(),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1846,6 +2292,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&attacker_id),
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member: bogus,
@@ -1853,6 +2300,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
@@ -1861,6 +2309,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry],
+                    ..Default::default()
                 },
             )
             .is_err());
@@ -1911,6 +2360,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_id),
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member: bob_member,
@@ -1918,6 +2368,7 @@ mod tests {
             invite_token: Some(forged_token),
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
@@ -1926,6 +2377,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry],
+                    ..Default::default()
                 },
             )
             .is_err());
@@ -2006,10 +2458,12 @@ mod tests {
             invite_token: Some(admin_token),
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let bob_params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_id),
+            page: 0,
         };
         bob_entry
             .verify(&bob_params, &owner_vk)
@@ -2097,10 +2551,12 @@ mod tests {
             invite_token: Some(mgr_token),
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let carol_params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&carol_id),
+            page: 0,
         };
         carol_entry
             .verify(&carol_params, &owner_vk)
@@ -2156,6 +2612,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: founding.key_set_id(),
             bucket: member_shard_bucket(&new_member_id),
+            page: 0,
         };
         let entry = MemberShardEntryV1 {
             member: invited_by_new_owner,
@@ -2163,6 +2620,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: vec![direct_transfer.clone()],
             board_config: None,
+                grandfathered_proof: None,
         };
         entry
             .verify(&params, &founding_vk)
@@ -2222,6 +2680,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: vec![direct_transfer.clone(), succession_transfer.clone()],
             board_config: None,
+                grandfathered_proof: None,
         };
         assert!(
             entry_succ.verify(&params, &founding_vk).is_err(),
@@ -2264,6 +2723,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket,
+            page: 0,
         };
         let make_entry = |sk: &ForaSigningKey| MemberShardEntryV1 {
             member: AuthorizedMember::new(
@@ -2280,6 +2740,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         };
 
         let mut a = MemberShardStateV1::default();
@@ -2288,6 +2749,7 @@ mod tests {
             &MemberShardDeltaV1 {
                 owner_keys: Some(owner.verifying_key()),
                 entries: vec![make_entry(&k0)],
+                    ..Default::default()
             },
         )
         .unwrap();
@@ -2297,6 +2759,7 @@ mod tests {
             &MemberShardDeltaV1 {
                 owner_keys: Some(owner.verifying_key()),
                 entries: vec![make_entry(&k1)],
+                    ..Default::default()
             },
         )
         .unwrap();
@@ -2349,6 +2812,7 @@ mod tests {
             }),
             ghostkey: None,
             joined_at: 1_000,
+            ..Default::default()
         };
         let alice_member = AuthorizedMember::new(
             Member {
@@ -2375,10 +2839,12 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: Some(auth_cfg.clone()),
+                grandfathered_proof: None,
         };
         let shard_params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&alice_id),
+            page: 0,
         };
         entry.verify(&shard_params, &owner_vk).unwrap();
 
@@ -2463,6 +2929,7 @@ mod tests {
                 certificate_pem: "-----BEGIN GHOSTKEY CERTIFICATE-----\nforged\n-----END GHOSTKEY CERTIFICATE-----".to_string(),
             }),
             joined_at: 1_000,
+            ..Default::default()
         };
         let member = AuthorizedMember::new(
             Member {
@@ -2480,10 +2947,12 @@ mod tests {
             invite_token: Some(invite_token.clone()),
             ownership_transfers: Vec::new(),
             board_config: None,
+                grandfathered_proof: None,
         };
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&alice_id),
+            page: 0,
         };
         assert!(
             entry.verify(&params, &owner_vk).is_err(),
@@ -2602,6 +3071,7 @@ mod tests {
         let params = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob.member_id()),
+            page: 0,
         };
         let inviter_member = AuthorizedMember::new(
             Member {
@@ -2629,6 +3099,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         };
         let entry_chain = MemberShardEntryV1 {
             member: AuthorizedMember::new(
@@ -2645,6 +3116,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         };
         let mut peer_a = MemberShardStateV1::default();
         peer_a
@@ -2653,6 +3125,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner_vk.clone()),
                     entries: vec![entry_direct],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2663,6 +3136,7 @@ mod tests {
                 &MemberShardDeltaV1 {
                     owner_keys: Some(owner_vk),
                     entries: vec![entry_chain],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2680,5 +3154,172 @@ mod tests {
         assert_eq!(peer_a, peer_b);
         assert!(peer_a.delta(&peer_b.summarize()).is_none());
         assert!(peer_b.delta(&peer_a.summarize()).is_none());
+    }
+
+    #[test]
+    fn member_shard_pagination_parameters_verify() {
+        let owner = key(1).key_set_id();
+        assert!(MemberShardParametersV1::with_page(owner, 0, 0).verify().is_ok());
+        assert!(MemberShardParametersV1::with_page(owner, 63, MAX_MEMBER_SHARD_PAGES - 1)
+            .verify()
+            .is_ok());
+        assert!(MemberShardParametersV1::with_page(owner, 0, MAX_MEMBER_SHARD_PAGES)
+            .verify()
+            .is_err());
+    }
+
+    #[test]
+    fn member_shard_purges_unapproved_open_join_and_keeps_grandfathered_and_promoted() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        use crate::board_state::identity_proof::{
+            compute_open_join_merkle_root, grind_identity_pow_sync, OpenJoinCredentialV1,
+        };
+        use crate::board_state::privacy::PrivacyMode;
+
+        let owner = key(1);
+        let owner_vk = owner.verifying_key();
+        let owner_id = owner.member_id();
+
+        // Find 3 distinct users in the same bucket: alice (will be grandfathered),
+        // bob (will be promoted to full member), mallory (bot to be purged).
+        let mut same_bucket = Vec::new();
+        let mut seed = 10u32;
+        let target_bucket = 0u16;
+        while same_bucket.len() < 3 {
+            let mut raw = [0u8; 32];
+            raw[..4].copy_from_slice(&seed.to_le_bytes());
+            let sk = ForaSigningKey::from_bytes(&raw);
+            seed += 1;
+            if member_shard_bucket(&sk.member_id()) == target_bucket {
+                same_bucket.push(sk);
+            }
+        }
+        let alice = same_bucket[0].clone();
+        let bob = same_bucket[1].clone();
+        let mallory = same_bucket[2].clone();
+        let params = MemberShardParametersV1::new(owner.key_set_id(), target_bucket);
+
+        let cfg_v1 = AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: owner_id,
+                configuration_version: 2,
+                privacy_mode: PrivacyMode::Public,
+                open_join_enabled: true,
+                min_identity_pow_bits: 4,
+                ..Default::default()
+            },
+            &owner,
+        );
+
+        let make_open_join = |sk: &ForaSigningKey| MemberShardEntryV1 {
+            member: AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner_id,
+                    invited_by: sk.member_id(),
+                    member_vk: sk.verifying_key(),
+                    join_proof: None,
+                    open_join: Some(OpenJoinCredentialV1 {
+                        pow: Some(grind_identity_pow_sync(&sk.member_id(), 4)),
+                        joined_at: 1_000,
+                        ..Default::default()
+                    }),
+                },
+                sk,
+            ),
+            invite_chain: Vec::new(),
+            invite_token: None,
+            ownership_transfers: Vec::new(),
+            board_config: Some(cfg_v1.clone()),
+            grandfathered_proof: None,
+        };
+
+        let mut shard = MemberShardStateV1::default();
+        shard
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    entries: vec![
+                        make_open_join(&alice),
+                        make_open_join(&bob),
+                        make_open_join(&mallory),
+                    ],
+                    board_config: Some(cfg_v1),
+                    ..Default::default()
+                },
+            )
+            .expect("all 3 open-join entries admitted");
+        assert_eq!(shard.entries.len(), 3);
+
+        // Promote Bob to a full owner-invited member: must upgrade Bob in-place!
+        let bob_promoted = MemberShardEntryV1 {
+            member: AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner_id,
+                    invited_by: owner_id,
+                    member_vk: bob.verifying_key(),
+                    join_proof: None,
+                    open_join: None,
+                },
+                &owner,
+            ),
+            invite_chain: Vec::new(),
+            invite_token: None,
+            ownership_transfers: Vec::new(),
+            board_config: None,
+            grandfathered_proof: None,
+        };
+        shard
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    entries: vec![bob_promoted],
+                    ..Default::default()
+                },
+            )
+            .expect("promoting Bob replaces open-join entry");
+        let bob_entry = shard
+            .entries
+            .iter()
+            .find(|e| e.member_id() == bob.member_id())
+            .unwrap();
+        assert!(!bob_entry.is_self_open_join(), "Bob is now a full member");
+
+        // Owner closes open join (Mode C cleanup): grandfathers ONLY Alice (not Mallory),
+        // rotates epoch to 1. Mallory MUST be purged; Alice & Bob survive!
+        let mut roots = BTreeMap::new();
+        roots.insert(
+            target_bucket,
+            compute_open_join_merkle_root(&[alice.member_id()]).unwrap(),
+        );
+        let cfg_v2 = AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: owner_id,
+                configuration_version: 3,
+                privacy_mode: PrivacyMode::Public,
+                open_join_enabled: false,
+                open_join_epoch: 1,
+                open_join_epoch_nonce: Some([0x77u8; 16]),
+                open_join_grandfathered_roots: roots,
+                ..Default::default()
+            },
+            &owner,
+        );
+        shard
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    board_config: Some(cfg_v2),
+                    grandfathered_ids: vec![alice.member_id()],
+                    ..Default::default()
+                },
+            )
+            .expect("cleanup config applies and purges Mallory");
+        shard.verify(&params).expect("purged shard verifies");
+
+        let surviving: HashSet<MemberId> = shard.entries.iter().map(|e| e.member_id()).collect();
+        assert!(surviving.contains(&alice.member_id()), "grandfathered Alice survives");
+        assert!(surviving.contains(&bob.member_id()), "promoted Bob survives");
+        assert!(!surviving.contains(&mallory.member_id()), "unapproved bot Mallory purged");
     }
 }

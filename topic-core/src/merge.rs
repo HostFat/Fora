@@ -523,18 +523,12 @@ pub(crate) fn verify_participant_certificate(
             let auth_cfg = join_cfg
                 .ok_or("an open-joined participant requires an owner-signed board configuration")?;
             let cfg = &auth_cfg.configuration;
-            if cfg.privacy_mode != fora_core::board_state::privacy::PrivacyMode::Public {
-                return Err("open join is only allowed on public boards".to_string());
-            }
-            if !cfg.open_join_enabled {
-                return Err("open join is not enabled on this board".to_string());
-            }
             let member_id = member.id();
-            let verified = open_join.verify_against_policy(
+            let verified = open_join.verify_open_join_admission(
+                &params.board_owner,
                 &member_id,
-                cfg.min_identity_pow_bits,
-                cfg.ghostkey_bypass_min_usd,
-                cfg.ghostkey_only_join,
+                cfg,
+                certificate.grandfathered_proof.as_ref(),
             )?;
             if let Some(gk) = &verified.ghostkey {
                 if is_ghostkey_banned(authority, &gk.fingerprint, member_id, joined_at) {

@@ -26,8 +26,19 @@ pub const MAX_VISO_BASE_BYTES: usize = 256;
 pub const MAX_VISO_CHALLENGE_BYTES: usize = 256;
 
 const IDENTITY_POW_DOMAIN: &[u8] = b"fora-id-pow-v1\0";
+const OPEN_JOIN_EPOCH_POW_DOMAIN: &[u8] = b"fora-oj-epoch-pow-v1\0";
+const OPEN_JOIN_MERKLE_LEAF_DOMAIN: &[u8] = b"fora-oj-leaf-v1\0";
+const OPEN_JOIN_MERKLE_NODE_DOMAIN: &[u8] = b"fora-oj-node-v1\0";
 const POST_POW_DOMAIN: &[u8] = b"fora-post-pow-v1\0";
 const GHOSTKEY_BIND_DOMAIN: &[u8] = b"fora-ghostkey-bind-v1\0";
+
+/// Maximum depth for an open-join grandfathered Merkle inclusion proof
+/// (supports up to 2^16 = 65,536 members in a single bucket).
+pub const MAX_MERKLE_PROOF_DEPTH: usize = 16;
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
 
 const VISO_CONNECT_DOMAIN: &[u8] = b"whoiam-connect-v1";
 const VISO_ANTE_PURPOSE: &str = "viso:persona-level:v1";
@@ -45,6 +56,18 @@ pub fn leading_zero_bits(bytes: &[u8]) -> u8 {
         }
     }
     total.min(255) as u8
+}
+
+/// Fixed number of deterministic member buckets per board (shared across
+/// `slim-root` and full builds so Merkle snapshot roots stay aligned with
+/// `MemberShardParametersV1.bucket`).
+pub const MEMBER_SHARD_COUNT: u16 = 64;
+
+/// Deterministic bucket index for a member id.
+pub fn member_shard_bucket(member_id: &MemberId) -> u16 {
+    let digest = blake3::hash(member_id.as_bytes());
+    let prefix = u16::from_le_bytes([digest.as_bytes()[0], digest.as_bytes()[1]]);
+    prefix % MEMBER_SHARD_COUNT
 }
 
 // ============================================================================
@@ -108,6 +131,233 @@ pub fn grind_identity_pow_sync(member_id: &MemberId, min_bits: u8) -> IdentityPo
         }
         nonce = nonce.wrapping_add(65_536);
     }
+}
+
+// ============================================================================
+// Epoch-Bound Open-Join Proof-of-Work & Clock-Free Merkle Grandfathered Proofs
+// ============================================================================
+
+/// BLAKE3 digest for an epoch-bound open-join PoW, tying a joiner's work to
+/// `(board_owner, member_id, open_join_epoch, open_join_epoch_nonce)`.
+/// Used when `Configuration::open_join_epoch > 0` so pre-mined identities from
+/// an attacked epoch cannot replay their old PoW into a rotated epoch.
+pub fn open_join_epoch_pow_hash(
+    board_owner: &KeySetId,
+    member_id: &MemberId,
+    epoch: u64,
+    epoch_nonce: &[u8; 16],
+    pow_nonce: u64,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(OPEN_JOIN_EPOCH_POW_DOMAIN);
+    hasher.update(board_owner.as_bytes());
+    hasher.update(member_id.as_bytes());
+    hasher.update(&epoch.to_le_bytes());
+    hasher.update(epoch_nonce);
+    hasher.update(&pow_nonce.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+pub fn open_join_epoch_pow_bits(
+    board_owner: &KeySetId,
+    member_id: &MemberId,
+    epoch: u64,
+    epoch_nonce: &[u8; 16],
+    pow_nonce: u64,
+) -> u8 {
+    leading_zero_bits(&open_join_epoch_pow_hash(
+        board_owner,
+        member_id,
+        epoch,
+        epoch_nonce,
+        pow_nonce,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn grind_open_join_epoch_pow_chunk(
+    board_owner: &KeySetId,
+    member_id: &MemberId,
+    epoch: u64,
+    epoch_nonce: &[u8; 16],
+    min_bits: u8,
+    start_nonce: u64,
+    chunk_size: u64,
+) -> Option<(u64, u8)> {
+    if min_bits == 0 {
+        return Some((
+            start_nonce,
+            open_join_epoch_pow_bits(board_owner, member_id, epoch, epoch_nonce, start_nonce),
+        ));
+    }
+    let mut prefix = blake3::Hasher::new();
+    prefix.update(OPEN_JOIN_EPOCH_POW_DOMAIN);
+    prefix.update(board_owner.as_bytes());
+    prefix.update(member_id.as_bytes());
+    prefix.update(&epoch.to_le_bytes());
+    prefix.update(epoch_nonce);
+
+    let mut nonce = start_nonce;
+    for _ in 0..chunk_size {
+        let mut h = prefix.clone();
+        h.update(&nonce.to_le_bytes());
+        let bits = leading_zero_bits(h.finalize().as_bytes());
+        if bits >= min_bits {
+            return Some((nonce, bits));
+        }
+        nonce = nonce.wrapping_add(1);
+    }
+    None
+}
+
+pub fn grind_open_join_epoch_pow_sync(
+    board_owner: &KeySetId,
+    member_id: &MemberId,
+    epoch: u64,
+    epoch_nonce: &[u8; 16],
+    min_bits: u8,
+) -> u64 {
+    let mut nonce = 0u64;
+    loop {
+        if let Some((found, _)) = grind_open_join_epoch_pow_chunk(
+            board_owner,
+            member_id,
+            epoch,
+            epoch_nonce,
+            min_bits,
+            nonce,
+            65_536,
+        ) {
+            return found;
+        }
+        nonce = nonce.wrapping_add(65_536);
+    }
+}
+
+/// Compact BLAKE3 Merkle inclusion proof proving that a `MemberId` is included
+/// in an owner-signed `Configuration::open_join_grandfathered_roots[bucket]`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct OpenJoinMerkleProofV1 {
+    /// Zero-based leaf index in the canonical sorted unique `MemberId` list.
+    pub index: u32,
+    /// Bottom-up sibling hashes along the Merkle path to the root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siblings: Vec<[u8; 32]>,
+}
+
+fn merkle_leaf_hash(member_id: &MemberId) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(OPEN_JOIN_MERKLE_LEAF_DOMAIN);
+    h.update(member_id.as_bytes());
+    *h.finalize().as_bytes()
+}
+
+fn merkle_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(OPEN_JOIN_MERKLE_NODE_DOMAIN);
+    h.update(left);
+    h.update(right);
+    *h.finalize().as_bytes()
+}
+
+/// Canonicalize a slice of `MemberId`s (sorted ascending by raw bytes, deduped).
+pub fn canonical_sorted_member_ids(ids: &[MemberId]) -> Vec<MemberId> {
+    let mut sorted = ids.to_vec();
+    sorted.sort_by_key(|id| *id.as_bytes());
+    sorted.dedup();
+    sorted
+}
+
+/// Compute the deterministic BLAKE3 Merkle root over a set of `MemberId`s.
+/// Returns `None` when the list is empty.
+pub fn compute_open_join_merkle_root(ids: &[MemberId]) -> Option<[u8; 32]> {
+    let sorted = canonical_sorted_member_ids(ids);
+    if sorted.is_empty() {
+        return None;
+    }
+    let mut level: Vec<[u8; 32]> = sorted.iter().map(merkle_leaf_hash).collect();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut i = 0;
+        while i < level.len() {
+            let left = &level[i];
+            let right = if i + 1 < level.len() {
+                &level[i + 1]
+            } else {
+                left
+            };
+            next.push(merkle_node_hash(left, right));
+            i += 2;
+        }
+        level = next;
+    }
+    Some(level[0])
+}
+
+/// Build a Merkle inclusion proof for `target` within `ids`.
+pub fn build_open_join_merkle_proof(
+    ids: &[MemberId],
+    target: &MemberId,
+) -> Option<OpenJoinMerkleProofV1> {
+    let sorted = canonical_sorted_member_ids(ids);
+    let leaf_pos = sorted.binary_search_by_key(target.as_bytes(), |id| *id.as_bytes()).ok()?;
+    let mut level: Vec<[u8; 32]> = sorted.iter().map(merkle_leaf_hash).collect();
+    let mut siblings = Vec::new();
+    let mut idx = leaf_pos;
+    while level.len() > 1 {
+        let sibling_idx = if idx.is_multiple_of(2) {
+            if idx + 1 < level.len() {
+                idx + 1
+            } else {
+                idx
+            }
+        } else {
+            idx - 1
+        };
+        siblings.push(level[sibling_idx]);
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut i = 0;
+        while i < level.len() {
+            let left = &level[i];
+            let right = if i + 1 < level.len() {
+                &level[i + 1]
+            } else {
+                left
+            };
+            next.push(merkle_node_hash(left, right));
+            i += 2;
+        }
+        level = next;
+        idx /= 2;
+    }
+    Some(OpenJoinMerkleProofV1 {
+        index: leaf_pos as u32,
+        siblings,
+    })
+}
+
+/// Verify a Merkle inclusion proof for `target` against an owner-signed `root`.
+pub fn verify_open_join_merkle_proof(
+    root: &[u8; 32],
+    target: &MemberId,
+    proof: &OpenJoinMerkleProofV1,
+) -> bool {
+    if proof.siblings.len() > MAX_MERKLE_PROOF_DEPTH {
+        return false;
+    }
+    let mut acc = merkle_leaf_hash(target);
+    let mut idx = proof.index as usize;
+    for sibling in &proof.siblings {
+        acc = if idx.is_multiple_of(2) {
+            merkle_node_hash(&acc, sibling)
+        } else {
+            merkle_node_hash(sibling, &acc)
+        };
+        idx /= 2;
+    }
+    // Any remaining high bits in `proof.index` beyond `siblings.len()` would be
+    // non-canonical; require exact tree depth consumption.
+    idx == 0 && acc == *root
 }
 
 // ============================================================================
@@ -796,6 +1046,17 @@ pub struct OpenJoinCredentialV1 {
     pub ghostkey: Option<GhostKeyProofV1>,
     #[serde(default)]
     pub joined_at: i64,
+    /// Open-join admission epoch active when this member joined (`0` = default).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub open_join_epoch: u64,
+    /// Owner-signed random nonce for `open_join_epoch > 0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_join_epoch_nonce: Option<[u8; 16]>,
+    /// Epoch-bound PoW nonce required when `open_join_epoch > 0` and
+    /// `min_identity_pow_bits > 0` (without GhostKey bypass), preventing
+    /// replay of pre-mined identities from an attacked epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch_pow_nonce: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -901,6 +1162,93 @@ impl OpenJoinCredentialV1 {
         }
 
         Ok(verified)
+    }
+
+    /// Verify an open-join credential against the active board `Configuration`
+    /// (checking either active open-join wave + epoch binding OR a valid
+    /// owner-signed grandfathered Merkle proof for `member_id`'s shard bucket).
+    pub fn verify_open_join_admission(
+        &self,
+        board_owner: &KeySetId,
+        member_id: &MemberId,
+        cfg: &crate::board_state::configuration::Configuration,
+        grandfathered_proof: Option<&OpenJoinMerkleProofV1>,
+    ) -> Result<VerifiedOpenJoin, String> {
+        if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
+            return Err("open join is only allowed on public boards".to_string());
+        }
+
+        // Path 1: Owner-signed Merkle grandfathered snapshot (works even when
+        // `open_join_enabled == false` or after rotating to a newer epoch).
+        let bucket = member_shard_bucket(member_id);
+        if let (Some(root), Some(proof)) = (
+            cfg.open_join_grandfathered_roots.get(&bucket),
+            grandfathered_proof,
+        ) {
+            if verify_open_join_merkle_proof(root, member_id, proof) {
+                // Still verify attached credential integrity so Viso/GhostKey
+                // fingerprints remain trustworthy for ban enforcement.
+                return self.verify_against_policy(member_id, 0, None, false);
+            }
+        }
+
+        // Path 2: Active open-join wave under the current epoch & policy.
+        if !cfg.open_join_enabled {
+            return Err("open join is not enabled on this board".to_string());
+        }
+        if cfg.open_join_epoch > 0 {
+            if self.open_join_epoch != cfg.open_join_epoch {
+                return Err(format!(
+                    "open-join credential belongs to revoked epoch {} (current epoch is {})",
+                    self.open_join_epoch, cfg.open_join_epoch
+                ));
+            }
+            let expected_nonce = cfg.open_join_epoch_nonce.ok_or_else(|| {
+                "board open_join_epoch > 0 is missing open_join_epoch_nonce".to_string()
+            })?;
+            if self.open_join_epoch_nonce != Some(expected_nonce) {
+                return Err("open-join credential epoch nonce does not match board".to_string());
+            }
+            let verified = self.verify_against_policy(
+                member_id,
+                0,
+                cfg.ghostkey_bypass_min_usd,
+                cfg.ghostkey_only_join,
+            )?;
+            let ghostkey_bypass_ok = match (cfg.ghostkey_bypass_min_usd, &verified.ghostkey) {
+                (Some(min_usd), Some(gk)) if min_usd >= 1 => gk.amount_usd >= min_usd,
+                _ => false,
+            };
+            if cfg.min_identity_pow_bits > 0 && !cfg.ghostkey_only_join && !ghostkey_bypass_ok {
+                let Some(pow_nonce) = self.epoch_pow_nonce else {
+                    return Err(format!(
+                        "Open-join epoch {} requires a {}-bit epoch-bound PoW",
+                        cfg.open_join_epoch, cfg.min_identity_pow_bits
+                    ));
+                };
+                let got_bits = open_join_epoch_pow_bits(
+                    board_owner,
+                    member_id,
+                    cfg.open_join_epoch,
+                    &expected_nonce,
+                    pow_nonce,
+                );
+                if got_bits < cfg.min_identity_pow_bits {
+                    return Err(format!(
+                        "Epoch-bound open-join PoW too low ({got_bits} bits < required {} bits)",
+                        cfg.min_identity_pow_bits
+                    ));
+                }
+            }
+            return Ok(verified);
+        }
+
+        self.verify_against_policy(
+            member_id,
+            cfg.min_identity_pow_bits,
+            cfg.ghostkey_bypass_min_usd,
+            cfg.ghostkey_only_join,
+        )
     }
 
     /// Best-effort unverified credential identifiers for fast indexing when the
@@ -1052,5 +1400,94 @@ mod tests {
         assert!(
             post_pow_bits(&owner, &topic_id, &author, created_at, &post_nonce, pow_nonce) >= 10
         );
+    }
+
+    #[test]
+    fn open_join_merkle_proof_roundtrip_and_tamper_rejection() {
+        for count in [1usize, 2, 3, 7, 15] {
+            let ids: Vec<MemberId> = (0..count).map(|_| random_fora_sk().member_id()).collect();
+            let root = compute_open_join_merkle_root(&ids).expect("non-empty root");
+            for id in &ids {
+                let proof = build_open_join_merkle_proof(&ids, id).expect("proof builds");
+                assert!(verify_open_join_merkle_proof(&root, id, &proof));
+
+                // Wrong target rejected.
+                let outsider = random_fora_sk().member_id();
+                assert!(!verify_open_join_merkle_proof(&root, &outsider, &proof));
+
+                // Tampered root rejected.
+                let mut bad_root = root;
+                bad_root[0] ^= 0xff;
+                assert!(!verify_open_join_merkle_proof(&bad_root, id, &proof));
+
+                // Non-canonical high bits on index rejected.
+                let mut bad_idx = proof.clone();
+                bad_idx.index |= 1u32 << (proof.siblings.len() + 1);
+                assert!(!verify_open_join_merkle_proof(&root, id, &bad_idx));
+            }
+        }
+        assert_eq!(compute_open_join_merkle_root(&[]), None);
+    }
+
+    #[test]
+    fn open_join_epoch_pow_blocks_cross_epoch_replay_and_honors_grandfathered_merkle() {
+        use crate::board_state::configuration::Configuration;
+        use crate::board_state::member_shards::member_shard_bucket;
+        use crate::board_state::privacy::PrivacyMode;
+
+        let owner_sk = random_fora_sk();
+        let owner_ks = owner_sk.key_set_id();
+        let alice_id = random_fora_sk().member_id();
+        let bob_id = random_fora_sk().member_id();
+        let nonce_e1 = [0x42u8; 16];
+
+        // Epoch 0 credential with global PoW.
+        let cred_e0 = OpenJoinCredentialV1 {
+            pow: Some(grind_identity_pow_sync(&alice_id, 6)),
+            joined_at: 1_000,
+            ..Default::default()
+        };
+
+        // Under rotated Epoch 1, Epoch 0 credential MUST be rejected (cannot replay old PoW).
+        let mut cfg_e1 = Configuration {
+            owner_member_id: owner_sk.member_id(),
+            privacy_mode: PrivacyMode::Public,
+            open_join_enabled: true,
+            min_identity_pow_bits: 6,
+            open_join_epoch: 1,
+            open_join_epoch_nonce: Some(nonce_e1),
+            ..Default::default()
+        };
+        assert!(cred_e0
+            .verify_open_join_admission(&owner_ks, &alice_id, &cfg_e1, None)
+            .is_err());
+
+        // Epoch 1 credential with epoch-bound PoW succeeds.
+        let epow = grind_open_join_epoch_pow_sync(&owner_ks, &bob_id, 1, &nonce_e1, 6);
+        let cred_e1 = OpenJoinCredentialV1 {
+            open_join_epoch: 1,
+            open_join_epoch_nonce: Some(nonce_e1),
+            epoch_pow_nonce: Some(epow),
+            joined_at: 2_000,
+            ..Default::default()
+        };
+        assert!(cred_e1
+            .verify_open_join_admission(&owner_ks, &bob_id, &cfg_e1, None)
+            .is_ok());
+
+        // Owner disables open join (Mode A) and grandfathers Alice via per-bucket Merkle root.
+        cfg_e1.open_join_enabled = false;
+        let alice_bucket = member_shard_bucket(&alice_id);
+        let root = compute_open_join_merkle_root(&[alice_id]).unwrap();
+        cfg_e1.open_join_grandfathered_roots.insert(alice_bucket, root);
+        let alice_proof = build_open_join_merkle_proof(&[alice_id], &alice_id).unwrap();
+
+        // Alice (grandfathered) is accepted; Bob (not in root) is rejected.
+        assert!(cred_e0
+            .verify_open_join_admission(&owner_ks, &alice_id, &cfg_e1, Some(&alice_proof))
+            .is_ok());
+        assert!(cred_e1
+            .verify_open_join_admission(&owner_ks, &bob_id, &cfg_e1, None)
+            .is_err());
     }
 }

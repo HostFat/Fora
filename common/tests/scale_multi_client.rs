@@ -325,6 +325,7 @@ fn bench_member_proof(member_sk: &ForaSigningKey) -> MemberProofV1 {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         })),
     }
 }
@@ -911,6 +912,7 @@ fn membership_scenario(members: usize, sections: usize) {
     let profile_shard0_params = ProfileShardParametersV1 {
         owner: owner_key_id,
         bucket: 0,
+        page: 0,
     };
     let profile_shard0_kib = serialized_len_value(&profile_shards[0]) as f64 / 1024.0;
     let profile_shard0_summary_kib =
@@ -930,6 +932,7 @@ fn membership_scenario(members: usize, sections: usize) {
     let rename_params = ProfileShardParametersV1 {
         owner: owner_key_id,
         bucket: rename_bucket,
+        page: 0,
     };
     let rename_delta = ProfileDeltaV1 {
         entries: vec![ProfileEntryV1::new(
@@ -967,11 +970,13 @@ fn membership_scenario(members: usize, sections: usize) {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         });
     }
     let shard0_params = MemberShardParametersV1 {
         owner: owner_key_id,
         bucket: 0,
+        page: 0,
     };
     let shard0_kib = serialized_len_value(&shards[0]) as f64 / 1024.0;
     let max_shard_kib = shards
@@ -1001,13 +1006,16 @@ fn membership_scenario(members: usize, sections: usize) {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         }],
+        ..Default::default()
     };
     let join_delta_kib = serialized_len_value(&join_delta) as f64 / 1024.0;
     let mut target_shard = shards[extra_bucket as usize].clone();
     let target_params = MemberShardParametersV1 {
         owner: owner_key_id,
         bucket: extra_bucket,
+        page: 0,
     };
     let start = Instant::now();
     target_shard

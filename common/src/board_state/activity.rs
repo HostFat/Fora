@@ -669,6 +669,7 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 board_config: None,
+                grandfathered_proof: None,
             })),
         };
         let mut state = ActivityStateV1::default();

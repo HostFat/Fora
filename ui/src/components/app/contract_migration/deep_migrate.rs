@@ -687,7 +687,7 @@ async fn run_forum_deep_migration(owner: KeySetId, full_shard_scan: bool) {
         }
         shard_idx += 1;
         set_step(format!("Shards ({shard_idx}/{total_shards})"));
-        let params = to_cbor_vec(&MemberShardParametersV1 { owner, bucket });
+        let params = to_cbor_vec(&MemberShardParametersV1::new(owner, bucket));
         let outcome = check_and_carry_forward(
             ContractKind::Member,
             owner,
@@ -709,7 +709,7 @@ async fn run_forum_deep_migration(owner: KeySetId, full_shard_scan: bool) {
         }
         shard_idx += 1;
         set_step(format!("Shards ({shard_idx}/{total_shards})"));
-        let params = to_cbor_vec(&ProfileShardParametersV1 { owner, bucket });
+        let params = to_cbor_vec(&ProfileShardParametersV1::new(owner, bucket));
         let outcome = check_and_carry_forward(
             ContractKind::Profile,
             owner,

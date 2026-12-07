@@ -376,8 +376,12 @@ pub fn BoardEntryPolicyField(
             .to_string()
     });
     let mut pending_open_mode = use_signal(|| Option::<String>::None);
+    let mut pending_close_mode = use_signal(|| Option::<String>::None);
+    let mut oj_action_busy = use_signal(|| false);
     let is_public = config.privacy_mode == PrivacyMode::Public;
     let open_join_enabled = config.open_join_enabled;
+    let open_join_epoch = config.open_join_epoch;
+    let grandfathered_bucket_count = config.open_join_grandfathered_roots.len();
     let min_identity_pow_bits = config.min_identity_pow_bits;
     let require_pow_for_invites = config.require_pow_for_invites;
     let ghostkey_bypass_min_usd = config.ghostkey_bypass_min_usd;
@@ -417,7 +421,16 @@ pub fn BoardEntryPolicyField(
     } else {
         pending_open_mode.read().clone()
     };
-    let displayed_entry_mode = pending_open_val.as_deref().unwrap_or(entry_mode);
+    let pending_close_val = if !open_join_enabled || !is_public {
+        None
+    } else {
+        pending_close_mode.read().clone()
+    };
+    let close_is_gk = pending_close_val.as_deref() == Some("invite_ghostkey");
+    let displayed_entry_mode = pending_open_val
+        .as_deref()
+        .or(pending_close_val.as_deref())
+        .unwrap_or(entry_mode);
 
     rsx! {
         div { class: "space-y-3",
@@ -441,10 +454,17 @@ pub fn BoardEntryPolicyField(
                     onchange: move |evt| {
                         let mode = evt.value();
                         if !open_join_enabled && (mode == "open_pow" || mode == "open_ghostkey") {
+                            pending_close_mode.set(None);
                             pending_open_mode.set(Some(mode));
                             return;
                         }
+                        if open_join_enabled && is_public && (mode == "invite_only" || mode == "invite_ghostkey") {
+                            pending_open_mode.set(None);
+                            pending_close_mode.set(Some(mode));
+                            return;
+                        }
                         pending_open_mode.set(None);
+                        pending_close_mode.set(None);
                         let usd_val = custom_usd
                             .peek()
                             .trim()
@@ -578,6 +598,100 @@ pub fn BoardEntryPolicyField(
                         }
                     }
                 }
+                if pending_close_val.is_some() {
+                    div {
+                        class: "rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5 sm:max-w-md",
+                        p { class: "text-xs font-semibold text-text",
+                            {t("What should happen to existing open-join members?")}
+                        }
+                        p { class: "text-xs text-text-muted leading-relaxed",
+                            {t("Existing topics, replies, bans, and invited or promoted full members are always preserved. Choose whether unpromoted open-join members currently in this forum may continue posting:")}
+                        }
+                        div { class: "flex flex-col gap-2",
+                            button {
+                                r#type: "button",
+                                disabled: *oj_action_busy.read(),
+                                class: "w-full text-left px-3 py-2 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/40 text-xs font-medium text-text transition-colors disabled:opacity-50",
+                                onclick: move |_| {
+                                    let is_gk = close_is_gk;
+                                    let usd_val = custom_usd
+                                        .peek()
+                                        .trim()
+                                        .parse::<u32>()
+                                        .unwrap_or(1)
+                                        .max(1);
+                                    pending_close_mode.set(None);
+                                    oj_action_busy.set(true);
+                                    crate::util::safe_spawn_local(async move {
+                                        let res = crate::util::open_join::apply_open_join_governance_action(
+                                            board_vk,
+                                            crate::util::open_join::OpenJoinGovernanceAction::CloseKeepExisting {
+                                                ghostkey_only: is_gk,
+                                                ghostkey_min_usd: is_gk.then_some(usd_val),
+                                            },
+                                        )
+                                        .await;
+                                        oj_action_busy.set(false);
+                                        match res {
+                                            Ok((kept, _)) => {
+                                                crate::components::app::toasts::show(tf(
+                                                    "Open join closed. {count} existing open-join member(s) grandfathered to keep posting.",
+                                                    &[("count", &kept.to_string())],
+                                                ));
+                                            }
+                                            Err(err) => crate::components::app::toasts::show_error(err),
+                                        }
+                                    });
+                                },
+                                {t("Close new joins — keep existing members active (recommended)")}
+                            }
+                            button {
+                                r#type: "button",
+                                disabled: *oj_action_busy.read(),
+                                class: "w-full text-left px-3 py-2 rounded-lg bg-red-600/15 hover:bg-red-600/25 border border-red-500/40 text-xs font-medium text-red-400 transition-colors disabled:opacity-50",
+                                onclick: move |_| {
+                                    let is_gk = close_is_gk;
+                                    let usd_val = custom_usd
+                                        .peek()
+                                        .trim()
+                                        .parse::<u32>()
+                                        .unwrap_or(1)
+                                        .max(1);
+                                    pending_close_mode.set(None);
+                                    oj_action_busy.set(true);
+                                    crate::util::safe_spawn_local(async move {
+                                        let res = crate::util::open_join::apply_open_join_governance_action(
+                                            board_vk,
+                                            crate::util::open_join::OpenJoinGovernanceAction::CloseBlockUnpromoted {
+                                                ghostkey_only: is_gk,
+                                                ghostkey_min_usd: is_gk.then_some(usd_val),
+                                            },
+                                        )
+                                        .await;
+                                        oj_action_busy.set(false);
+                                        match res {
+                                            Ok(_) => {
+                                                crate::components::app::toasts::show(t(
+                                                    "Open join closed and unpromoted open-join accounts deactivated.",
+                                                ));
+                                            }
+                                            Err(err) => crate::components::app::toasts::show_error(err),
+                                        }
+                                    });
+                                },
+                                {t("Close new joins — disable unpromoted open-join members")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "self-start px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
+                                onclick: move |_| {
+                                    pending_close_mode.set(None);
+                                },
+                                {t("Cancel")}
+                            }
+                        }
+                    }
+                }
                 p { class: "text-[11px] text-text-muted",
                     {if ghostkey_only_join {
                         t("Only identities backed by a verified Freenet GhostKey certificate meeting the minimum USD value below can join.")
@@ -586,6 +700,95 @@ pub fn BoardEntryPolicyField(
                     } else {
                         t("New members need an invite link from the owner or an authorized member.")
                     }}
+                }
+                if is_public && is_owner && (open_join_enabled || open_join_epoch > 0 || grandfathered_bucket_count > 0) {
+                    details { class: "rounded-lg border border-border bg-surface/50 px-3 py-2 sm:max-w-md",
+                        summary { class: "cursor-pointer text-xs font-medium text-text flex items-center justify-between gap-2",
+                            span { {t("Anti-spam open-join cleanup")} }
+                            span { class: "text-[11px] text-text-muted font-normal",
+                                {tf(
+                                    "Wave #{epoch}",
+                                    &[("epoch", &open_join_epoch.to_string())],
+                                )}
+                            }
+                        }
+                        div { class: "mt-2.5 space-y-2",
+                            p { class: "text-[11px] text-text-muted leading-relaxed",
+                                {t("If a PoW spam wave floods open-join slots, rotate the open-join wave (new cryptographic epoch nonce) and purge unapproved bots across all 64 shards. Invited and promoted full members are never affected.")}
+                            }
+                            if grandfathered_bucket_count > 0 {
+                                p { class: "text-[11px] text-accent",
+                                    {tf(
+                                        "Merkle snapshot active across {count} shard bucket(s).",
+                                        &[("count", &grandfathered_bucket_count.to_string())],
+                                    )}
+                                }
+                            }
+                            div { class: "flex flex-wrap items-center gap-2",
+                                button {
+                                    r#type: "button",
+                                    disabled: *oj_action_busy.read(),
+                                    class: "px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors disabled:opacity-50",
+                                    onclick: move |_| {
+                                        oj_action_busy.set(true);
+                                        crate::util::safe_spawn_local(async move {
+                                            let res = crate::util::open_join::apply_open_join_governance_action(
+                                                board_vk,
+                                                crate::util::open_join::OpenJoinGovernanceAction::RotateAndClean {
+                                                    keep_contributors: true,
+                                                    keep_open_join_enabled: open_join_enabled,
+                                                },
+                                            )
+                                            .await;
+                                            oj_action_busy.set(false);
+                                            match res {
+                                                Ok((kept, shards)) => {
+                                                    crate::components::app::toasts::show(tf(
+                                                        "Open-join wave rotated: kept {kept} active contributor(s)/GhostKey member(s), purged bots across {shards} shard(s).",
+                                                        &[
+                                                            ("kept", &kept.to_string()),
+                                                            ("shards", &shards.to_string()),
+                                                        ],
+                                                    ));
+                                                }
+                                                Err(err) => crate::components::app::toasts::show_error(err),
+                                            }
+                                        });
+                                    },
+                                    {t("Rotate wave & keep contributors")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    disabled: *oj_action_busy.read(),
+                                    class: "px-2.5 py-1.5 rounded-lg bg-red-600/15 hover:bg-red-600/25 border border-red-500/40 text-xs font-medium text-red-400 transition-colors disabled:opacity-50",
+                                    onclick: move |_| {
+                                        oj_action_busy.set(true);
+                                        crate::util::safe_spawn_local(async move {
+                                            let res = crate::util::open_join::apply_open_join_governance_action(
+                                                board_vk,
+                                                crate::util::open_join::OpenJoinGovernanceAction::RotateAndClean {
+                                                    keep_contributors: false,
+                                                    keep_open_join_enabled: open_join_enabled,
+                                                },
+                                            )
+                                            .await;
+                                            oj_action_busy.set(false);
+                                            match res {
+                                                Ok((_, shards)) => {
+                                                    crate::components::app::toasts::show(tf(
+                                                        "Open-join wave rotated and all unpromoted open-join accounts purged across {shards} shard(s).",
+                                                        &[("shards", &shards.to_string())],
+                                                    ));
+                                                }
+                                                Err(err) => crate::components::app::toasts::show_error(err),
+                                            }
+                                        });
+                                    },
+                                    {t("Rotate wave & purge all unpromoted")}
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

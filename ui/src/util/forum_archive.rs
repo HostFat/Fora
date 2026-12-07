@@ -689,6 +689,7 @@ pub fn build_new_copy_contracts(
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     board_config: None,
+                    grandfathered_proof: None,
                 });
 
             if m.is_admin {
@@ -735,10 +736,7 @@ pub fn build_new_copy_contracts(
     // Build verified MemberShardStateV1 for every bucket with pre-enrolled members.
     let mut member_shards = Vec::new();
     for (bucket, entries) in member_shards_by_bucket {
-        let params = MemberShardParametersV1 {
-            owner: new_owner,
-            bucket,
-        };
+        let params = MemberShardParametersV1::new(new_owner, bucket);
         let mut state = MemberShardStateV1::default();
         state
             .apply_delta(
@@ -746,6 +744,7 @@ pub fn build_new_copy_contracts(
                 &MemberShardDeltaV1 {
                     owner_keys: Some(new_owner_vk.clone()),
                     entries,
+                    ..Default::default()
                 },
             )
             .map_err(|e| format!("New copy member shard {bucket} delta failed: {e}"))?;
@@ -1440,7 +1439,7 @@ pub fn start_export_forum_archive(
             }
             shard_idx += 1;
             update_progress(|p| p.step = format!("Shards ({shard_idx}/{total_shards})"));
-            let params = to_cbor_vec(&MemberShardParametersV1 { owner, bucket });
+            let params = to_cbor_vec(&MemberShardParametersV1::new(owner, bucket));
             if let Some((bytes, _)) =
                 fetch_verified_current_or_legacy(ContractKind::Member, &params, hint_version).await
             {
@@ -1470,7 +1469,7 @@ pub fn start_export_forum_archive(
             }
             shard_idx += 1;
             update_progress(|p| p.step = format!("Shards ({shard_idx}/{total_shards})"));
-            let params = to_cbor_vec(&ProfileShardParametersV1 { owner, bucket });
+            let params = to_cbor_vec(&ProfileShardParametersV1::new(owner, bucket));
             if let Some((bytes, _)) =
                 fetch_verified_current_or_legacy(ContractKind::Profile, &params, hint_version).await
             {

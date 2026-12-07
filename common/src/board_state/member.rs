@@ -249,14 +249,24 @@ impl ComposableState for MembersV1 {
                 }
             }
 
-            // Add ALL new members (deduplicated)
+            // Add ALL new members (deduplicated), allowing a verified
+            // invited/promoted record to upgrade an existing self-signed
+            // open-join record for the same MemberId.
             for member in &delta.added {
-                // Skip if this member already exists
-                if self
+                let incoming_is_full = member.member.invited_by != member.member.id()
+                    || member.member.join_proof.is_some();
+                if let Some(existing) = self
                     .members
-                    .iter()
-                    .any(|m| m.member.id() == member.member.id())
+                    .iter_mut()
+                    .find(|m| m.member.id() == member.member.id())
                 {
+                    let existing_is_open_join = existing.member.invited_by
+                        == existing.member.id()
+                        && existing.member.join_proof.is_none()
+                        && existing.member.open_join.is_some();
+                    if existing_is_open_join && incoming_is_full {
+                        *existing = member.clone();
+                    }
                     continue;
                 }
                 self.members.push(member.clone());
@@ -445,12 +455,6 @@ impl MembersV1 {
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         let cfg = &parent_state.configuration.configuration;
-        if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
-            return Err("Open join is only allowed on public boards".to_string());
-        }
-        if !cfg.open_join_enabled {
-            return Err("Open join is not enabled on this board".to_string());
-        }
         if member.member.owner_member_id != parameters.owner_id() {
             return Err("Open-joined member belongs to a different board".to_string());
         }
@@ -460,11 +464,11 @@ impl MembersV1 {
         let required_algs = parent_state.required_sig_algs()?;
         member.verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
 
-        let verified = cred.verify_against_policy(
+        let verified = cred.verify_open_join_admission(
+            &parameters.owner,
             &member.member.id(),
-            cfg.min_identity_pow_bits,
-            cfg.ghostkey_bypass_min_usd,
-            cfg.ghostkey_only_join,
+            cfg,
+            None,
         )?;
         if let Some(gk) = &verified.ghostkey {
             if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
@@ -1771,6 +1775,7 @@ mod tests {
             }),
             ghostkey: None,
             joined_at: 1_000,
+            ..Default::default()
         }
     }
 
@@ -1942,6 +1947,7 @@ mod tests {
                     viso: None,
                     ghostkey: None,
                     joined_at: 1_000,
+                    ..Default::default()
                 }),
             },
             &alice_sk,
@@ -2001,6 +2007,7 @@ mod tests {
                     viso: None,
                     ghostkey: None,
                     joined_at: 2_000,
+                    ..Default::default()
                 }),
             },
             &bob_sk,

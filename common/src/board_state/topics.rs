@@ -36,7 +36,7 @@ pub const MAX_TOPIC_REPORTS: usize = 2_000;
 pub const MAX_TOPIC_REPORT_BYTES: usize = 2_000;
 pub const MAX_TOPIC_TITLE_BYTES: usize = 512;
 pub const MAX_TOPIC_PREVIEW_BYTES: usize = 512;
-pub const MAX_TOPIC_PARTS: u32 = 64;
+pub const MAX_TOPIC_PARTS: u32 = 512;
 /// Maximum active `Part` continuation flags one non-moderator member may sign
 /// in a single topic index, preventing unbounded flag-table spam.
 pub const MAX_NON_MODERATOR_PART_FLAGS: usize = 32;

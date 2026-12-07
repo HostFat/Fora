@@ -411,6 +411,9 @@ impl Default for Configuration {
             min_post_pow_bits: 0,
             ghostkey_bypasses_post_pow: false,
             required_sig_algs: Vec::new(),
+            open_join_epoch: 0,
+            open_join_epoch_nonce: None,
+            open_join_grandfathered_roots: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -553,6 +556,24 @@ pub struct Configuration {
     /// and may never remove an already-required post-quantum family.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_sig_algs: Vec<u16>,
+
+    /// Monotonic Open-Join admission wave counter (`0` by default). Rotating to
+    /// a higher epoch (paired with a fresh `open_join_epoch_nonce`) invalidates
+    /// all unpromoted open-join accounts from earlier epochs that are not in
+    /// `open_join_grandfathered_roots` without relying on a wall clock.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub open_join_epoch: u64,
+
+    /// Random 128-bit nonce bound to `open_join_epoch > 0` so pre-mined
+    /// identities from an earlier epoch cannot replay PoW into a fresh epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_join_epoch_nonce: Option<[u8; 16]>,
+
+    /// Per-bucket (`0..MEMBER_SHARD_COUNT`) BLAKE3 Merkle roots of open-join
+    /// `MemberId`s explicitly grandfathered by the board owner (Mode A on
+    /// closing open join, or selective cleanup after a PoW attack).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub open_join_grandfathered_roots: std::collections::BTreeMap<u16, [u8; 32]>,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).
@@ -618,6 +639,9 @@ impl Configuration {
             if self.open_join_enabled {
                 return Err("Private boards cannot enable open public join".to_string());
             }
+            if !self.open_join_grandfathered_roots.is_empty() {
+                return Err("Private boards cannot carry open-join grandfathered roots".to_string());
+            }
             if enforce_encrypted_name && self.display.name.is_public() {
                 return Err("Private board must have encrypted display metadata".to_string());
             }
@@ -640,6 +664,20 @@ impl Configuration {
                 self.min_identity_pow_bits,
                 crate::board_state::identity_proof::MAX_IDENTITY_POW_BITS
             ));
+        }
+        if self.open_join_epoch > 0 && self.open_join_epoch_nonce.is_none() {
+            return Err(
+                "open_join_epoch > 0 requires an open_join_epoch_nonce".to_string(),
+            );
+        }
+        for &bucket in self.open_join_grandfathered_roots.keys() {
+            if bucket >= crate::board_state::identity_proof::MEMBER_SHARD_COUNT {
+                return Err(format!(
+                    "open_join_grandfathered_roots bucket {} out of range (max {})",
+                    bucket,
+                    crate::board_state::identity_proof::MEMBER_SHARD_COUNT - 1
+                ));
+            }
         }
         if self.min_post_pow_bits > crate::board_state::identity_proof::MAX_POST_POW_BITS {
             return Err(format!(

@@ -296,6 +296,7 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 board_config: None,
+                grandfathered_proof: None,
             })),
         }
     }
@@ -306,6 +307,7 @@ mod tests {
         let params_val = ProfileShardParametersV1 {
             owner: owner_sk.key_set_id(),
             bucket: 0,
+            page: 0,
         };
         let params = Parameters::from(cbor!(&params_val));
 
@@ -403,6 +405,7 @@ mod tests {
         let params = Parameters::from(cbor!(&ProfileShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: 0,
+            page: 0,
         }));
         let oversized_state = State::from(vec![0u8; MAX_STATE_BYTES + 1]);
         assert!(ProfileContract::validate_state(

@@ -599,6 +599,10 @@ pub struct ParticipantCertificateV1 {
     /// is absent or predates open-join enablement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_config: Option<AuthorizedConfigurationV1>,
+    /// Optional BLAKE3 Merkle inclusion proof proving an open-join participant
+    /// is grandfathered under `Configuration::open_join_grandfathered_roots`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grandfathered_proof: Option<fora_core::board_state::identity_proof::OpenJoinMerkleProofV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

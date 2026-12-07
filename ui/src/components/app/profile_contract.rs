@@ -1,7 +1,7 @@
 //! Sharded per-board profile directory client.
 //!
 //! Nicknames live in `PROFILE_SHARD_COUNT` deterministic bucket contracts
-//! addressed by `ProfileShardParametersV1 { owner, bucket }`, matching
+//! addressed by `ProfileShardParametersV1::new(owner, bucket)`, matching
 //! `member_contract`. On board open only the current user's bucket is loaded
 //! (`GET`-only); topic and list views load the buckets of visible authors on
 //! demand, and directory views (Members, Manage) load all buckets lazily.
@@ -114,7 +114,7 @@ pub fn reset_sync_state_on_disconnect() {
 }
 
 pub fn profile_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
-    let params = ProfileShardParametersV1 { owner, bucket };
+    let params = ProfileShardParametersV1::new(owner, bucket);
     let parameters = Parameters::from(to_cbor_vec(&params));
     contract_key_for(WasmAsset::ProfileContract, parameters)
 }
@@ -123,7 +123,7 @@ async fn profile_shard_contract(
     owner: KeySetId,
     bucket: u16,
 ) -> Result<ContractContainer, String> {
-    let params = ProfileShardParametersV1 { owner, bucket };
+    let params = ProfileShardParametersV1::new(owner, bucket);
     let code = load_contract_code(WasmAsset::ProfileContract).await?;
     Ok(ContractContainer::from(ContractWasmAPIVersion::V1(
         WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
@@ -181,7 +181,7 @@ async fn load_profile_shard_inner(
         {
             return Ok(());
         }
-        let params = ProfileShardParametersV1 { owner, bucket };
+        let params = ProfileShardParametersV1::new(owner, bucket);
         {
             let mut pending = PENDING_PROFILE_SHARDS
                 .lock()
@@ -545,7 +545,7 @@ pub async fn record_member_info(
     let proof = crate::components::app::member_contract::build_member_proof(owner, &signer_key);
     let entry = ProfileEntryV1::from_authorized(info, signer_key).with_optional_proof(proof);
     let bucket = profile_shard_bucket(&entry.member_id());
-    let params = ProfileShardParametersV1 { owner, bucket };
+    let params = ProfileShardParametersV1::new(owner, bucket);
     let key = profile_shard_key(owner, bucket);
     let contract_id = *key.id();
     let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)
@@ -634,7 +634,7 @@ pub async fn record_mail_address(
     let proof = crate::components::app::member_contract::build_member_proof(owner, &signer_key);
     let entry = ProfileMailEntryV1::from_authorized(authorized, signer_key, proof);
     let bucket = profile_shard_bucket(&entry.record.member_id);
-    let params = ProfileShardParametersV1 { owner, bucket };
+    let params = ProfileShardParametersV1::new(owner, bucket);
     let key = profile_shard_key(owner, bucket);
     let contract_id = *key.id();
     let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)

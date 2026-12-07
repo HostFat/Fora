@@ -95,6 +95,9 @@ impl ContractInterface for MemberShardContract {
                     let delta = MemberShardDeltaV1 {
                         owner_keys: incoming.owner_keys,
                         entries: incoming.entries,
+                        ownership_transfers: incoming.ownership_transfers,
+                        board_config: incoming.board_config,
+                        grandfathered_ids: incoming.grandfathered_ids,
                     };
                     shard.apply_delta(&params, &delta).map_err(|error| {
                         ContractError::InvalidUpdateWithInfo {
@@ -130,6 +133,9 @@ impl ContractInterface for MemberShardContract {
                         let delta = MemberShardDeltaV1 {
                             owner_keys: incoming.owner_keys,
                             entries: incoming.entries,
+                            ownership_transfers: incoming.ownership_transfers,
+                            board_config: incoming.board_config,
+                            grandfathered_ids: incoming.grandfathered_ids,
                         };
                         shard.apply_delta(&params, &delta).map_err(|error| {
                             ContractError::InvalidUpdateWithInfo {
@@ -274,6 +280,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         }
     }
 
@@ -283,6 +290,7 @@ mod tests {
         let params_val = MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: 0,
+            page: 0,
         };
         let params = Parameters::from(cbor!(&params_val));
 
@@ -300,6 +308,7 @@ mod tests {
                 cbor!(&MemberShardDeltaV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![e1.clone()],
+                    ..Default::default()
                 })
                 .into(),
             )],
@@ -320,11 +329,13 @@ mod tests {
                 state: cbor!(&MemberShardStateV1 {
                     owner_keys: Some(owner.verifying_key()),
                     entries: vec![e2],
+                    ..Default::default()
                 })
                 .into(),
                 delta: cbor!(&MemberShardDeltaV1 {
                     owner_keys: None,
                     entries: vec![e3],
+                    ..Default::default()
                 })
                 .into(),
             }],
@@ -371,6 +382,7 @@ mod tests {
         let params = Parameters::from(cbor!(&MemberShardParametersV1 {
             owner: owner.key_set_id(),
             bucket: 0,
+            page: 0,
         }));
         let oversized_state = State::from(vec![0u8; MAX_STATE_BYTES + 1]);
         assert!(MemberShardContract::validate_state(

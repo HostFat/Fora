@@ -29,8 +29,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Matches `MEMBER_SHARD_COUNT` so a member's profile and membership share the
 /// same bucket index.
 pub const PROFILE_SHARD_COUNT: u16 = 64;
-/// Hard cap on entries in one profile shard, enforced by the contract.
+/// Hard cap on entries in one profile shard page, enforced by the contract.
 pub const MAX_PROFILES_PER_SHARD: usize = 400;
+/// Maximum number of profile shard pages per bucket (`64 * 400 * 1_000 = 25.6M`).
+pub const MAX_PROFILE_SHARD_PAGES: u32 = 1_000;
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
 /// Generous bound for a sealed nickname; the board configuration can be
 /// stricter and the client enforces it.
 pub const MAX_PROFILE_NICKNAME_BYTES: usize = 4_096;
@@ -44,14 +50,33 @@ pub fn profile_shard_bucket(member_id: &MemberId) -> u16 {
     prefix % PROFILE_SHARD_COUNT
 }
 
-/// Contract parameters for one profile shard of a board.
+/// Contract parameters for one profile shard (bucket + optional page) of a board.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct ProfileShardParametersV1 {
     pub owner: KeySetId,
     pub bucket: u16,
+    /// Zero-based overflow page within `bucket` (`0` for normal boards).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub page: u32,
 }
 
 impl ProfileShardParametersV1 {
+    pub fn new(owner: KeySetId, bucket: u16) -> Self {
+        Self {
+            owner,
+            bucket,
+            page: 0,
+        }
+    }
+
+    pub fn with_page(owner: KeySetId, bucket: u16, page: u32) -> Self {
+        Self {
+            owner,
+            bucket,
+            page,
+        }
+    }
+
     pub fn owner_id(&self) -> MemberId {
         MemberId::from(&self.owner)
     }
@@ -62,6 +87,13 @@ impl ProfileShardParametersV1 {
                 "profile shard bucket {} out of range (max {})",
                 self.bucket,
                 PROFILE_SHARD_COUNT - 1
+            ));
+        }
+        if self.page >= MAX_PROFILE_SHARD_PAGES {
+            return Err(format!(
+                "profile shard page {} out of range (max {})",
+                self.page,
+                MAX_PROFILE_SHARD_PAGES - 1
             ));
         }
         Ok(())
@@ -633,6 +665,7 @@ mod tests {
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     board_config: None,
+                grandfathered_proof: None,
                 },
             )),
         };
@@ -646,6 +679,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
         let info = MemberInfo {
             member_id: stranger.member_id(),
@@ -685,6 +719,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
         let id1 = key1.member_id();
 
@@ -732,6 +767,7 @@ mod tests {
         let wrong_params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket: wrong_bucket,
+            page: 0,
         };
         let mut state = ProfileStateV1::default();
         assert!(state
@@ -748,6 +784,7 @@ mod tests {
         let oob_params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket: PROFILE_SHARD_COUNT,
+            page: 0,
         };
         assert!(oob_params.verify().is_err());
         assert!(state.verify(&oob_params).is_err());
@@ -760,6 +797,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
         let other = ForaSigningKey::from_bytes(&[9u8; 32]);
         let mut bad = entry_for_key(&key1, 1, "Alice");
@@ -783,6 +821,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
 
         let mut peer_a = ProfileStateV1::default();
@@ -826,6 +865,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
         let template = entry_for_key(&overflow_key, 1, "Member");
         let mut state = ProfileStateV1 {
@@ -863,6 +903,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
         let mut state = ProfileStateV1::default();
         state
@@ -904,6 +945,7 @@ mod tests {
         let params = ProfileShardParametersV1 {
             owner: owner_id_key(),
             bucket,
+            page: 0,
         };
 
         // 1) Equal-version tie heals deterministically via sig_tie in summary

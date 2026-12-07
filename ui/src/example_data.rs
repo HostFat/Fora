@@ -534,6 +534,7 @@ fn make_participant(
             token: None,
             join_proof: None,
             board_config: None,
+            grandfathered_proof: None,
         },
         joined_at,
     };

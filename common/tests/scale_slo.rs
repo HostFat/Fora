@@ -83,6 +83,7 @@ fn member_proof(
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         })),
     };
     (authorized, proof)
@@ -244,7 +245,9 @@ fn slo_sharded_members_and_profiles_budgets() {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 board_config: None,
+                grandfathered_proof: None,
             }],
+            ..Default::default()
         };
         if i + 1 == total_members {
             last_join_delta = cbor_len(&m_delta);
@@ -254,6 +257,7 @@ fn slo_sharded_members_and_profiles_budgets() {
                 &MemberShardParametersV1 {
                     owner: owner_id,
                     bucket: m_bucket,
+                    page: 0,
                 },
                 &m_delta,
             )
@@ -280,6 +284,7 @@ fn slo_sharded_members_and_profiles_budgets() {
                 &ProfileShardParametersV1 {
                     owner: owner_id,
                     bucket: p_bucket,
+                    page: 0,
                 },
                 &p_delta,
             )

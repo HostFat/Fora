@@ -120,17 +120,21 @@ pub fn owner_verifying_keys_for(owner: KeySetId) -> Option<VerifyingKeySet> {
         .and_then(|board| board.owner_verifying_keys())
 }
 
-pub fn member_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
-    let params = MemberShardParametersV1 { owner, bucket };
+pub fn member_shard_key_page(owner: KeySetId, bucket: u16, page: u32) -> ContractKey {
+    let params = MemberShardParametersV1::with_page(owner, bucket, page);
     let parameters = Parameters::from(to_cbor_vec(&params));
     contract_key_for(WasmAsset::MemberContract, parameters)
+}
+
+pub fn member_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
+    member_shard_key_page(owner, bucket, 0)
 }
 
 async fn member_shard_contract(
     owner: KeySetId,
     bucket: u16,
 ) -> Result<ContractContainer, String> {
-    let params = MemberShardParametersV1 { owner, bucket };
+    let params = MemberShardParametersV1::new(owner, bucket);
     let code = load_contract_code(WasmAsset::MemberContract).await?;
     Ok(ContractContainer::from(ContractWasmAPIVersion::V1(
         WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
@@ -187,7 +191,7 @@ async fn load_member_shard_inner(
         {
             return Ok(());
         }
-        let params = MemberShardParametersV1 { owner, bucket };
+        let params = MemberShardParametersV1::new(owner, bucket);
         {
             let mut pending = PENDING_MEMBER_SHARDS
                 .lock()
@@ -304,6 +308,9 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     let delta = MemberShardDeltaV1 {
                         owner_keys: network.owner_keys.clone(),
                         entries: network.entries.clone(),
+                        ownership_transfers: network.ownership_transfers.clone(),
+                        board_config: network.board_config.clone(),
+                        grandfathered_ids: network.grandfathered_ids.clone(),
                     };
                     if merged.apply_delta(&params, &delta).is_ok() {
                         merged
@@ -317,6 +324,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 board.last_fetch = now;
             });
             evict_member_shards(*key.id());
+            maybe_upgrade_self_from_shard(params.owner, *key.id());
         }
         ContractResponse::NotFound { instance_id } => {
             let now = now_ms();
@@ -394,6 +402,9 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = MemberShardDeltaV1 {
                             owner_keys: network.owner_keys,
                             entries: network.entries,
+                            ownership_transfers: network.ownership_transfers,
+                            board_config: network.board_config,
+                            grandfathered_ids: network.grandfathered_ids,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -422,6 +433,9 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = MemberShardDeltaV1 {
                             owner_keys: network.owner_keys,
                             entries: network.entries,
+                            ownership_transfers: network.ownership_transfers,
+                            board_config: network.board_config,
+                            grandfathered_ids: network.grandfathered_ids,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -445,6 +459,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     board.synced = true;
                 }
             });
+            maybe_upgrade_self_from_shard(params.owner, *key.id());
         }
         _ => {}
     }
@@ -593,13 +608,229 @@ pub fn build_member_shard_entry(
         .open_join
         .is_some()
         .then(|| board.board_state.configuration.clone());
+    let grandfathered_proof = if member.member.invited_by == member.member.id()
+        && member.member.join_proof.is_none()
+        && member.member.open_join.is_some()
+    {
+        grandfathered_proof_for(board.owner_vk, member.member.id())
+    } else {
+        None
+    };
     MemberShardEntryV1 {
         member,
         invite_chain,
         invite_token,
         ownership_transfers,
         board_config,
+        grandfathered_proof,
     }
+}
+
+/// If the loaded shard contains a promoted/invited full-member record for this
+/// device's active `self_sk` on `owner`, upgrade `board.self_authorized_member`
+/// and `board.invite_chain` automatically so the member seamlessly enjoys full
+/// promoted status without rejoining.
+fn maybe_upgrade_self_from_shard(owner: KeySetId, shard_id: ContractInstanceId) {
+    let self_id = crate::components::app::BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .and_then(|board| {
+            let current = board.self_authorized_member.as_ref()?;
+            let id = board.self_sk.member_id();
+            let is_open_join = current.member.invited_by == id
+                && current.member.join_proof.is_none()
+                && current.member.open_join.is_some();
+            is_open_join.then_some(id)
+        });
+    let Some(self_id) = self_id else {
+        return;
+    };
+    let promoted = MEMBER_SHARDS.peek().get(&shard_id).and_then(|shard| {
+        shard
+            .state
+            .entries
+            .iter()
+            .find(|e| e.member_id() == self_id && !e.is_self_open_join())
+            .cloned()
+    });
+    let Some(promoted) = promoted else {
+        return;
+    };
+    crate::components::app::BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            board.self_authorized_member = Some(promoted.member);
+            board.invite_chain = promoted.invite_chain;
+        }
+    });
+}
+
+/// Compute a BLAKE3 Merkle inclusion proof for `member_id` from the cached
+/// `grandfathered_ids` list of its member shard, if grandfathered under the
+/// board's current `Configuration::open_join_grandfathered_roots`.
+pub fn grandfathered_proof_for(
+    owner: KeySetId,
+    member_id: MemberId,
+) -> Option<fora_core::board_state::identity_proof::OpenJoinMerkleProofV1> {
+    let bucket = member_shard_bucket(&member_id);
+    let key = member_shard_key(owner, bucket);
+    let shards = MEMBER_SHARDS.peek();
+    let shard = shards.get(key.id())?;
+    if shard.state.grandfathered_ids.is_empty() {
+        return None;
+    }
+    fora_core::board_state::identity_proof::build_open_join_merkle_proof(
+        &shard.state.grandfathered_ids,
+        &member_id,
+    )
+}
+
+/// Collect all currently-loaded unpromoted self-signed open-join members on
+/// `owner` (from both the 64 member shards and inline `board_state.members`),
+/// grouped by shard bucket.
+pub fn collect_open_join_members_by_bucket(
+    owner: KeySetId,
+    board: &crate::board_data::BoardData,
+) -> std::collections::BTreeMap<u16, Vec<MemberId>> {
+    let mut full_ids: HashSet<MemberId> = HashSet::new();
+    let mut oj_ids: HashSet<MemberId> = HashSet::new();
+    let banned: HashSet<MemberId> = board
+        .board_state
+        .bans
+        .0
+        .iter()
+        .map(|b| b.ban.banned_user)
+        .collect();
+
+    for m in &board.board_state.members.members {
+        let id = m.member.id();
+        if m.member.invited_by == id && m.member.join_proof.is_none() && m.member.open_join.is_some()
+        {
+            oj_ids.insert(id);
+        } else {
+            full_ids.insert(id);
+        }
+    }
+    let shards = MEMBER_SHARDS.peek();
+    for bucket in 0..MEMBER_SHARD_COUNT {
+        let key = member_shard_key(owner, bucket);
+        if let Some(shard) = shards.get(key.id()) {
+            for entry in &shard.state.entries {
+                if entry.is_self_open_join() {
+                    oj_ids.insert(entry.member_id());
+                } else {
+                    full_ids.insert(entry.member_id());
+                }
+            }
+        }
+    }
+    let mut by_bucket: std::collections::BTreeMap<u16, Vec<MemberId>> =
+        std::collections::BTreeMap::new();
+    for id in oj_ids {
+        if full_ids.contains(&id) || banned.contains(&id) {
+            continue;
+        }
+        let bucket = member_shard_bucket(&id);
+        by_bucket.entry(bucket).or_default().push(id);
+    }
+    for ids in by_bucket.values_mut() {
+        *ids = fora_core::board_state::identity_proof::canonical_sorted_member_ids(ids);
+    }
+    by_bucket
+}
+
+/// Push an updated owner-signed `Configuration` (and per-bucket grandfathered
+/// IDs) to every synced or affected member shard so unapproved open-join bots
+/// are deterministically purged and grandfathered members receive their list.
+pub async fn publish_open_join_policy_to_shards(
+    owner: KeySetId,
+    auth_cfg: fora_core::board_state::configuration::AuthorizedConfigurationV1,
+    ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+    grandfathered_by_bucket: std::collections::BTreeMap<u16, Vec<MemberId>>,
+) -> Result<usize, String> {
+    let owner_keys = owner_verifying_keys_for(owner)
+        .ok_or_else(|| "missing board owner verifying keys for member shard policy push".to_string())?;
+    let mut updated = 0usize;
+    for bucket in 0..MEMBER_SHARD_COUNT {
+        let key = member_shard_key(owner, bucket);
+        let contract_id = *key.id();
+        let gf_ids = grandfathered_by_bucket
+            .get(&bucket)
+            .cloned()
+            .unwrap_or_default();
+        let existing = MEMBER_SHARDS.peek().get(&contract_id).cloned();
+        let should_push = !gf_ids.is_empty()
+            || existing.as_ref().is_some_and(|s| {
+                s.synced
+                    && (!s.state.entries.is_empty()
+                        || !s.state.grandfathered_ids.is_empty()
+                        || s.state.board_config.is_some())
+            });
+        if !should_push {
+            continue;
+        }
+        let params = MemberShardParametersV1::new(owner, bucket);
+        let (already_synced, mut next_state) = existing
+            .map(|b| (b.synced, b.state))
+            .unwrap_or_else(|| (false, MemberShardStateV1::default()));
+        let delta = MemberShardDeltaV1 {
+            owner_keys: Some(owner_keys.clone()),
+            entries: Vec::new(),
+            ownership_transfers: ownership_transfers.clone(),
+            board_config: Some(auth_cfg.clone()),
+            grandfathered_ids: gf_ids,
+        };
+        if let Err(err) = next_state.apply_delta(&params, &delta) {
+            dioxus::logger::tracing::warn!(
+                "Skipping member shard bucket {bucket} policy update: {err}"
+            );
+            continue;
+        }
+        let now = now_ms();
+        MEMBER_SHARDS.with_mut(|shards| {
+            let board = shards.entry(contract_id).or_insert(MemberShardBoard {
+                params: params.clone(),
+                state: MemberShardStateV1::default(),
+                synced: false,
+                dirty: false,
+                last_fetch: now,
+            });
+            board.state = next_state.clone();
+            board.dirty = true;
+            board.last_fetch = now;
+        });
+        #[cfg(not(feature = "no-sync"))]
+        {
+            if already_synced {
+                let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+                    key,
+                    data: UpdateData::Delta(to_cbor_vec(&delta).into()),
+                }))
+                .await;
+            } else if let Ok(contract) = member_shard_contract(owner, bucket).await {
+                let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                    contract,
+                    state: WrappedState::new(to_cbor_vec(&next_state)),
+                    related_contracts: Default::default(),
+                    subscribe: false,
+                    blocking_subscribe: false,
+                }))
+                .await;
+            }
+        }
+        #[cfg(feature = "no-sync")]
+        {
+            let _ = already_synced;
+            MEMBER_SHARDS.with_mut(|shards| {
+                if let Some(board) = shards.get_mut(&contract_id) {
+                    board.synced = true;
+                    board.dirty = false;
+                }
+            });
+        }
+        updated += 1;
+    }
+    Ok(updated)
 }
 
 /// Build a standalone `MemberProofV1` for `signer_vk` on board `owner`.
@@ -671,7 +902,7 @@ pub fn is_member_synced_in_shard(owner: KeySetId, member_id: MemberId) -> bool {
 /// Publish one member entry into its deterministic shard contract.
 pub async fn record_member(owner: KeySetId, entry: MemberShardEntryV1) -> Result<(), String> {
     let bucket = member_shard_bucket(&entry.member_id());
-    let params = MemberShardParametersV1 { owner, bucket };
+    let params = MemberShardParametersV1::new(owner, bucket);
     let key = member_shard_key(owner, bucket);
     let contract_id = *key.id();
     let owner_keys = owner_verifying_keys_for(owner)
@@ -691,6 +922,7 @@ pub async fn record_member(owner: KeySetId, entry: MemberShardEntryV1) -> Result
     let delta = MemberShardDeltaV1 {
         owner_keys: Some(owner_keys),
         entries: vec![entry],
+        ..Default::default()
     };
     next_state
         .apply_delta(&params, &delta)

@@ -2441,6 +2441,7 @@ mod revocation_tests {
                 }),
                 ghostkey: None,
                 joined_at: 1_000,
+                ..Default::default()
             }
         };
 

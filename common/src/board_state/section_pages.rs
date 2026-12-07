@@ -28,7 +28,6 @@ use crate::board_state::ownership::{OwnershipV1, MAX_SUCCESSION_VOTES};
 use crate::board_state::pages::{
     AuthorizedTopicPageListV1, TopicPageListV1, MAX_TOPICS_PER_PAGE, MAX_TOPIC_PAGE_SIZE,
 };
-use crate::board_state::privacy::PrivacyMode;
 use crate::board_state::rate_limit::{
     exceeding_member, system_time_from_ms, MAX_TOPICS_PER_WINDOW, TOPIC_RATE_WINDOW_MS,
 };
@@ -747,6 +746,11 @@ pub struct SectionPageStateV1 {
     /// PoW, and GhostKey policies while the page is unsealed. Cleared on seal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_config: Option<AuthorizedConfigurationV1>,
+    /// Optional per-author BLAKE3 Merkle inclusion proofs for open-join authors
+    /// grandfathered under `board_config.open_join_grandfathered_roots`. Cleared on seal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grandfathered_proofs:
+        BTreeMap<MemberId, crate::board_state::identity_proof::OpenJoinMerkleProofV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<AuthorizedRole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -782,6 +786,9 @@ pub struct SectionPageDeltaV1 {
     pub invites: Vec<AuthorizedInviteToken>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_config: Option<AuthorizedConfigurationV1>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grandfathered_proofs:
+        BTreeMap<MemberId, crate::board_state::identity_proof::OpenJoinMerkleProofV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<AuthorizedRole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -803,6 +810,7 @@ impl SectionPageDeltaV1 {
             && self.authors.is_empty()
             && self.invites.is_empty()
             && self.board_config.is_none()
+            && self.grandfathered_proofs.is_empty()
             && self.roles.is_empty()
             && self.role_assignments.is_empty()
     }
@@ -868,6 +876,8 @@ pub struct SectionPageSummaryV1 {
     pub revoked_admins: BTreeMap<MemberId, (u32, u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_config_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub grandfathered_proofs: BTreeSet<MemberId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<RoleId, (u64, bool, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1087,6 +1097,7 @@ impl SectionPageStateV1 {
         self.author_keys.retain(|id, _| entry_authors.contains(id));
 
         self.board_config = None;
+        self.grandfathered_proofs.clear();
         self.roles.clear();
         self.role_assignments.clear();
         if self.ownership.is_empty() {
@@ -1701,7 +1712,13 @@ impl SectionPageStateV1 {
         for member in &self.authors {
             if member.member.invited_by == member.member.id() && member.member.join_proof.is_none() {
                 if let Some(cred) = &member.member.open_join {
-                    Self::verify_open_join_policy(member, cred, self.board_config.as_ref())?;
+                    Self::verify_open_join_policy(
+                        params,
+                        member,
+                        cred,
+                        self.board_config.as_ref(),
+                        self.grandfathered_proofs.get(&member.member.id()),
+                    )?;
                 }
             }
         }
@@ -1731,9 +1748,11 @@ impl SectionPageStateV1 {
     }
 
     fn verify_open_join_policy(
+        params: &SectionParametersV1,
         member: &AuthorizedMember,
         cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
         board_config: Option<&AuthorizedConfigurationV1>,
+        grandfathered_proof: Option<&crate::board_state::identity_proof::OpenJoinMerkleProofV1>,
     ) -> Result<(), String> {
         let cfg = &board_config
             .ok_or_else(|| {
@@ -1741,19 +1760,8 @@ impl SectionPageStateV1 {
                     .to_string()
             })?
             .configuration;
-        if cfg.privacy_mode != PrivacyMode::Public || !cfg.open_join_enabled {
-            return Err(
-                "open-join authors are only allowed when the forum is public and open_join_enabled is true"
-                    .to_string(),
-            );
-        }
         let id = member.member.id();
-        cred.verify_against_policy(
-            &id,
-            cfg.min_identity_pow_bits,
-            cfg.ghostkey_bypass_min_usd,
-            cfg.ghostkey_only_join,
-        )?;
+        cred.verify_open_join_admission(&params.owner, &id, cfg, grandfathered_proof)?;
         Ok(())
     }
 
@@ -1954,6 +1962,11 @@ impl SectionPageStateV1 {
                 incoming_cfg.verify(&board, &board_params)?;
                 next.board_config = Some(incoming_cfg.clone());
             }
+        }
+        for (member_id, proof) in &delta.grandfathered_proofs {
+            next.grandfathered_proofs
+                .entry(*member_id)
+                .or_insert_with(|| proof.clone());
         }
 
         // 2. Initialize or deterministically tie-break concurrent valid headers
@@ -2427,9 +2440,11 @@ impl SectionPageStateV1 {
                             &board_params,
                         )?;
                         Self::verify_open_join_policy(
+                            params,
                             member,
                             open_join,
                             next.board_config.as_ref(),
+                            next.grandfathered_proofs.get(&member.member.id()),
                         )?;
                     } else {
                         if !board.ownership.was_owner(&member.member.id()) {
@@ -2895,6 +2910,7 @@ impl SectionPageStateV1 {
                     authors: other.authors.clone(),
                     invites: other.invites.clone(),
                     board_config: other.board_config.clone(),
+                    grandfathered_proofs: other.grandfathered_proofs.clone(),
                     roles: other.roles.clone(),
                     role_assignments: other.role_assignments.clone(),
                 };
@@ -3124,6 +3140,7 @@ impl SectionPageStateV1 {
                 .board_config
                 .as_ref()
                 .map(|c| c.configuration.configuration_version),
+            grandfathered_proofs: self.grandfathered_proofs.keys().copied().collect(),
             roles: self
                 .roles
                 .iter()
@@ -3164,6 +3181,11 @@ impl SectionPageStateV1 {
                 .is_none_or(|peer_ver| cfg.configuration.configuration_version > peer_ver)
             {
                 delta.board_config = Some(cfg.clone());
+            }
+        }
+        for (id, proof) in &self.grandfathered_proofs {
+            if !summary.grandfathered_proofs.contains(id) {
+                delta.grandfathered_proofs.insert(*id, proof.clone());
             }
         }
         if let Some(header) = &self.header {
@@ -3680,6 +3702,7 @@ impl SectionPageStateV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board_state::privacy::PrivacyMode;
     use crate::board_state::member::Member;
     use crate::board_state::message::MessageId;
     use crate::board_state::privacy::SealedBytes;
@@ -4194,6 +4217,7 @@ mod tests {
                     viso: None,
                     ghostkey: None,
                     joined_at: 1_500,
+                    ..Default::default()
                 }),
             },
             &alice_sk,
@@ -4379,6 +4403,7 @@ mod tests {
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     board_config: None,
+                grandfathered_proof: None,
                 },
             )),
         };

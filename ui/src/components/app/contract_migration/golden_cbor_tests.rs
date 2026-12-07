@@ -114,6 +114,7 @@ fn make_member_proof(owner: &ForaSigningKey, member: &ForaSigningKey) -> Box<Mem
             invite_token: None,
             ownership_transfers: Vec::new(),
             board_config: None,
+            grandfathered_proof: None,
         })),
     })
 }
@@ -244,6 +245,7 @@ fn make_topic_participant(owner: &ForaSigningKey, member: &ForaSigningKey) -> Au
             token: None,
             join_proof: None,
             board_config: None,
+            grandfathered_proof: None,
         },
         joined_at: 1_700_000_000_500,
     };
@@ -397,16 +399,14 @@ fn build_member_fixture() -> (Vec<u8>, Vec<u8>) {
     let owner = owner_sk();
     let member = member_sk();
     let bucket = member_shard_bucket(&member.member_id());
-    let params = MemberShardParametersV1 {
-        owner: owner.key_set_id(),
-        bucket,
-    };
+    let params = MemberShardParametersV1::new(owner.key_set_id(), bucket);
     let entry = MemberShardEntryV1 {
         member: make_owner_invited_member(&owner, &member),
         invite_chain: Vec::new(),
         invite_token: None,
         ownership_transfers: Vec::new(),
         board_config: None,
+        grandfathered_proof: None,
     };
     let mut state = MemberShardStateV1::default();
     state
@@ -415,6 +415,7 @@ fn build_member_fixture() -> (Vec<u8>, Vec<u8>) {
             &MemberShardDeltaV1 {
                 owner_keys: Some(owner.verifying_key()),
                 entries: vec![entry],
+                ..Default::default()
             },
         )
         .expect("member shard delta applies");
@@ -430,10 +431,7 @@ fn build_profile_fixture() -> (Vec<u8>, Vec<u8>) {
     let owner = owner_sk();
     let member = member_sk();
     let bucket = profile_shard_bucket(&member.member_id());
-    let params = ProfileShardParametersV1 {
-        owner: owner.key_set_id(),
-        bucket,
-    };
+    let params = ProfileShardParametersV1::new(owner.key_set_id(), bucket);
     let info = MemberInfo {
         member_id: member.member_id(),
         version: 1,

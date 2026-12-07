@@ -284,6 +284,7 @@ impl IdentityProfile {
                 None
             },
             joined_at,
+            ..Default::default()
         }
     }
 

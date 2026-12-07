@@ -2364,6 +2364,14 @@ fn participant_for(
         .open_join
         .is_some()
         .then(|| board.board_state.configuration.clone());
+    let grandfathered_proof = if member.member.invited_by == member.member.id()
+        && member.member.join_proof.is_none()
+        && member.member.open_join.is_some()
+    {
+        crate::components::app::member_contract::grandfathered_proof_for(board.owner_vk, member_id)
+    } else {
+        None
+    };
     let record = ParticipantRecordV1 {
         member_id,
         member_vk: member.member.member_vk.clone(),
@@ -2373,6 +2381,7 @@ fn participant_for(
             token,
             join_proof,
             board_config,
+            grandfathered_proof,
         },
         joined_at: system_time_ms(get_current_system_time()),
     };

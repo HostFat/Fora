@@ -318,6 +318,7 @@ pub(crate) mod tests {
                 token: None,
                 join_proof: None,
                 board_config: None,
+                grandfathered_proof: None,
             },
             joined_at,
         };
@@ -765,6 +766,7 @@ mod phase1_extra_tests {
                 token: Some(authorized),
                 join_proof: Some(proof),
                 board_config: None,
+                grandfathered_proof: None,
             },
             joined_at: 2,
         };
@@ -1704,6 +1706,7 @@ mod pow_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 50,
             },
@@ -1922,6 +1925,7 @@ mod join_policy_and_ban_tests {
                     token: None,
                     join_proof: None,
                     board_config,
+                    grandfathered_proof: None,
                 },
                 joined_at,
             },
@@ -1956,6 +1960,7 @@ mod join_policy_and_ban_tests {
             viso: None,
             ghostkey: None,
             joined_at: 30,
+            ..Default::default()
         };
         // Attacker attaches stale v1 config in certificate.board_config.
         let p = open_join_participant(&joiner, cred, Some(auth_v1), 30);
@@ -1971,6 +1976,69 @@ mod join_policy_and_ban_tests {
         assert!(
             err.contains("open join is not enabled"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn grandfathered_open_join_participant_accepted_after_close_while_ungrandfathered_rejected() {
+        use fora_core::board_state::identity_proof::{
+            build_open_join_merkle_proof, compute_open_join_merkle_root,
+        };
+        use fora_core::board_state::member_shards::member_shard_bucket;
+
+        let alice = ForaSigningKey::from_bytes(&[45u8; 32]);
+        let mallory = ForaSigningKey::from_bytes(&[46u8; 32]);
+
+        let mut roots = std::collections::BTreeMap::new();
+        roots.insert(
+            member_shard_bucket(&alice.member_id()),
+            compute_open_join_merkle_root(&[alice.member_id()]).unwrap(),
+        );
+        let auth_closed = AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: owner_id(),
+                configuration_version: 2,
+                updated_at: at(20),
+                open_join_enabled: false,
+                open_join_grandfathered_roots: roots,
+                ..Default::default()
+            },
+            &owner(),
+        );
+        let alice_proof =
+            build_open_join_merkle_proof(&[alice.member_id()], &alice.member_id()).unwrap();
+
+        let alice_cred = OpenJoinCredentialV1 {
+            pow: Some(grind_identity_pow_sync(&alice.member_id(), 4)),
+            joined_at: 10,
+            ..Default::default()
+        };
+        let mut p_alice = open_join_participant(&alice, alice_cred, Some(auth_closed.clone()), 30);
+        p_alice.record.certificate.grandfathered_proof = Some(alice_proof);
+        p_alice = AuthorizedParticipantV1::new(p_alice.record, &alice);
+
+        let mut state_ok = base_state();
+        state_ok.authority.source_configuration = Some(auth_closed.clone());
+        state_ok.participants.push(p_alice);
+        state_ok.normalize();
+        state_ok
+            .verify(&params())
+            .expect("grandfathered Alice must be allowed to participate after open join is closed");
+
+        // Mallory (not in Merkle root) must be rejected.
+        let mallory_cred = OpenJoinCredentialV1 {
+            pow: Some(grind_identity_pow_sync(&mallory.member_id(), 4)),
+            joined_at: 10,
+            ..Default::default()
+        };
+        let p_mallory = open_join_participant(&mallory, mallory_cred, Some(auth_closed.clone()), 30);
+        let mut state_bad = base_state();
+        state_bad.authority.source_configuration = Some(auth_closed);
+        state_bad.participants.push(p_mallory);
+        state_bad.normalize();
+        assert!(
+            state_bad.verify(&params()).is_err(),
+            "ungrandfathered Mallory must be rejected after open join is closed"
         );
     }
 
@@ -2023,6 +2091,7 @@ mod join_policy_and_ban_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 15,
             },
@@ -2096,6 +2165,7 @@ mod join_policy_and_ban_tests {
                         token: Some(token.clone()),
                         join_proof: Some(proof.clone()),
                         board_config: None,
+                        grandfathered_proof: None,
                     },
                     joined_at: 20,
                 },
@@ -2374,6 +2444,7 @@ mod pq_crypto_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 10,
             },
@@ -2824,6 +2895,7 @@ mod phase4c_security_tests {
                     token: Some(token),
                     join_proof: Some(proof),
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 200,
             },
@@ -3081,6 +3153,7 @@ mod phase4c_security_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 150,
             },
@@ -3119,6 +3192,7 @@ mod phase4c_security_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 300,
             },
@@ -3162,6 +3236,7 @@ mod phase4c_security_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 300,
             },
@@ -3280,6 +3355,7 @@ mod phase4c_security_tests {
                         token: Some(token),
                         join_proof: Some(join_proof),
                         board_config: None,
+                        grandfathered_proof: None,
                     },
                     joined_at: joined_at_ms,
                 },
@@ -3751,6 +3827,7 @@ mod phase4c_security_tests {
                     token: None,
                     join_proof: None,
                     board_config: None,
+                    grandfathered_proof: None,
                 },
                 joined_at: 999_999, // loses tie-break against existing joined_at=10
             },

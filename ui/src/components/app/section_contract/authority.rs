@@ -481,11 +481,32 @@ pub(super) fn build_compact_page_delta(
         .iter()
         .any(|m| m.member.invited_by == m.member.id() && m.member.open_join.is_some());
     let needs_board_config = (has_open_join_author
-        || parent.configuration.configuration.open_join_enabled)
+        || parent.configuration.configuration.open_join_enabled
+        || !parent
+            .configuration
+            .configuration
+            .open_join_grandfathered_roots
+            .is_empty())
         && page_state.board_config.as_ref().is_none_or(|cur| {
             cur.configuration.configuration_version
                 < parent.configuration.configuration.configuration_version
         });
+
+    for m in &authors {
+        if m.member.invited_by == m.member.id()
+            && m.member.join_proof.is_none()
+            && m.member.open_join.is_some()
+        {
+            if let Some(proof) =
+                crate::components::app::member_contract::grandfathered_proof_for(
+                    owner,
+                    m.member.id(),
+                )
+            {
+                delta.grandfathered_proofs.insert(m.member.id(), proof);
+            }
+        }
+    }
 
     delta.admin = collect_missing_admins(owner_id, parent, page_state, &needed_admin_ids);
     delta.authors = authors;

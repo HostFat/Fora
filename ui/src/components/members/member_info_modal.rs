@@ -205,6 +205,15 @@ pub fn MemberInfoModal() -> Element {
             .unwrap_or(false);
         let viewer_can_ban =
             !board_state.spectator && (viewer_is_owner || viewer_is_admin || is_downstream);
+        let target_is_open_join = member.is_some_and(|m| {
+            m.member.invited_by == member_id
+                && m.member.join_proof.is_none()
+                && m.member.open_join.is_some()
+        });
+        let viewer_can_promote = !is_owner
+            && member_id != viewer_id
+            && target_is_open_join
+            && (viewer_is_owner || viewer_is_admin);
         let viewer_can_assign_roles = !viewing_as_member
             && !board_state.spectator
             && (viewer_is_owner
@@ -662,6 +671,44 @@ pub fn MemberInfoModal() -> Element {
                         }
 
                         if !is_owner && member_id != viewer_id {
+                            if viewer_can_promote {
+                                if let Some(board_owner_vk) = owner_key_signal() {
+                                    div { class: "mb-3 rounded-lg border border-accent/30 bg-accent/10 p-3 flex items-center justify-between gap-3 flex-wrap",
+                                        div { class: "min-w-0",
+                                            p { class: "text-xs font-medium text-text",
+                                                {t("Open-join newcomer")}
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                {t("Promote to a permanent full member so open-join shutdowns or anti-spam cleanups never affect them.")}
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-white text-xs font-medium transition-colors flex-shrink-0",
+                                            onclick: move |_| {
+                                                crate::util::safe_spawn_local(async move {
+                                                    match crate::util::open_join::promote_open_join_member(
+                                                        board_owner_vk,
+                                                        member_id,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(()) => {
+                                                            crate::components::app::toasts::show(t(
+                                                                "Promoted to permanent full member.",
+                                                            ));
+                                                        }
+                                                        Err(err) => {
+                                                            crate::components::app::toasts::show_error(err);
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                            {t("Promote to full member")}
+                                        }
+                                    }
+                                }
+                            }
                             for action_key in [member_id_key.clone()] {
                                 div {
                                     key: "member-actions-{action_key}",
