@@ -1653,5 +1653,20 @@
   "Restore backup?": "¿Restaurar copia de seguridad?",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Esta copia de seguridad contiene una semilla maestra HD diferente y reemplazará {count} foro(s) existente(s) en este dispositivo. Tu semilla maestra actual de 24 palabras será reemplazada (guárdala antes si aún la necesitas). Las demás identidades y foros locales se conservarán y fusionarán.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Esta copia de seguridad contiene una semilla maestra HD diferente. Al restaurarla se reemplazará la semilla maestra actual de 24 palabras en este dispositivo (guárdala antes si aún la necesitas). Tus identidades y foros locales actuales se conservarán como elementos independientes y se fusionarán con la copia.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Esta copia de seguridad reemplazará {count} foro(s) existente(s) en este dispositivo con la copia del archivo. Los demás foros e identidades locales se conservarán y fusionarán."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Esta copia de seguridad reemplazará {count} foro(s) existente(s) en este dispositivo con la copia del archivo. Los demás foros e identidades locales se conservarán y fusionarán.",
+  "Contract Migration & Recovery": "Migración y recuperación de contratos",
+  "{count} historical generation(s)": "{count} generación(es) histórica(s)",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "Comprueba y migra activamente el foro, las secciones, los temas, los feeds y los shards a través de todas las versiones históricas antes de que los contratos antiguos expiren en Freenet.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "Escaneo profundo de los 64 buckets de miembros, perfiles y claves (más lento, encuentra miembros antiguos sin caché)",
+  "Migrate & verify forum now": "Migrar y verificar foro ahora",
+  "Scanning: {step}…": "Escaneando: {step}…",
+  "Migration in progress": "Migración en curso",
+  "Migration check complete": "Verificación de migración completada",
+  "Migration cancelled": "Migración cancelada",
+  "{sections} sections · {topics} topics": "{sections} secciones · {topics} temas",
+  "Checked: {count}": "Comprobados: {count}",
+  "Current: {count}": "Actualizados: {count}",
+  "Migrated: {count}": "Migrados: {count}",
+  "Empty/not found: {count}": "Vacíos/no encontrados: {count}",
+  "Failed: {count}": "Fallidos: {count}"
 }

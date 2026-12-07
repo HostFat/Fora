@@ -1653,5 +1653,20 @@
   "Restore backup?": "Yedek geri yüklensin mi?",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Bu yedek farklı bir HD Ana Tohumu içeriyor ve bu cihazdaki mevcut {count} forumu değiştirecek. Mevcut 24 kelimelik Ana Tohumunuz değiştirilecektir (hâlâ ihtiyacınız varsa önce yedekleyin). Diğer yerel kimlikler ve forumlar korunur ve birleştirilir.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Bu yedek farklı bir HD Ana Tohumu içeriyor. Geri yüklemek bu cihazdaki mevcut 24 kelimelik Ana Tohumu değiştirecektir (hâlâ ihtiyacınız varsa önce yedekleyin). Mevcut yerel kimlikleriniz ve forumlarınız bağımsız öğeler olarak korunur ve yedekle birleştirilir.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Bu yedek, bu cihazdaki mevcut {count} forumu yedekteki kopyayla değiştirecek. Diğer yerel forumlar ve kimlikler korunur ve birleştirilir."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Bu yedek, bu cihazdaki mevcut {count} forumu yedekteki kopyayla değiştirecek. Diğer yerel forumlar ve kimlikler korunur ve birleştirilir.",
+  "Contract Migration & Recovery": "Sözleşme Taşıma ve Kurtarma",
+  "{count} historical generation(s)": "{count} geçmiş sürüm",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "Eski sözleşmeler Freenet üzerinde sona ermeden önce bu forumun panosunu, bölümlerini, konularını, akışlarını ve parçalarını tüm geçmiş sürümler boyunca aktif olarak kontrol edip taşır.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "Tüm 64 üye, profil ve gizli anahtar parçasını derin tara (daha yavaş, önbellekte olmayan eski üyeleri bulur)",
+  "Migrate & verify forum now": "Forumu şimdi taşı ve doğrula",
+  "Scanning: {step}…": "Taranıyor: {step}…",
+  "Migration in progress": "Taşıma devam ediyor",
+  "Migration check complete": "Taşıma kontrolü tamamlandı",
+  "Migration cancelled": "Taşıma iptal edildi",
+  "{sections} sections · {topics} topics": "{sections} bölüm · {topics} konu",
+  "Checked: {count}": "Kontrol edilen: {count}",
+  "Current: {count}": "Güncel: {count}",
+  "Migrated: {count}": "Taşınan: {count}",
+  "Empty/not found: {count}": "Boş/bulunamadı: {count}",
+  "Failed: {count}": "Başarısız: {count}"
 }

@@ -1653,5 +1653,20 @@
   "Restore backup?": "バックアップを復元しますか？",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "このバックアップには別のHDマスターシードが含まれており、このデバイス上の既存のフォーラム{count}件を置き換えます。現在の24語マスターシードは置き換えられます（必要な場合は先にバックアップしてください）。その他のローカルIDとフォーラムは保持され統合されます。",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "このバックアップには別のHDマスターシードが含まれています。復元するとこのデバイスの現在の24語マスターシードが置き換えられます（必要な場合は先にバックアップしてください）。既存のローカルIDとフォーラムは独立した項目として保持され、バックアップと統合されます。",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "このバックアップは、このデバイス上の既存のフォーラム{count}件をバックアップ内のコピーで置き換えます。その他のローカルフォーラムとIDは保持され統合されます。"
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "このバックアップは、このデバイス上の既存のフォーラム{count}件をバックアップ内のコピーで置き換えます。その他のローカルフォーラムとIDは保持され統合されます。",
+  "Contract Migration & Recovery": "コントラクト移行と復旧",
+  "{count} historical generation(s)": "{count} 個の過去世代",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "古いコントラクトが Freenet 上で失効する前に、このフォーラムのボード・セクション・トピック・フィード・シャードをすべての過去バージョンから能動的に検証・移行します。",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "全64個のメンバー・プロフィール・シークレットシャードを完全スキャン（低速ですがキャッシュ外の旧メンバーも検出）",
+  "Migrate & verify forum now": "今すぐフォーラムを移行・検証",
+  "Scanning: {step}…": "スキャン中: {step}…",
+  "Migration in progress": "移行を実行中",
+  "Migration check complete": "移行チェック完了",
+  "Migration cancelled": "移行をキャンセルしました",
+  "{sections} sections · {topics} topics": "{sections} セクション · {topics} トピック",
+  "Checked: {count}": "確認済み: {count}",
+  "Current: {count}": "最新: {count}",
+  "Migrated: {count}": "移行済み: {count}",
+  "Empty/not found: {count}": "空/未検出: {count}",
+  "Failed: {count}": "失敗: {count}"
 }

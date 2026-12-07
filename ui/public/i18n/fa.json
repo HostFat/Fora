@@ -1653,5 +1653,20 @@
   "Restore backup?": "بازیابی نسخه پشتیبان؟",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "این نسخه پشتیبان شامل یک بذر اصلی HD متفاوت است و {count} انجمن موجود در این دستگاه را جایگزین می‌کند. بذر اصلی ۲۴ کلمه‌ای فعلی شما جایگزین خواهد شد (اگر هنوز به آن نیاز دارید ابتدا از آن پشتیبان بگیرید). سایر هویت‌ها و انجمن‌های محلی حفظ و ادغام می‌شوند.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "این نسخه پشتیبان شامل یک بذر اصلی HD متفاوت است. بازیابی آن بذر اصلی ۲۴ کلمه‌ای فعلی این دستگاه را جایگزین می‌کند (اگر هنوز به آن نیاز دارید ابتدا از آن پشتیبان بگیرید). هویت‌ها و انجمن‌های محلی فعلی شما به‌صورت مستقل حفظ و با نسخه پشتیبان ادغام می‌شوند.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "این نسخه پشتیبان {count} انجمن موجود در این دستگاه را با نسخه داخل فایل جایگزین می‌کند. سایر انجمن‌ها و هویت‌های محلی حفظ و ادغام می‌شوند."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "این نسخه پشتیبان {count} انجمن موجود در این دستگاه را با نسخه داخل فایل جایگزین می‌کند. سایر انجمن‌ها و هویت‌های محلی حفظ و ادغام می‌شوند.",
+  "Contract Migration & Recovery": "مهاجرت و بازیابی قراردادها",
+  "{count} historical generation(s)": "{count} نسل قبلی",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "به صورت فعال این انجمن، بخش‌ها، موضوعات، فیدها و شاردها را در تمام نسخه‌های قبلی قرارداد بررسی و منتقل می‌کند پیش از آنکه قراردادهای قدیمی در Freenet منقضی شوند.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "اسکن عمیق هر ۶۴ بخش اعضا، پروفایل‌ها و کلیدهای مخفی (کندتر، اعضای قدیمی کش‌نشده را هم پیدا می‌کند)",
+  "Migrate & verify forum now": "مهاجرت و بررسی انجمن هم‌اکنون",
+  "Scanning: {step}…": "در حال بررسی: {step}…",
+  "Migration in progress": "مهاجرت در حال انجام است",
+  "Migration check complete": "بررسی مهاجرت کامل شد",
+  "Migration cancelled": "مهاجرت لغو شد",
+  "{sections} sections · {topics} topics": "{sections} بخش · {topics} موضوع",
+  "Checked: {count}": "بررسی‌شده: {count}",
+  "Current: {count}": "به‌روز: {count}",
+  "Migrated: {count}": "منتقل‌شده: {count}",
+  "Empty/not found: {count}": "خالی/یافت نشد: {count}",
+  "Failed: {count}": "ناموفق: {count}"
 }

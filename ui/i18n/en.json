@@ -1653,5 +1653,20 @@
   "Restore backup?": "Restore backup?",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.",
+  "Contract Migration & Recovery": "Contract Migration & Recovery",
+  "{count} historical generation(s)": "{count} historical generation(s)",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)",
+  "Migrate & verify forum now": "Migrate & verify forum now",
+  "Scanning: {step}…": "Scanning: {step}…",
+  "Migration in progress": "Migration in progress",
+  "Migration check complete": "Migration check complete",
+  "Migration cancelled": "Migration cancelled",
+  "{sections} sections · {topics} topics": "{sections} sections · {topics} topics",
+  "Checked: {count}": "Checked: {count}",
+  "Current: {count}": "Current: {count}",
+  "Migrated: {count}": "Migrated: {count}",
+  "Empty/not found: {count}": "Empty/not found: {count}",
+  "Failed: {count}": "Failed: {count}"
 }

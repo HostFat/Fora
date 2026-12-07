@@ -1653,5 +1653,20 @@
   "Restore backup?": "Восстановить резервную копию?",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Эта резервная копия содержит другой HD Master Seed и заменит {count} существующих форумов на этом устройстве. Текущий Master Seed из 24 слов будет заменён (сначала сохраните его, если он вам ещё нужен). Остальные локальные профили и форумы будут сохранены и объединены.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Эта резервная копия содержит другой HD Master Seed. Её восстановление заменит текущий Master Seed из 24 слов на этом устройстве (сначала сохраните его, если он вам ещё нужен). Существующие локальные профили и форумы останутся на этом устройстве как отдельные элементы и будут объединены с резервной копией.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Эта резервная копия заменит {count} существующих форумов на этом устройстве копией из файла. Остальные локальные форумы и профили будут сохранены и объединены."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Эта резервная копия заменит {count} существующих форумов на этом устройстве копией из файла. Остальные локальные форумы и профили будут сохранены и объединены.",
+  "Contract Migration & Recovery": "Миграция и восстановление контрактов",
+  "{count} historical generation(s)": "{count} прошлых поколений",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "Активно проверяет и переносит этот форум, разделы, темы, ленты и шарды по всем прошлым версиям контрактов до истечения старых контрактов в Freenet.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "Глубокое сканирование всех 64 шардов участников, профилей и ключей (медленнее, находит некэшированных участников)",
+  "Migrate & verify forum now": "Мигрировать и проверить форум",
+  "Scanning: {step}…": "Сканирование: {step}…",
+  "Migration in progress": "Идёт миграция",
+  "Migration check complete": "Проверка миграции завершена",
+  "Migration cancelled": "Миграция отменена",
+  "{sections} sections · {topics} topics": "{sections} разделов · {topics} тем",
+  "Checked: {count}": "Проверено: {count}",
+  "Current: {count}": "Актуальных: {count}",
+  "Migrated: {count}": "Перенесено: {count}",
+  "Empty/not found: {count}": "Пустые/не найдены: {count}",
+  "Failed: {count}": "Ошибки: {count}"
 }

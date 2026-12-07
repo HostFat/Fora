@@ -1653,5 +1653,20 @@
   "Restore backup?": "恢复备份？",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "此备份包含不同的 HD 主种子，并将替换此设备上已有的 {count} 个论坛。您当前的 24 词主种子将被替换（如仍需使用请先备份）。其他本地身份和论坛将被保留并合并。",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "此备份包含不同的 HD 主种子。恢复它将替换此设备上当前的 24 词主种子（如仍需使用请先备份）。您现有的本地身份和论坛将作为独立项保留，并与备份合并。",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "此备份将用备份中的副本替换此设备上已有的 {count} 个论坛。其他本地论坛和身份将被保留并合并。"
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "此备份将用备份中的副本替换此设备上已有的 {count} 个论坛。其他本地论坛和身份将被保留并合并。",
+  "Contract Migration & Recovery": "合约迁移与恢复",
+  "{count} historical generation(s)": "{count} 个历史版本",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "在旧合约于 Freenet 上过期之前，主动检查并将此论坛的板块、分区、主题、动态和分片从所有历史合约版本迁移到当前版本。",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "深度扫描全部 64 个成员、资料和密钥分片（较慢，可找回未缓存的旧成员）",
+  "Migrate & verify forum now": "立即迁移并验证论坛",
+  "Scanning: {step}…": "正在扫描：{step}…",
+  "Migration in progress": "正在迁移",
+  "Migration check complete": "迁移检查完成",
+  "Migration cancelled": "已取消迁移",
+  "{sections} sections · {topics} topics": "{sections} 个分区 · {topics} 个主题",
+  "Checked: {count}": "已检查：{count}",
+  "Current: {count}": "已是最新：{count}",
+  "Migrated: {count}": "已迁移：{count}",
+  "Empty/not found: {count}": "空/未找到：{count}",
+  "Failed: {count}": "失败：{count}"
 }

@@ -258,6 +258,7 @@ pub fn BoardSettingsContent(
     let mut dir_mining_hashes = use_signal(|| 0u64);
     let mut dir_status_msg = use_signal(|| None::<String>);
     let mut dir_loaded_prefill = use_signal(|| existing_listing.is_some());
+    let mut deep_full_shards = use_signal(|| false);
 
     use_effect(move || {
         let is_pub = board_config
@@ -1110,6 +1111,143 @@ pub fn BoardSettingsContent(
                                 })
                             } else {
                                 None
+                            }
+                        }
+                    }
+
+                    // Contract migration & active Deep Recovery (carries forward all sections,
+                    // topics, feeds, and shards across every legacy generation in legacy_contracts.toml)
+                    {
+                        let legacy_gens =
+                            crate::components::app::contract_migration::total_legacy_forum_generations();
+                        let mig_state =
+                            crate::components::app::contract_migration::DEEP_MIGRATION_STATE
+                                .read()
+                                .clone();
+                        let is_running_here = mig_state.is_running_for(board_vk);
+                        let is_any_running = mig_state.is_any_running();
+                        let show_report = mig_state.owner == Some(board_vk)
+                            && mig_state.phase
+                                != crate::components::app::contract_migration::DeepMigrationPhase::Idle;
+                        let full_shards_val = *deep_full_shards.read();
+                        rsx! {
+                            div { class: "pt-3 border-t border-border/60 space-y-2.5",
+                                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                    span { class: "text-xs font-medium text-text",
+                                        {t("Contract Migration & Recovery")}
+                                    }
+                                    span { class: "text-[11px] text-text-muted",
+                                        {tf("{count} historical generation(s)", &[("count", &legacy_gens.to_string())])}
+                                    }
+                                }
+                                p { class: "text-[11px] text-text-muted leading-relaxed",
+                                    {t("Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.")}
+                                }
+                                label { class: "flex items-start gap-2 text-xs text-text-muted cursor-pointer select-none",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "mt-0.5 rounded border-border",
+                                        checked: full_shards_val,
+                                        disabled: is_any_running,
+                                        onchange: move |evt| {
+                                            deep_full_shards.set(evt.checked());
+                                        }
+                                    }
+                                    span {
+                                        {t("Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)")}
+                                    }
+                                }
+                                div { class: "flex items-center gap-2 flex-wrap",
+                                    if is_running_here {
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs font-medium text-text transition-colors inline-flex items-center gap-1.5",
+                                            onclick: move |_| {
+                                                crate::components::app::contract_migration::cancel_deep_migration();
+                                            },
+                                            {t("Cancel")}
+                                        }
+                                    } else {
+                                        button {
+                                            r#type: "button",
+                                            disabled: is_any_running,
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs font-medium text-text transition-colors inline-flex items-center gap-1.5 disabled:opacity-50",
+                                            onclick: move |_| {
+                                                let scan_all = *deep_full_shards.peek();
+                                                crate::components::app::contract_migration::start_forum_deep_migration(
+                                                    board_vk,
+                                                    scan_all,
+                                                );
+                                            },
+                                            Ld { icon: LdRefreshCw, size: 13, class: "text-accent" }
+                                            span { {t("Migrate & verify forum now")} }
+                                        }
+                                    }
+                                    if is_running_here && !mig_state.current_step.is_empty() {
+                                        span { class: "text-[11px] text-accent",
+                                            {tf("Scanning: {step}…", &[("step", &mig_state.current_step)])}
+                                        }
+                                    }
+                                }
+                                if show_report {
+                                    div { class: "p-2.5 rounded-lg bg-surface border border-border/60 text-[11px] space-y-1.5 min-w-0",
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            span { class: "font-medium text-text",
+                                                {match mig_state.phase {
+                                                    crate::components::app::contract_migration::DeepMigrationPhase::Running => t("Migration in progress"),
+                                                    crate::components::app::contract_migration::DeepMigrationPhase::Completed => t("Migration check complete"),
+                                                    crate::components::app::contract_migration::DeepMigrationPhase::Cancelled => t("Migration cancelled"),
+                                                    crate::components::app::contract_migration::DeepMigrationPhase::Idle => String::new(),
+                                                }}
+                                            }
+                                            span { class: "text-text-muted",
+                                                {tf("{sections} sections · {topics} topics", &[
+                                                    ("sections", &mig_state.discovered_sections.to_string()),
+                                                    ("topics", &mig_state.discovered_topics.to_string()),
+                                                ])}
+                                            }
+                                        }
+                                        div { class: "flex items-center gap-3 flex-wrap text-text-muted",
+                                            span {
+                                                {tf("Checked: {count}", &[("count", &mig_state.checked.to_string())])}
+                                            }
+                                            span { class: "text-emerald-400",
+                                                {tf("Current: {count}", &[("count", &mig_state.already_current.to_string())])}
+                                            }
+                                            span { class: "text-accent font-medium",
+                                                {tf("Migrated: {count}", &[("count", &mig_state.migrated.to_string())])}
+                                            }
+                                            span {
+                                                {tf("Empty/not found: {count}", &[("count", &mig_state.not_found.to_string())])}
+                                            }
+                                            if mig_state.failed > 0 {
+                                                span { class: "text-icon-danger font-medium",
+                                                    {tf("Failed: {count}", &[("count", &mig_state.failed.to_string())])}
+                                                }
+                                            }
+                                        }
+                                        if !mig_state.migrated_by_kind.is_empty() {
+                                            {
+                                                let breakdown = mig_state
+                                                    .migrated_by_kind
+                                                    .iter()
+                                                    .map(|(k, v)| format!("{k}: {v}"))
+                                                    .collect::<Vec<_>>()
+                                                    .join(" · ");
+                                                rsx! {
+                                                    div { class: "text-accent break-words",
+                                                        "{breakdown}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if let Some(ref err) = mig_state.last_error {
+                                            div { class: "text-icon-danger break-words",
+                                                "{err}"
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

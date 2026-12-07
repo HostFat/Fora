@@ -48,9 +48,15 @@ use fora_directory_core::{DirectoryParametersV1, DirectoryStateV1};
 use fora_dm_core::{DmParamsV1, DmStateV1};
 use fora_topic_core::{TopicPageStateV1, TopicParamsV1, TopicStateV1};
 use fora_vault_core::{VaultContractStateV1, VaultParametersV1};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use futures::channel::oneshot;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+pub mod deep_migrate;
+pub use deep_migrate::{
+    cancel_deep_migration, start_forum_deep_migration, DeepMigrationPhase, DEEP_MIGRATION_STATE,
+};
 
 include!(concat!(env!("OUT_DIR"), "/legacy_contracts.rs"));
 
@@ -251,6 +257,121 @@ static EXHAUSTED_PROBES: LazyLock<Mutex<HashSet<(ContractKind, ContractInstanceI
 static PENDING_CARRY_FORWARD_SUBSCRIPTIONS: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+struct DeepWaiter {
+    tx: oneshot::Sender<Option<Vec<u8>>>,
+    /// When true (legacy probe GET), swallow `GetResponse` so normal UI handlers
+    /// never see an unknown legacy contract ID. When false (current key GET),
+    /// clone the bytes for the deep walker and let normal UI handlers process it too.
+    swallow_get: bool,
+}
+
+static ACTIVE_DEEP_WAITERS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static DEEP_WAITERS: LazyLock<Mutex<HashMap<ContractInstanceId, DeepWaiter>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn register_deep_waiter(
+    id: ContractInstanceId,
+    swallow_get: bool,
+) -> oneshot::Receiver<Option<Vec<u8>>> {
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut waiters) = DEEP_WAITERS.lock() {
+        waiters.insert(id, DeepWaiter { tx, swallow_get });
+        ACTIVE_DEEP_WAITERS_COUNT.store(waiters.len(), Ordering::Release);
+    }
+    rx
+}
+
+pub(crate) fn cancel_deep_waiter(id: &ContractInstanceId) {
+    if ACTIVE_DEEP_WAITERS_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if let Ok(mut waiters) = DEEP_WAITERS.lock() {
+        if waiters.remove(id).is_some() {
+            ACTIVE_DEEP_WAITERS_COUNT.store(waiters.len(), Ordering::Release);
+        }
+    }
+}
+
+/// Ultra-fast atomic check at the top of `ResponseHandler::handle_api_response`
+/// for explicit Deep Recovery GETs. Returns `true` when the response should be
+/// swallowed (legacy probe response or `NotFound` for an active deep probe).
+pub fn handle_deep_waiter_response(response: &ContractResponse) -> bool {
+    if ACTIVE_DEEP_WAITERS_COUNT.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    match response {
+        ContractResponse::GetResponse { key, state, .. } => {
+            let waiter = {
+                let mut waiters = DEEP_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+                let w = waiters.remove(key.id());
+                ACTIVE_DEEP_WAITERS_COUNT.store(waiters.len(), Ordering::Release);
+                w
+            };
+            if let Some(waiter) = waiter {
+                let swallow = waiter.swallow_get;
+                let _ = waiter.tx.send(Some(state.to_vec()));
+                swallow
+            } else {
+                false
+            }
+        }
+        ContractResponse::NotFound { instance_id } => {
+            let waiter = {
+                let mut waiters = DEEP_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+                let w = waiters.remove(instance_id);
+                ACTIVE_DEEP_WAITERS_COUNT.store(waiters.len(), Ordering::Release);
+                w
+            };
+            if let Some(waiter) = waiter {
+                let _ = waiter.tx.send(None);
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn queue_carry_forward_subscription(id: ContractInstanceId) {
+    if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
+        pending.insert(id);
+    }
+}
+
+pub(crate) fn cancel_carry_forward_subscription(id: &ContractInstanceId) {
+    if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
+        pending.remove(id);
+    }
+}
+
+pub(crate) fn clear_exhausted_for_target(kind: ContractKind, current_id: ContractInstanceId) {
+    if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
+        exhausted.remove(&(kind, current_id));
+    }
+}
+
+pub(crate) fn mark_target_exhausted(kind: ContractKind, current_id: ContractInstanceId) {
+    if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
+        exhausted.insert((kind, current_id));
+    }
+}
+
+/// Count distinct historical version tags registered across the 8 forum-family
+/// contract kinds in `legacy_contracts.toml` (excluding active current hashes).
+pub fn total_legacy_forum_generations() -> usize {
+    let mut versions = BTreeSet::new();
+    for kind in ContractKind::FORUM_ALL {
+        let current = kind.wasm_asset().code_hash_bytes();
+        for gen in kind.raw_legacy_entries() {
+            if gen.code_hash != current {
+                versions.insert(gen.version);
+            }
+        }
+    }
+    versions.len()
+}
+
 /// Sweep any in-flight legacy probes older than `PROBE_TIMEOUT_MS` so dropped
 /// GETs cannot permanently occupy the `MAX_CONCURRENT_PROBES` budget.
 fn sweep_expired_probes(now: i64) {
@@ -290,6 +411,10 @@ pub fn reset_on_disconnect() {
     if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
         pending.clear();
     }
+    if let Ok(mut waiters) = DEEP_WAITERS.lock() {
+        waiters.clear();
+    }
+    ACTIVE_DEEP_WAITERS_COUNT.store(0, Ordering::Release);
 }
 
 /// True while a legacy backward probe for `(kind, current_id)` is in flight.
@@ -370,6 +495,26 @@ pub async fn maybe_subscribe_on_put_response(response: &ContractResponse) {
 /// in-flight legacy probe GET, advancing or finishing the probe so
 /// `ACTIVE_TARGETS` never leaks.
 pub async fn handle_host_error_not_found(contract_id_str: &str) -> bool {
+    if ACTIVE_DEEP_WAITERS_COUNT.load(Ordering::Relaxed) > 0 {
+        let deep_waiter = {
+            let mut waiters = DEEP_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+            let found_key = waiters
+                .keys()
+                .copied()
+                .find(|id| id.to_string() == contract_id_str);
+            if let Some(id) = found_key {
+                let w = waiters.remove(&id);
+                ACTIVE_DEEP_WAITERS_COUNT.store(waiters.len(), Ordering::Release);
+                w
+            } else {
+                None
+            }
+        };
+        if let Some(waiter) = deep_waiter {
+            let _ = waiter.tx.send(None);
+            return true;
+        }
+    }
     if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) == 0 {
         return false;
     }
@@ -396,15 +541,14 @@ pub async fn handle_host_error_not_found(contract_id_str: &str) -> bool {
     true
 }
 
-/// Build the ordered list of historical generations to probe for `kind`,
-/// filtering out `current_code_hash`, prioritizing `hint_version` if present,
-/// and capping to `MAX_AUTO_PROBE_GENERATIONS`.
-pub fn build_probe_order(
+/// Build the ordered list of ALL historical generations to probe for `kind`
+/// during manual Deep Recovery: filters out `current_code_hash`, prioritizes
+/// `hint_version` if present, newest-first, with NO generation count cap.
+pub fn build_deep_probe_order(
     entries: &[LegacyContractGen],
     current_code_hash: [u8; 32],
     hint_version: Option<&str>,
 ) -> Vec<LegacyContractGen> {
-    // Entries are stored oldest -> newest; probe newest -> oldest.
     let mut filtered: Vec<LegacyContractGen> = entries
         .iter()
         .rev()
@@ -419,6 +563,18 @@ pub fn build_probe_order(
         }
     }
 
+    filtered
+}
+
+/// Build the ordered list of historical generations to probe for `kind`,
+/// filtering out `current_code_hash`, prioritizing `hint_version` if present,
+/// and capping to `MAX_AUTO_PROBE_GENERATIONS`.
+pub fn build_probe_order(
+    entries: &[LegacyContractGen],
+    current_code_hash: [u8; 32],
+    hint_version: Option<&str>,
+) -> Vec<LegacyContractGen> {
+    let mut filtered = build_deep_probe_order(entries, current_code_hash, hint_version);
     filtered.truncate(MAX_AUTO_PROBE_GENERATIONS);
     filtered
 }
@@ -720,7 +876,7 @@ fn cleanup_probe(
     }
 }
 
-async fn send_legacy_get(instance_id: ContractInstanceId) -> Result<(), String> {
+pub(crate) async fn send_legacy_get(instance_id: ContractInstanceId) -> Result<(), String> {
     #[cfg(feature = "no-sync")]
     {
         let _ = instance_id;
@@ -892,7 +1048,7 @@ async fn advance_or_finish_probe(
     None
 }
 
-async fn put_carried_forward_state(
+pub(crate) async fn put_carried_forward_state(
     kind: ContractKind,
     params_bytes: &[u8],
     state_bytes: Vec<u8>,
@@ -1064,6 +1220,44 @@ mod tests {
         let hinted = build_probe_order(&gens, [7u8; 32], Some("V3"));
         let hinted_versions: Vec<&str> = hinted.iter().map(|g| g.version).collect();
         assert_eq!(hinted_versions, vec!["V3", "V6", "V5", "V4", "V2"]);
+
+        // Deep probe order has NO cap and includes V1 as well!
+        let deep = build_deep_probe_order(&gens, [7u8; 32], Some("V2"));
+        let deep_versions: Vec<&str> = deep.iter().map(|g| g.version).collect();
+        assert_eq!(deep_versions, vec!["V2", "V6", "V5", "V4", "V3", "V1"]);
+    }
+
+    #[test]
+    fn deep_waiter_intercepts_legacy_get_and_passes_through_current_get() {
+        let legacy_key = contract_key_from_code_hash([21u8; 32], b"legacy");
+        let mut rx_legacy = register_deep_waiter(*legacy_key.id(), true);
+        let resp_legacy = ContractResponse::GetResponse {
+            key: legacy_key,
+            contract: None,
+            state: freenet_stdlib::prelude::WrappedState::new(vec![1, 2, 3]),
+        };
+        assert!(handle_deep_waiter_response(&resp_legacy));
+        assert_eq!(rx_legacy.try_recv().unwrap(), Some(Some(vec![1, 2, 3])));
+
+        let current_key = contract_key_from_code_hash([22u8; 32], b"current");
+        let mut rx_current = register_deep_waiter(*current_key.id(), false);
+        let resp_current = ContractResponse::GetResponse {
+            key: current_key,
+            contract: None,
+            state: freenet_stdlib::prelude::WrappedState::new(vec![4, 5]),
+        };
+        // Must resolve the deep waiter WITHOUT swallowing the current-key GetResponse
+        assert!(!handle_deep_waiter_response(&resp_current));
+        assert_eq!(rx_current.try_recv().unwrap(), Some(Some(vec![4, 5])));
+
+        // NotFound always swallows so no duplicate lazy probe spawns mid-deep-scan
+        let nf_key = contract_key_from_code_hash([23u8; 32], b"nf");
+        let mut rx_nf = register_deep_waiter(*nf_key.id(), false);
+        let resp_nf = ContractResponse::NotFound {
+            instance_id: *nf_key.id(),
+        };
+        assert!(handle_deep_waiter_response(&resp_nf));
+        assert_eq!(rx_nf.try_recv().unwrap(), Some(None));
     }
 
     #[test]

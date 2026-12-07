@@ -88,6 +88,11 @@ impl ResponseHandler {
                     &contract_response,
                 )
                 .await;
+                if crate::components::app::contract_migration::handle_deep_waiter_response(
+                    &contract_response,
+                ) {
+                    return Ok(flags);
+                }
                 if crate::components::app::contract_migration::is_legacy_probe_response(
                     &contract_response,
                 ) {

@@ -1653,5 +1653,20 @@
   "Restore backup?": "Відновити резервну копію?",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "Ця резервна копія містить інший HD Master Seed і замінить {count} наявних форумів на цьому пристрої. Поточний Master Seed із 24 слів буде замінено (спочатку збережіть його, якщо він вам ще потрібен). Інші локальні профілі та форуми буде збережено й об’єднано.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "Ця резервна копія містить інший HD Master Seed. Її відновлення замінить поточний Master Seed із 24 слів на цьому пристрої (спочатку збережіть його, якщо він вам ще потрібен). Наявні локальні профілі й форуми залишаться як окремі елементи та будуть об’єднані з резервною копією.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Ця резервна копія замінить {count} наявних форумів на цьому пристрої копією з файлу. Інші локальні форуми та профілі буде збережено й об’єднано."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "Ця резервна копія замінить {count} наявних форумів на цьому пристрої копією з файлу. Інші локальні форуми та профілі буде збережено й об’єднано.",
+  "Contract Migration & Recovery": "Міграція та відновлення контрактів",
+  "{count} historical generation(s)": "{count} попередніх поколінь",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "Активно перевіряє та переносить цей форум, розділи, теми, стрічки й шарди через усі попередні версії контрактів до закінчення строку дії старих контрактів у Freenet.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "Глибоке сканування всіх 64 шардів учасників, профілів і ключів (повільніше, знаходить некешованих учасників)",
+  "Migrate & verify forum now": "Мігрувати та перевірити форум",
+  "Scanning: {step}…": "Сканування: {step}…",
+  "Migration in progress": "Триває міграція",
+  "Migration check complete": "Перевірку міграції завершено",
+  "Migration cancelled": "Міграцію скасовано",
+  "{sections} sections · {topics} topics": "{sections} розділів · {topics} тем",
+  "Checked: {count}": "Перевірено: {count}",
+  "Current: {count}": "Актуальних: {count}",
+  "Migrated: {count}": "Перенесено: {count}",
+  "Empty/not found: {count}": "Порожні/не знайдені: {count}",
+  "Failed: {count}": "Помилки: {count}"
 }

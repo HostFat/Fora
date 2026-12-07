@@ -1653,5 +1653,20 @@
   "Restore backup?": "هل تريد استعادة النسخة الاحتياطية؟",
   "This backup contains a different HD Master Seed and will replace {count} existing forum(s) on this device. Your current 24-word Master Seed will be replaced (back it up first if you still need it). Other local identities and forums will be kept and merged.": "تحتوي هذه النسخة الاحتياطية على بذرة رئيسية HD مختلفة وستستبدل {count} منتدى موجودًا على هذا الجهاز. سيتم استبدال بذرتك الرئيسية الحالية المكونة من 24 كلمة (انسخها احتياطيًا أولاً إذا كنت لا تزال بحاجة إليها). سيتم الاحتفاظ بالهويات والمنتديات المحلية الأخرى ودمجها.",
   "This backup contains a different HD Master Seed. Restoring it will replace the current 24-word Master Seed on this device (back it up first if you still need it). Your existing local identities and forums will be kept on this device as standalone items and merged with the backup.": "تحتوي هذه النسخة الاحتياطية على بذرة رئيسية HD مختلفة. استعادتها ستستبدل البذرة الرئيسية الحالية المكونة من 24 كلمة على هذا الجهاز (انسخها احتياطيًا أولاً إذا كنت لا تزال بحاجة إليها). ستبقى هوياتك ومنتدياتك المحلية الحالية كعناصر مستقلة وسيتم دمجها مع النسخة الاحتياطية.",
-  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "ستستبدل هذه النسخة الاحتياطية {count} منتدى موجودًا على هذا الجهاز بالنسخة الموجودة في الملف. سيتم الاحتفاظ بالمنتديات والهويات المحلية الأخرى ودمجها."
+  "This backup will replace {count} existing forum(s) on this device with the copy in the backup. Other local forums and identities will be kept and merged.": "ستستبدل هذه النسخة الاحتياطية {count} منتدى موجودًا على هذا الجهاز بالنسخة الموجودة في الملف. سيتم الاحتفاظ بالمنتديات والهويات المحلية الأخرى ودمجها.",
+  "Contract Migration & Recovery": "ترحيل العقود واستعادتها",
+  "{count} historical generation(s)": "{count} أجيال سابقة",
+  "Actively checks and carries forward this forum's board, sections, topics, feeds, and shards across all historical contract versions before older contracts expire on Freenet.": "يفحص ويرحّل بنشاط لوحة هذا المنتدى وأقسامه ومواضيعه وخلاصاته وأجزاءه عبر جميع الإصدارات التاريخية للعقود قبل انتهاء صلاحيتها على Freenet.",
+  "Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)": "فحص عميق لجميع الـ 64 حاوية للأعضاء والملفات الشخصية والأسرار (أبطأ، يعثر على الأعضاء القدامى غير المخزنين مؤقتاً)",
+  "Migrate & verify forum now": "ترحيل المنتدى والتحقق منه الآن",
+  "Scanning: {step}…": "جارٍ الفحص: {step}…",
+  "Migration in progress": "الترحيل قيد التنفيذ",
+  "Migration check complete": "اكتمل فحص الترحيل",
+  "Migration cancelled": "تم إلغاء الترحيل",
+  "{sections} sections · {topics} topics": "{sections} أقسام · {topics} مواضيع",
+  "Checked: {count}": "تم فحصها: {count}",
+  "Current: {count}": "محدّثة: {count}",
+  "Migrated: {count}": "تم ترحيلها: {count}",
+  "Empty/not found: {count}": "فارغة/غير موجودة: {count}",
+  "Failed: {count}": "فشلت: {count}"
 }
