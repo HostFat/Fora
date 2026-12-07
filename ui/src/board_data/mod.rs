@@ -656,19 +656,37 @@ impl BoardData {
     /// Use another stored profile for this board without leaving it. The
     /// profile must already be a member and must not be deactivated here.
     pub fn switch_profile(&mut self, signing_key: &ForaSigningKey) -> Result<(), String> {
+        self.switch_profile_with_shard(signing_key, None)
+    }
+
+    /// Variant of [`Self::switch_profile`] that also accepts a verified
+    /// [`fora_core::board_state::member_shards::MemberShardEntryV1`] from the
+    /// sharded member contract (the primary membership store for sharded forums).
+    pub fn switch_profile_with_shard(
+        &mut self,
+        signing_key: &ForaSigningKey,
+        shard_entry: Option<&fora_core::board_state::member_shards::MemberShardEntryV1>,
+    ) -> Result<(), String> {
         let member_id = signing_key.member_id();
-        let member = self
+        let is_owner = self.current_owner_key() == signing_key.key_set_id();
+        let inline_member = self
             .board_state
             .members
             .members
             .iter()
             .find(|member| member.member.id() == member_id)
-            .cloned()
-            .ok_or("That profile is not a member of this forum")?;
+            .cloned();
+        let shard_member = shard_entry
+            .filter(|entry| entry.member.member.id() == member_id)
+            .map(|entry| entry.member.clone());
+        let member = inline_member.or(shard_member);
+        if member.is_none() && !is_owner {
+            return Err("That profile is not a member of this forum".to_string());
+        }
         if self
             .board_state
             .ownership
-            .is_deactivated_now(&member.member.id())
+            .is_deactivated_now(&member_id)
         {
             return Err("That profile is deactivated on this forum".to_string());
         }
@@ -684,13 +702,16 @@ impl BoardData {
         // The old root profile no longer explains `self_sk`; callers that know
         // the selected profile write the new id.
         self.profile_id = None;
-        self.self_authorized_member = Some(member.clone());
+        self.self_authorized_member = member;
+        if let Some(entry) = shard_entry.filter(|entry| entry.member.member.id() == member_id) {
+            self.invite_chain = entry.invite_chain.clone();
+        }
         self.self_member_info = self
             .board_state
             .member_info
             .member_info
             .iter()
-            .filter(|info| info.member_info.member_id == member.member.id())
+            .filter(|info| info.member_info.member_id == member_id)
             .max_by_key(|info| info.member_info.version)
             .cloned();
         let parameters = self.board_parameters();

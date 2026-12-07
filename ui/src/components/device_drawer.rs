@@ -205,6 +205,30 @@ fn tab_class(active: bool) -> &'static str {
 /// slide-over drawer on `md+`.
 #[component]
 pub fn DeviceDrawer() -> Element {
+    // Load member shards for every local profile on the active forum whenever
+    // the drawer opens so "Use on this forum" appears for sharded members even
+    // if their bucket has not been fetched yet on this page load.
+    use_effect(move || {
+        if DEVICE_DRAWER.read().is_none() {
+            return;
+        }
+        let Some(current) = CURRENT_BOARD.read().owner_key else {
+            return;
+        };
+        let ids: Vec<_> = BOARDS
+            .read()
+            .profiles
+            .iter()
+            .map(|p| p.signing_key.member_id())
+            .collect();
+        if !ids.is_empty() {
+            crate::util::safe_spawn_local(async move {
+                crate::components::app::member_contract::load_member_shards_for(current, ids)
+                    .await;
+            });
+        }
+    });
+
     let Some(active) = *DEVICE_DRAWER.read() else {
         return rsx! {};
     };
@@ -552,6 +576,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         let profile_id = profile.id.clone();
                                                         move |_| {
                                                             let current = CURRENT_BOARD.read().owner_key;
+                                                            let shard_entry = current.and_then(|c| {
+                                                                crate::components::app::member_contract::cached_member_entry(
+                                                                    c,
+                                                                    key.member_id(),
+                                                                )
+                                                            });
                                                             let switched = current.is_some_and(|current| {
                                                                 BOARDS.with_mut(|boards| {
                                                                     let profile_id = profile_id.clone();
@@ -560,7 +590,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         .get_mut(&current)
                                                                         .is_some_and(|board| {
                                                                             if board
-                                                                                .switch_profile(&key)
+                                                                                .switch_profile_with_shard(
+                                                                                    &key,
+                                                                                    shard_entry.as_ref(),
+                                                                                )
                                                                                 .is_err()
                                                                             {
                                                                                 return false;
@@ -580,11 +613,17 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 // contract rejects.
                                                                 if let Some(board_key) = current {
                                                                     let delegate_key = key.clone();
+                                                                    let switched_member_id = key.member_id();
                                                                     wasm_bindgen_futures::spawn_local(
                                                                         async move {
                                                                             let _ = crate::signing::migrate_signing_key(
                                                                                 board_key.to_bytes(),
                                                                                 &delegate_key,
+                                                                            )
+                                                                            .await;
+                                                                            let _ = crate::components::app::secret_contract::load_own_secret_shard(
+                                                                                board_key,
+                                                                                switched_member_id,
                                                                             )
                                                                             .await;
                                                                         },

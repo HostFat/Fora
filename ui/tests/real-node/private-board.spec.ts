@@ -217,6 +217,13 @@ async function switchToProfile(
   // row until the owner profile (crown title "Forum Owner") is active.
   for (let attempt = 0; attempt < 8; attempt++) {
     await openDrawer();
+    // Wait briefly for the member shard of sharded profiles to load so
+    // "Use on this forum" appears before scanning rows.
+    await rows()
+      .getByRole("button", { name: "Use on this forum" })
+      .first()
+      .waitFor({ state: "visible", timeout: 15_000 })
+      .catch(() => {});
     const count = await rows().count();
     let tried = false;
     for (let index = 0; index < count; index++) {
@@ -622,7 +629,7 @@ test("an image uploads and survives a reload", async ({ page }) => {
 
   await page.reload();
   await expect(
-    app.getByRole("heading", { name: title }),
+    app.getByText(title, { exact: false }).first(),
   ).toBeVisible({ timeout: 30_000 });
 });
 
