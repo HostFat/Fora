@@ -783,19 +783,36 @@ pub(crate) async fn fetch_and_cache_key_vault() -> Result<bool, String> {
 }
 
 /// Persist `boards`' real signing keys into `SIGNING_KEYS_VAULT_STORAGE_KEY`
-/// (merged additively with any cached/stored vault so no key is ever dropped).
-/// Returns `true` ONLY when the vault was stored cleanly AND `boards` holds no
-/// scrubbed sentinel keys — signaling it is safe to scrub `boards_data`.
+/// (merged additively with the live delegate vault so no key is ever dropped).
+/// Returns `true` ONLY when the delegate's live vault is confirmed to hold all
+/// merged keys AND `boards` holds no scrubbed sentinel keys — signaling it is
+/// safe to scrub `boards_data`.
 async fn store_signing_key_vault(boards: &crate::board_data::Boards) -> bool {
     if boards.has_any_scrubbed_keys() {
         warn!("Refusing to scrub boards_data: boards still contain scrubbed sentinel keys");
         return false;
     }
-    if !crate::board_data::Boards::cached_key_vault_loaded() {
-        if let Err(error) = fetch_and_cache_key_vault().await {
-            warn!("Could not pre-load signing key vault before save: {error}");
+    // Always probe the live delegate vault before deciding whether a write can
+    // be skipped: another tab (or a local reset) may have modified or cleared
+    // `signing_keys_vault_v1` while this tab's in-memory cache stayed warm.
+    let remote_bytes = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+    })
+    .await
+    {
+        Ok(ChatDelegateResponseMsg::GetResponse { value, .. }) => {
+            crate::board_data::Boards::merge_loaded_key_vault_bytes(value.as_deref());
+            value
         }
-    }
+        Ok(other) => {
+            warn!("Unexpected response pre-loading signing key vault before save: {other:?}");
+            None
+        }
+        Err(error) => {
+            warn!("Could not pre-load signing key vault before save: {error}");
+            None
+        }
+    };
     let (vault_bytes, merged_vault) = match boards.prepare_key_vault_for_save() {
         Ok(pair) => pair,
         Err(error) => {
@@ -803,7 +820,12 @@ async fn store_signing_key_vault(boards: &crate::board_data::Boards) -> bool {
             return false;
         }
     };
-    if crate::board_data::Boards::cached_key_vault_matches(&merged_vault) {
+    if merged_vault.is_empty()
+        || crate::board_data::Boards::remote_key_vault_matches(
+            remote_bytes.as_deref(),
+            &merged_vault,
+        )
+    {
         return true;
     }
     match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {

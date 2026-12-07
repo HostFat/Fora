@@ -1942,17 +1942,18 @@ impl Boards {
         }
     }
 
-    /// True when the signing key vault has already been loaded from/written to
-    /// the delegate and its cached contents are byte-for-byte equal to `vault`.
-    pub fn cached_key_vault_matches(vault: &SigningKeyVault) -> bool {
-        if !Self::cached_key_vault_loaded() {
-            return false;
-        }
-        CACHED_KEY_VAULT
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|cached| cached == vault))
-            .unwrap_or(false)
+    /// True ONLY when the live delegate payload (`remote_bytes`) decodes to a
+    /// `SigningKeyVault` that is byte-for-byte equal to `vault`. Unlike checking
+    /// an in-memory RAM cache alone, this guarantees another tab (or a local
+    /// reset) has not wiped or diverged the delegate's vault before
+    /// `boards_data` is scrubbed.
+    pub fn remote_key_vault_matches(
+        remote_bytes: Option<&[u8]>,
+        vault: &SigningKeyVault,
+    ) -> bool {
+        remote_bytes
+            .and_then(SigningKeyVault::decode)
+            .is_some_and(|remote| remote == *vault)
     }
 
     /// Merge a legacy delegate's `SigningKeyVault` bytes into the current
@@ -2413,6 +2414,19 @@ mod key_vault_tests {
         let vault_bytes = vault.encode().expect("vault encodes to CBOR");
         let decoded_vault = SigningKeyVault::decode(&vault_bytes).expect("vault decodes");
         assert_eq!(decoded_vault, vault);
+        assert!(
+            Boards::remote_key_vault_matches(Some(&vault_bytes), &vault),
+            "live delegate vault bytes matching target should skip redundant write"
+        );
+        assert!(
+            !Boards::remote_key_vault_matches(None, &vault),
+            "missing delegate vault (e.g. wiped by another tab) must force rewrite"
+        );
+        let empty_bytes = SigningKeyVault::default().encode().expect("empty vault encodes");
+        assert!(
+            !Boards::remote_key_vault_matches(Some(&empty_bytes), &vault),
+            "stale/empty delegate vault must force rewrite before scrubbing"
+        );
 
         // Scrub a clone for storage and serialize to CBOR.
         let mut scrubbed = boards.clone();
