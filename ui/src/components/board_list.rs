@@ -871,7 +871,7 @@ pub fn BoardList() -> Element {
                             alt: "",
                         }
                         if on_explore {
-                            Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
+                            Ld { icon: LdGlobe, size: 20, class: "text-accent flex-shrink-0" }
                         } else if let Some(ref cur) = current_entry {
                             BoardMonogram {
                                 initials: cur.initials.clone(),
@@ -880,7 +880,7 @@ pub fn BoardList() -> Element {
                             }
                         }
                         span {
-                            class: "flex-1 md:flex-initial min-w-0 block text-left text-sm sm:text-xl font-semibold leading-tight truncate",
+                            class: "flex-1 md:flex-initial min-w-0 block text-start text-sm sm:text-xl font-semibold leading-tight -translate-y-px truncate",
                             dir: "auto",
                             title: "{header_title}",
                             "{header_title}"
