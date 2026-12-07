@@ -568,9 +568,9 @@ async fn await_blob_ack(
     instance: [u8; 32],
     wait_for_node: oneshot::Receiver<()>,
 ) -> Result<(), String> {
-    // A busy node can take a while to compile and store a new contract; the
-    // queue keeps the upload if this window passes.
-    let timeout = Box::pin(crate::util::sleep(Duration::from_secs(60)));
+    // A busy or high-latency node can take a while to compile and store a new
+    // blob contract; the queue keeps the upload if this window passes.
+    let timeout = Box::pin(crate::util::sleep(Duration::from_secs(90)));
     match select(wait_for_node, timeout).await {
         Either::Left((Ok(()), _)) => Ok(()),
         Either::Left((Err(_), _)) => {

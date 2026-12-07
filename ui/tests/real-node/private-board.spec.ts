@@ -26,6 +26,40 @@ async function gotoRoute(
   await page.goto(url.toString());
 }
 
+// Universal share links point to https://freenet.org/open/#<web-id>/?route=/join/<token>.
+// Rewrite them onto the local Freenet gateway BASE so Playwright stays on localhost.
+function toLocalJoinUrl(
+  invite: string,
+  query?: Record<string, string>,
+): string {
+  const parsed = new URL(invite);
+  let route = parsed.searchParams.get("route") ?? "";
+  if (!route) {
+    const hashRoute = parsed.hash.match(/[?&]route=([^&]+)/);
+    if (hashRoute) {
+      route = decodeURIComponent(hashRoute[1]);
+    } else if (parsed.hash.startsWith("#/")) {
+      route = parsed.hash.slice(1);
+    } else {
+      const joinIdx = invite.indexOf("/join/");
+      if (joinIdx !== -1) {
+        route = invite.slice(joinIdx);
+      }
+    }
+  }
+  const local = new URL(BASE);
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      local.searchParams.set(k, v);
+    }
+  }
+  if (route) {
+    local.hash = route.startsWith("/") ? route : `/${route}`;
+    return local.toString();
+  }
+  return invite;
+}
+
 const PIXEL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
@@ -266,9 +300,9 @@ async function joinBoardAsGuest(
   nickname: string,
 ) {
   const invite = await createInviteLink(page);
-  const joinUrl = new URL(invite);
-  joinUrl.searchParams.set("guest", Date.now().toString());
-  await page.goto(joinUrl.toString());
+  await page.goto(
+    toLocalJoinUrl(invite, { guest: Date.now().toString() }),
+  );
   const app = page.frameLocator("iframe");
   await expect(
     app.getByRole("heading", { name: "Join this forum" }),
@@ -483,14 +517,16 @@ test("board order survives a reload", async ({ page }) => {
       .locator("div.w-full.flex.items-center")
       .filter({ hasText: SECOND_BOARD })
       .first();
-    if (await archivedSecond.count()) {
-      await archivedSecond.getByTitle("Forum options").click();
-      await archivedSecond.getByTitle("Restore forum").click();
-      await expect(archiveToggle).toHaveCount(0);
-      await page.waitForTimeout(5_000);
-    }
+    await expect(archivedSecond).toBeVisible({ timeout: 10_000 });
+    await archivedSecond.getByTitle("Forum options").click();
+    await archivedSecond.getByTitle("Restore forum").click();
+    await expect(archiveToggle).toHaveCount(0, { timeout: 15_000 });
+    await page.waitForTimeout(5_000);
   }
 
+  await expect
+    .poll(async () => (await names()).length, { timeout: 15_000 })
+    .toBeGreaterThan(1);
   const before = await names();
   expect(before.length).toBeGreaterThan(1);
   const moved = before[1];
@@ -537,9 +573,9 @@ test("a valid invite opens the join and a new identity joins", async ({
   page,
 }) => {
   const invite = await createInviteLink(page);
-  const joinUrl = new URL(invite);
-  joinUrl.searchParams.set("guest", Date.now().toString());
-  await page.goto(joinUrl.toString());
+  await page.goto(
+    toLocalJoinUrl(invite, { guest: Date.now().toString() }),
+  );
   const app = page.frameLocator("iframe");
 
   await expect(
@@ -582,7 +618,7 @@ test("an image uploads and survives a reload", async ({ page }) => {
   await waitForSync(page);
   await expect(
     app.getByText(title, { exact: true }).first(),
-  ).toBeVisible({ timeout: 60_000 });
+  ).toBeVisible({ timeout: 120_000 });
 
   await page.reload();
   await expect(
@@ -865,7 +901,7 @@ test("a hidden topic disappears from the index and can be unhidden", async ({
     .fill("This topic is hidden and restored.");
   await app.getByRole("button", { name: /Send Topic/ }).click();
   await expect(app.getByRole("heading", { name: title })).toBeVisible({
-    timeout: 60_000,
+    timeout: 120_000,
   });
   const topicId = await waitForTopicRoute(page);
   await waitForSync(page);
@@ -1017,9 +1053,9 @@ test("an invited identity's first post survives a reload", async ({ page }) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
   const invite = await createInviteLink(page);
-  const joinUrl = new URL(invite);
-  joinUrl.searchParams.set("guest", Date.now().toString());
-  await page.goto(joinUrl.toString());
+  await page.goto(
+    toLocalJoinUrl(invite, { guest: Date.now().toString() }),
+  );
   const app = page.frameLocator("iframe");
   await expect(
     app.getByRole("heading", { name: "Join this forum" }),
@@ -1043,7 +1079,7 @@ test("an invited identity's first post survives a reload", async ({ page }) => {
   try {
     await expect(
       app.getByText(title, { exact: true }).first(),
-    ).toBeVisible({ timeout: 20_000 });
+    ).toBeVisible({ timeout: 120_000 });
   } catch (error) {
     const body = await app.locator("body").innerText();
     console.log(

@@ -2842,18 +2842,21 @@ async fn wait_topic_synced(contract_id: ContractInstanceId) -> Result<(), String
     }
     #[cfg(not(feature = "no-sync"))]
     {
-    for _ in 0..150 {
-        if TOPIC_CACHE
-            .peek()
-            .get(&contract_id)
-            .map(|conversation| conversation.synced)
-            .unwrap_or(false)
-        {
-            return Ok(());
+        // Topic contracts carry a ~1.4 MiB WASM payload and can take 45-60s+ to
+        // PUT on high-latency or VPN-routed Freenet nodes; wait up to 120s so we
+        // don't drop a topic just before PutResponse arrives.
+        for _ in 0..600 {
+            if TOPIC_CACHE
+                .peek()
+                .get(&contract_id)
+                .map(|conversation| conversation.synced)
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+            crate::util::sleep(std::time::Duration::from_millis(200)).await;
         }
-        crate::util::sleep(std::time::Duration::from_millis(200)).await;
-    }
-    Err("the node did not confirm the topic contract".to_string())
+        Err("the node did not confirm the topic contract".to_string())
     }
 }
 

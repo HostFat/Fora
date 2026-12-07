@@ -5,6 +5,41 @@ import { expect, test } from "@playwright/test";
 //   npx playwright test -c playwright.real-node.config.ts topics.spec.ts
 const BASE = process.env.FORA_REAL_NODE_URL ?? "";
 const BOARD_NAME = "TopicBoard";
+// A valid key that is never stored on the node; the board gate offers "Reset
+// local data" for it even in release builds where #/test-reset is disabled.
+const RESET_KEY = "GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB";
+
+function toLocalJoinUrl(
+  invite: string,
+  query?: Record<string, string>,
+): string {
+  const parsed = new URL(invite);
+  let route = parsed.searchParams.get("route") ?? "";
+  if (!route) {
+    const hashRoute = parsed.hash.match(/[?&]route=([^&]+)/);
+    if (hashRoute) {
+      route = decodeURIComponent(hashRoute[1]);
+    } else if (parsed.hash.startsWith("#/")) {
+      route = parsed.hash.slice(1);
+    } else {
+      const joinIdx = invite.indexOf("/join/");
+      if (joinIdx !== -1) {
+        route = invite.slice(joinIdx);
+      }
+    }
+  }
+  const local = new URL(BASE);
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      local.searchParams.set(k, v);
+    }
+  }
+  if (route) {
+    local.hash = route.startsWith("/") ? route : `/${route}`;
+    return local.toString();
+  }
+  return invite;
+}
 
 function withTopics(url: string): string {
   const next = new URL(url);
@@ -152,7 +187,7 @@ async function createTopic(
   await app.locator("#compose-topic-body").fill(body);
   await app.getByRole("button", { name: "Send Topic", exact: true }).click();
   await expect(app.getByRole("heading", { name: title })).toBeVisible({
-    timeout: 60_000,
+    timeout: 120_000,
   });
 }
 
@@ -215,7 +250,9 @@ async function joinWithInvite(
   boardName: string,
 ) {
   const app = page.frameLocator("iframe");
-  await page.goto(inviteLink);
+  await page.goto(
+    toLocalJoinUrl(inviteLink, { guest: Date.now().toString() }),
+  );
   await expect(
     app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
@@ -236,7 +273,10 @@ test.beforeAll(async ({ browser }) => {
   }
   new URL(BASE);
   const page = await browser.newPage();
-  await page.goto(`${BASE}#/test-reset`);
+  const resetUrl = new URL(BASE);
+  resetUrl.searchParams.set("nav", Date.now().toString());
+  resetUrl.hash = `/forum/${RESET_KEY}`;
+  await page.goto(resetUrl.toString());
   const app = page.frameLocator("iframe");
   const reset = app.getByRole("button", { name: "Reset local data" });
   await expect(reset).toBeVisible({ timeout: 30_000 });
