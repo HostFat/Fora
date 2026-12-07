@@ -1326,7 +1326,7 @@
   "Width in post": "Breite im Beitrag",
   "Width: {width}": "Breite: {width}",
   "With": "Mit",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "In Entwicklung: Funktionen und Daten können ohne Vorankündigung ausfallen, es gibt keinen Support. Erstelle keine Foren, die du langfristig behalten möchtest.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Frühe Version auf Freenet: Speichere deine 24-Wörter-Wiederherstellungsphrase und exportiere .fora-archive-Backups deiner Foren.",
   "Would you like to accept the invitation?": "Möchtest du die Einladung annehmen?",
   "Write a message…": "Nachricht schreiben…",
   "Write a quick reply…": "Schnellantwort schreiben…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "Offener Beitritt erfordert aktive Moderation",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Jeder kann diesem Forum durch Lösen eines kleinen Proof-of-Work-Rätsels (oder mit einem GhostKey-Zertifikat) beitreten. Wenn niemand das Forum moderiert, können Spammer Themen oder Mitgliederplätze füllen, bis du den offenen Beitritt deaktivierst. Du moderierst dieses Forum selbst (sperre missbräuchliche Mitglieder oder ernenne Moderatoren) — es ist kein Moderator für dich eingerichtet.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Jeder mit einem verifizierten GhostKey-Zertifikat ab dem Mindestwert kann diesem Forum ohne Einladung beitreten. Du moderierst dieses Forum selbst (sperre missbräuchliche Mitglieder oder ernenne Moderatoren) — es ist kein Moderator für dich eingerichtet.",
-  "Let anyone join": "Jeden beitreten lassen"
+  "Let anyone join": "Jeden beitreten lassen",
+  "Create a Forum": "Forum erstellen"
 }

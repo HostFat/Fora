@@ -1326,7 +1326,7 @@
   "Width in post": "Ancho en publicación",
   "Width: {width}": "Ancho: {width}",
   "With": "Con",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "Trabajo en progreso: funciones y datos pueden fallar sin aviso y no hay soporte. Evita crear foros que planees mantener a largo plazo.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Versión inicial en Freenet: guarda tu frase de recuperación de 24 palabras y exporta copias .fora-archive de los foros que administras.",
   "Would you like to accept the invitation?": "¿Quieres aceptar la invitación?",
   "Write a message…": "Escribe un mensaje…",
   "Write a quick reply…": "Escribe una respuesta rápida…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "El acceso abierto requiere moderación activa",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Cualquiera podrá unirse a este foro resolviendo un pequeño acertijo proof-of-work (o con un certificado GhostKey). Si nadie modera el foro, los spammers pueden llenar temas o plazas de miembros hasta que desactives el acceso abierto. Tú moderas este foro (banea a los miembros abusivos o nombra moderadores) — no hay ningún moderador configurado por ti.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Cualquiera con un certificado GhostKey verificado que cumpla el valor mínimo podrá unirse a este foro sin invitación. Tú moderas este foro (banea a los miembros abusivos o nombra moderadores) — no hay ningún moderador configurado por ti.",
-  "Let anyone join": "Permitir que cualquiera se una"
+  "Let anyone join": "Permitir que cualquiera se una",
+  "Create a Forum": "Crear un foro"
 }

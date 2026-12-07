@@ -1326,7 +1326,7 @@
   "Width in post": "العرض في المنشور",
   "Width: {width}": "العرض: {width}",
   "With": "مع",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "قيد التطوير: قد تتعطل الميزات والبيانات دون إشعار، ولا يوجد دعم فني. تجنّب إنشاء منتديات تخطط للاحتفاظ بها على المدى الطويل.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "إصدار مبكر على Freenet: احفظ عبارة الاسترداد المكوّنة من 24 كلمة وصدّر نسخاً احتياطية .fora-archive للمنتديات التي تملكها.",
   "Would you like to accept the invitation?": "هل ترغب في قبول الدعوة؟",
   "Write a message…": "اكتب رسالة…",
   "Write a quick reply…": "اكتب رداً سريعاً…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "الانضمام المفتوح يتطلب إشرافاً نشطاً",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "سيتمكن أي شخص من الانضمام إلى هذا المنتدى عبر حل لغز صغير لإثبات العمل (أو بشهادة GhostKey). إذا لم يراقب أحد المنتدى، يمكن لمرسلي البريد المزعج ملء المواضيع أو مقاعد الأعضاء حتى توقف الانضمام المفتوح. أنت تشرف على هذا المنتدى بنفسك (احظر الأعضاء المسيئين أو عيّن مشرفين) — لا يوجد مشرف معدّ تلقائياً لك.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "سيتمكن أي شخص لديه شهادة GhostKey موثقة تفي بالحد الأدنى للقيمة من الانضمام إلى هذا المنتدى دون دعوة. أنت تشرف على هذا المنتدى بنفسك (احظر الأعضاء المسيئين أو عيّن مشرفين) — لا يوجد مشرف معدّ تلقائياً لك.",
-  "Let anyone join": "السماح لأي شخص بالانضمام"
+  "Let anyone join": "السماح لأي شخص بالانضمام",
+  "Create a Forum": "إنشاء منتدى"
 }

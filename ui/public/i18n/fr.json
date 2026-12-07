@@ -1326,7 +1326,7 @@
   "Width in post": "Largeur dans le message",
   "Width: {width}": "Largeur : {width}",
   "With": "Avec",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "Travail en cours : les fonctionnalités et données peuvent casser sans préavis, sans support. Évitez de créer des forums que vous prévoyez de conserver durablement.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Première version sur Freenet : sauvegardez votre phrase de récupération de 24 mots et exportez des sauvegardes .fora-archive des forums que vous gérez.",
   "Would you like to accept the invitation?": "Souhaitez-vous accepter l'invitation ?",
   "Write a message…": "Écrivez un message…",
   "Write a quick reply…": "Écrivez une réponse rapide…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "L'accès ouvert nécessite une modération active",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Tout le monde pourra rejoindre ce forum en résolvant un petit puzzle proof-of-work (ou avec un certificat GhostKey). Si personne ne modère le forum, des spammeurs peuvent saturer les sujets ou les places de membres jusqu'à ce que vous désactiviez l'accès ouvert. Vous modérez ce forum vous-même (bannissez les membres abusifs ou nommez des modérateurs) — aucun modérateur n'est configuré pour vous.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Toute personne disposant d'un certificat GhostKey vérifié atteignant la valeur minimale pourra rejoindre ce forum sans invitation. Vous modérez ce forum vous-même (bannissez les membres abusifs ou nommez des modérateurs) — aucun modérateur n'est configuré pour vous.",
-  "Let anyone join": "Autoriser tout le monde à rejoindre"
+  "Let anyone join": "Autoriser tout le monde à rejoindre",
+  "Create a Forum": "Créer un forum"
 }

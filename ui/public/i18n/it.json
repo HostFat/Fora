@@ -1326,7 +1326,7 @@
   "Width in post": "Larghezza nel post",
   "Width: {width}": "Larghezza: {width}",
   "With": "Con",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "Lavori in corso: funzionalità e dati possono rompersi senza preavviso, non c'è supporto. Evita di creare forum che vuoi mantenere a lungo termine.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Prima versione su Freenet: salva la tua frase di recupero da 24 parole ed esporta backup .fora-archive dei forum che gestisci.",
   "Would you like to accept the invitation?": "Vuoi accettare l'invito?",
   "Write a message…": "Scrivi un messaggio…",
   "Write a quick reply…": "Scrivi una risposta rapida…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "L'accesso aperto richiede moderazione attiva",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Chiunque potrà iscriversi a questo forum risolvendo un piccolo puzzle proof-of-work (o con un certificato GhostKey). Se nessuno modera il forum, gli spammer possono riempire topic o posti membro finché non disattivi l'accesso aperto. Moderi questo forum tu stesso (banna gli utenti abusivi o nomina moderatori) — nessun moderatore viene configurato per te.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Chiunque abbia un certificato GhostKey verificato che soddisfa il valore minimo potrà iscriversi a questo forum senza invito. Moderi questo forum tu stesso (banna gli utenti abusivi o nomina moderatori) — nessun moderatore viene configurato per te.",
-  "Let anyone join": "Consenti l'accesso a chiunque"
+  "Let anyone join": "Consenti l'accesso a chiunque",
+  "Create a Forum": "Crea un forum"
 }

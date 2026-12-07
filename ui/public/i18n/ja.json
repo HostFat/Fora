@@ -1326,7 +1326,7 @@
   "Width in post": "投稿内の表示幅",
   "Width: {width}": "幅: {width}",
   "With": "送信先",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "開発中の機能です。予告なく機能やデータが破損する可能性があり、サポートもありません。長期運用予定のフォーラム作成は避けてください。",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Freenet 上の初期リリースです。24語のリカバリーフレーズを保管し、管理しているフォーラムの .fora-archive バックアップを書き出しておきましょう。",
   "Would you like to accept the invitation?": "この招待を承諾しますか？",
   "Write a message…": "メッセージを入力…",
   "Write a quick reply…": "クイック返信を入力…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "オープン参加には継続的なモデレーションが必要です",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "小さな Proof-of-Work パズルを解く（または GhostKey 証明書を使う）ことで誰でもこのフォーラムに参加できるようになります。誰もモデレーションしていない場合、オープン参加をオフにするまでスパマーがトピックやメンバー枠を埋め尽くす可能性があります。このフォーラムはあなた自身がモデレーションします（迷惑ユーザーを BAN するかモデレーターを任命してください）— モデレーターは自動では設定されません。",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "最小金額を満たす検証済み GhostKey 証明書を持つ誰でも招待なしでこのフォーラムに参加できます。このフォーラムはあなた自身がモデレーションします（迷惑ユーザーを BAN するかモデレーターを任命してください）— モデレーターは自動では設定されません。",
-  "Let anyone join": "誰でも参加できるようにする"
+  "Let anyone join": "誰でも参加できるようにする",
+  "Create a Forum": "フォーラムを作成"
 }

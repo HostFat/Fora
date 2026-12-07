@@ -1326,7 +1326,7 @@
   "Width in post": "貼文中的寬度",
   "Width: {width}": "寬度：{width}",
   "With": "對話對象",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "開發中版本：功能與資料可能隨時中斷或遺失，目前不提供技術支援。請避免建立預計長期保留的論壇。",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Freenet 早期版本：請妥善保存您的 24 詞復原片語，並為您管理的論壇匯出 .fora-archive 備份。",
   "Would you like to accept the invitation?": "您要接受這份邀請嗎？",
   "Write a message…": "撰寫訊息…",
   "Write a quick reply…": "撰寫快速回覆…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "開放加入需要積極管理",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "任何人都可透過完成一個小型工作量證明（或使用 GhostKey 憑證）加入此論壇。若無人管理論壇，垃圾訊息發送者可能會在您關閉開放加入之前塞滿主題或成員名額。您需要自行管理此論壇（封鎖違規成員或任命版主）— 系統不會為您自動設定版主。",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "任何持有達到最低金額之已驗證 GhostKey 憑證的人都可無需邀請加入此論壇。您需要自行管理此論壇（封鎖違規成員或任命版主）— 系統不會為您自動設定版主。",
-  "Let anyone join": "允許任何人加入"
+  "Let anyone join": "允許任何人加入",
+  "Create a Forum": "建立論壇"
 }

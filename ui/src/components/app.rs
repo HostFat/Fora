@@ -2086,7 +2086,7 @@ pub fn App() -> Element {
                 // Development warning, dismissible to maximize reading height.
                 if !*WIP_BANNER_DISMISSED.read() {
                     div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
-                        span { {t("Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.")} }
+                        span { {t("Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.")} }
                         button {
                             r#type: "button",
                             class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
@@ -2491,19 +2491,33 @@ fn Home() -> Element {
                 p { class: "text-sm mt-1 mb-4", {t("Forums on Freenet")} }
                 p { class: "text-xl", {t("Select a forum above or create one")} }
                 p { class: "text-sm mt-2", {t("Topics will appear here")} }
-                button {
-                    r#type: "button",
-                    class: "mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium transition-colors",
-                    onclick: move |_| {
-                        if let Some(win) = window() {
-                            let _ = win.location().set_hash("/explore");
+                div { class: "mt-6 flex flex-wrap items-center justify-center gap-3",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium transition-colors",
+                        onclick: move |_| {
+                            if let Some(win) = window() {
+                                let _ = win.location().set_hash("/explore");
+                            }
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
+                            size: 16,
                         }
-                    },
-                    crate::components::icons::Ld {
-                        icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
-                        size: 16,
+                        span { {t("Explore Public Forums")} }
                     }
-                    span { {t("Explore Public Forums")} }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-sm font-medium transition-colors",
+                        onclick: move |_| {
+                            CREATE_BOARD_MODAL.write().show = true;
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdPlus,
+                            size: 16,
+                        }
+                        span { {t("Create a Forum")} }
+                    }
                 }
             }
             AppFooter {}

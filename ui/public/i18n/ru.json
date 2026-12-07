@@ -1326,7 +1326,7 @@
   "Width in post": "Ширина в сообщении",
   "Width: {width}": "Ширина: {width}",
   "With": "С кем",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "В разработке: функции и данные могут сломаться без предупреждения, поддержка отсутствует. Не создавайте форумы, которые планируете хранить долгосрочно.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Ранняя версия в Freenet: сохраните фразу восстановления из 24 слов и экспортируйте резервные копии .fora-archive ваших форумов.",
   "Would you like to accept the invitation?": "Хотите принять приглашение?",
   "Write a message…": "Напишите сообщение…",
   "Write a quick reply…": "Напишите быстрый ответ…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "Открытый вход требует активной модерации",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Любой сможет присоединиться к этому форуму, решив небольшую задачу proof-of-work (или предъявив сертификат GhostKey). Если никто не модерирует форум, спамеры смогут заполнить темы или слоты участников, пока вы не отключите открытый вход. Вы модерируете форум самостоятельно (баньте нарушителей или назначайте модераторов) — модератор по умолчанию не назначен.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Любой с подтверждённым сертификатом GhostKey не ниже минимальной суммы сможет присоединиться к этому форуму без приглашения. Вы модерируете форум самостоятельно (баньте нарушителей или назначайте модераторов) — модератор по умолчанию не назначен.",
-  "Let anyone join": "Разрешить вход всем"
+  "Let anyone join": "Разрешить вход всем",
+  "Create a Forum": "Создать форум"
 }

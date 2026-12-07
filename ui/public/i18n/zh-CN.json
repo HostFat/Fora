@@ -1326,7 +1326,7 @@
   "Width in post": "帖子中的显示宽度",
   "Width: {width}": "宽度：{width}",
   "With": "与",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "开发进行中：功能与数据随时可能在无通知的情况下损坏，且不提供技术支持。请勿创建打算长期保留的论坛。",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Freenet 早期版本：请妥善保存您的 24 词恢复短语，并为您管理的论坛导出 .fora-archive 备份。",
   "Would you like to accept the invitation?": "您要接受这份邀请吗？",
   "Write a message…": "输入消息…",
   "Write a quick reply…": "输入快速回复…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "开放加入需要积极审核",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "任何人都可以通过完成一个小型工作量证明（或使用 GhostKey 证书）加入此论坛。如果无人管理论坛，垃圾信息发送者可能会在您关闭开放加入之前占满主题或成员名额。您需要自行管理此论坛（封禁违规成员或任命版主）— 系统不会为您自动配置版主。",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "任何持有达到最低金额的已验证 GhostKey 证书的人都可以无需邀请加入此论坛。您需要自行管理此论坛（封禁违规成员或任命版主）— 系统不会为您自动配置版主。",
-  "Let anyone join": "允许任何人加入"
+  "Let anyone join": "允许任何人加入",
+  "Create a Forum": "创建论坛"
 }

@@ -1326,7 +1326,7 @@
   "Width in post": "Width in post",
   "Width: {width}": "Width: {width}",
   "With": "With",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.",
   "Would you like to accept the invitation?": "Would you like to accept the invitation?",
   "Write a message…": "Write a message…",
   "Write a quick reply…": "Write a quick reply…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "Open join needs active moderation",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.",
-  "Let anyone join": "Let anyone join"
+  "Let anyone join": "Let anyone join",
+  "Create a Forum": "Create a Forum"
 }

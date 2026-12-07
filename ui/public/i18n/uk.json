@@ -1326,7 +1326,7 @@
   "Width in post": "Ширина в дописі",
   "Width: {width}": "Ширина: {width}",
   "With": "З ким",
-  "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.": "У розробці: функції та дані можуть зламатися без попередження, підтримка відсутня. Уникайте створення форумів, які плануєте вести довгостроково.",
+  "Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.": "Рання версія у Freenet: збережіть фразу відновлення з 24 слів та експортуйте резервні копії .fora-archive ваших форумів.",
   "Would you like to accept the invitation?": "Бажаєте прийняти запрошення?",
   "Write a message…": "Напишіть повідомлення…",
   "Write a quick reply…": "Напишіть швидку відповідь…",
@@ -1705,5 +1705,6 @@
   "Open join needs active moderation": "Відкритий вхід потребує активної модерації",
   "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Будь-хто зможе приєднатися до цього форуму, розв'язавши невелику задачу proof-of-work (або із сертифікатом GhostKey). Якщо ніхто не модерує форум, спамери можуть заповнити теми або місця учасників, доки ви не вимкнете відкритий вхід. Ви модеруєте форум самостійно (баньте порушників або призначайте модераторів) — жодного модератора за замовчуванням не налаштовано.",
   "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Будь-хто з підтвердженим сертифікатом GhostKey не нижче мінімальної суми зможе приєднатися до цього форуму без запрошення. Ви модеруєте форум самостійно (баньте порушників або призначайте модераторів) — жодного модератора за замовчуванням не налаштовано.",
-  "Let anyone join": "Дозволити вхід усім"
+  "Let anyone join": "Дозволити вхід усім",
+  "Create a Forum": "Створити форум"
 }
