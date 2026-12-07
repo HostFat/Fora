@@ -1526,8 +1526,18 @@ async fn merge_stored_boards() {
         if boards.board_order.is_empty() {
             boards.board_order = stored.board_order;
         }
-        if boards.archived.is_empty() {
-            boards.archived = stored.archived;
+        // Preserve archived state ONLY for boards that exist in `stored` but
+        // were never loaded into this tab; for boards already known locally,
+        // `boards.archived` is authoritative (including when empty after
+        // restoring the last archived forum).
+        for key in stored.archived {
+            if !boards.map.contains_key(&key)
+                && !boards.removed.contains(&key)
+                && stored.map.contains_key(&key)
+                && !boards.archived.contains(&key)
+            {
+                boards.archived.push(key);
+            }
         }
         for (key, ts) in stored.removed_at {
             let entry = boards.removed_at.entry(key).or_insert(ts);

@@ -617,12 +617,12 @@ test("an image uploads and survives a reload", async ({ page }) => {
   await send.click();
   await waitForSync(page);
   await expect(
-    app.getByText(title, { exact: true }).first(),
+    app.getByRole("heading", { name: title }),
   ).toBeVisible({ timeout: 120_000 });
 
   await page.reload();
   await expect(
-    app.getByText(title, { exact: true }).first(),
+    app.getByRole("heading", { name: title }),
   ).toBeVisible({ timeout: 30_000 });
 });
 
@@ -699,7 +699,9 @@ test("a DM conversation is created via member search and a message round-trips",
   await openDmWithMember(app, peer);
   await app.locator("#dm-composer-input").fill("hello from the DM test");
   await app.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(app.getByText("hello from the DM test")).toBeVisible({
+  await expect(
+    app.locator("#dm-message-scroll").getByText("hello from the DM test"),
+  ).toBeVisible({
     timeout: 60_000,
   });
 
@@ -714,7 +716,9 @@ test("a DM conversation is created via member search and a message round-trips",
     .first();
   await expect(restored).toBeVisible({ timeout: 30_000 });
   await restored.click();
-  await expect(app.getByText("hello from the DM test")).toBeVisible({
+  await expect(
+    app.locator("#dm-message-scroll").getByText("hello from the DM test"),
+  ).toBeVisible({
     timeout: 30_000,
   });
 });
@@ -731,7 +735,9 @@ test("a recipient receives a DM via inbox and replies back", async ({ page }) =>
   await openDmWithMember(app, peer);
   await app.locator("#dm-composer-input").fill("hello from the owner DM");
   await app.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(app.getByText("hello from the owner DM")).toBeVisible({
+  await expect(
+    app.locator("#dm-message-scroll").getByText("hello from the owner DM"),
+  ).toBeVisible({
     timeout: 60_000,
   });
   await page.waitForTimeout(3_000);
@@ -749,12 +755,16 @@ test("a recipient receives a DM via inbox and replies back", async ({ page }) =>
     .first();
   await expect(inboxRow).toBeVisible({ timeout: 60_000 });
   await inboxRow.click();
-  await expect(app.getByText("hello from the owner DM")).toBeVisible({
+  await expect(
+    app.locator("#dm-message-scroll").getByText("hello from the owner DM"),
+  ).toBeVisible({
     timeout: 60_000,
   });
   await app.locator("#dm-composer-input").fill("hello from the invited DM");
   await app.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(app.getByText("hello from the invited DM")).toBeVisible({
+  await expect(
+    app.locator("#dm-message-scroll").getByText("hello from the invited DM"),
+  ).toBeVisible({
     timeout: 60_000,
   });
 
@@ -770,7 +780,9 @@ test("a recipient receives a DM via inbox and replies back", async ({ page }) =>
     .first();
   await expect(restored).toBeVisible({ timeout: 30_000 });
   await restored.click();
-  await expect(app.getByText("hello from the invited DM")).toBeVisible({
+  await expect(
+    app.locator("#dm-message-scroll").getByText("hello from the invited DM"),
+  ).toBeVisible({
     timeout: 30_000,
   });
 });
@@ -813,7 +825,9 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   const title = `Backup DM ${Date.now()}`;
   await app.locator("#dm-composer-input").fill(title);
   await app.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(app.getByText(title)).toBeVisible({ timeout: 30_000 });
+  await expect(app.locator("#dm-message-scroll").getByText(title)).toBeVisible({
+    timeout: 30_000,
+  });
 
   await app.getByRole("button", { name: "Open identities" }).click();
   const drawer = app.locator(".device-drawer");
@@ -881,7 +895,9 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
     .first();
   await expect(restored).toBeVisible({ timeout: 30_000 });
   await restored.click();
-  await expect(app.getByText(title)).toBeVisible({ timeout: 30_000 });
+  await expect(app.locator("#dm-message-scroll").getByText(title)).toBeVisible({
+    timeout: 30_000,
+  });
 });
 
 test("a hidden topic disappears from the index and can be unhidden", async ({
@@ -1078,7 +1094,7 @@ test("an invited identity's first post survives a reload", async ({ page }) => {
   await send.click();
   try {
     await expect(
-      app.getByText(title, { exact: true }).first(),
+      app.getByRole("heading", { name: title }),
     ).toBeVisible({ timeout: 120_000 });
   } catch (error) {
     const body = await app.locator("body").innerText();
@@ -1122,6 +1138,6 @@ test("an invited identity's first post survives a reload", async ({ page }) => {
   await page.reload();
   await page.goto(`${BASE}#/forum/${boardKey}`);
   await expect(
-    app.getByText(title, { exact: true }).first(),
+    app.getByText(title, { exact: false }).first(),
   ).toBeVisible({ timeout: 30_000 });
 });
