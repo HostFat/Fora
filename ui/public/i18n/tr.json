@@ -1701,5 +1701,9 @@
   "New Forum Name": "Yeni Forum Adı",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "Mevcut üyeleri ve rolleri önceden kaydet (yalnızca açık anahtarlar; mevcut kullanıcılar hesaplarıyla hemen yazabilir)",
   "Import topic & reply history (uncheck for template-only clone)": "Konu ve yanıt geçmişini içe aktar (yalnızca şablon kopyası için işareti kaldırın)",
-  "Import Forum": "Forumu İçe Aktar"
+  "Import Forum": "Forumu İçe Aktar",
+  "Open join needs active moderation": "Açık katılım aktif moderasyon gerektirir",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Herkes küçük bir proof-of-work bulmacasını çözerek (veya GhostKey sertifikasıyla) bu foruma katılabilir. Forumu kimse modere etmezse, açık katılımı kapatana kadar spam gönderenler konuları veya üye kontenjanlarını doldurabilir. Bu forumu kendiniz modere edersiniz (kötüye kullanan üyeleri yasaklayın veya moderatör atayın) — sizin için ayarlanmış bir moderatör yoktur.",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Minimum değeri karşılayan doğrulanmış bir GhostKey sertifikasına sahip herkes davet olmadan bu foruma katılabilir. Bu forumu kendiniz modere edersiniz (kötüye kullanan üyeleri yasaklayın veya moderatör atayın) — sizin için ayarlanmış bir moderatör yoktur.",
+  "Let anyone join": "Herkesin katılmasına izin ver"
 }

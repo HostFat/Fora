@@ -1701,5 +1701,9 @@
   "New Forum Name": "Назва нового форуму",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "Попередньо додати наявних учасників і ролі (лише публічні ключі; користувачі зможуть одразу писати зі свого акаунта)",
   "Import topic & reply history (uncheck for template-only clone)": "Імпортувати історію тем і відповідей (зніміть позначку для клонування лише структури)",
-  "Import Forum": "Імпортувати форум"
+  "Import Forum": "Імпортувати форум",
+  "Open join needs active moderation": "Відкритий вхід потребує активної модерації",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Будь-хто зможе приєднатися до цього форуму, розв'язавши невелику задачу proof-of-work (або із сертифікатом GhostKey). Якщо ніхто не модерує форум, спамери можуть заповнити теми або місця учасників, доки ви не вимкнете відкритий вхід. Ви модеруєте форум самостійно (баньте порушників або призначайте модераторів) — жодного модератора за замовчуванням не налаштовано.",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Будь-хто з підтвердженим сертифікатом GhostKey не нижче мінімальної суми зможе приєднатися до цього форуму без запрошення. Ви модеруєте форум самостійно (баньте порушників або призначайте модераторів) — жодного модератора за замовчуванням не налаштовано.",
+  "Let anyone join": "Дозволити вхід усім"
 }

@@ -375,6 +375,7 @@ pub fn BoardEntryPolicyField(
             .max(1)
             .to_string()
     });
+    let mut pending_open_mode = use_signal(|| Option::<String>::None);
     let is_public = config.privacy_mode == PrivacyMode::Public;
     let open_join_enabled = config.open_join_enabled;
     let min_identity_pow_bits = config.min_identity_pow_bits;
@@ -402,6 +403,7 @@ pub fn BoardEntryPolicyField(
     };
 
     let cfg_entry_mode = config.clone();
+    let cfg_entry_confirm = config.clone();
     let cfg_id_pow = config.clone();
     let cfg_req_inv = config.clone();
     let cfg_allow_inv_no_gk = config.clone();
@@ -409,6 +411,13 @@ pub fn BoardEntryPolicyField(
     let cfg_gk_usd = config.clone();
     let cfg_post_pow = config.clone();
     let cfg_gk_post = config;
+
+    let pending_open_val = if open_join_enabled || !is_public {
+        None
+    } else {
+        pending_open_mode.read().clone()
+    };
+    let displayed_entry_mode = pending_open_val.as_deref().unwrap_or(entry_mode);
 
     rsx! {
         div { class: "space-y-3",
@@ -427,10 +436,15 @@ pub fn BoardEntryPolicyField(
                     id: "{id_prefix}board-entry-policy-select",
                     name: "entry_policy",
                     class: "w-full sm:max-w-md px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
-                    value: "{entry_mode}",
+                    value: "{displayed_entry_mode}",
                     disabled: !is_owner,
                     onchange: move |evt| {
                         let mode = evt.value();
+                        if !open_join_enabled && (mode == "open_pow" || mode == "open_ghostkey") {
+                            pending_open_mode.set(Some(mode));
+                            return;
+                        }
+                        pending_open_mode.set(None);
                         let usd_val = custom_usd
                             .peek()
                             .trim()
@@ -478,25 +492,90 @@ pub fn BoardEntryPolicyField(
                     },
                     option {
                         value: "invite_only",
-                        selected: entry_mode == "invite_only",
+                        selected: displayed_entry_mode == "invite_only",
                         {t("Invite-only (no open join)")}
                     }
                     if is_public {
                         option {
                             value: "open_pow",
-                            selected: entry_mode == "open_pow",
+                            selected: displayed_entry_mode == "open_pow",
                             {t("Open public join — Identity PoW / Viso (optional GhostKey bypass)")}
                         }
                         option {
                             value: "open_ghostkey",
-                            selected: entry_mode == "open_ghostkey",
+                            selected: displayed_entry_mode == "open_ghostkey",
                             {t("Open public join — GhostKey only (≥ $X required)")}
                         }
                     }
                     option {
                         value: "invite_ghostkey",
-                        selected: entry_mode == "invite_ghostkey",
+                        selected: displayed_entry_mode == "invite_ghostkey",
                         {t("Invite-only + GhostKey required (≥ $X)")}
+                    }
+                }
+                if let Some(pending_mode) = pending_open_val.clone() {
+                    div {
+                        class: "rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5 sm:max-w-md",
+                        p { class: "text-xs font-semibold text-text",
+                            {t("Open join needs active moderation")}
+                        }
+                        p { class: "text-xs text-text-muted leading-relaxed",
+                            {if pending_mode == "open_ghostkey" {
+                                t("Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.")
+                            } else {
+                                t("Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.")
+                            }}
+                        }
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium transition-colors",
+                                onclick: move |_| {
+                                    let mode = pending_mode.clone();
+                                    let usd_val = custom_usd
+                                        .peek()
+                                        .trim()
+                                        .parse::<u32>()
+                                        .unwrap_or(1)
+                                        .max(1);
+                                    pending_open_mode.set(None);
+                                    apply_config_change(
+                                        board_vk,
+                                        cfg_entry_confirm.clone(),
+                                        is_owner,
+                                        move |c| match mode.as_str() {
+                                            "open_ghostkey" => {
+                                                c.open_join_enabled = true;
+                                                c.ghostkey_only_join = true;
+                                                if c.ghostkey_bypass_min_usd.is_none() {
+                                                    c.ghostkey_bypass_min_usd = Some(usd_val);
+                                                }
+                                            }
+                                            _ => {
+                                                c.open_join_enabled = true;
+                                                c.ghostkey_only_join = false;
+                                                c.allow_invites_without_ghostkey = false;
+                                                if c.min_identity_pow_bits == 0 {
+                                                    c.min_identity_pow_bits = 16;
+                                                }
+                                                if c.ghostkey_bypass_min_usd.is_none() {
+                                                    c.ghostkey_bypass_min_usd = Some(usd_val);
+                                                }
+                                            }
+                                        },
+                                    );
+                                },
+                                {t("Let anyone join")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
+                                onclick: move |_| {
+                                    pending_open_mode.set(None);
+                                },
+                                {t("Cancel")}
+                            }
+                        }
                     }
                 }
                 p { class: "text-[11px] text-text-muted",

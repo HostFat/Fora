@@ -1701,5 +1701,9 @@
   "New Forum Name": "新论坛名称",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "预注册现有成员和角色（仅公钥；现有用户可用原账号立即发帖）",
   "Import topic & reply history (uncheck for template-only clone)": "导入主题与回复历史（取消勾选则仅克隆模板结构）",
-  "Import Forum": "导入论坛"
+  "Import Forum": "导入论坛",
+  "Open join needs active moderation": "开放加入需要积极审核",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "任何人都可以通过完成一个小型工作量证明（或使用 GhostKey 证书）加入此论坛。如果无人管理论坛，垃圾信息发送者可能会在您关闭开放加入之前占满主题或成员名额。您需要自行管理此论坛（封禁违规成员或任命版主）— 系统不会为您自动配置版主。",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "任何持有达到最低金额的已验证 GhostKey 证书的人都可以无需邀请加入此论坛。您需要自行管理此论坛（封禁违规成员或任命版主）— 系统不会为您自动配置版主。",
+  "Let anyone join": "允许任何人加入"
 }

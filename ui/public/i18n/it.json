@@ -1701,5 +1701,9 @@
   "New Forum Name": "Nome del nuovo forum",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "Pre-iscrivi membri e ruoli esistenti (solo chiavi pubbliche; permette agli utenti esistenti di scrivere subito col loro account)",
   "Import topic & reply history (uncheck for template-only clone)": "Importa storico discussioni e risposte (deseleziona per clonare solo la struttura/template)",
-  "Import Forum": "Importa forum"
+  "Import Forum": "Importa forum",
+  "Open join needs active moderation": "L'accesso aperto richiede moderazione attiva",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Chiunque potrà iscriversi a questo forum risolvendo un piccolo puzzle proof-of-work (o con un certificato GhostKey). Se nessuno modera il forum, gli spammer possono riempire topic o posti membro finché non disattivi l'accesso aperto. Moderi questo forum tu stesso (banna gli utenti abusivi o nomina moderatori) — nessun moderatore viene configurato per te.",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "Chiunque abbia un certificato GhostKey verificato che soddisfa il valore minimo potrà iscriversi a questo forum senza invito. Moderi questo forum tu stesso (banna gli utenti abusivi o nomina moderatori) — nessun moderatore viene configurato per te.",
+  "Let anyone join": "Consenti l'accesso a chiunque"
 }

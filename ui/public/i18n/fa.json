@@ -1701,5 +1701,9 @@
   "New Forum Name": "نام انجمن جدید",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "ثبت‌نام پیش‌فرض اعضا و نقش‌های قبلی (فقط کلیدهای عمومی؛ کاربران قبلی فوراً با حساب خود می‌توانند بنویسند)",
   "Import topic & reply history (uncheck for template-only clone)": "وارد کردن تاریخچه موضوعات و پاسخ‌ها (برای کپی صرفاً ساختار تیک را بردارید)",
-  "Import Forum": "وارد کردن انجمن"
+  "Import Forum": "وارد کردن انجمن",
+  "Open join needs active moderation": "عضویت آزاد نیاز به نظارت فعال دارد",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "هر کسی می‌تواند با حل یک معمای کوچک اثبات کار (یا با گواهی GhostKey) به این انجمن بپیوندد. اگر کسی بر انجمن نظارت نکند، هرزنامه‌فرست‌ها می‌توانند تا زمانی که عضویت آزاد را خاموش نکنید، موضوعات یا ظرفیت اعضا را پر کنند. خودتان بر این انجمن نظارت می‌کنید (اعضای متخلف را مسدود کنید یا ناظر تعیین کنید) — هیچ ناظری به‌طور خودکار برای شما تنظیم نشده است.",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "هر کسی که گواهی تأییدشده GhostKey با حداقل مقدار را داشته باشد می‌تواند بدون دعوت‌نامه به این انجمن بپیوندد. خودتان بر این انجمن نظارت می‌کنید (اعضای متخلف را مسدود کنید یا ناظر تعیین کنید) — هیچ ناظری به‌طور خودکار برای شما تنظیم نشده است.",
+  "Let anyone join": "اجازه عضویت به همه"
 }

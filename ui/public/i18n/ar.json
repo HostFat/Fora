@@ -1701,5 +1701,9 @@
   "New Forum Name": "اسم المنتدى الجديد",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "تسجيل الأعضاء والأدوار الحاليين مسبقاً (المفاتيح العامة فقط؛ يتيح للمستخدمين الحاليين النشر فوراً بحسابهم)",
   "Import topic & reply history (uncheck for template-only clone)": "استيراد سجل المواضيع والردود (ألغِ التحديد لنسخ القالب فقط)",
-  "Import Forum": "استيراد المنتدى"
+  "Import Forum": "استيراد المنتدى",
+  "Open join needs active moderation": "الانضمام المفتوح يتطلب إشرافاً نشطاً",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "سيتمكن أي شخص من الانضمام إلى هذا المنتدى عبر حل لغز صغير لإثبات العمل (أو بشهادة GhostKey). إذا لم يراقب أحد المنتدى، يمكن لمرسلي البريد المزعج ملء المواضيع أو مقاعد الأعضاء حتى توقف الانضمام المفتوح. أنت تشرف على هذا المنتدى بنفسك (احظر الأعضاء المسيئين أو عيّن مشرفين) — لا يوجد مشرف معدّ تلقائياً لك.",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "سيتمكن أي شخص لديه شهادة GhostKey موثقة تفي بالحد الأدنى للقيمة من الانضمام إلى هذا المنتدى دون دعوة. أنت تشرف على هذا المنتدى بنفسك (احظر الأعضاء المسيئين أو عيّن مشرفين) — لا يوجد مشرف معدّ تلقائياً لك.",
+  "Let anyone join": "السماح لأي شخص بالانضمام"
 }

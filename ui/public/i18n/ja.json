@@ -1701,5 +1701,9 @@
   "New Forum Name": "新しいフォーラム名",
   "Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)": "既存メンバーとロールを事前登録（公開鍵のみ。既存ユーザーが自分のアカウントですぐに投稿できます）",
   "Import topic & reply history (uncheck for template-only clone)": "トピックと返信の履歴をインポート（チェックを外すとテンプレートのみ複製）",
-  "Import Forum": "フォーラムをインポート"
+  "Import Forum": "フォーラムをインポート",
+  "Open join needs active moderation": "オープン参加には継続的なモデレーションが必要です",
+  "Anyone will be able to join this forum by solving a small proof-of-work puzzle (or with a GhostKey certificate). If nobody moderates the forum, spammers can flood topics or member slots until you turn open join off. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "小さな Proof-of-Work パズルを解く（または GhostKey 証明書を使う）ことで誰でもこのフォーラムに参加できるようになります。誰もモデレーションしていない場合、オープン参加をオフにするまでスパマーがトピックやメンバー枠を埋め尽くす可能性があります。このフォーラムはあなた自身がモデレーションします（迷惑ユーザーを BAN するかモデレーターを任命してください）— モデレーターは自動では設定されません。",
+  "Anyone with a verified GhostKey certificate meeting the minimum value will be able to join this forum without an invite. You moderate this forum yourself (ban abusive members or appoint moderators) — no moderator is set up for you.": "最小金額を満たす検証済み GhostKey 証明書を持つ誰でも招待なしでこのフォーラムに参加できます。このフォーラムはあなた自身がモデレーションします（迷惑ユーザーを BAN するかモデレーターを任命してください）— モデレーターは自動では設定されません。",
+  "Let anyone join": "誰でも参加できるようにする"
 }
