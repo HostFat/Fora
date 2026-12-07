@@ -65,7 +65,7 @@ fora-vault-core = { path = "vault-core", package = "fora-vault-core" }
 # Freenet dependencies
 freenet-scaffold = "0.2.2"
 freenet-scaffold-macro = "0.2.2"
-freenet-stdlib = { version = "0.12.1", features = ["contract"] }
+freenet-stdlib = { version = "0.12.3", features = ["contract"] }
 
 [workspace.package]
 version = "0.1.3"
@@ -148,3 +148,63 @@ opt-level = 2
 
 [profile.test.package.blake3]
 opt-level = 2
+
+# Optimize hot post-quantum and signature/hash crypto crates for speed in release
+[profile.release.package.freenet-crypto]
+opt-level = 3
+[profile.release.package.ml-kem]
+opt-level = 3
+[profile.release.package.ml-dsa]
+opt-level = 3
+[profile.release.package.slh-dsa]
+opt-level = 3
+[profile.release.package.module-lattice]
+opt-level = 3
+[profile.release.package.sha3]
+opt-level = 3
+[profile.release.package.keccak]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.blake3]
+opt-level = 3
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+[profile.release.package.ed25519-dalek]
+opt-level = 3
+[profile.release.package.x25519-dalek]
+opt-level = 3
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+[profile.release.package.aes-gcm]
+opt-level = 3
+
+# Mirror hot crypto speed optimization in release-fast UI builds
+[profile.release-fast.package.freenet-crypto]
+opt-level = 3
+[profile.release-fast.package.ml-kem]
+opt-level = 3
+[profile.release-fast.package.ml-dsa]
+opt-level = 3
+[profile.release-fast.package.slh-dsa]
+opt-level = 3
+[profile.release-fast.package.module-lattice]
+opt-level = 3
+[profile.release-fast.package.sha3]
+opt-level = 3
+[profile.release-fast.package.keccak]
+opt-level = 3
+[profile.release-fast.package.sha2]
+opt-level = 3
+[profile.release-fast.package.blake3]
+opt-level = 3
+[profile.release-fast.package.curve25519-dalek]
+opt-level = 3
+[profile.release-fast.package.ed25519-dalek]
+opt-level = 3
+[profile.release-fast.package.x25519-dalek]
+opt-level = 3
+[profile.release-fast.package.chacha20poly1305]
+opt-level = 3
+[profile.release-fast.package.aes-gcm]
+opt-level = 3

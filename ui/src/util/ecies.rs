@@ -254,6 +254,7 @@ pub fn generate_board_secret() -> [u8; 32] {
     rand::random::<[u8; 32]>()
 }
 
+#[cfg(test)]
 /// Encrypts a board secret for a specific member using ECIES, returning an
 /// error if the recipient public key is invalid or low-order.
 pub fn try_encrypt_secret_for_member(

@@ -8,36 +8,8 @@
 # To validate:       cargo make check-migration
 
 [[entry]]
-version = "V1"
-description = "Initial Fora DM delegate baseline before hardening"
-date = "2026-12-03"
-delegate_key = "25f6e7c60927f3aa686c6eb4a3b06fea07d187378b3c4cd3689d2827dd41bf80"
-code_hash = "df0079a8ddbe4f9907331a4e524ee633a677490878412c1777df9c50d3bafb16"
-
-[[entry]]
-version = "V2"
-description = "Pre-PQ Ed25519+ml-kem DM delegate before freenet-crypto 0.1.1 migration"
-date = "2026-12-04"
-delegate_key = "af8740ce15b0adb0cb42db0160688de5ed7b113a60f56d397f56517c73a6ea02"
-code_hash = "6b93ff458cfb7820710d6aa13bbd8e940b8c99102ea6abf6f422acf06c55acbd"
-
-[[entry]]
-version = "V3"
-description = "Pre-Phase-4 PQ DM delegate before revocation and join-proof hardening"
-date = "2026-12-05"
-delegate_key = "5481bc537b8dcfd7d648119414198f1419baee4a1ef5293ab6c64cf28e3445b6"
-code_hash = "c20326dd5d2b92acfbcc7629a046c91097859eda0a88ce45d074fef362a793d2"
-
-[[entry]]
-version = "V4"
-description = "Pre-Pass-2 DM delegate before conversation_id/part binding and key zeroization"
-date = "2026-12-05"
-delegate_key = "b35f8f0af01c08b6339fcce7f10791b2d400be081471ed5769c879817cccafed"
-code_hash = "b3e74434177aeeda2c1745c1859ed0840fe40cba9ea9d59902050e07e1328e7d"
-
-[[entry]]
-version = "V5"
-description = "Pre-audit-fix DM delegate (CBOR cap, conversation_id binding, backup limits)"
-date = "2026-12-06"
-delegate_key = "6265f8466286fa251008cfed4f95cd98fcb908724f294582f1ca07ced634ae04"
-code_hash = "e4d0d9d043a6c88ff5468538249a89606ba85279f6e2b7ed69cbfac5b6d26547"
+version = "v866"
+description = "Pre-v1.0-launch DM delegate (before ML-KEM-1024, stdlib 0.12.3, PQ opt-level=3)"
+date = "2026-12-07"
+delegate_key = "2d4a283d579ce35936a350014fb03db122c740b69b998be881ca38e760595454"
+code_hash = "f12450c53383c44ce561127169a491283c4b4ce9f568fdb4526ab3d8eda4a7ad"

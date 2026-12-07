@@ -78,7 +78,8 @@ pub const CONTENT_TYPE_TEXT: u16 = 1;
 pub const CONTENT_TYPE_SYSTEM: u16 = 2;
 pub const CONTENT_TYPE_ATTACHMENT: u16 = 3;
 
-pub const KEY_SUITE_X25519_MLKEM768_XCHACHA20: u16 = 1;
+pub const DM_KEM_ALG: AlgId = AlgId::X25519_ML_KEM_1024;
+pub const KEY_SUITE_X25519_MLKEM1024_XCHACHA20: u16 = 2;
 
 /// Domain-separated derivation of the DM identity seed from the profile root seed.
 pub const DM_IDENTITY_CONTEXT: &str = "fora-dm-identity-v1";
@@ -92,8 +93,7 @@ pub fn signing_key_set_from_seed(seed: &[u8; 32]) -> SigningKeySet {
 }
 
 pub fn kem_secret_from_seed(seed: &[u8; 32]) -> KemSecretKey {
-    KemSecretKey::from_seed(AlgId::X25519_ML_KEM_768, seed)
-        .expect("X25519_ML_KEM_768 is always supported")
+    KemSecretKey::from_seed(DM_KEM_ALG, seed).expect("X25519_ML_KEM_1024 is always supported")
 }
 
 pub type DmIdentityId = [u8; 32];
@@ -548,7 +548,7 @@ pub struct DmDevice {
     pub device_id: DmDeviceId,
     /// Algorithm-tagged hybrid verifying keys bound to `device_id` via `key_set_id`.
     pub verifying_keys: VerifyingKeySet,
-    /// Algorithm-tagged hybrid KEM public key (`AlgId::X25519_ML_KEM_768`).
+    /// Algorithm-tagged hybrid KEM public key (`AlgId::X25519_ML_KEM_1024`).
     pub kem_pk: KemPublicKey,
     pub created_at: i64,
     pub revoked_at: Option<i64>,
@@ -593,7 +593,7 @@ impl AuthorizedDmDevice {
         if self.device.device_id != device_id_from_vks(&self.device.verifying_keys) {
             return Err("device id does not match its verifying keys".to_string());
         }
-        if self.device.kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
+        if self.device.kem_pk.alg() != DM_KEM_ALG {
             return Err("unsupported device KEM algorithm".to_string());
         }
         self.device
@@ -815,7 +815,7 @@ pub struct SealedDmKey {
     pub member: DmIdentityId,
     pub device: DmDeviceId,
     pub suite: u16,
-    /// Hybrid X25519 + ML-KEM-768 ciphertext from `freenet-crypto`.
+    /// Hybrid X25519 + ML-KEM-1024 ciphertext from `freenet-crypto`.
     pub kem_ciphertext: KemCiphertext,
     /// XChaCha20-Poly1305 ciphertext of the 32-byte conversation key.
     #[serde(with = "bytes_vec")]
@@ -845,7 +845,7 @@ impl AuthorizedSealedDmKey {
         if self.signer != device_id_from_vks(signer_vks) {
             return Err("sealed key signer does not match".to_string());
         }
-        if self.record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
+        if self.record.kem_ciphertext.alg() != DM_KEM_ALG {
             return Err("unsupported sealed key KEM algorithm".to_string());
         }
         verify_value(&self.record, &self.signature, signer_vks)
@@ -1701,13 +1701,13 @@ impl DmStateV1 {
             if record.conversation_id != self.meta.conversation_id {
                 return Err("sealed key belongs to another conversation".to_string());
             }
-            if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
+            if record.suite != KEY_SUITE_X25519_MLKEM1024_XCHACHA20 {
                 return Err("unsupported key suite".to_string());
             }
             if record.ciphertext.len() > MAX_KEY_CIPHERTEXT_BYTES {
                 return Err("sealed key is too large".to_string());
             }
-            if record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
+            if record.kem_ciphertext.alg() != DM_KEM_ALG {
                 return Err("unsupported sealed key KEM algorithm".to_string());
             }
             let signer_vks = self.device_vks_any(&authorized.signer, record.sealed_at)?;
@@ -2708,13 +2708,13 @@ impl DmStateV1 {
             if record.conversation_id != self.meta.conversation_id {
                 return Err("sealed key belongs to another conversation".to_string());
             }
-            if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
+            if record.suite != KEY_SUITE_X25519_MLKEM1024_XCHACHA20 {
                 return Err("unsupported key suite".to_string());
             }
             if record.ciphertext.len() > MAX_KEY_CIPHERTEXT_BYTES {
                 return Err("sealed key is too large".to_string());
             }
-            if record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
+            if record.kem_ciphertext.alg() != DM_KEM_ALG {
                 return Err("unsupported sealed key KEM algorithm".to_string());
             }
             let signer_vks = match self.device_vks_any(&authorized.signer, record.sealed_at) {

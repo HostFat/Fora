@@ -16,29 +16,8 @@
 # To rebuild WASMs:  cargo make sync-wasm
 
 [[entry]]
-version = "V1"
-description = "Initial Fora board delegate baseline before hardening"
-date = "2026-12-03"
-delegate_key = "f14e8d5707c4a194b318284aa354818214f49fe8a09800fe20361ba8116d996b"
-code_hash = "8f14a4e6ff835ab7a1edb7d3c7e02d2a0ba3415c23b0d5e4c36a8a42fc8a4410"
-
-[[entry]]
-version = "V2"
-description = "Pre-PQ Ed25519 board delegate before freenet-crypto 0.1.1 migration"
-date = "2026-12-04"
-delegate_key = "662cf9a1ea21fff793362a9ad2db985a5d4667fb97b08ad61d84d1cb85247e3a"
-code_hash = "f2055391ac17cc3ae79441fb58cec2f1542a1499d6f0870a62edf1eea8a539d5"
-
-[[entry]]
-version = "V3"
-description = "Pre-Phase-4 PQ board delegate before handler hardening"
-date = "2026-12-05"
-delegate_key = "97164d95b31f2c483c9f1168f49a3fa817d08b018ac927c123306440e97cb10d"
-code_hash = "f14879f27dc38cdeaaf25649375f81e4e8381894867a5039fa9b9722c3b30a5d"
-
-[[entry]]
-version = "V4"
-description = "Pre-audit-fix board delegate (CBOR cap + secret zeroization)"
-date = "2026-12-06"
-delegate_key = "728b5a25bf5b3cf3645f64caa4c4b93ca319ee721daaa4ee2acbaad00b56b216"
-code_hash = "422270900564961be6f0294e8145a58c86cf1ab6217638c8bca787d07c2b6441"
+version = "v866"
+description = "Pre-v1.0-launch board delegate (before ML-KEM-1024, stdlib 0.12.3, PQ opt-level=3)"
+date = "2026-12-07"
+delegate_key = "0bc38ab0fbb8d9d065cdf2a5bbae43d238ab561d2185d5d2d9a06cbb6efdca9b"
+code_hash = "918e6ffa0008dbf8537a491d3dbd3d2bf2e66e34e15a99c96db8bdf06ff2d28c"

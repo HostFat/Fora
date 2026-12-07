@@ -3,7 +3,7 @@
 //! and topic continuation page, plus `dm`, `dm_inbox`, `directory`, `vault`,
 //! and `blob`).
 //!
-//! Frozen binary `.cbor` snapshots live in `ui/tests/golden_cbor/v864/` and
+//! Frozen binary `.cbor` snapshots live in `ui/tests/golden_cbor/v1_0/` and
 //! must NEVER be overwritten in place: any future schema or verification change
 //! that breaks decoding or `verify()` on these historical bytes will fail
 //! `cargo test --locked -p fora-ui --bin fora-ui` before a WASM is ever built.
@@ -33,12 +33,13 @@ use fora_core::board_state::report_feed::{
     ModerationParametersV1, ReportFeedDeltaV1, ReportFeedStateV1,
 };
 use fora_core::board_state::reports::ReportReason;
-use fora_core::board_state::secret::{
-    AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, EncryptedSecretForMemberV1,
-    SecretVersionRecordV1,
+use fora_core::board_state::pq_secrets::{
+    AuthorizedPqMemberKey, AuthorizedPqSecretSet, PqMemberKey, PqScope, PqSecretSet,
 };
+use fora_core::board_state::secret::{AuthorizedSecretVersionRecord, SecretVersionRecordV1};
 use fora_core::board_state::secret_shards::{
-    secret_shard_bucket, SecretShardDeltaV1, SecretShardParametersV1, SecretShardStateV1,
+    secret_shard_bucket, SecretShardDeltaV1, SecretShardParametersV1, SecretShardPqKeyEntryV1,
+    SecretShardStateV1,
 };
 use fora_core::board_state::section_pages::{
     AuthorizedSectionPageHeaderV1, SectionPageDeltaV1, SectionPageHeaderV1, SectionPageStateV1,
@@ -476,15 +477,31 @@ fn build_secret_fixture() -> (Vec<u8>, Vec<u8>) {
         },
         &owner,
     );
-    let blob1 = AuthorizedEncryptedSecretForMember::new(
-        EncryptedSecretForMemberV1 {
-            member_id: member.member_id(),
+    let pq_key = SecretShardPqKeyEntryV1 {
+        entry: AuthorizedPqMemberKey::new(
+            PqMemberKey {
+                member_id: member.member_id(),
+                ek: member.kem_public_key(),
+                version: 1,
+            },
+            &member,
+        ),
+        proof: Some(make_member_proof(&owner, &member)),
+    };
+    let sealed = crate::util::pq::seal_secret(
+        &[0x42u8; 32],
+        &member.kem_public_key(),
+        member.member_id(),
+        &PqScope::Board,
+    )
+    .expect("seal PQ board secret for golden fixture");
+    let pq_set = AuthorizedPqSecretSet::new(
+        PqSecretSet {
+            scope: PqScope::Board,
+            version: 1,
             secret_version: 1,
-            ciphertext: vec![0xA1, 0xB2, 0xC3, 0xD4],
-            nonce: [0x05u8; 12],
-            sender_ephemeral_public_key: [0x06u8; 32],
-            provider: owner.member_id(),
-            category_id: None,
+            secrets: vec![sealed],
+            signed_at: 1_700_000_000_000,
         },
         &owner,
     );
@@ -495,7 +512,8 @@ fn build_secret_fixture() -> (Vec<u8>, Vec<u8>) {
             &SecretShardDeltaV1 {
                 owner_keys: Some(owner.verifying_key()),
                 board_versions: vec![ver1],
-                board_secrets: vec![blob1],
+                pq_member_keys: vec![pq_key],
+                pq_secrets: vec![pq_set],
                 ..Default::default()
             },
         )
@@ -818,16 +836,16 @@ fn generate_golden_cbor_snapshots() {
     }
 }
 
-macro_rules! golden_v864_pair {
+macro_rules! golden_v1_0_pair {
     ($name:literal) => {
         (
             include_bytes!(concat!(
-                "../../../../tests/golden_cbor/v864/",
+                "../../../../tests/golden_cbor/v1_0/",
                 $name,
                 ".params.cbor"
             )) as &'static [u8],
             include_bytes!(concat!(
-                "../../../../tests/golden_cbor/v864/",
+                "../../../../tests/golden_cbor/v1_0/",
                 $name,
                 ".state.cbor"
             )) as &'static [u8],
@@ -852,20 +870,20 @@ fn verify_standalone_fixture(
     }
 }
 
-fn carry_forward_v864_fixtures() -> [(&'static str, ContractKind, &'static [u8], &'static [u8]); 13] {
-    let (board_p, board_s) = golden_v864_pair!("board");
-    let (sec_p, sec_s) = golden_v864_pair!("section");
-    let (th_p, th_s) = golden_v864_pair!("topic_head");
-    let (tp_p, tp_s) = golden_v864_pair!("topic_page");
-    let (mem_p, mem_s) = golden_v864_pair!("member");
-    let (prof_p, prof_s) = golden_v864_pair!("profile");
-    let (secr_p, secr_s) = golden_v864_pair!("secret");
-    let (mod_p, mod_s) = golden_v864_pair!("moderation");
-    let (act_p, act_s) = golden_v864_pair!("activity");
-    let (dm_p, dm_s) = golden_v864_pair!("dm");
-    let (inb_p, inb_s) = golden_v864_pair!("dm_inbox");
-    let (dir_p, dir_s) = golden_v864_pair!("directory");
-    let (vlt_p, vlt_s) = golden_v864_pair!("vault");
+fn carry_forward_v1_0_fixtures() -> [(&'static str, ContractKind, &'static [u8], &'static [u8]); 13] {
+    let (board_p, board_s) = golden_v1_0_pair!("board");
+    let (sec_p, sec_s) = golden_v1_0_pair!("section");
+    let (th_p, th_s) = golden_v1_0_pair!("topic_head");
+    let (tp_p, tp_s) = golden_v1_0_pair!("topic_page");
+    let (mem_p, mem_s) = golden_v1_0_pair!("member");
+    let (prof_p, prof_s) = golden_v1_0_pair!("profile");
+    let (secr_p, secr_s) = golden_v1_0_pair!("secret");
+    let (mod_p, mod_s) = golden_v1_0_pair!("moderation");
+    let (act_p, act_s) = golden_v1_0_pair!("activity");
+    let (dm_p, dm_s) = golden_v1_0_pair!("dm");
+    let (inb_p, inb_s) = golden_v1_0_pair!("dm_inbox");
+    let (dir_p, dir_s) = golden_v1_0_pair!("directory");
+    let (vlt_p, vlt_s) = golden_v1_0_pair!("vault");
     [
         ("board", ContractKind::Board, board_p, board_s),
         ("section", ContractKind::Section, sec_p, sec_s),
@@ -883,30 +901,30 @@ fn carry_forward_v864_fixtures() -> [(&'static str, ContractKind, &'static [u8],
     ]
 }
 
-fn standalone_v864_fixtures() -> [(&'static str, &'static [u8], &'static [u8]); 1] {
-    let (blb_p, blb_s) = golden_v864_pair!("blob");
+fn standalone_v1_0_fixtures() -> [(&'static str, &'static [u8], &'static [u8]); 1] {
+    let (blb_p, blb_s) = golden_v1_0_pair!("blob");
     [("blob", blb_p, blb_s)]
 }
 
 #[test]
-fn golden_v864_forum_contracts_pass_carry_forward_gate() {
-    for (name, kind, params, state) in carry_forward_v864_fixtures() {
+fn golden_v1_0_forum_contracts_pass_carry_forward_gate() {
+    for (name, kind, params, state) in carry_forward_v1_0_fixtures() {
         verify_carry_forward_state(kind, params, state)
-            .unwrap_or_else(|err| panic!("golden v864 {name} failed carry-forward verify: {err}"));
+            .unwrap_or_else(|err| panic!("golden v1_0 {name} failed carry-forward verify: {err}"));
     }
 }
 
 #[test]
-fn golden_v864_standalone_contracts_decode_and_verify() {
-    for (name, params, state) in standalone_v864_fixtures() {
+fn golden_v1_0_standalone_contracts_decode_and_verify() {
+    for (name, params, state) in standalone_v1_0_fixtures() {
         verify_standalone_fixture(name, params, state)
-            .unwrap_or_else(|err| panic!("golden v864 {name} failed verify: {err}"));
+            .unwrap_or_else(|err| panic!("golden v1_0 {name} failed verify: {err}"));
     }
 }
 
 #[test]
-fn golden_v864_tampered_bytes_fail_closed() {
-    for (name, kind, params, state) in carry_forward_v864_fixtures() {
+fn golden_v1_0_tampered_bytes_fail_closed() {
+    for (name, kind, params, state) in carry_forward_v1_0_fixtures() {
         let mut truncated = state.to_vec();
         truncated.truncate(truncated.len() / 2);
         assert!(
@@ -927,7 +945,7 @@ fn golden_v864_tampered_bytes_fail_closed() {
             "param-mismatched golden {name} must fail closed"
         );
     }
-    for (name, params, state) in standalone_v864_fixtures() {
+    for (name, params, state) in standalone_v1_0_fixtures() {
         let mut truncated = state.to_vec();
         truncated.truncate(truncated.len() / 2);
         assert!(
@@ -951,60 +969,60 @@ fn golden_v864_tampered_bytes_fail_closed() {
 }
 
 #[test]
-fn golden_v864_roundtrip_reencode_verifies() {
-    let (board_p, board_s) = golden_v864_pair!("board");
+fn golden_v1_0_roundtrip_reencode_verifies() {
+    let (board_p, board_s) = golden_v1_0_pair!("board");
     let board: ChatBoardStateV1 = fora_core::cbor_de::decode_slice(board_s).unwrap();
     verify_carry_forward_state(ContractKind::Board, board_p, &to_cbor_vec(&board)).unwrap();
 
-    let (sec_p, sec_s) = golden_v864_pair!("section");
+    let (sec_p, sec_s) = golden_v1_0_pair!("section");
     let sec: SectionPageStateV1 = fora_core::cbor_de::decode_slice(sec_s).unwrap();
     verify_carry_forward_state(ContractKind::Section, sec_p, &to_cbor_vec(&sec)).unwrap();
 
-    let (th_p, th_s) = golden_v864_pair!("topic_head");
+    let (th_p, th_s) = golden_v1_0_pair!("topic_head");
     let th: TopicStateV1 = fora_core::cbor_de::decode_slice(th_s).unwrap();
     verify_carry_forward_state(ContractKind::Topic, th_p, &to_cbor_vec(&th)).unwrap();
 
-    let (tp_p, tp_s) = golden_v864_pair!("topic_page");
+    let (tp_p, tp_s) = golden_v1_0_pair!("topic_page");
     let tp: TopicPageStateV1 = fora_core::cbor_de::decode_slice(tp_s).unwrap();
     verify_carry_forward_state(ContractKind::Topic, tp_p, &to_cbor_vec(&tp)).unwrap();
 
-    let (mem_p, mem_s) = golden_v864_pair!("member");
+    let (mem_p, mem_s) = golden_v1_0_pair!("member");
     let mem: MemberShardStateV1 = fora_core::cbor_de::decode_slice(mem_s).unwrap();
     verify_carry_forward_state(ContractKind::Member, mem_p, &to_cbor_vec(&mem)).unwrap();
 
-    let (prof_p, prof_s) = golden_v864_pair!("profile");
+    let (prof_p, prof_s) = golden_v1_0_pair!("profile");
     let prof: ProfileStateV1 = fora_core::cbor_de::decode_slice(prof_s).unwrap();
     verify_carry_forward_state(ContractKind::Profile, prof_p, &to_cbor_vec(&prof)).unwrap();
 
-    let (secr_p, secr_s) = golden_v864_pair!("secret");
+    let (secr_p, secr_s) = golden_v1_0_pair!("secret");
     let secr: SecretShardStateV1 = fora_core::cbor_de::decode_slice(secr_s).unwrap();
     verify_carry_forward_state(ContractKind::Secret, secr_p, &to_cbor_vec(&secr)).unwrap();
 
-    let (mod_p, mod_s) = golden_v864_pair!("moderation");
+    let (mod_p, mod_s) = golden_v1_0_pair!("moderation");
     let moderation: ReportFeedStateV1 = fora_core::cbor_de::decode_slice(mod_s).unwrap();
     verify_carry_forward_state(ContractKind::Moderation, mod_p, &to_cbor_vec(&moderation)).unwrap();
 
-    let (act_p, act_s) = golden_v864_pair!("activity");
+    let (act_p, act_s) = golden_v1_0_pair!("activity");
     let activity: ActivityStateV1 = fora_core::cbor_de::decode_slice(act_s).unwrap();
     verify_carry_forward_state(ContractKind::Activity, act_p, &to_cbor_vec(&activity)).unwrap();
 
-    let (dm_p, dm_s) = golden_v864_pair!("dm");
+    let (dm_p, dm_s) = golden_v1_0_pair!("dm");
     let dm: DmStateV1 = fora_core::cbor_de::decode_slice(dm_s).unwrap();
     verify_carry_forward_state(ContractKind::Dm, dm_p, &to_cbor_vec(&dm)).unwrap();
 
-    let (inb_p, inb_s) = golden_v864_pair!("dm_inbox");
+    let (inb_p, inb_s) = golden_v1_0_pair!("dm_inbox");
     let inb: DmInboxStateV1 = fora_core::cbor_de::decode_slice(inb_s).unwrap();
     verify_carry_forward_state(ContractKind::DmInbox, inb_p, &to_cbor_vec(&inb)).unwrap();
 
-    let (dir_p, dir_s) = golden_v864_pair!("directory");
+    let (dir_p, dir_s) = golden_v1_0_pair!("directory");
     let dir: DirectoryStateV1 = fora_core::cbor_de::decode_slice(dir_s).unwrap();
     verify_carry_forward_state(ContractKind::Directory, dir_p, &to_cbor_vec(&dir)).unwrap();
 
-    let (vlt_p, vlt_s) = golden_v864_pair!("vault");
+    let (vlt_p, vlt_s) = golden_v1_0_pair!("vault");
     let vlt: VaultContractStateV1 = fora_core::cbor_de::decode_slice(vlt_s).unwrap();
     verify_carry_forward_state(ContractKind::Vault, vlt_p, &to_cbor_vec(&vlt)).unwrap();
 
-    let (blb_p, blb_s) = golden_v864_pair!("blob");
+    let (blb_p, blb_s) = golden_v1_0_pair!("blob");
     let blb: BlobStateV1 = fora_core::cbor_de::decode_slice(blb_s).unwrap();
     verify_standalone_fixture("blob", blb_p, &to_cbor_vec(&blb)).unwrap();
 }

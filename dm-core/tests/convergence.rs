@@ -568,7 +568,7 @@ fn sealed_key(
         key_version,
         member,
         device,
-        suite: KEY_SUITE_X25519_MLKEM768_XCHACHA20,
+        suite: KEY_SUITE_X25519_MLKEM1024_XCHACHA20,
         kem_ciphertext: kem_ct.clone(),
         ciphertext: vec![8u8; 48],
         nonce: [1u8; 24],
@@ -1195,7 +1195,7 @@ fn verify_exact_rejects_extra_unrequested_signatures_and_invalid_kem_pk() {
     let valid_pk = gen_kem_pk();
     let mut bad_body = valid_pk.body().to_vec();
     bad_body[..32].fill(0);
-    let bad_kem_pk = KemPublicKey::new(AlgId::X25519_ML_KEM_768, bad_body).unwrap();
+    let bad_kem_pk = KemPublicKey::new(fora_dm_core::DM_KEM_ALG, bad_body).unwrap();
     let bad_device = DmDevice {
         device_id: device_id(&creator_dev),
         verifying_keys: creator_dev.verifying_keys(),

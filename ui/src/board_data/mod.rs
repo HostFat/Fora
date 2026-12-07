@@ -24,10 +24,7 @@ use fora_core::board_state::privacy::{
     BoardCipherSpec, BoardDisplayMetadata, PrivacyMode, SealedBytes,
 };
 use fora_core::board_state::roles::ModerationPower;
-use fora_core::board_state::secret::{
-    AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, EncryptedSecretForMemberV1,
-    SecretVersionRecordV1,
-};
+use fora_core::board_state::secret::{AuthorizedSecretVersionRecord, SecretVersionRecordV1};
 use fora_core::board_state::{ChatBoardParametersV1, OwnerKeysV1};
 use fora_core::chat_delegate::BoardKey;
 use fora_core::crypto::{ForaSigningKey, KeySetId, VerifyingKeySet};
@@ -1100,298 +1097,42 @@ impl BoardData {
         let authorized_version =
             AuthorizedSecretVersionRecord::new(secret_version, self.owner_key());
 
-        // Get all current members, excluding banned members
-        let banned_members: std::collections::HashSet<MemberId> = self
-            .board_state
-            .bans
-            .0
-            .iter()
-            .map(|b| b.ban.banned_user)
-            .collect();
-
-        let founding_owner_id = MemberId::from(&self.owner_vk);
-        let current_owner_id = self.current_owner_id();
-        let current_owner_vks = self.current_owner_verifying_keys();
-        let founding_owner_vks = self.owner_verifying_keys();
-
-        let mut current_members: Vec<MemberId> = self
-            .board_state
-            .members
-            .members
-            .iter()
-            .map(|m| m.member.id())
-            .filter(|id| !banned_members.contains(id))
-            .collect();
-        // The owner may not have a Member record, but needs the new board secret too.
-        current_members.push(current_owner_id);
-        current_members.sort_by_key(|member| member.0 .0);
-        current_members.dedup();
-
-        if current_members.is_empty() {
-            return Err("No members to encrypt secret for".to_string());
-        }
-
         use dioxus::logger::tracing::info;
-        info!(
-            "Rotating secret to version {} for {} members",
-            new_version,
-            current_members.len()
-        );
+        info!("Rotating secret to version {} (strict PQ-only)", new_version);
 
-        // Encrypt the new secret for each member
-        let mut new_encrypted_secrets = Vec::new();
-
-        for member_id in current_members {
-            // Skip legacy X25519-only blob for members who already published a
-            // PQ KEM key: `generate_missing_pq_secrets()` seals the rotated key
-            // to them with hybrid X25519 + ML-KEM-768 so no X25519-only copy is
-            // exposed to harvest-now-decrypt-later attacks.
-            if self.board_state.pq_secrets.key_for(member_id).is_some() {
-                continue;
-            }
-            // Find the member's verifying key (including owner keys not in members list)
-            let member_vk = if member_id == current_owner_id {
-                current_owner_vks.clone()
-            } else if member_id == founding_owner_id {
-                founding_owner_vks.clone()
-            } else {
-                self.board_state
-                    .members
-                    .members
-                    .iter()
-                    .find(|m| m.member.id() == member_id)
-                    .map(|m| m.member.member_vk.clone())
-            };
-            if let Some(member_vk) = member_vk {
-                // Encrypt the board secret for this member
-                let Ok((ciphertext, nonce, ephemeral_key)) =
-                    crate::util::ecies::try_encrypt_secret_for_member(&new_secret, &member_vk)
-                else {
-                    dioxus::logger::tracing::warn!(
-                        "Skipping rotated forum secret for member with invalid public key"
-                    );
-                    continue;
-                };
-
-                // Create the encrypted secret record
-                let encrypted_secret = EncryptedSecretForMemberV1 {
-                    member_id,
-                    secret_version: new_version,
-                    ciphertext,
-                    nonce,
-                    sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                    provider: current_owner_id,
-                    category_id: None,
-                };
-
-                let authorized_encrypted_secret =
-                    AuthorizedEncryptedSecretForMember::new(encrypted_secret, self.owner_key());
-
-                new_encrypted_secrets.push(authorized_encrypted_secret);
-            }
-        }
-
-        // Update our local secrets (add new version, keep old ones for decryption)
+        // Strict PQ-only: never emit legacy X25519-only secret blobs. Once the
+        // caller applies this SecretsDelta, `generate_missing_pq_secrets()` seals
+        // the new version exclusively via hybrid X25519 + ML-KEM-1024 to every
+        // non-banned member who has published a PQ KEM key.
         self.secrets.insert(new_version, new_secret);
         self.current_secret_version = Some(new_version);
         self.last_secret_rotation = Some(get_current_system_time());
-        // The PQ set is generated after the caller applies the SecretsDelta:
-        // the contract rejects a set that references a not-yet-current version.
 
         Ok(SecretsDelta {
             current_version: Some(new_version),
             new_versions: vec![authorized_version],
-            new_encrypted_secrets,
+            new_encrypted_secrets: Vec::new(),
         })
     }
 
-    /// Generate encrypted secrets for members who don't have them yet
-    /// Returns a SecretsDelta if secrets were generated, None otherwise
-    /// Owner-side: seal the board secret for every member that has no blob
-    /// yet (new joiners, re-added members) and apply the delta locally.
-    /// Returns true when the board state changed and should be published.
+    /// Owner-side: seal the board secret via hybrid X25519 + ML-KEM-1024 for
+    /// every non-banned member that has published a PQ KEM key and apply the
+    /// delta locally. Returns true when the board state changed.
     pub fn distribute_missing_board_secrets(&mut self) -> bool {
         if !self.is_private() {
             return false;
         }
         self.ensure_pq_key();
-        let mut changed = self.generate_missing_pq_secrets();
-        if let Some(delta) = self.generate_missing_member_secrets() {
-            let before = self.board_state.clone();
-            let params = ChatBoardParametersV1 { owner: self.owner_vk };
-            if self
-                .board_state
-                .apply_delta(
-                    &before,
-                    &params,
-                    &Some(fora_core::board_state::ChatBoardStateV1Delta {
-                        secrets: Some(delta),
-                        ..Default::default()
-                    }),
-                )
-                .is_ok()
-            {
-                changed = true;
-            }
-        }
-        changed
+        self.generate_missing_pq_secrets()
     }
 
+    /// Legacy X25519-only secret distribution is permanently disabled (strict
+    /// PQ-only): board secrets are sealed exclusively via hybrid
+    /// `X25519 + ML-KEM-1024` in [`Self::generate_missing_pq_secrets`].
     pub fn generate_missing_member_secrets(
         &self,
     ) -> Option<fora_core::board_state::secret::SecretsDelta> {
-        use fora_core::board_state::secret::SecretsDelta;
-
-        // Only the current owner may generate secrets on a private board
-        if !self.is_private() || !self.is_current_owner() {
-            return None;
-        }
-
-        let (board_secret, current_version) = self.get_secret()?;
-        let current_owner_id = self.current_owner_id();
-
-        let banned_members: std::collections::HashSet<MemberId> = self
-            .board_state
-            .bans
-            .0
-            .iter()
-            .map(|b| b.ban.banned_user)
-            .collect();
-
-        // Get all current members (excluding banned members)
-        let member_ids: Vec<MemberId> = self
-            .board_state
-            .members
-            .members
-            .iter()
-            .map(|m| MemberId::from(&m.member.member_vk))
-            .filter(|id| !banned_members.contains(id))
-            .collect();
-
-        // Find members who don't have encrypted secrets for the current version
-        let members_with_secrets: std::collections::HashSet<MemberId> = self
-            .board_state
-            .secrets
-            .encrypted_secrets
-            .iter()
-            .filter(|s| s.secret.secret_version == current_version)
-            .map(|s| s.secret.member_id)
-            .collect();
-
-        let members_without_secrets: Vec<_> = member_ids
-            .into_iter()
-            .filter(|id| {
-                !members_with_secrets.contains(id)
-                    && self.board_state.pq_secrets.key_for(*id).is_none()
-            })
-            .collect();
-
-        if !members_without_secrets.is_empty() {
-            use dioxus::logger::tracing::info;
-            info!(
-                "Generating encrypted secrets for {} members",
-                members_without_secrets.len()
-            );
-        }
-
-        // Generate encrypted secrets for each member
-        let mut new_encrypted_secrets = Vec::new();
-
-        for member_id in members_without_secrets {
-            // Find the member's verifying key
-            if let Some(member) = self
-                .board_state
-                .members
-                .members
-                .iter()
-                .find(|m| m.member.id() == member_id)
-            {
-                let member_vk = &member.member.member_vk;
-
-                // Encrypt the board secret for this member
-                let Ok((ciphertext, nonce, ephemeral_key)) =
-                    crate::util::ecies::try_encrypt_secret_for_member(board_secret, member_vk)
-                else {
-                    dioxus::logger::tracing::warn!(
-                        "Skipping forum secret for member with invalid public key"
-                    );
-                    continue;
-                };
-
-                // Create the encrypted secret record
-                let encrypted_secret = EncryptedSecretForMemberV1 {
-                    member_id,
-                    secret_version: current_version,
-                    ciphertext,
-                    nonce,
-                    sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                    provider: current_owner_id,
-                    category_id: None,
-                };
-
-                let authorized_encrypted_secret =
-                    AuthorizedEncryptedSecretForMember::new(encrypted_secret, self.owner_key());
-
-                new_encrypted_secrets.push(authorized_encrypted_secret);
-            }
-        }
-
-        // Also seal every older version. The board name and old posts may be
-        // sealed with a version before the current one; a new member needs all
-        // of them to read the board, not just the latest key.
-        for member in &self.board_state.members.members {
-            let member_id = MemberId::from(&member.member.member_vk);
-            if banned_members.contains(&member_id)
-                || self.board_state.pq_secrets.key_for(member_id).is_some()
-            {
-                continue;
-            }
-            for (version, secret) in &self.secrets {
-                if *version == current_version {
-                    continue;
-                }
-                let already_has = self.board_state.secrets.encrypted_secrets.iter().any(|s| {
-                    s.secret.member_id == member_id && s.secret.secret_version == *version
-                });
-                if already_has {
-                    continue;
-                }
-                let Ok((ciphertext, nonce, ephemeral_key)) =
-                    crate::util::ecies::try_encrypt_secret_for_member(
-                        secret,
-                        &member.member.member_vk,
-                    )
-                else {
-                    dioxus::logger::tracing::warn!(
-                        "Skipping historical forum secret for member with invalid public key"
-                    );
-                    continue;
-                };
-                let encrypted_secret = EncryptedSecretForMemberV1 {
-                    member_id,
-                    secret_version: *version,
-                    ciphertext,
-                    nonce,
-                    sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                    provider: current_owner_id,
-                    category_id: None,
-                };
-                new_encrypted_secrets.push(AuthorizedEncryptedSecretForMember::new(
-                    encrypted_secret,
-                    self.owner_key(),
-                ));
-            }
-        }
-
-        if new_encrypted_secrets.is_empty() {
-            return None;
-        }
-
-        Some(SecretsDelta {
-            current_version: None,
-            new_versions: vec![],
-            new_encrypted_secrets,
-        })
+        None
     }
 }
 
@@ -1675,60 +1416,56 @@ mod secret_and_ownership_tests {
                 .push(banned_member_record);
         }
 
-        let delta = board_with_banned_overlay
+        // Strict PQ-only: legacy X25519-only fallback must never emit blobs,
+        // even for a member who has not published a PQ KEM key yet.
+        assert!(board_with_banned_overlay
             .generate_missing_member_secrets()
-            .expect("new owner generates missing secrets for regular member");
+            .is_none());
 
-        // Regular member gets both v0 and v1; banned and PQ-capable members get neither.
-        assert!(
-            delta
-                .new_encrypted_secrets
-                .iter()
-                .all(|s| s.secret.provider == new_owner_id),
-            "all generated secrets must use current_owner_id as provider"
-        );
-        assert!(
-            delta
-                .new_encrypted_secrets
-                .iter()
-                .any(|s| s.secret.member_id == regular_id && s.secret.secret_version == 0),
-            "regular member receives historical v0 secret"
-        );
-        assert!(
-            delta
-                .new_encrypted_secrets
-                .iter()
-                .any(|s| s.secret.member_id == regular_id && s.secret.secret_version == 1),
-            "regular member receives current v1 secret"
-        );
-        assert!(
-            !delta
-                .new_encrypted_secrets
-                .iter()
-                .any(|s| s.secret.member_id == banned_id),
-            "banned member must not receive current or historical secrets"
-        );
-        assert!(
-            !delta
-                .new_encrypted_secrets
-                .iter()
-                .any(|s| s.secret.member_id == pq_member_id),
-            "PQ-capable member must not receive X25519-only current or historical secrets"
-        );
-
-        // Resulting delta must verify cleanly against the transferred board state.
-        let before = new_owner_board.board_state.clone();
-        new_owner_board
+        // PQ secret distribution excludes banned members (even if present in a
+        // sharded overlay) and non-PQ members, while sealing v1 to PQ-keyed
+        // members and the new current owner.
+        assert!(board_with_banned_overlay.distribute_missing_board_secrets());
+        assert!(board_with_banned_overlay
             .board_state
-            .apply_delta(
-                &before,
-                &params,
-                &Some(ChatBoardStateV1Delta {
-                    secrets: Some(delta),
-                    ..Default::default()
-                }),
-            )
-            .expect("transferred owner's SecretsDelta verifies cleanly");
+            .secrets
+            .encrypted_secrets
+            .is_empty());
+        let latest_pq_set = board_with_banned_overlay
+            .board_state
+            .pq_secrets
+            .sets
+            .iter()
+            .filter(|s| matches!(s.set.scope, fora_core::board_state::pq_secrets::PqScope::Board))
+            .max_by_key(|s| s.set.version)
+            .expect("new owner sealed PQ board secret set");
+        assert_eq!(latest_pq_set.signer, Some(new_owner_id));
+        assert_eq!(latest_pq_set.set.secret_version, 1);
+        assert!(
+            latest_pq_set
+                .set
+                .secrets
+                .iter()
+                .any(|s| s.member_id == pq_member_id),
+            "PQ-keyed member receives hybrid ML-KEM-1024 v1 secret"
+        );
+        assert!(
+            !latest_pq_set
+                .set
+                .secrets
+                .iter()
+                .any(|s| s.member_id == banned_id),
+            "banned member must not receive PQ secret"
+        );
+        assert!(
+            !latest_pq_set
+                .set
+                .secrets
+                .iter()
+                .any(|s| s.member_id == regular_id),
+            "member without PQ KEM key receives no fallback secret until key is published"
+        );
+        let _ = params;
 
         // category_readers must include current_owner_id (not stale founding owner).
         let dummy_cat = CategoryContentV1 {

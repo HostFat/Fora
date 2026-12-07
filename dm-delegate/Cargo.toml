@@ -13,7 +13,7 @@ serde = { version = "1.0.130", features = ["derive"] }
 blake3 = { version = "1.5.3", features = ["serde"] }
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 freenet-crypto = { version = "0.1.1", default-features = false, features = ["serde"] }
-freenet-stdlib = { version = "0.12.1", features = ["contract"] }
+freenet-stdlib = { version = "0.12.3", features = ["contract"] }
 fora-dm-core = { path = "../dm-core" }
 
 [lib]
@@ -32,3 +32,31 @@ strip = true
 
 [profile.release.package."*"]
 opt-level = 'z'
+
+# Optimize hot post-quantum and signature/hash crypto crates for speed in release
+[profile.release.package.freenet-crypto]
+opt-level = 3
+[profile.release.package.ml-kem]
+opt-level = 3
+[profile.release.package.ml-dsa]
+opt-level = 3
+[profile.release.package.slh-dsa]
+opt-level = 3
+[profile.release.package.module-lattice]
+opt-level = 3
+[profile.release.package.sha3]
+opt-level = 3
+[profile.release.package.keccak]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.blake3]
+opt-level = 3
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+[profile.release.package.ed25519-dalek]
+opt-level = 3
+[profile.release.package.x25519-dalek]
+opt-level = 3
+[profile.release.package.chacha20poly1305]
+opt-level = 3

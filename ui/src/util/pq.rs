@@ -1,4 +1,4 @@
-//! Client-side hybrid post-quantum KEM (`X25519 + ML-KEM-768` via `freenet-crypto`)
+//! Client-side hybrid post-quantum KEM (`X25519 + ML-KEM-1024` via `freenet-crypto`)
 //! for private board, restricted category, and trash secrets.
 //!
 //! The contract stores the algorithm-tagged `KemPublicKey` and `KemCiphertext`
@@ -23,12 +23,12 @@ fn sealed_aad(member_id: &MemberId) -> Vec<u8> {
     aad
 }
 
-/// Derive the hybrid `X25519 + ML-KEM-768` [`KemPublicKey`] for this identity.
+/// Derive the hybrid `X25519 + ML-KEM-1024` [`KemPublicKey`] for this identity.
 pub fn kem_public_key(self_sk: &ForaSigningKey) -> KemPublicKey {
     self_sk.kem_public_key()
 }
 
-/// Seal a 32-byte secret with hybrid `X25519 + ML-KEM-768` (`freenet-crypto`)
+/// Seal a 32-byte secret with hybrid `X25519 + ML-KEM-1024` (`freenet-crypto`)
 /// and `XChaCha20Poly1305`, domain-separated by `scope.kem_context()`.
 pub fn seal_secret(
     secret: &[u8; 32],
@@ -67,7 +67,7 @@ pub fn seal_secret(
     })
 }
 
-/// Open one hybrid `X25519 + ML-KEM-768` sealed secret with this identity.
+/// Open one hybrid `X25519 + ML-KEM-1024` sealed secret with this identity.
 pub fn open_secret(
     self_sk: &ForaSigningKey,
     sealed: &PqSealedSecret,
@@ -130,6 +130,7 @@ pub fn housekeeping() {
             return;
         }
         board.decrypt_pq_board_secrets();
+        board.decrypt_pq_category_secrets();
         changed |= board.ensure_pq_key();
         changed |= board.generate_missing_pq_secrets();
         changed |= board.generate_missing_pq_category_secrets();
@@ -173,7 +174,7 @@ pub fn housekeeping() {
 mod tests {
     use super::*;
     use fora_core::board_state::message::MessageId;
-    use fora_core::crypto::{AlgId, KemCiphertext};
+    use fora_core::crypto::KemCiphertext;
 
     #[test]
     fn a_secret_roundtrips_across_scopes_and_rejects_wrong_key_or_scope() {
@@ -207,7 +208,8 @@ mod tests {
         tampered_body[..32].fill(0);
         let mut low_order = board_record.clone();
         low_order.kem_ciphertext =
-            KemCiphertext::new(AlgId::X25519_ML_KEM_768, tampered_body).unwrap();
+            KemCiphertext::new(fora_core::board_state::pq_secrets::PQ_KEM_ALG, tampered_body)
+                .unwrap();
         assert!(open_secret(&sk, &low_order, &PqScope::Board).is_err());
     }
 }

@@ -285,12 +285,12 @@ impl ForaSigningKey {
         }
     }
 
-    /// Derive the hybrid `X25519 + ML-KEM-768` [`KemSecretKey`] from this seed.
+    /// Derive the hybrid `X25519 + ML-KEM-1024` [`KemSecretKey`] from this seed.
     pub fn kem_secret_key(&self) -> KemSecretKey {
         kem_secret_from_seed(&self.seed)
     }
 
-    /// Derive the hybrid `X25519 + ML-KEM-768` [`KemPublicKey`] from this seed.
+    /// Derive the hybrid `X25519 + ML-KEM-1024` [`KemPublicKey`] from this seed.
     pub fn kem_public_key(&self) -> KemPublicKey {
         self.cached_kem_pk
             .get_or_init(|| self.kem_secret_key().public_key().clone())
@@ -421,10 +421,10 @@ pub fn member_signing_key_set(seed: &[u8; 32]) -> SigningKeySet {
     signing_key_set_from_seed(seed, REQUIRED_DEFAULT)
 }
 
-/// Reconstruct the hybrid `X25519 + ML-KEM-768` [`KemSecretKey`] from a 32-byte seed.
+/// Reconstruct the hybrid `X25519 + ML-KEM-1024` [`KemSecretKey`] from a 32-byte seed.
 pub fn kem_secret_from_seed(seed: &[u8; 32]) -> KemSecretKey {
-    KemSecretKey::from_seed(AlgId::X25519_ML_KEM_768, seed)
-        .expect("X25519_ML_KEM_768 is always supported")
+    KemSecretKey::from_seed(AlgId::X25519_ML_KEM_1024, seed)
+        .expect("X25519_ML_KEM_1024 is always supported")
 }
 
 /// Validate a raw `Vec<u16>` algorithm list from configuration: must be

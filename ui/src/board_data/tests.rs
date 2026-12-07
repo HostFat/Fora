@@ -1080,9 +1080,7 @@ fn nickname_requests_move_from_pending_to_approved() {
 
 #[test]
 fn test_private_board_is_readable_by_members_only() {
-    use crate::util::ecies::{
-        decrypt_secret_from_member_blob, decrypt_with_symmetric_key, seal_bytes, unseal_bytes,
-    };
+    use crate::util::ecies::{decrypt_with_symmetric_key, seal_bytes, unseal_bytes};
     use fora_core::board_state::privacy::SealedBytes;
     use fora_core::board_state::ChatBoardStateV1Delta;
 
@@ -1160,44 +1158,16 @@ fn test_private_board_is_readable_by_members_only() {
             &owner_sk,
         ));
 
-    // The owner distributes the secret (same call the sync path makes when
-    // a member joins) and applies it to the board state.
-    let state_before = board.board_state.clone();
-    let secrets_delta = board
-        .generate_missing_member_secrets()
-        .expect("the invitee needs an encrypted secret");
-    board
-        .board_state
-        .apply_delta(
-            &state_before,
-            &ChatBoardParametersV1 { owner: key },
-            &Some(ChatBoardStateV1Delta {
-                secrets: Some(secrets_delta),
-                ..Default::default()
-            }),
-        )
-        .expect("the secrets delta applies cleanly");
+    // Strict PQ-only: before the invitee publishes a PQ KEM key, no legacy
+    // X25519-only secret blob is emitted.
+    assert!(
+        board.generate_missing_member_secrets().is_none(),
+        "strict PQ-only must not emit X25519-only secret blobs"
+    );
+    assert!(board.board_state.secrets.encrypted_secrets.is_empty());
 
-    let blob = board
-        .board_state
-        .secrets
-        .encrypted_secrets
-        .iter()
-        .find(|s| s.secret.member_id == invitee_id)
-        .expect("the applied state carries the invitee's secret");
-    assert_eq!(blob.secret.secret_version, version);
-    let ephemeral = x25519_dalek::PublicKey::from(blob.secret.sender_ephemeral_public_key);
-    let invitee_secret = decrypt_secret_from_member_blob(
-        &blob.secret.ciphertext,
-        &blob.secret.nonce,
-        &ephemeral,
-        &invitee_sk,
-    )
-    .expect("the invitee decrypts the board secret");
-    assert_eq!(invitee_secret, secret, "both clients share the secret");
-
-    // The invitee publishes its PQ key, the owner re-seals the board
-    // secret, and the invitee opens it from the PQ set.
+    // The invitee publishes its hybrid X25519 + ML-KEM-1024 key, the owner
+    // seals the board secret, and the invitee opens it from the PQ set.
     use fora_core::board_state::pq_secrets::{
         AuthorizedPqMemberKey, PqMemberKey, PqSecretsDelta,
     };
@@ -1244,11 +1214,11 @@ fn test_private_board_is_readable_by_members_only() {
     invitee_view.secrets.clear();
     invitee_view.current_secret_version = None;
     invitee_view.decrypt_pq_board_secrets();
-    assert_eq!(
-        invitee_view.get_secret().map(|(secret, _)| *secret),
-        Some(secret),
-        "the invitee opens the PQ-sealed secret"
-    );
+    let invitee_secret = invitee_view
+        .get_secret()
+        .map(|(s, _)| *s)
+        .expect("the invitee opens the PQ-sealed secret");
+    assert_eq!(invitee_secret, secret, "both clients share the secret");
 
     // A private post from the owner opens for the invitee, not for others.
     let post = seal_bytes(b"hello from the owner", &secret, version);
@@ -1407,11 +1377,28 @@ fn restricted_category_reaches_only_role_members() {
             }),
         )
         .expect("section and its secret set apply");
-    board.decrypt_category_secrets();
+    board.category_secrets.insert(category_id, (0, category_secret));
+    board.ensure_pq_key();
+    assert!(
+        board.generate_missing_pq_category_secrets(),
+        "the owner seals the category key via hybrid ML-KEM-1024"
+    );
+    assert!(
+        board
+            .board_state
+            .category_secrets
+            .set(&category_id)
+            .unwrap()
+            .encrypted_secrets
+            .is_empty(),
+        "strict PQ-only must not emit legacy X25519-only category blobs"
+    );
+    board.category_secrets.clear();
+    board.decrypt_pq_category_secrets();
     assert_eq!(
         board.category_secret(&category_id),
         Some((0, category_secret)),
-        "the owner keeps the key"
+        "the owner recovers the key via hybrid ML-KEM-1024"
     );
 
     // Publish the invitee's PQ key and seal the category key to it with
@@ -1530,52 +1517,96 @@ fn restricted_category_reaches_only_role_members() {
         )
         .expect("the role grant applies");
 
+    // Both the delegated distributor and the newcomer publish their hybrid
+    // X25519 + ML-KEM-1024 keys; category keys are sealed strictly via PQ KEM.
+    {
+        use fora_core::board_state::pq_secrets::{
+            AuthorizedPqMemberKey, PqMemberKey, PqSecretsDelta,
+        };
+        let board = boards.map.get_mut(&key).unwrap();
+        let before = board.board_state.clone();
+        board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    pq_secrets: Some(PqSecretsDelta {
+                        keys: vec![
+                            AuthorizedPqMemberKey::new(
+                                PqMemberKey {
+                                    member_id: invitee_id,
+                                    ek: crate::util::pq::kem_public_key(&invitee_sk),
+                                    version: 1,
+                                },
+                                &invitee_sk,
+                            ),
+                            AuthorizedPqMemberKey::new(
+                                PqMemberKey {
+                                    member_id: outsider_id,
+                                    ek: crate::util::pq::kem_public_key(&outsider_sk),
+                                    version: 1,
+                                },
+                                &outsider_sk,
+                            ),
+                        ],
+                        sets: vec![],
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .expect("PQ keys apply");
+        assert!(board.generate_missing_pq_category_secrets());
+    }
+
     // The distribution comes from the invitee, a member of the role with
     // the key-distribution permission, not from the owner.
     let mut distributor_view = boards.map.get(&key).unwrap().clone();
     distributor_view.self_sk = invitee_sk.clone();
     distributor_view.owner_sk = None;
     distributor_view.category_secrets.clear();
-    distributor_view.decrypt_category_secrets();
+    distributor_view.decrypt_pq_category_secrets();
     assert_eq!(
         distributor_view.category_secret(&category_id),
         Some((0, category_secret)),
         "the distributor holds the category key"
     );
 
-    let delta = distributor_view
-        .generate_missing_category_secrets()
-        .expect("the new role member needs the category key");
-    let blob = delta.sets[0]
-        .encrypted_secrets
-        .iter()
-        .find(|blob| blob.secret.member_id == outsider_id)
-        .expect("the outsider is the missing recipient");
-    assert_eq!(blob.signer, Some(invitee_id));
+    // Strict PQ-only: no legacy X25519-only blobs emitted.
+    assert!(distributor_view.generate_missing_category_secrets().is_none());
 
-    let board = boards.map.get_mut(&key).unwrap();
-    let before = board.board_state.clone();
-    board
-        .board_state
-        .apply_delta(
-            &before,
-            &params,
-            &Some(ChatBoardStateV1Delta {
-                category_secrets: Some(delta),
-                ..Default::default()
-            }),
+    // Remove outsider from existing PQ category set so the delegated
+    // distributor is the one sealing it for outsider.
+    distributor_view.board_state.pq_secrets.sets.retain(|s| {
+        !matches!(
+            s.set.scope,
+            fora_core::board_state::pq_secrets::PqScope::Category(cid) if cid == category_id
         )
-        .expect("the distribution applies");
+    });
+    assert!(distributor_view.generate_missing_pq_category_secrets());
+    let pq_set = distributor_view
+        .board_state
+        .pq_secrets
+        .sets
+        .iter()
+        .find(|s| {
+            matches!(
+                s.set.scope,
+                fora_core::board_state::pq_secrets::PqScope::Category(cid) if cid == category_id
+            )
+        })
+        .expect("distributor sealed PQ category set");
+    assert_eq!(pq_set.signer, Some(invitee_id));
 
-    let mut newcomer = boards.map.get(&key).unwrap().clone();
+    let mut newcomer = distributor_view.clone();
     newcomer.self_sk = outsider_sk;
     newcomer.owner_sk = None;
     newcomer.category_secrets.clear();
-    newcomer.decrypt_category_secrets();
+    newcomer.decrypt_pq_category_secrets();
     assert_eq!(
         newcomer.category_secret(&category_id),
         Some((0, category_secret)),
-        "the new role member can read the category"
+        "the new role member can read the category via hybrid ML-KEM-1024"
     );
 }
 

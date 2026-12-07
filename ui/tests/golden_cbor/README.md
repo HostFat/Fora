@@ -1,18 +1,15 @@
 # Golden CBOR Compatibility Fixtures
 
-Frozen, cryptographically signed CBOR snapshots (`*.params.cbor` and `*.state.cbor`) for all 13 Fora contract families (14 state/parameter pairs: `board`, `section`, `topic_head`, `topic_page`, `member`, `profile`, `secret`, `moderation`, `activity`, `dm`, `dm_inbox`, `directory`, `vault`, `blob`).
+Frozen binary `.cbor` snapshots for all 13 Fora contract families (14 state/parameter pairs: `board`, `section`, `topic_head`, `topic_page`, `member`, `profile`, `secret`, `moderation`, `activity`, `dm`, `dm_inbox`, `directory`, `vault`, `blob`).
 
-## Purpose
-
-Fora's automatic carry-forward migration (`ui/src/components/app/contract_migration.rs`) relies on historical contract states remaining decodable and passing `verify()` under newer contract code.
-
-These frozen snapshots are loaded at test time by `ui/src/components/app/contract_migration/golden_cbor_tests.rs` on every `cargo test --locked --workspace` and `cargo test --locked -p fora-ui --bin fora-ui`. If a schema edit, serde change, or verification rule accidentally breaks backward compatibility with existing live forums, these tests fail immediately before any WASM is rebuilt.
+## Baseline: `v1_0/`
+Frozen pre-launch v1.0 baseline (`freenet-stdlib 0.12.3`, `freenet-crypto 0.1.1`, hybrid `Ed25519 + ML-DSA-65` signatures, `SLH-DSA-SHA2-128s` governance, strict PQ-only `X25519 + ML-KEM-1024` board/category/DM secrets).
 
 ## Rules
-
-1. **Never overwrite an existing snapshot directory** (e.g., `v864/`). Those bytes represent real historical states already deployed on Freenet.
-2. **To snapshot a new compatible milestone**, generate into a **new** versioned directory (e.g., `v900/`) and keep verifying all previous directories alongside it:
-   ```sh
-   FORA_GENERATE_GOLDEN_DIR=v900 cargo test --locked -p fora-ui --bin fora-ui generate_golden_cbor_snapshots -- --ignored --nocapture
-   ```
-3. **Always use additive serde fields** (`#[serde(default, skip_serializing_if = "...")]`) on signed structs so existing signatures continue to verify byte for byte.
+- **NEVER overwrite `v1_0/` (or any later shipped version directory) in place** once communities are live on Freenet.
+- When adding a future compatible schema version (e.g. `v1_1`), generate a new sibling directory:
+  ```pwsh
+  $env:FORA_GENERATE_GOLDEN_DIR = "v1_1"
+  cargo test --locked -p fora-ui --bin fora-ui generate_golden_cbor_snapshots -- --ignored --nocapture
+  ```
+- Every run of `cargo test --locked -p fora-ui --bin fora-ui` verifies that all frozen fixtures still decode, pass `verify_carry_forward_state()` / `validate()`, fail closed under tampering, and round-trip cleanly.

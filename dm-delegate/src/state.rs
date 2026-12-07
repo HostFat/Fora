@@ -9,12 +9,12 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use fora_dm_core::delegate::*;
 use fora_dm_core::{
     device_id_from_vks, identity_id_from_seed, kem_secret_from_seed, sign_dm_join_proof,
-    sign_meta, signing_key_set_from_seed, wipe_bytes, AlgId, AuthorizedDmDevice,
+    sign_meta, signing_key_set_from_seed, wipe_bytes, AuthorizedDmDevice,
     AuthorizedDmMember, AuthorizedDmMessage, AuthorizedSealedDmKey, DmContractId, DmDevice,
     DmDeviceId, DmIdentityId, DmInvite, DmMember, DmMembersV1, DmMessage, DmMessageId, DmMetaV1,
     DmRole, DmStateV1, KemPublicKey, SealedDmKey, SharedKey, VerifyingKeySet,
     CONTENT_TYPE_ATTACHMENT, CONTENT_TYPE_SYSTEM, CONTENT_TYPE_TEXT, DM_KEM_CONTEXT,
-    ENCAPS_COINS_LEN, KEY_SUITE_X25519_MLKEM768_XCHACHA20, MAX_MESSAGE_BYTES,
+    ENCAPS_COINS_LEN, DM_KEM_ALG, KEY_SUITE_X25519_MLKEM1024_XCHACHA20, MAX_MESSAGE_BYTES,
     MAX_MESSAGE_CIPHERTEXT_BYTES,
 };
 use serde::{Deserialize, Serialize};
@@ -854,7 +854,7 @@ impl DmIdentityStateV1 {
         if nonce == [0u8; 24] {
             return DmDelegateResponseMsg::error("nonce must be non-zero");
         }
-        if target_kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
+        if target_kem_pk.alg() != DM_KEM_ALG {
             return DmDelegateResponseMsg::error("unsupported target KEM algorithm");
         }
         if let Err(error) = self.verify_known_conversation_id(contract_key, conversation_id) {
@@ -904,7 +904,7 @@ impl DmIdentityStateV1 {
             key_version,
             member: target_member,
             device: target_device,
-            suite: KEY_SUITE_X25519_MLKEM768_XCHACHA20,
+            suite: KEY_SUITE_X25519_MLKEM1024_XCHACHA20,
             kem_ciphertext,
             ciphertext: sealed,
             nonce,
@@ -945,7 +945,7 @@ impl DmIdentityStateV1 {
                 false,
             );
         }
-        if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
+        if record.suite != KEY_SUITE_X25519_MLKEM1024_XCHACHA20 {
             return (
                 DmDelegateResponseMsg::error("unsupported sealed key suite"),
                 false,
@@ -1220,7 +1220,7 @@ impl DmIdentityStateV1 {
             if device.device.device_id != device_id_from_vks(&device.device.verifying_keys) {
                 return Err("backup device id does not match verifying keys".to_string());
             }
-            if device.device.kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
+            if device.device.kem_pk.alg() != DM_KEM_ALG {
                 return Err("backup device has unsupported KEM algorithm".to_string());
             }
             device

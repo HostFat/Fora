@@ -139,69 +139,16 @@ impl BoardData {
     pub(super) fn category_secret_records(
         &self,
         category_id: &MessageId,
-        secret: &[u8; 32],
+        _secret: &[u8; 32],
         version: u32,
-        readers: &[MemberId],
+        _readers: &[MemberId],
         include_version: bool,
     ) -> CategorySecretSetDelta {
-        let current_owner_id = self.current_owner_id();
-        let founding_owner_id = MemberId::from(&self.owner_vk);
-        let (signing_key, signer) = self.management_signer();
-        let provider_id = signer.unwrap_or(current_owner_id);
-        let mut encrypted_secrets = Vec::new();
-        for member_id in readers {
-            // Skip legacy X25519-only blob when the reader has published a PQ
-            // KEM key: `generate_missing_pq_category_secrets()` seals the
-            // category secret with hybrid X25519 + ML-KEM-768 instead.
-            if self.board_state.pq_secrets.key_for(*member_id).is_some() {
-                continue;
-            }
-            let member_vk = if *member_id == current_owner_id {
-                self.current_owner_verifying_keys()
-            } else if *member_id == founding_owner_id {
-                self.owner_verifying_keys()
-            } else {
-                self.board_state
-                    .members
-                    .members
-                    .iter()
-                    .find(|m| m.member.id() == *member_id)
-                    .map(|m| m.member.member_vk.clone())
-            };
-            let Some(member_vk) = member_vk else { continue };
-            let Ok((ciphertext, nonce, ephemeral_key)) =
-                crate::util::ecies::try_encrypt_secret_for_member(secret, &member_vk)
-            else {
-                dioxus::logger::tracing::warn!(
-                    "Skipping category secret for member with invalid public key"
-                );
-                continue;
-            };
-            let record = EncryptedSecretForMemberV1 {
-                member_id: *member_id,
-                secret_version: version,
-                ciphertext,
-                nonce,
-                sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                provider: provider_id,
-                category_id: Some(*category_id),
-            };
-            encrypted_secrets.push(match signer {
-                None => AuthorizedEncryptedSecretForMember::new(record, &signing_key),
-                Some(self_id) => AuthorizedEncryptedSecretForMember::signed_by(
-                    record,
-                    self_id,
-                    &signing_key,
-                )
-                .with_optional_authority(
-                    fora_core::board_state::roles::distributor_authority_proof(
-                        &self.board_state,
-                        &self_id,
-                    ),
-                ),
-            });
-        }
-
+        let (signing_key, _signer) = self.management_signer();
+        // Strict PQ-only: never emit legacy X25519-only encrypted_secrets.
+        // Category keys are sealed exclusively via hybrid X25519 + ML-KEM-1024
+        // in `generate_missing_pq_category_secrets()`.
+        let encrypted_secrets = Vec::new();
         let versions = if include_version {
             vec![AuthorizedSecretVersionRecord::new(
                 SecretVersionRecordV1 {
@@ -284,6 +231,7 @@ impl BoardData {
             .insert(old_version, old_key);
         self.category_secrets
             .insert(*category_id, (version, secret));
+        self.ensure_pq_key();
         self.generate_missing_pq_category_secrets();
         Ok(delta)
     }
@@ -301,47 +249,34 @@ impl BoardData {
         self.board_state.roles.can_distribute_keys(&self_id)
     }
 
-    /// Blobs for members of a category's roles who still lack a key. The owner
-    /// and members of roles with the distribution permission can sign these.
+    /// Version records for restricted categories whose current version has not
+    /// been registered yet (owner-only). Recipient sealing is strictly PQ-only
+    /// via [`Self::generate_missing_pq_category_secrets`].
     pub fn generate_missing_category_secrets(&self) -> Option<CategorySecretsDelta> {
-        if !self.can_distribute_category_keys() {
+        if !self.is_current_owner() {
             return None;
         }
-        let is_owner = self.is_current_owner();
 
         let mut sets = Vec::new();
-        for (category_id, category) in self.restricted_categories() {
+        for (category_id, _category) in self.restricted_categories() {
             let Some((version, secret)) = self.category_secret(&category_id) else {
                 continue;
             };
-            let readers = self.category_readers(&category);
-            let mut missing = self
-                .board_state
-                .category_secrets
-                .members_missing_secret(&category_id, &readers);
-            // Readers with a PQ KEM key receive the hybrid PQ set instead of a
-            // legacy X25519-only blob.
-            missing.retain(|id| self.board_state.pq_secrets.key_for(*id).is_none());
             let includes_version = self
                 .board_state
                 .category_secrets
                 .set(&category_id)
                 .map(|set| set.versions.iter().any(|v| v.record.version == version))
                 .unwrap_or(false);
-            if missing.is_empty() && includes_version {
-                continue;
-            }
-            // Version records stay owner-only. A delegated distributor can add
-            // blobs to an existing set but cannot open a new version.
-            if !includes_version && !is_owner {
+            if includes_version {
                 continue;
             }
             sets.push(self.category_secret_records(
                 &category_id,
                 &secret,
                 version,
-                &missing,
-                !includes_version,
+                &[],
+                true,
             ));
         }
 
@@ -856,8 +791,8 @@ impl BoardData {
             .is_ok()
     }
 
-    /// Owner-only: seal the current board secret to every member that has a
-    /// PQ key. Members without a key keep using the X25519 blob.
+    /// Owner-only: seal the current board secret via hybrid X25519 + ML-KEM-1024
+    /// to every non-banned member that has published a PQ KEM key.
     pub fn generate_missing_pq_secrets(&mut self) -> bool {
         use fora_core::board_state::pq_secrets::{
             AuthorizedPqSecretSet, PqScope, PqSecretSet, PqSecretsDelta, PqSuite,
@@ -880,12 +815,21 @@ impl BoardData {
             self.ensure_pq_key();
         }
 
+        let banned_members: HashSet<MemberId> = self
+            .board_state
+            .bans
+            .0
+            .iter()
+            .map(|b| b.ban.banned_user)
+            .collect();
+
         let mut live: Vec<MemberId> = self
             .board_state
             .members
             .members
             .iter()
             .map(|member| member.member.id())
+            .filter(|id| !banned_members.contains(id))
             .collect();
         live.push(current_owner_id);
         live.compact_sort_by_key(|member| member.0 .0);

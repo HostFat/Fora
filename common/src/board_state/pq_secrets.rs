@@ -1,4 +1,4 @@
-//! Post-quantum hybrid KEM (`X25519 + ML-KEM-768` via `freenet-crypto`) key
+//! Post-quantum hybrid KEM (`X25519 + ML-KEM-1024` via `freenet-crypto`) key
 //! records and sealed board/category/trash secrets.
 //!
 //! Contracts validate every `KemPublicKey` (FIPS 203 modulus + canonical
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 /// Required hybrid KEM algorithm for PQ member keys and sealed secrets.
-pub const PQ_KEM_ALG: AlgId = AlgId::X25519_ML_KEM_768;
+pub const PQ_KEM_ALG: AlgId = AlgId::X25519_ML_KEM_1024;
 /// XChaCha20-Poly1305 nonce length.
 pub const PQ_NONCE_LEN: usize = 24;
 /// Smallest sealed payload: a 32-byte secret plus the 16-byte tag.
@@ -782,11 +782,11 @@ mod tests {
     #[test]
     fn wrong_kem_alg_is_rejected() {
         let (mut state, parameters, owner_sk, member_sk, member_id) = board();
-        let kem1024 = KemSecretKey::from_seed(AlgId::X25519_ML_KEM_1024, &[9u8; 32]).unwrap();
+        let kem768 = KemSecretKey::from_seed(AlgId::X25519_ML_KEM_768, &[9u8; 32]).unwrap();
         let bad_key = AuthorizedPqMemberKey::new(
             PqMemberKey {
                 member_id,
-                ek: kem1024.public_key().clone(),
+                ek: kem768.public_key().clone(),
                 version: 1,
             },
             &member_sk,
@@ -794,11 +794,11 @@ mod tests {
         state.pq_secrets.keys.push(bad_key);
         assert!(state.pq_secrets.verify(&state, &parameters).is_err());
 
-        // Valid member key, but wrong ciphertext algorithm (1024 instead of 768)
+        // Valid member key, but wrong ciphertext algorithm (768 instead of 1024)
         state.pq_secrets.keys.clear();
         state.pq_secrets.keys.push(key(member_id, &member_sk));
-        let (ct1024, _) = encapsulate(
-            kem1024.public_key(),
+        let (ct768, _) = encapsulate(
+            kem768.public_key(),
             &[3u8; ENCAPS_COINS_LEN],
             PqScope::Board.kem_context(),
         )
@@ -810,7 +810,7 @@ mod tests {
                 secret_version: 0,
                 secrets: vec![PqSealedSecret {
                     member_id,
-                    kem_ciphertext: ct1024,
+                    kem_ciphertext: ct768,
                     nonce: [0u8; PQ_NONCE_LEN],
                     sealed: vec![2u8; PQ_MIN_SEALED_LEN],
                     suite: PqSuite::Hybrid,
@@ -828,7 +828,7 @@ mod tests {
         let valid_pk = member_sk.kem_public_key();
         let mut tampered_body = valid_pk.body().to_vec();
         tampered_body[..32].fill(0); // All-zero X25519 low-order point
-        let bad_pk = KemPublicKey::new(AlgId::X25519_ML_KEM_768, tampered_body).unwrap();
+        let bad_pk = KemPublicKey::new(PQ_KEM_ALG, tampered_body).unwrap();
         let bad = AuthorizedPqMemberKey::new(
             PqMemberKey {
                 member_id,
