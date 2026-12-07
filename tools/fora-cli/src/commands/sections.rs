@@ -182,19 +182,9 @@ pub async fn cmd_section_create(
 
     // For real sections (not group headings), initialize and PUT page 0 manifest contract first!
     if let Some((_sec_key, sec_container)) = child_contract {
-        let mut section_chain = vec![id];
-        let mut cur = parent;
-        while let Some(pid) = cur {
-            if let Some(psec) = ctx.state.sections.section(&pid) {
-                if !psec.is_group {
-                    section_chain.push(pid);
-                }
-                cur = psec.parent;
-            } else {
-                break;
-            }
-        }
-        section_chain.reverse();
+        let mut sections_with_new = ctx.state.sections.clone();
+        sections_with_new.sections.push(authorized.clone());
+        let section_chain = sections_with_new.chain(&id);
 
         let header = AuthorizedSectionPageHeaderV1::new_with_authority(
             SectionPageHeaderV1 {

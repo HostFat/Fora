@@ -34,27 +34,18 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 fn section_chain_for(ctx: &BoardContext, section_id: SectionId) -> Result<Vec<SectionId>, String> {
-    let mut chain = Vec::new();
-    let mut cursor = Some(section_id);
-    while let Some(id) = cursor {
-        let sec = ctx
-            .state
-            .sections
-            .section(&id)
-            .ok_or_else(|| format!("Section {} not found on board", message_id_to_hex(&id)))?;
-        if sec.deleted {
-            return Err(format!("Section {} is deleted", message_id_to_hex(&id)));
-        }
-        if !sec.is_group {
-            chain.push(id);
-        }
-        cursor = sec.parent;
+    let sec = ctx
+        .state
+        .sections
+        .section(&section_id)
+        .ok_or_else(|| format!("Section {} not found on board", message_id_to_hex(&section_id)))?;
+    if sec.deleted {
+        return Err(format!("Section {} is deleted", message_id_to_hex(&section_id)));
     }
-    chain.reverse();
-    if chain.is_empty() {
+    if sec.is_group {
         return Err("Target ID is a group heading, not a section".to_string());
     }
-    Ok(chain)
+    Ok(ctx.state.sections.chain(&section_id))
 }
 
 fn build_section_snapshot(

@@ -247,10 +247,11 @@ pub fn key_set_id_to_b58(id: &KeySetId) -> String {
 
 pub fn parse_key_set_id(input: &str) -> Result<KeySetId, String> {
     let trimmed = input.trim();
-    // Accept full `#/forum/<id>` URLs too for ergonomics!
+    // Accept full `#/forum/<id>`, `/forum/<id>`, or `/view/<id>` URLs too for ergonomics!
     let token = trimmed
         .split_once("#/forum/")
         .or_else(|| trimmed.split_once("/forum/"))
+        .or_else(|| trimmed.split_once("/view/"))
         .map(|(_, rest)| rest)
         .unwrap_or(trimmed)
         .split(['/', '?', '&', '#'])
