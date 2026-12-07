@@ -723,7 +723,7 @@ pub fn ExploreView() -> Element {
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",
                             div { class: "relative flex-1 min-w-[200px]",
-                                span { class: "absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
+                                span { class: "absolute start-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
                                     Ld { icon: LdSearch, size: 14 }
                                 }
                                 input {
@@ -731,7 +731,7 @@ pub fn ExploreView() -> Element {
                                     name: "explore_search",
                                     aria_label: t("Search public forums by name, description, or tag…"),
                                     r#type: "text",
-                                    class: "w-full pl-9 pr-8 py-1.5 rounded-lg bg-surface border border-border text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                    class: "w-full h-8 sm:h-9 ps-9 pe-8 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
                                     placeholder: t("Search public forums by name, description, or tag…"),
                                     value: "{search_query}",
                                     oninput: move |evt| search_query.set(evt.value()),
@@ -739,7 +739,7 @@ pub fn ExploreView() -> Element {
                                 if !search_query.read().is_empty() {
                                     button {
                                         r#type: "button",
-                                        class: "absolute right-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text",
+                                        class: "absolute end-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text",
                                         aria_label: t("Clear search"),
                                         onclick: move |_| search_query.set(String::new()),
                                         Ld { icon: LdX, size: 14 }
@@ -749,9 +749,9 @@ pub fn ExploreView() -> Element {
                             button {
                                 r#type: "button",
                                 class: if show_new_only {
-                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-medium transition-colors"
+                                    "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-3 rounded-lg bg-accent border border-transparent text-white text-xs sm:text-sm font-medium transition-colors"
                                 } else {
-                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors"
+                                    "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors"
                                 },
                                 onclick: move |_| {
                                     let next = !*only_new.peek();
@@ -761,9 +761,9 @@ pub fn ExploreView() -> Element {
                                 span { {t("New")} }
                                 if recent_new_count > 0 {
                                     span { class: if show_new_only {
-                                        "px-1.5 py-0.5 rounded-full bg-white/20 text-[11px]"
+                                        "px-1.5 py-0.5 rounded-full bg-white/20 text-[11px] leading-none"
                                     } else {
-                                        "px-1.5 py-0.5 rounded-full bg-panel text-text-muted text-[11px]"
+                                        "px-1.5 py-0.5 rounded-full bg-panel text-text-muted text-[11px] leading-none"
                                     },
                                         "{recent_new_count}"
                                     }
@@ -772,9 +772,9 @@ pub fn ExploreView() -> Element {
                             button {
                                 r#type: "button",
                                 class: if has_active_filters {
-                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/50 text-xs sm:text-sm font-medium text-accent transition-colors flex-shrink-0"
+                                    "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/50 text-xs sm:text-sm font-medium text-accent transition-colors flex-shrink-0"
                                 } else {
-                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0"
+                                    "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0"
                                 },
                                 title: t("Directory filters, settings & hidden forums"),
                                 aria_label: t("Directory settings"),
@@ -790,13 +790,13 @@ pub fn ExploreView() -> Element {
                                 span { class: "hidden sm:inline", {t("Filters & Settings")} }
                                 if !active_filter_pills.is_empty() {
                                     span {
-                                        class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[11px] font-medium",
+                                        class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[11px] leading-none font-medium",
                                         title: tf("{count} active filter(s)", &[("count", &active_filter_pills.len().to_string())]),
                                         "{active_filter_pills.len()}"
                                     }
                                 } else if hidden_count > 0 {
                                     span {
-                                        class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] text-text-muted",
+                                        class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] leading-none text-text-muted",
                                         title: tf("{count} hidden forum(s)", &[("count", &hidden_count.to_string())]),
                                         "{hidden_count}"
                                     }
@@ -804,7 +804,7 @@ pub fn ExploreView() -> Element {
                             }
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0",
+                                class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0",
                                 title: t("Refresh directory from Freenet"),
                                 aria_label: t("Refresh"),
                                 disabled: loading,
