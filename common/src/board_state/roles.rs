@@ -251,13 +251,15 @@ pub(crate) fn verify_admin_authority(
     }
     if let Some(admin) = state.admin.admins.iter().find(|a| a.admin.id() == *signer) {
         let appointed = admin.admin.effective_appointed_at();
-        if at != SystemTime::UNIX_EPOCH
-            && appointed != SystemTime::UNIX_EPOCH
-            && appointed > at
+        if at == SystemTime::UNIX_EPOCH
+            || appointed == SystemTime::UNIX_EPOCH
+            || appointed <= at
         {
-            return Err("Admin appointment is newer than the record being verified".to_string());
+            return Ok(());
         }
-        return Ok(());
+        // Current appointment is newer than `at` (for example, the admin was
+        // revoked and later re-appointed). Fall through to verify the
+        // historical `proof.admin` from their earlier term.
     }
     if depth == 0 {
         return Err("Authority proof is nested too deeply".to_string());
@@ -2184,6 +2186,83 @@ mod delegation_tests {
             )
             .is_err(),
             "historical proof must not bypass permission removal"
+        );
+    }
+
+    #[test]
+    fn revoked_and_reappointed_admin_preserves_earlier_records() {
+        let owner = ForaSigningKey::from_bytes(&[10u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[11u8; 32]);
+        let params = params(&owner);
+        let admin_id = admin_sk.member_id();
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
+        state
+            .members
+            .members
+            .push(member_record(&admin_sk, owner.member_id(), &owner));
+
+        let t_first_appoint = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let t_record = t_first_appoint + std::time::Duration::from_secs(60);
+        let t_revoke = t_first_appoint + std::time::Duration::from_secs(120);
+        let t_reappoint = t_first_appoint + std::time::Duration::from_secs(180);
+
+        // Term 1: Owner appoints admin at gen 1, admin captures proof and signs a record at t_record.
+        let term1_admin = AuthorizedAdmin::new(
+            crate::board_state::admin::Admin {
+                member_id: admin_id,
+                generation: 1,
+                signed_at: t_first_appoint,
+                appointed_at: Some(t_first_appoint),
+                can_edit_news: false,
+            },
+            &owner,
+        );
+        state.admin.admins = vec![term1_admin.clone()];
+        let proof = AuthorityProof {
+            admin: Some(term1_admin),
+            grant: None,
+        };
+        verify_admin_authority(&state, &params, &admin_id, Some(&proof), 4, t_record)
+            .expect("term 1 record verifies while active");
+
+        // Owner revokes admin at gen 2.
+        state.admin.admins.clear();
+        state.admin.revoked = vec![
+            crate::board_state::admin::AuthorizedAdminRevocation::new_at_with_appointment(
+                admin_id,
+                2,
+                t_revoke,
+                Some(t_first_appoint),
+                &owner,
+            ),
+        ];
+        verify_admin_authority(&state, &params, &admin_id, Some(&proof), 4, t_record)
+            .expect("term 1 record survives revocation via historical proof");
+
+        // Owner re-appoints the same admin at gen 3 with a newer appointed_at (t_reappoint > t_record).
+        state.admin.revoked.clear();
+        state.admin.admins = vec![AuthorizedAdmin::new(
+            crate::board_state::admin::Admin {
+                member_id: admin_id,
+                generation: 3,
+                signed_at: t_reappoint,
+                appointed_at: Some(t_reappoint),
+                can_edit_news: true,
+            },
+            &owner,
+        )];
+        verify_admin_authority(&state, &params, &admin_id, Some(&proof), 4, t_record)
+            .expect("term 1 record MUST survive re-appointment by falling through to proof.admin");
+
+        // Backdated record from before Term 1 must still be rejected.
+        let t_too_early = t_first_appoint - std::time::Duration::from_secs(10);
+        assert!(
+            verify_admin_authority(&state, &params, &admin_id, Some(&proof), 4, t_too_early)
+                .is_err(),
+            "record predating term 1 appointment must still fail"
         );
     }
 }

@@ -1312,7 +1312,22 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 div { class: "bg-thread-head rounded-t-xl px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-semibold",
                     div { class: "flex items-center gap-3 min-w-0",
                         span { class: "hidden md:inline-block md:w-40 lg:w-44 flex-shrink-0 opacity-80", {t("Author")} }
-                        h1 { class: "min-w-0 break-words leading-snug text-xs sm:text-sm font-semibold", {tf("Topic: {title}", &[("title", &title)])} }
+                        {
+                            let (topic_icon_opt, clean_title) =
+                                crate::components::category_card::split_topic_icon(&title);
+                            rsx! {
+                                h1 { class: "min-w-0 break-words leading-snug text-xs sm:text-sm font-semibold flex items-center gap-1.5",
+                                    if let Some((icon_glyph, icon_label)) = topic_icon_opt {
+                                        span {
+                                            class: "inline-flex items-center justify-center text-sm flex-shrink-0",
+                                            title: t(icon_label),
+                                            "{icon_glyph}"
+                                        }
+                                    }
+                                    span { class: "min-w-0 break-words", {tf("Topic: {title}", &[("title", clean_title)])} }
+                                }
+                            }
+                        }
                     }
                     span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
                         {tf("{count} post(s)", &[("count", &total_visible_posts.to_string())])}

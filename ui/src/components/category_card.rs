@@ -8,6 +8,160 @@ use fora_core::board_state::message::MessageId;
 use fora_core::board_state::sections::SectionV1;
 use fora_core::crypto::KeySetId;
 
+pub const TOPIC_ICON_PRESETS: &[(&str, &str)] = &[
+    ("", "Standard"),
+    ("👍", "Thumb Up"),
+    ("👎", "Thumb Down"),
+    ("❗", "Exclamation point"),
+    ("❓", "Question mark"),
+    ("💡", "Lamp / Idea"),
+    ("🙂", "Smiley"),
+    ("😠", "Angry"),
+    ("😁", "Cheesy"),
+    ("😄", "Grin"),
+    ("😢", "Sad"),
+    ("😉", "Wink"),
+    ("🔥", "Hot"),
+    ("🐛", "Bug"),
+    ("📢", "Announcement"),
+    ("✅", "Solved"),
+    ("🛠️", "Tech / Fix"),
+    ("🎉", "Celebration"),
+];
+
+/// Split a leading topic message icon (e.g. `"❓ How do I..."`) into
+/// `(Some(("❓", "Question mark")), "How do I...")` for BitcoinTalk-style
+/// display without requiring extra contract schema fields.
+pub fn split_topic_icon(raw_title: &str) -> (Option<(&'static str, &'static str)>, &str) {
+    let trimmed = raw_title.trim_start();
+    for &(emoji, label) in TOPIC_ICON_PRESETS.iter().skip(1) {
+        if let Some(rest) = trimmed.strip_prefix(emoji) {
+            if let Some(clean) = rest.strip_prefix(' ') {
+                let clean = clean.trim_start();
+                if !clean.is_empty() {
+                    return (Some((emoji, label)), clean);
+                }
+            }
+        }
+    }
+    (None, raw_title)
+}
+
+/// Combine an optional selected topic message icon with the plain subject text.
+pub fn combine_topic_icon(icon: &str, subject: &str) -> String {
+    let clean_subject = subject.trim();
+    let clean_icon = icon.trim();
+    if clean_icon.is_empty() {
+        clean_subject.to_string()
+    } else {
+        format!("{clean_icon} {clean_subject}")
+    }
+}
+
+pub const SECTION_ICON_PRESETS: &[(&str, &str)] = &[
+    // Announcements, guides & reference
+    ("📢", "Announcements"),
+    ("✨", "News & Releases"),
+    ("📰", "Updates"),
+    ("📌", "Pinned / Rules"),
+    ("📚", "Guides & Docs"),
+    ("📖", "FAQ & Wiki"),
+    ("🎓", "Tutorials"),
+    ("🗓️", "Events"),
+    // Support, feedback & tech
+    ("🛟", "Support"),
+    ("❓", "Help & Questions"),
+    ("🐛", "Bug Reports"),
+    ("💡", "Ideas & Feedback"),
+    ("🛠️", "Troubleshooting"),
+    ("⚙️", "Configuration"),
+    ("💻", "Development"),
+    ("🔐", "Security & Privacy"),
+    ("🧪", "Testing & Labs"),
+    ("🚀", "Releases & Launch"),
+    // Community & discussion
+    ("💬", "General Discussion"),
+    ("🗣️", "Debate & Opinions"),
+    ("👋", "Introductions"),
+    ("🤝", "Collaboration"),
+    ("🧭", "Directory & Showcase"),
+    ("🌍", "International"),
+    ("☕", "Lounge & Off-Topic"),
+    ("🎉", "Celebrations"),
+    // Creative, media & misc
+    ("🎨", "Art & Design"),
+    ("🎵", "Music & Audio"),
+    ("🎮", "Gaming"),
+    ("📷", "Photos & Media"),
+    ("🎬", "Video & Film"),
+    ("📝", "Writing & Notes"),
+    ("⚖️", "Governance & Policy"),
+    ("💰", "Economics & Market"),
+    ("🏆", "Contests & Awards"),
+    ("🌿", "Nature & Lifestyle"),
+];
+
+/// Standard section icon/emoji picker shared by the section creator modal and
+/// inline section editor. Allows picking from curated forum emojis or typing
+/// any custom emoji, plus a quick clear button.
+#[component]
+pub fn SectionIconPicker(
+    mut icon: Signal<String>,
+    #[props(default)] input_id: Option<String>,
+    #[props(default = true)] show_input: bool,
+) -> Element {
+    let current = icon.read().trim().to_string();
+    rsx! {
+        div { class: "space-y-2",
+            if show_input {
+                div { class: "flex items-center gap-2",
+                    input {
+                        id: input_id.unwrap_or_default(),
+                        name: "section_icon",
+                        class: "flex-1 min-w-0 px-3 py-2 bg-surface border border-border rounded-lg text-text",
+                        placeholder: t("Pick an icon below or type any emoji (optional)"),
+                        value: "{icon}",
+                        oninput: move |event| icon.set(event.value()),
+                    }
+                    if !current.is_empty() {
+                        button {
+                            r#type: "button",
+                            class: "px-2.5 py-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text transition-colors flex-shrink-0",
+                            title: t("Reset to default folder icon"),
+                            onclick: move |_| icon.set(String::new()),
+                            {t("Clear")}
+                        }
+                    }
+                }
+            }
+            div { class: "grid grid-cols-9 gap-1 p-2 rounded-lg bg-surface/60 border border-border/70",
+                for (emoji, label) in SECTION_ICON_PRESETS.iter() {
+                    {
+                        let emoji = *emoji;
+                        let label = *label;
+                        let is_selected = current == emoji;
+                        rsx! {
+                            button {
+                                key: "{emoji}",
+                                r#type: "button",
+                                title: t(label),
+                                aria_label: t(label),
+                                class: if is_selected {
+                                    "h-8 w-full flex items-center justify-center rounded-md text-lg bg-accent/20 ring-2 ring-accent transition-transform"
+                                } else {
+                                    "h-8 w-full flex items-center justify-center rounded-md text-lg hover:bg-surface-hover hover:scale-110 transition-transform"
+                                },
+                                onclick: move |_| icon.set(emoji.to_string()),
+                                "{emoji}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub const COLOR_PRESETS: &[(&str, &str)] = &[
     ("#6366f1", "Indigo"),
     ("#8b5cf6", "Violet"),
@@ -498,6 +652,20 @@ pub fn CategoryCard(
                         }
 
                         if !is_group {
+                            div {
+                                div { class: "flex items-center justify-between mb-1",
+                                    label { class: "block text-xs font-medium text-text-muted", {t("Icon")} }
+                                    if !edit_icon.read().trim().is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "text-[11px] text-text-muted hover:text-text underline",
+                                            onclick: move |_| edit_icon.set(String::new()),
+                                            {t("Reset default")}
+                                        }
+                                    }
+                                }
+                                SectionIconPicker { icon: edit_icon, show_input: false }
+                            }
                             div {
                                 label { class: "block text-xs font-medium text-text-muted mb-1", {t("Color")} }
                                 div { class: "flex flex-wrap gap-2",

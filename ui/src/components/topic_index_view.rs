@@ -1011,7 +1011,31 @@ pub fn TopicIndexView(
                                             }
                                         }
                                     } else {
-                                        p { class: "text-sm text-text-muted", {t("No sections yet.")} }
+                                        div { class: "rounded-xl border border-border bg-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+                                            p { class: "text-sm text-text-muted",
+                                                {if can_manage_sections {
+                                                    t("No sections yet. Create at least one section to start posting topics.")
+                                                } else {
+                                                    t("No sections yet.")
+                                                }}
+                                            }
+                                            if can_manage_sections {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/80 text-white text-xs font-medium transition-colors flex-shrink-0",
+                                                    onclick: move |_| {
+                                                        structure_open.set(Some(StructureRequest {
+                                                            is_group: false,
+                                                            parent: None,
+                                                            parent_is_group: false,
+                                                            lock_parent: false,
+                                                        }));
+                                                    },
+                                                    Ld { icon: LdMessageSquarePlus, size: 14 }
+                                                    span { {t("Create section")} }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -1741,7 +1765,21 @@ pub fn TopicIndexView(
                                                     if pending > 0 {
                                                         span { class: "text-xs text-amber-400", {tf("{count} pending", &[("count", &pending.to_string())])} }
                                                     }
-                                                    span { class: "text-base font-semibold text-text truncate min-w-0 max-w-full", "{title}" }
+                                                    {
+                                                        let (topic_icon_opt, display_title) =
+                                                            crate::components::category_card::split_topic_icon(&title);
+                                                        rsx! {
+                                                            if let Some((icon_glyph, icon_label)) = topic_icon_opt {
+                                                                span {
+                                                                    class: "inline-flex items-center justify-center w-5 h-5 rounded bg-surface border border-border/70 text-sm flex-shrink-0",
+                                                                    title: t(icon_label),
+                                                                    aria_label: t(icon_label),
+                                                                    "{icon_glyph}"
+                                                                }
+                                                            }
+                                                            span { class: "text-base font-semibold text-text truncate min-w-0 max-w-full", "{display_title}" }
+                                                        }
+                                                    }
                                                     if unread {
                                                         span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", {t("New")} }
                                                     }

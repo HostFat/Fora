@@ -94,6 +94,11 @@ enum Command {
         #[command(subcommand)]
         action: MemberAction,
     },
+    /// Inspect or update the board-wide top news banner (requires Owner or Admin with can_edit_news).
+    News {
+        #[command(subcommand)]
+        action: NewsAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -321,6 +326,9 @@ enum TopicAction {
         section: Option<String>,
         #[arg(long)]
         title: String,
+        /// Optional BitcoinTalk-style message icon emoji (e.g. "❓", "💡", "🐛", "📢").
+        #[arg(long)]
+        icon: Option<String>,
         /// Markdown body text (or pass --body-file to read from disk).
         #[arg(long)]
         body: Option<String>,
@@ -391,6 +399,31 @@ enum MemberAction {
         board: String,
         #[arg(long)]
         member: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum NewsAction {
+    /// Show the current top news banner and whether the CLI agent can edit it.
+    Show {
+        #[arg(long, env = "FORA_BOARD")]
+        board: String,
+    },
+    /// Set and enable the top news banner (supports inline Markdown).
+    Set {
+        #[arg(long, env = "FORA_BOARD")]
+        board: String,
+        /// Inline Markdown news message (max 512 bytes).
+        #[arg(long)]
+        text: String,
+        /// Hide the "News:" prefix label beside the megaphone icon.
+        #[arg(long)]
+        hide_label: bool,
+    },
+    /// Disable (hide) the top news banner while keeping its draft text.
+    Disable {
+        #[arg(long, env = "FORA_BOARD")]
+        board: String,
     },
 }
 
@@ -661,6 +694,7 @@ async fn run() -> Result<(), String> {
                 board,
                 section,
                 title,
+                icon,
                 body,
                 body_file,
                 pin,
@@ -668,12 +702,16 @@ async fn run() -> Result<(), String> {
                 auto_moderated,
             } => {
                 let body_text = read_body_arg(body, body_file)?;
+                let full_title = match icon.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(glyph) => format!("{glyph} {}", title.trim()),
+                    None => title,
+                };
                 Box::pin(commands::topics::cmd_topic_create(
                     &mut client,
                     &state_dir,
                     &board,
                     section,
-                    title,
+                    full_title,
                     body_text,
                     pin,
                     close,
@@ -771,6 +809,39 @@ async fn run() -> Result<(), String> {
                     &state_dir,
                     &board,
                     &member,
+                    cli.json,
+                )
+                .await
+            }
+        },
+        Command::News { action } => match action {
+            NewsAction::Show { board } => {
+                commands::news::cmd_news_show(&mut client, &state_dir, &board, cli.json).await
+            }
+            NewsAction::Set {
+                board,
+                text,
+                hide_label,
+            } => {
+                commands::news::cmd_news_set(
+                    &mut client,
+                    &state_dir,
+                    &board,
+                    true,
+                    !hide_label,
+                    Some(text),
+                    cli.json,
+                )
+                .await
+            }
+            NewsAction::Disable { board } => {
+                commands::news::cmd_news_set(
+                    &mut client,
+                    &state_dir,
+                    &board,
+                    false,
+                    true,
+                    None,
                     cli.json,
                 )
                 .await

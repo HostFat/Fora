@@ -49,6 +49,14 @@ pub async fn cmd_board_status(
         .filter(|r| !r.role.deleted)
         .count();
     let admins = ctx.state.admin.admins.len();
+    let can_edit_news = ctx.is_owner()
+        || (!ctx.is_banned()
+            && ctx
+                .state
+                .admin
+                .admins
+                .iter()
+                .any(|a| a.admin.id() == ctx.self_member_id && a.admin.can_edit_news));
 
     if json_out {
         println!(
@@ -64,6 +72,7 @@ pub async fn cmd_board_status(
                 "agent_member_id": member_id_to_hex(&ctx.self_member_id),
                 "agent_role": ctx.role_label(),
                 "agent_is_admin": ctx.is_admin(),
+                "agent_can_edit_news": can_edit_news,
                 "agent_is_owner": ctx.is_owner(),
                 "agent_is_banned": ctx.is_banned(),
                 "groups": groups,

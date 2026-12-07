@@ -81,6 +81,7 @@ pub fn ComposeTopicModal(
     #[props(default)] on_navigate: Option<EventHandler<Option<MessageId>>>,
 ) -> Element {
     let mut title = use_signal(String::new);
+    let mut topic_icon = use_signal(String::new);
     let mut body = use_signal(String::new);
     let mut section_value = use_signal(String::new);
     let mut auto_moderated = use_signal(|| false);
@@ -125,11 +126,15 @@ pub fn ComposeTopicModal(
             if *busy.peek() || !has_sections {
                 return;
             }
-            let title_text = title.peek().trim().to_string();
-            if title_text.is_empty() {
+            let raw_subject = title.peek().trim().to_string();
+            if raw_subject.is_empty() {
                 error.set(Some(t("Add a title before sending.")));
                 return;
             }
+            let title_text = crate::components::category_card::combine_topic_icon(
+                &topic_icon.peek(),
+                &raw_subject,
+            );
             let Some(section) = decode_id(&section_value.peek()) else {
                 error.set(Some(t("Choose a section for the topic.")));
                 return;
@@ -268,6 +273,7 @@ pub fn ComposeTopicModal(
         if is_open && !*primed.peek() {
             primed.set(true);
             title.set(String::new());
+            topic_icon.set(String::new());
             let quotes = QUOTE_COLLECTION.read().clone();
             if !quotes.is_empty() {
                 let mut quoted_text = String::new();
@@ -674,6 +680,42 @@ pub fn ComposeTopicModal(
                                     "hidden sm:inline text-xs text-text-muted flex-shrink-0"
                                 },
                                 "{title.read().len()}/{max_title}"
+                            }
+                        }
+                    }
+
+                    // Classic BitcoinTalk-style Message Icon row
+                    div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
+                        label {
+                            r#for: "compose-topic-icon",
+                            class: "text-xs font-semibold text-text-muted",
+                            {t("Message icon:")}
+                        }
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            select {
+                                id: "compose-topic-icon",
+                                name: "topic_icon",
+                                class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
+                                value: "{topic_icon}",
+                                onchange: move |event| topic_icon.set(event.value()),
+                                for (emoji, label) in crate::components::category_card::TOPIC_ICON_PRESETS.iter() {
+                                    option {
+                                        key: "{label}",
+                                        value: "{emoji}",
+                                        selected: *topic_icon.read() == *emoji,
+                                        {if emoji.is_empty() {
+                                            t(label)
+                                        } else {
+                                            format!("{emoji}  {}", t(label))
+                                        }}
+                                    }
+                                }
+                            }
+                            if !topic_icon.read().is_empty() {
+                                span {
+                                    class: "inline-flex items-center justify-center w-7 h-7 rounded-md bg-surface border border-border text-base",
+                                    "{topic_icon}"
+                                }
                             }
                         }
                     }

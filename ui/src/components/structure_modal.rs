@@ -4,7 +4,7 @@
 use fora_core::sort::CompactSort;
 use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
-use crate::components::category_card::{color_preset_label, COLOR_PRESETS};
+use crate::components::category_card::{color_preset_label, SectionIconPicker, COLOR_PRESETS};
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use fora_core::board_state::message::MessageId;
@@ -177,13 +177,10 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                                 class: "block text-sm font-medium text-text mb-1",
                                 {t("Icon (emoji)")}
                             }
-                            input {
-                                id: "structure-modal-icon",
-                                name: "section_icon",
-                                class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
-                                placeholder: t("Type an emoji (optional)"),
-                                value: "{icon}",
-                                oninput: move |event| icon.set(event.value()),
+                            SectionIconPicker {
+                                icon,
+                                input_id: Some("structure-modal-icon".to_string()),
+                                show_input: true,
                             }
                         }
                     }
