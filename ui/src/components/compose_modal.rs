@@ -123,7 +123,16 @@ pub fn ComposeTopicModal(
             let cur_owner = *owner.peek();
             let cur_board_id = board_id.peek().clone();
             let has_sections = !sections.peek().is_empty();
-            if *busy.peek() || !has_sections {
+            let can_auto_section = BOARDS
+                .peek()
+                .map
+                .get(&cur_owner)
+                .is_some_and(|b| {
+                    !crate::components::app::view_as_member()
+                        && !b.spectator
+                        && (b.is_active_owner() || b.is_active_admin())
+                });
+            if *busy.peek() || (!has_sections && !can_auto_section) {
                 return;
             }
             let raw_subject = title.peek().trim().to_string();
@@ -135,10 +144,11 @@ pub fn ComposeTopicModal(
                 &topic_icon.peek(),
                 &raw_subject,
             );
-            let Some(section) = decode_id(&section_value.peek()) else {
+            let chosen_section = decode_id(&section_value.peek());
+            if has_sections && chosen_section.is_none() {
                 error.set(Some(t("Choose a section for the topic.")));
                 return;
-            };
+            }
             let with_poll = *poll_enabled.peek();
             let opts: Vec<String> = poll_options
                 .peek()
@@ -180,9 +190,8 @@ pub fn ComposeTopicModal(
                 .map
                 .get(&cur_owner)
                 .map(|b| {
-                    b.board_state
-                        .sections
-                        .section(&section)
+                    chosen_section
+                        .and_then(|sid| b.board_state.sections.section(&sid))
                         .and_then(|s| s.auto_moderated_topics)
                         .unwrap_or(b.board_state.configuration.configuration.auto_moderated_topics)
                 })
@@ -208,11 +217,45 @@ pub fn ComposeTopicModal(
             pow_progress.set(None);
             let navigator = navigator;
             spawn(async move {
+                let target_section = match chosen_section {
+                    Some(sid) => sid,
+                    None => {
+                        // Flat-mode first topic: transparently create a real "General"
+                        // section contract on Freenet so topics stay paginated and
+                        // synced across all peers with zero orphans.
+                        match topic_contract::create_section_with_options(
+                            cur_owner,
+                            topic_contract::NewSection {
+                                name: "General".to_string(),
+                                description: None,
+                                icon: Some("💬".to_string()),
+                                color: "#6366f1".to_string(),
+                                parent: None,
+                                is_group: false,
+                                allowed_roles: Vec::new(),
+                                hidden: false,
+                                images_allowed: true,
+                                auto_moderated_topics: None,
+                            },
+                        )
+                        .await
+                        {
+                            Ok(sid) => sid,
+                            Err(message) => {
+                                error.set(Some(message));
+                                pow_progress.set(None);
+                                pow_cancel.set(None);
+                                busy.set(false);
+                                return;
+                            }
+                        }
+                    }
+                };
                 match topic_contract::create_topic_with_pow(
                     cur_owner,
                     title_text.clone(),
                     body_text,
-                    Some(section),
+                    Some(target_section),
                     is_auto,
                     initial_pow,
                     ready_images,
@@ -610,12 +653,9 @@ pub fn ComposeTopicModal(
                 }
 
                 div { class: "p-3 sm:p-4 flex flex-col gap-3",
-                    // Section + Title fields (compact 2-column label/input on desktop, stacked on mobile)
-                    if sections.is_empty() {
-                        p { class: "text-sm text-text-muted",
-                            {t("Create a section before opening a topic.")}
-                        }
-                    } else {
+                    // Section + Title fields (hidden when board has no sections yet and
+                    // owner/admin posts in flat mode, which auto-creates "General").
+                    if !sections.is_empty() {
                         div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
                             label {
                                 r#for: "compose-topic-section",
@@ -1235,8 +1275,7 @@ pub fn ComposeTopicModal(
                             r#type: "button",
                             class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
                             disabled: *busy.read()
-                                || title.read().trim().is_empty()
-                                || sections.is_empty(),
+                                || title.read().trim().is_empty(),
                             onclick: move |_| trigger_publish(),
                             {if *busy.read() {
                                 t("Publishing…")

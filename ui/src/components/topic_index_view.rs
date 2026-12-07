@@ -260,11 +260,25 @@ pub fn TopicIndexView(
     }
 
     let owner = board_data.owner_vk;
+    let active_section_ids: std::collections::HashSet<MessageId> = board_data
+        .board_state
+        .sections
+        .sections
+        .iter()
+        .filter(|entry| !entry.section.deleted && !entry.section.is_group)
+        .map(|entry| entry.section.id)
+        .collect();
     let all_topics: Vec<_> = board_data
         .board_state
         .topics
         .entries
         .iter()
+        .filter(|entry| {
+            entry
+                .entry
+                .section
+                .is_none_or(|sid| active_section_ids.contains(&sid))
+        })
         .filter(|entry| !board_data.board_state.topics.is_hidden(&entry.entry.topic_id))
         .filter(|entry| {
             topic_contract::topic_head(owner, entry.entry.topic_id)
@@ -878,7 +892,7 @@ pub fn TopicIndexView(
                                                 }
                                             }
                                         } else {
-                                            if can_compose && !topic_sections.is_empty() {
+                                            if can_compose && (!topic_sections.is_empty() || can_manage_sections) {
                                                 button {
                                                     r#type: "button",
                                                     class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
@@ -1008,32 +1022,6 @@ pub fn TopicIndexView(
                                             div { class: "rounded-xl border border-border bg-panel p-5 flex items-center gap-2.5 text-sm text-text-muted",
                                                 span { class: "animate-spin w-4 h-4 border-2 border-accent border-t-transparent rounded-full flex-shrink-0" }
                                                 span { {t("Loading forum from Freenet…")} }
-                                            }
-                                        }
-                                    } else {
-                                        div { class: "rounded-xl border border-border bg-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
-                                            p { class: "text-sm text-text-muted",
-                                                {if can_manage_sections {
-                                                    t("No sections yet. Create at least one section to start posting topics.")
-                                                } else {
-                                                    t("No sections yet.")
-                                                }}
-                                            }
-                                            if can_manage_sections {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/80 text-white text-xs font-medium transition-colors flex-shrink-0",
-                                                    onclick: move |_| {
-                                                        structure_open.set(Some(StructureRequest {
-                                                            is_group: false,
-                                                            parent: None,
-                                                            parent_is_group: false,
-                                                            lock_parent: false,
-                                                        }));
-                                                    },
-                                                    Ld { icon: LdMessageSquarePlus, size: 14 }
-                                                    span { {t("Create section")} }
-                                                }
                                             }
                                         }
                                     }
