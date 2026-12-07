@@ -11,6 +11,7 @@ pub mod image_meta;
 pub mod image_processing;
 pub mod image_retire;
 pub mod backup;
+pub mod forum_archive;
 pub mod images;
 pub mod mail;
 pub mod markdown;

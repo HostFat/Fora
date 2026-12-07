@@ -17,6 +17,15 @@ pub fn CreateBoardModal() -> Element {
     let mut standalone_board = use_signal(|| false);
     let mut was_open = use_signal(|| false);
     let mut opened_hash = use_signal(String::new);
+    // Import signed .fora-archive as New Copy / Migration tab
+    let mut import_mode = use_signal(|| false);
+    let mut import_raw = use_signal(|| None::<Vec<u8>>);
+    let mut import_pass = use_signal(String::new);
+    let mut import_verified = use_signal(|| {
+        None::<crate::util::forum_archive::SignedForumArchiveV1>
+    });
+    let mut import_include_members = use_signal(|| true);
+    let mut import_include_topics = use_signal(|| true);
 
     use_effect(move || {
         let open_now = CREATE_BOARD_MODAL.read().show;
@@ -25,6 +34,10 @@ pub fn CreateBoardModal() -> Element {
             .clone();
         if open_now && !*was_open.peek() {
             error_msg.set(None);
+            import_mode.set(false);
+            import_raw.set(None);
+            import_pass.set(String::new());
+            import_verified.set(None);
             opened_hash.set(current_hash);
         } else if open_now && *was_open.peek() && *opened_hash.peek() != current_hash {
             // Close the modal automatically if the user navigates to another route.
@@ -180,6 +193,104 @@ pub fn CreateBoardModal() -> Element {
         info!("🔵 Create board handler completed successfully");
     };
 
+    let import_archive_board = move |_| {
+        error_msg.set(None);
+        let Some(signed) = import_verified.peek().clone() else {
+            error_msg.set(Some(t("Select and verify a signed .fora-archive file first.")));
+            return;
+        };
+        let nick = nickname.read().clone();
+        if nick.trim().is_empty() {
+            error_msg.set(Some(t("Nickname cannot be empty")));
+            return;
+        }
+        if nick.len() > 50 {
+            error_msg.set(Some(t(
+                "The nickname must be at most 50 bytes; non-Latin text uses more bytes per character.",
+            )));
+            return;
+        }
+        let custom_name = board_name.read().clone();
+        if custom_name.len() > 100 {
+            error_msg.set(Some(t(
+                "The forum name must be at most 100 bytes; non-Latin text uses more bytes per character.",
+            )));
+            return;
+        }
+
+        let is_standalone = *standalone_board.read();
+        let index = *selected_profile.read();
+        let existing_profile = index > 0;
+        let profile = {
+            let existing = BOARDS
+                .read()
+                .profiles
+                .get(index.saturating_sub(1))
+                .cloned();
+            match existing {
+                Some(profile) if existing_profile => profile,
+                _ if is_standalone => crate::board_data::IdentityProfile::new(
+                    nick.clone(),
+                    crate::util::hd_wallet::generate_standalone_signing_key(),
+                ),
+                _ => {
+                    let (sk, p_idx) = crate::util::hd_wallet::derive_next_hd_profile();
+                    crate::board_data::IdentityProfile::new_hd(nick.clone(), sk, p_idx)
+                }
+            }
+        };
+        let private = signed.payload.is_private;
+        let identity_mode = if private && existing_profile && !*same_identity.read() {
+            crate::board_data::BoardIdentityMode::Derived
+        } else {
+            crate::board_data::BoardIdentityMode::Same
+        };
+
+        let custom_opt = if custom_name.trim().is_empty() {
+            None
+        } else {
+            Some(custom_name)
+        };
+        let inc_members = *import_include_members.peek();
+        let inc_topics = *import_include_topics.peek();
+
+        match crate::util::forum_archive::start_import_as_new_copy(
+            signed,
+            custom_opt,
+            nick,
+            profile,
+            identity_mode,
+            is_standalone,
+            inc_members,
+            inc_topics,
+        ) {
+            Ok(new_vk) => {
+                let board_id = bs58::encode(new_vk.as_bytes()).into_string();
+                if let Some(win) = window() {
+                    let _ = win.location().set_hash(&format!("/forum/{board_id}"));
+                }
+                if !is_standalone {
+                    crate::components::app::vault_contract::schedule_vault_publish();
+                }
+                crate::components::app::toasts::show(t(
+                    "Forum imported from archive. Publishing contracts…",
+                ));
+                board_name.set(String::new());
+                nickname.set(String::new());
+                import_raw.set(None);
+                import_pass.set(String::new());
+                import_verified.set(None);
+                import_mode.set(false);
+                CREATE_BOARD_MODAL.with_mut(|modal| {
+                    modal.show = false;
+                });
+            }
+            Err(err) => {
+                error_msg.set(Some(err));
+            }
+        }
+    };
+
     let is_open = CREATE_BOARD_MODAL.read().show;
 
     if !is_open {
@@ -220,8 +331,42 @@ pub fn CreateBoardModal() -> Element {
                 onclick: move |e| e.stop_propagation(),
 
                 // Header
-                div { class: "px-6 py-4 border-b border-border flex-shrink-0",
-                    h2 { class: "text-lg font-semibold text-text", {t("Create New Forum")} }
+                div { class: "px-6 py-4 border-b border-border flex-shrink-0 space-y-2.5",
+                    h2 { class: "text-lg font-semibold text-text",
+                        if *import_mode.read() {
+                            {t("Import Forum Archive")}
+                        } else {
+                            {t("Create New Forum")}
+                        }
+                    }
+                    div { class: "flex gap-1 p-1 bg-surface rounded-lg border border-border/60",
+                        button {
+                            r#type: "button",
+                            class: if !*import_mode.read() {
+                                "flex-1 px-2.5 py-1 rounded-md text-xs font-medium bg-accent text-white transition-colors"
+                            } else {
+                                "flex-1 px-2.5 py-1 rounded-md text-xs text-text-muted hover:text-text transition-colors"
+                            },
+                            onclick: move |_| {
+                                error_msg.set(None);
+                                import_mode.set(false);
+                            },
+                            {t("Create new")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: if *import_mode.read() {
+                                "flex-1 px-2.5 py-1 rounded-md text-xs font-medium bg-accent text-white transition-colors"
+                            } else {
+                                "flex-1 px-2.5 py-1 rounded-md text-xs text-text-muted hover:text-text transition-colors"
+                            },
+                            onclick: move |_| {
+                                error_msg.set(None);
+                                import_mode.set(true);
+                            },
+                            {t("Import archive")}
+                        }
+                    }
                 }
 
                 // Body
@@ -232,6 +377,161 @@ pub fn CreateBoardModal() -> Element {
                             "{err}"
                         }
                     }
+
+                    if *import_mode.read() {
+                        {
+                            let needs_pass = import_raw
+                                .read()
+                                .as_deref()
+                                .is_some_and(crate::util::forum_archive::is_encrypted_archive);
+                            let verified_summary = import_verified
+                                .read()
+                                .as_ref()
+                                .map(crate::util::forum_archive::summarize_archive);
+                            rsx! {
+                                p { class: "text-xs text-text-muted leading-relaxed",
+                                    {t("Import a verified, owner-signed .fora-archive as a new forum under your own key. Historical posts are clearly attributed to their original authors and dates.")}
+                                }
+                                div { class: "space-y-2",
+                                    input {
+                                        id: "import-forum-archive-input",
+                                        r#type: "file",
+                                        accept: ".fora-archive",
+                                        class: "w-full text-xs text-text-muted file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-border file:bg-surface file:text-xs file:text-text hover:file:bg-surface-hover",
+                                        onchange: move |_| {
+                                            error_msg.set(None);
+                                            import_verified.set(None);
+                                            if let Some(file) = crate::util::backup::peek_selected_file(
+                                                "import-forum-archive-input",
+                                            ) {
+                                                spawn(async move {
+                                                    match crate::util::image_processing::read_file_bytes(&file).await {
+                                                        Ok(bytes) => {
+                                                            let enc = crate::util::forum_archive::is_encrypted_archive(&bytes);
+                                                            import_raw.set(Some(bytes.clone()));
+                                                            if !enc {
+                                                                match crate::util::forum_archive::decode_archive(&bytes, None) {
+                                                                    Ok(signed) => {
+                                                                        if board_name.peek().trim().is_empty() {
+                                                                            board_name.set(signed.payload.source_name.clone());
+                                                                        }
+                                                                        import_verified.set(Some(signed));
+                                                                    }
+                                                                    Err(e) => error_msg.set(Some(e)),
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(e) => error_msg.set(Some(e)),
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                    if needs_pass && verified_summary.is_none() {
+                                        div { class: "flex items-center gap-2",
+                                            input {
+                                                r#type: "password",
+                                                class: "flex-1 min-w-0 px-3 py-2 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-accent",
+                                                placeholder: t("Enter archive passphrase"),
+                                                value: "{import_pass}",
+                                                oninput: move |evt| import_pass.set(evt.value()),
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-3 py-2 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs font-medium text-text transition-colors",
+                                                onclick: move |_| {
+                                                    error_msg.set(None);
+                                                    let Some(raw) = import_raw.peek().clone() else {
+                                                        return;
+                                                    };
+                                                    let pass = import_pass.peek().clone();
+                                                    match crate::util::forum_archive::decode_archive(&raw, Some(&pass)) {
+                                                        Ok(signed) => {
+                                                            if board_name.peek().trim().is_empty() {
+                                                                board_name.set(signed.payload.source_name.clone());
+                                                            }
+                                                            import_verified.set(Some(signed));
+                                                        }
+                                                        Err(e) => error_msg.set(Some(e)),
+                                                    }
+                                                },
+                                                {t("Unlock & verify")}
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(summary) = verified_summary {
+                                    div { class: "p-3 rounded-lg bg-surface border border-border/60 text-xs space-y-1.5 min-w-0",
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            span { class: "font-medium text-text truncate", "{summary.source_name}" }
+                                            span { class: "text-[11px] text-emerald-400 font-medium",
+                                                {t("Owner signature verified ✓")}
+                                            }
+                                        }
+                                        if summary.has_portable {
+                                            div { class: "text-[11px] text-text-muted",
+                                                {tf("{sections} sections · {topics} topics · {members} members", &[
+                                                    ("sections", &summary.section_count.to_string()),
+                                                    ("topics", &summary.topic_count.to_string()),
+                                                    ("members", &summary.member_count.to_string()),
+                                                ])}
+                                            }
+                                        } else {
+                                            div { class: "text-[11px] text-icon-warn",
+                                                {t("This archive has no portable snapshot. Use Forum Settings -> Faithful Restore instead.")}
+                                            }
+                                        }
+                                    }
+                                    div {
+                                        label { class: "block text-xs font-medium text-text-muted mb-1",
+                                            {t("New Forum Name")}
+                                        }
+                                        input {
+                                            r#type: "text",
+                                            class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text focus:outline-none focus:ring-2 focus:ring-accent",
+                                            value: "{board_name}",
+                                            oninput: move |evt| board_name.set(evt.value()),
+                                        }
+                                    }
+                                    div {
+                                        label { class: "block text-xs font-medium text-text-muted mb-1",
+                                            {t("Your Nickname")}
+                                        }
+                                        input {
+                                            r#type: "text",
+                                            class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text focus:outline-none focus:ring-2 focus:ring-accent",
+                                            placeholder: t("How others will see you"),
+                                            value: "{nickname}",
+                                            oninput: move |evt| nickname.set(evt.value()),
+                                        }
+                                    }
+                                    label { class: "flex items-start gap-2.5 text-xs text-text cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "mt-0.5 rounded border-border",
+                                            checked: *import_include_members.read(),
+                                            onchange: move |evt| import_include_members.set(evt.checked()),
+                                        }
+                                        span {
+                                            {t("Pre-enroll existing members & roles (public keys only; lets existing users post immediately with their account)")}
+                                        }
+                                    }
+                                    label { class: "flex items-start gap-2.5 text-xs text-text cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "mt-0.5 rounded border-border",
+                                            checked: *import_include_topics.read(),
+                                            onchange: move |evt| import_include_topics.set(evt.checked()),
+                                        }
+                                        span {
+                                            {t("Import topic & reply history (uncheck for template-only clone)")}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "space-y-4",
 
                     div {
                         div { class: "flex items-center justify-between mb-1",
@@ -393,6 +693,8 @@ pub fn CreateBoardModal() -> Element {
                             }
                         }
                     }
+                    }
+                    }
                 }
 
                 // Footer
@@ -407,10 +709,19 @@ pub fn CreateBoardModal() -> Element {
                         },
                         {t("Cancel")}
                     }
-                    button {
-                        class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
-                        onclick: create_board,
-                        {t("Create Forum")}
+                    if *import_mode.read() {
+                        button {
+                            class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50",
+                            disabled: import_verified.read().as_ref().is_none_or(|s| s.payload.portable.is_none()),
+                            onclick: import_archive_board,
+                            {t("Import Forum")}
+                        }
+                    } else {
+                        button {
+                            class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
+                            onclick: create_board,
+                            {t("Create Forum")}
+                        }
                     }
                 }
             }

@@ -145,7 +145,7 @@ enum ContractCheckOutcome {
     Cancelled,
 }
 
-async fn fetch_contract_bytes(
+pub(crate) async fn fetch_contract_bytes(
     instance_id: ContractInstanceId,
     swallow_get: bool,
 ) -> Option<Vec<u8>> {

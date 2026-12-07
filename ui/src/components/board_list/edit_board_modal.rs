@@ -259,6 +259,16 @@ pub fn BoardSettingsContent(
     let mut dir_status_msg = use_signal(|| None::<String>);
     let mut dir_loaded_prefill = use_signal(|| existing_listing.is_some());
     let mut deep_full_shards = use_signal(|| false);
+    let mut arch_export_pass = use_signal(String::new);
+    let mut arch_include_portable = use_signal(|| true);
+    let mut arch_full_shards = use_signal(|| false);
+    let mut arch_restore_raw = use_signal(|| None::<Vec<u8>>);
+    let mut arch_restore_filename = use_signal(String::new);
+    let mut arch_restore_pass = use_signal(String::new);
+    let mut arch_restore_error = use_signal(|| None::<String>);
+    let mut arch_restore_verified = use_signal(|| {
+        None::<crate::util::forum_archive::SignedForumArchiveV1>
+    });
 
     use_effect(move || {
         let is_pub = board_config
@@ -1244,6 +1254,263 @@ pub fn BoardSettingsContent(
                                         if let Some(ref err) = mig_state.last_error {
                                             div { class: "text-icon-danger break-words",
                                                 "{err}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Owner-only signed Forum Archive (.fora-archive): Export & Faithful Restore
+                    if *user_is_owner.read() {
+                        {
+                            let arch_prog =
+                                crate::util::forum_archive::FORUM_ARCHIVE_PROGRESS
+                                    .read()
+                                    .clone();
+                            let arch_running = arch_prog.is_running();
+                            let arch_running_here =
+                                arch_running && arch_prog.owner == Some(board_vk);
+                            let show_arch_progress = arch_prog.owner == Some(board_vk)
+                                && arch_prog.phase
+                                    != crate::util::forum_archive::ForumArchiveOpPhase::Idle;
+                            let is_priv_board = board_config
+                                .read()
+                                .as_ref()
+                                .is_some_and(|c| c.privacy_mode == PrivacyMode::Private);
+                            let restore_needs_pass = arch_restore_raw
+                                .read()
+                                .as_deref()
+                                .is_some_and(crate::util::forum_archive::is_encrypted_archive);
+                            let verified_summary = arch_restore_verified
+                                .read()
+                                .as_ref()
+                                .map(crate::util::forum_archive::summarize_archive);
+                            rsx! {
+                                div { class: "pt-3 border-t border-border/60 space-y-2.5",
+                                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                        span { class: "text-xs font-medium text-text",
+                                            {t("Forum Archive (Export & Restore)")}
+                                        }
+                                        span { class: "text-[11px] text-accent",
+                                            {t("Owner-signed")}
+                                        }
+                                    }
+                                    p { class: "text-[11px] text-text-muted leading-relaxed",
+                                        {t("Exports an owner-signed .fora-archive snapshot containing this forum's verified contracts (never any private keys). Faithful Restore republishes the exact original contracts and signatures onto this same forum URL.")}
+                                    }
+
+                                    // Export controls
+                                    div { class: "space-y-2",
+                                        input {
+                                            r#type: "password",
+                                            class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-accent",
+                                            placeholder: if is_priv_board {
+                                                t("Archive passphrase (required for private portable snapshot, min 8 chars)")
+                                            } else {
+                                                t("Optional archive passphrase (min 8 chars to encrypt)")
+                                            },
+                                            value: "{arch_export_pass}",
+                                            disabled: arch_running,
+                                            oninput: move |evt| arch_export_pass.set(evt.value()),
+                                        }
+                                        label { class: "flex items-start gap-2 text-xs text-text-muted cursor-pointer select-none",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "mt-0.5 rounded border-border",
+                                                checked: *arch_include_portable.read(),
+                                                disabled: arch_running,
+                                                onchange: move |evt| arch_include_portable.set(evt.checked()),
+                                            }
+                                            span {
+                                                {t("Include portable snapshot (needed for New Copy / future v2 migration)")}
+                                            }
+                                        }
+                                        label { class: "flex items-start gap-2 text-xs text-text-muted cursor-pointer select-none",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "mt-0.5 rounded border-border",
+                                                checked: *arch_full_shards.read(),
+                                                disabled: arch_running,
+                                                onchange: move |evt| arch_full_shards.set(evt.checked()),
+                                            }
+                                            span {
+                                                {t("Deep scan all 64 shard buckets during export")}
+                                            }
+                                        }
+                                        div { class: "flex items-center gap-2 flex-wrap",
+                                            if arch_running_here {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs font-medium text-text transition-colors",
+                                                    onclick: move |_| {
+                                                        crate::util::forum_archive::cancel_archive_op();
+                                                    },
+                                                    {t("Cancel")}
+                                                }
+                                            } else {
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: arch_running,
+                                                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs font-medium text-text transition-colors inline-flex items-center gap-1.5 disabled:opacity-50",
+                                                    onclick: move |_| {
+                                                        let pass = arch_export_pass.peek().clone();
+                                                        let inc_port = *arch_include_portable.peek();
+                                                        let full_s = *arch_full_shards.peek();
+                                                        crate::util::forum_archive::start_export_forum_archive(
+                                                            board_vk,
+                                                            pass,
+                                                            inc_port,
+                                                            full_s,
+                                                        );
+                                                    },
+                                                    {t("Export signed archive (.fora-archive)")}
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Faithful Restore controls (Owner-only, same forum URL)
+                                    div { class: "pt-2 border-t border-border/40 space-y-2",
+                                        span { class: "text-xs font-medium text-text",
+                                            {t("Faithful Restore (same forum URL & original signatures)")}
+                                        }
+                                        div { class: "flex items-center gap-2 flex-wrap",
+                                            input {
+                                                id: "faithful-restore-archive-input",
+                                                r#type: "file",
+                                                accept: ".fora-archive",
+                                                disabled: arch_running,
+                                                class: "text-xs text-text-muted file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-border file:bg-surface file:text-xs file:text-text hover:file:bg-surface-hover max-w-full",
+                                                onchange: move |_| {
+                                                    arch_restore_error.set(None);
+                                                    arch_restore_verified.set(None);
+                                                    if let Some(file) = crate::util::backup::peek_selected_file(
+                                                        "faithful-restore-archive-input",
+                                                    ) {
+                                                        let fname = file.name();
+                                                        arch_restore_filename.set(fname);
+                                                        spawn(async move {
+                                                            match crate::util::image_processing::read_file_bytes(&file).await {
+                                                                Ok(bytes) => {
+                                                                    let encrypted = crate::util::forum_archive::is_encrypted_archive(&bytes);
+                                                                    arch_restore_raw.set(Some(bytes.clone()));
+                                                                    if !encrypted {
+                                                                        match crate::util::forum_archive::decode_archive(&bytes, None) {
+                                                                            Ok(signed) if signed.payload.source_owner == board_vk => {
+                                                                                arch_restore_verified.set(Some(signed));
+                                                                            }
+                                                                            Ok(_) => {
+                                                                                arch_restore_error.set(Some(t("This archive belongs to a different forum. Use Create Forum -> Import archive to create a new copy.")));
+                                                                            }
+                                                                            Err(e) => arch_restore_error.set(Some(e)),
+                                                                        }
+                                                                    }
+                                                                }
+                                                                Err(e) => arch_restore_error.set(Some(e)),
+                                                            }
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if restore_needs_pass && verified_summary.is_none() {
+                                            div { class: "flex items-center gap-2 flex-wrap",
+                                                input {
+                                                    r#type: "password",
+                                                    class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-accent",
+                                                    placeholder: t("Enter archive passphrase"),
+                                                    value: "{arch_restore_pass}",
+                                                    oninput: move |evt| arch_restore_pass.set(evt.value()),
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs font-medium text-text transition-colors",
+                                                    onclick: move |_| {
+                                                        arch_restore_error.set(None);
+                                                        let Some(raw) = arch_restore_raw.peek().clone() else {
+                                                            return;
+                                                        };
+                                                        let pass = arch_restore_pass.peek().clone();
+                                                        match crate::util::forum_archive::decode_archive(&raw, Some(&pass)) {
+                                                            Ok(signed) if signed.payload.source_owner == board_vk => {
+                                                                arch_restore_verified.set(Some(signed));
+                                                            }
+                                                            Ok(_) => {
+                                                                arch_restore_error.set(Some(t("This archive belongs to a different forum. Use Create Forum -> Import archive to create a new copy.")));
+                                                            }
+                                                            Err(e) => arch_restore_error.set(Some(e)),
+                                                        }
+                                                    },
+                                                    {t("Unlock & verify")}
+                                                }
+                                            }
+                                        }
+                                        if let Some(ref err) = *arch_restore_error.read() {
+                                            div { class: "text-[11px] text-icon-danger break-words",
+                                                "{err}"
+                                            }
+                                        }
+                                        if let Some(summary) = verified_summary {
+                                            div { class: "p-2.5 rounded-lg bg-surface border border-border/60 text-[11px] space-y-1.5 min-w-0",
+                                                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                                    span { class: "font-medium text-emerald-400",
+                                                        {t("Owner signature verified ✓")}
+                                                    }
+                                                    span { class: "text-text-muted truncate",
+                                                        "{arch_restore_filename}"
+                                                    }
+                                                }
+                                                div { class: "text-text-muted",
+                                                    {tf("{contracts} verified contracts ready to republish", &[("contracts", &summary.contract_count.to_string())])}
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: arch_running,
+                                                    class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white rounded-lg text-xs font-medium transition-colors disabled:opacity-50",
+                                                    onclick: move |_| {
+                                                        if let Some(signed) = arch_restore_verified.peek().clone() {
+                                                            crate::util::forum_archive::start_faithful_restore(board_vk, signed);
+                                                        }
+                                                    },
+                                                    {t("Restore forum from archive")}
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if show_arch_progress {
+                                        div { class: "p-2.5 rounded-lg bg-surface border border-border/60 text-[11px] space-y-1 min-w-0",
+                                            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                                span { class: "font-medium text-text",
+                                                    {match arch_prog.phase {
+                                                        crate::util::forum_archive::ForumArchiveOpPhase::Running => {
+                                                            if !arch_prog.step.is_empty() {
+                                                                tf("Working: {step}…", &[("step", &arch_prog.step)])
+                                                            } else {
+                                                                t("Working…")
+                                                            }
+                                                        }
+                                                        crate::util::forum_archive::ForumArchiveOpPhase::Completed => t("Archive operation complete"),
+                                                        crate::util::forum_archive::ForumArchiveOpPhase::Cancelled => t("Archive operation cancelled"),
+                                                        crate::util::forum_archive::ForumArchiveOpPhase::Error => t("Archive operation failed"),
+                                                        crate::util::forum_archive::ForumArchiveOpPhase::Idle => String::new(),
+                                                    }}
+                                                }
+                                                span { class: "text-text-muted",
+                                                    {tf("Processed: {count}", &[("count", &arch_prog.processed.to_string())])}
+                                                }
+                                            }
+                                            if let Some(ref msg) = arch_prog.message {
+                                                div {
+                                                    class: if arch_prog.phase == crate::util::forum_archive::ForumArchiveOpPhase::Error {
+                                                        "text-icon-danger break-words"
+                                                    } else {
+                                                        "text-emerald-400 break-words"
+                                                    },
+                                                    "{msg}"
+                                                }
                                             }
                                         }
                                     }
