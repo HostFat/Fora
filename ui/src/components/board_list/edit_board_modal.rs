@@ -1164,7 +1164,7 @@ pub fn BoardSettingsContent(
                                         }
                                     }
                                     span {
-                                        {t("Deep scan all 64 member, profile, and secret shard buckets (slower, finds uncached legacy members)")}
+                                        {t("Deep scan all 64 storage shards (members, profiles, secrets) — slower, finds uncached legacy members")}
                                     }
                                 }
                                 div { class: "flex items-center gap-2 flex-wrap",
@@ -1336,7 +1336,7 @@ pub fn BoardSettingsContent(
                                                 onchange: move |evt| arch_full_shards.set(evt.checked()),
                                             }
                                             span {
-                                                {t("Deep scan all 64 shard buckets during export")}
+                                                {t("Deep scan all 64 storage shards (members, profiles, secrets) during export")}
                                             }
                                         }
                                         div { class: "flex items-center gap-2 flex-wrap",
