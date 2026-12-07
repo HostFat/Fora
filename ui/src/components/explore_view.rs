@@ -692,7 +692,7 @@ pub fn ExploreView() -> Element {
             // Page header (only shown in desktop Sidebar layout where the top BoardList bar is hidden)
             if sidebar_mode_on_desktop {
                 div { class: "hidden md:block border-b border-border flex-shrink-0",
-                    div { class: "w-full max-w-[1440px] mx-auto px-2 sm:px-4 lg:px-6 py-3 flex items-center justify-center",
+                    div { class: "w-full px-3 sm:px-5 lg:px-6 py-3 flex items-center justify-center",
                         div { class: "flex items-center justify-center gap-2 min-w-0",
                             h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
                                 Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
@@ -718,7 +718,7 @@ pub fn ExploreView() -> Element {
 
             // Main scrollable body
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
-                div { class: "w-full max-w-[1440px] mx-auto px-2 sm:px-4 lg:px-6 py-4 space-y-4 flex-1",
+                div { class: "w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6 py-4 space-y-4 flex-1",
                     // Search + New filter + Tag chips
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",

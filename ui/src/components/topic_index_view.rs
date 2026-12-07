@@ -1909,7 +1909,7 @@ pub fn TopicIndexView(
                                                                         onclick: move |_| mod_menu_topic.set(None),
                                                                     }
                                                                     div {
-                                                                        class: "absolute right-0 top-full mt-1 z-40 w-44 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs",
+                                                                        class: "absolute end-0 top-full mt-1 z-40 w-44 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-start",
                                                                         onclick: move |evt| evt.stop_propagation(),
                                                                         if can_compose {
                                                                             button {

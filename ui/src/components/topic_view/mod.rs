@@ -2497,7 +2497,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                         mobile_post_menu.set(None);
                                                                     },
                                                                 }
-                                                                div { class: "absolute right-0 bottom-full mb-1 z-30 bg-panel border border-border rounded-lg shadow-lg p-1.5 flex flex-col gap-1 min-w-32 text-xs",
+                                                                div { class: "absolute end-0 bottom-full mb-1 z-30 bg-panel border border-border rounded-lg shadow-lg p-1.5 flex flex-col gap-1 min-w-32 max-w-[calc(100vw-1rem)] text-xs",
                                                                     if pending && can_moderate {
                                                                         button {
                                                                             r#type: "button",

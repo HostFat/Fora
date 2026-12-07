@@ -363,7 +363,7 @@ pub fn CategoryCard(
                                                 },
                                             }
                                             div {
-                                                class: "absolute right-0 top-full mt-1 z-40 w-44 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-left",
+                                                class: "absolute end-0 top-full mt-1 z-40 w-44 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-start",
                                                 onclick: move |evt| evt.stop_propagation(),
                                                 if let Some(add_handler) = on_add_section {
                                                     button {

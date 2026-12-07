@@ -1099,7 +1099,7 @@ pub fn MessagesView() -> Element {
                                                         onclick: move |_| open_conv_menu.set(None),
                                                     }
                                                     div {
-                                                        class: "absolute right-0 top-full mt-1 w-48 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                                                        class: "absolute end-0 top-full mt-1 w-48 max-w-[calc(100vw-1rem)] bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
                                                         onclick: move |evt| evt.stop_propagation(),
                                                         if in_archive_mode {
                                                             button {
@@ -1587,7 +1587,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             onclick: move |_| header_menu_open.set(false),
                         }
                         div {
-                            class: "absolute right-0 top-full mt-1 w-48 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                            class: "absolute end-0 top-full mt-1 w-48 max-w-[calc(100vw-1rem)] bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
                             onclick: move |evt| evt.stop_propagation(),
                             if is_archived {
                                 button {
@@ -2314,7 +2314,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                 },
                             }
                             div {
-                                class: "absolute left-0 bottom-full mb-2 z-[60] w-max",
+                                class: "absolute start-0 bottom-full mb-2 z-[60] w-max max-w-[calc(100vw-1rem)]",
                                 EmojiPicker {
                                     close_on_select: false,
                                     on_select: move |emoji: String| {

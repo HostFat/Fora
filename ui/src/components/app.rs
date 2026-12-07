@@ -188,10 +188,10 @@ impl ReadingWidth {
     }
 
     /// Automatic responsive container width: fluid 100% on mobile/tablet/laptop
-    /// and centered up to 1440px on large/ultrawide monitors.
+    /// and centered up to 1800px on large/ultrawide monitors.
     pub fn container_class(self) -> &'static str {
         let _ = self;
-        "w-full max-w-[1440px] mx-auto px-2 sm:px-4 lg:px-6"
+        "w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6"
     }
 
     fn storage_value(self) -> &'static str {
@@ -2265,11 +2265,11 @@ pub fn AppFooter() -> Element {
                 div { class: "relative inline-block",
                     if *open.read() {
                         div {
-                            class: "fixed inset-0 z-30",
+                            class: "fixed inset-0 z-40",
                             onclick: move |_| open.set(false),
                         }
                         div {
-                            class: "absolute right-0 sm:left-1/2 sm:-translate-x-1/2 bottom-full mb-2 z-40 w-60 rounded-xl border border-border bg-panel shadow-2xl p-2.5 space-y-2 text-xs text-left",
+                            class: "fixed left-1/2 -translate-x-1/2 bottom-12 z-50 w-60 max-w-[calc(100vw-1.5rem)] max-h-[min(24rem,calc(100dvh-4.5rem))] overflow-y-auto rounded-xl border border-border bg-panel shadow-2xl p-2.5 space-y-2 text-xs text-start",
                             onclick: move |evt| evt.stop_propagation(),
                             div { class: "space-y-1",
                                 div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
@@ -2284,9 +2284,9 @@ pub fn AppFooter() -> Element {
                                                 key: "{theme.code()}",
                                                 r#type: "button",
                                                 class: if selected {
-                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-start"
                                                 } else {
-                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-start transition-colors"
                                                 },
                                                 onclick: move |_| {
                                                     set_app_theme(theme);
@@ -2321,9 +2321,9 @@ pub fn AppFooter() -> Element {
                                                 key: "{theme.code()}",
                                                 r#type: "button",
                                                 class: if selected {
-                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-start"
                                                 } else {
-                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-start transition-colors"
                                                 },
                                                 onclick: move |_| {
                                                     set_app_theme(theme);
@@ -2399,11 +2399,11 @@ pub fn AppFooter() -> Element {
                 div { class: "relative inline-block",
                     if *lang_open.read() {
                         div {
-                            class: "fixed inset-0 z-30",
+                            class: "fixed inset-0 z-40",
                             onclick: move |_| lang_open.set(false),
                         }
                         div {
-                            class: "absolute right-0 sm:left-1/2 sm:-translate-x-1/2 bottom-full mb-2 z-40 w-56 max-h-72 overflow-y-auto rounded-xl border border-border bg-panel shadow-2xl p-2 space-y-1 text-xs text-left",
+                            class: "fixed left-1/2 -translate-x-1/2 bottom-12 z-50 w-56 max-w-[calc(100vw-1.5rem)] max-h-[min(20rem,calc(100dvh-4.5rem))] overflow-y-auto rounded-xl border border-border bg-panel shadow-2xl p-2 space-y-1 text-xs text-start",
                             onclick: move |evt| evt.stop_propagation(),
                             div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
                                 {t("Language")}
@@ -2411,9 +2411,9 @@ pub fn AppFooter() -> Element {
                             button {
                                 r#type: "button",
                                 class: if current_lang_pref == crate::i18n::LanguagePref::Auto {
-                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-start"
                                 } else {
-                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-start transition-colors"
                                 },
                                 onclick: move |_| {
                                     set_language_pref(crate::i18n::LanguagePref::Auto);
@@ -2433,9 +2433,9 @@ pub fn AppFooter() -> Element {
                                             key: "{loc.code()}",
                                             r#type: "button",
                                             class: if selected {
-                                                "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                                "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-start"
                                             } else {
-                                                "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                                "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-start transition-colors"
                                             },
                                             onclick: move |_| {
                                                 set_language_pref(crate::i18n::LanguagePref::Explicit(loc));

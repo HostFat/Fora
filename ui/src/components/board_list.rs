@@ -18,7 +18,7 @@ use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::app::{
     set_board_alias, set_board_switcher_layout, BoardSwitcherLayout, ABOUT_MODAL, BOARDS,
     BOARDS_LOADED, BOARD_ALIASES, BOARD_SWITCHER_LAYOUT, CREATE_BOARD_MODAL, CURRENT_BOARD,
-    CURRENT_HASH, EDIT_BOARD_MODAL, EXPLORE_INFO_MODAL, IMPORT_IDENTITY_MODAL, READING_WIDTH,
+    CURRENT_HASH, EDIT_BOARD_MODAL, EXPLORE_INFO_MODAL, IMPORT_IDENTITY_MODAL,
     REMOVE_BOARD_MODAL, SYNC_TICK,
 };
 use crate::components::device_drawer::{open as open_device, DeviceTab};
@@ -745,7 +745,6 @@ pub fn BoardList() -> Element {
     } else {
         current_board_name.clone()
     };
-    let bar_container_class = READING_WIDTH.read().container_class();
 
     // Active identity info for the mobile top-right avatar/syncing menu.
     let current_unread = current_entry.as_ref().map(|e| e.unread_count).unwrap_or(0);
@@ -786,12 +785,12 @@ pub fn BoardList() -> Element {
             } else {
                 "relative w-full border-b border-border bg-panel"
             },
-            // Slim unified top bar:
+            // Slim unified full-width top bar:
             // - Mobile: [switcher] [right trigger]
-            // - Desktop (3-column grid aligned to READING_WIDTH):
+            // - Desktop (3-column full-bleed grid):
             //   - Inside forum: [avatar + nick] | [centered forum switcher] | [sync + 6 icon-only nav tabs]
             //   - Home / Explore: [spacer]      | [centered switcher (+ i)] | [This device]
-            div { class: "{bar_container_class} flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
+            div { class: "w-full px-2 sm:px-4 lg:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
                 // Left desktop slot: user avatar + nickname (inside a forum) or empty spacer (Home/Explore)
                 if on_forum_view {
                     if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _)) = active_identity {
@@ -1110,12 +1109,12 @@ pub fn BoardList() -> Element {
                                         onclick: move |_| user_menu_open.set(false),
                                     }
                                     div {
-                                        class: "absolute right-0 top-full mt-2 w-60 bg-panel border border-border shadow-xl rounded-xl overflow-hidden z-50",
+                                        class: "absolute end-0 top-full mt-2 w-60 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-4.5rem)] overflow-y-auto bg-panel border border-border shadow-xl rounded-xl z-50",
                                         onclick: move |evt| evt.stop_propagation(),
                                         // Clickable identity header (opens Identities & backup)
                                         button {
                                             r#type: "button",
-                                            class: "w-full flex items-center gap-2.5 px-4 py-3 bg-surface/60 hover:bg-surface border-b border-border text-left transition-colors",
+                                            class: "w-full flex items-center gap-2.5 px-4 py-3 bg-surface/60 hover:bg-surface border-b border-border text-start transition-colors",
                                             onclick: move |_| {
                                                 user_menu_open.set(false);
                                                 open_device(DeviceTab::Identities);
@@ -1156,7 +1155,7 @@ pub fn BoardList() -> Element {
                                         // Full navigation items
                                         button {
                                             r#type: "button",
-                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                             onclick: move |_| {
                                                 user_menu_open.set(false);
                                                 crate::components::device_drawer::close();
@@ -1169,7 +1168,7 @@ pub fn BoardList() -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                             onclick: move |_| {
                                                 user_menu_open.set(false);
                                                 crate::components::device_drawer::close();
@@ -1181,14 +1180,14 @@ pub fn BoardList() -> Element {
                                             span { {t("Messages")} }
                                             if unread_dms > 0 {
                                                 span {
-                                                    class: "ml-auto min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
+                                                    class: "ms-auto min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
                                                     "{unread_dms}"
                                                 }
                                             }
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                             onclick: move |_| {
                                                 user_menu_open.set(false);
                                                 crate::components::device_drawer::close();
@@ -1200,14 +1199,14 @@ pub fn BoardList() -> Element {
                                             span { {t("Notifications")} }
                                             if active_unread > 0 {
                                                 span {
-                                                    class: "ml-auto min-w-5 h-5 px-1.5 rounded-full bg-accent text-text-inverse text-[11px] leading-5 text-center",
+                                                    class: "ms-auto min-w-5 h-5 px-1.5 rounded-full bg-accent text-text-inverse text-[11px] leading-5 text-center",
                                                     "{active_unread}"
                                                 }
                                             }
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                             onclick: move |_| {
                                                 user_menu_open.set(false);
                                                 crate::components::device_drawer::close();
@@ -1220,7 +1219,7 @@ pub fn BoardList() -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                             onclick: move |_| {
                                                 user_menu_open.set(false);
                                                 crate::components::device_drawer::close();
@@ -1234,7 +1233,7 @@ pub fn BoardList() -> Element {
                                         if active_can_manage {
                                             button {
                                                 r#type: "button",
-                                                class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                                class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                                 onclick: move |_| {
                                                     user_menu_open.set(false);
                                                     crate::components::device_drawer::close();
@@ -1249,7 +1248,7 @@ pub fn BoardList() -> Element {
                                         div { class: "border-t border-border",
                                             button {
                                                 r#type: "button",
-                                                class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-left",
+                                                class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
                                                 onclick: move |_| {
                                                     user_menu_open.set(false);
                                                     *ABOUT_MODAL.write() = true;

@@ -934,7 +934,7 @@ pub fn MembersView() -> Element {
                                         onclick: move |_| role_menu_open.set(false),
                                     }
                                     div {
-                                        class: "absolute right-0 top-full mt-1 w-48 max-h-64 overflow-y-auto bg-panel border border-border rounded-xl shadow-xl z-50 py-1",
+                                        class: "absolute end-0 top-full mt-1 w-48 max-w-[calc(100vw-1rem)] max-h-64 overflow-y-auto bg-panel border border-border rounded-xl shadow-xl z-50 py-1",
                                         onclick: move |evt| evt.stop_propagation(),
                                         button {
                                             r#type: "button",
@@ -1021,7 +1021,7 @@ pub fn MembersView() -> Element {
                                     onclick: move |_| top_menu_open.set(false),
                                 }
                                 div {
-                                    class: "absolute right-0 top-full mt-1 w-48 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                                    class: "absolute end-0 top-full mt-1 w-48 max-w-[calc(100vw-1rem)] bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
                                     onclick: move |evt| evt.stop_propagation(),
                                     // Info & Freenet Mail ONLY when exactly 1 member is selected
                                     if let Some(ref only_row) = single_selected {
@@ -1391,7 +1391,7 @@ pub fn MembersView() -> Element {
                                                     onclick: move |_| open_row_menu.set(None),
                                                 }
                                                 div {
-                                                    class: "absolute right-0 top-full mt-1 w-44 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                                                    class: "absolute end-0 top-full mt-1 w-44 max-w-[calc(100vw-1rem)] bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
                                                     onclick: move |evt| evt.stop_propagation(),
                                                     button {
                                                         r#type: "button",

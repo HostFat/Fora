@@ -3,7 +3,7 @@
 use crate::board_data::SendMessageError;
 use crate::components::app::{
     BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT, COMPOSE_REQUEST, CURRENT_BOARD,
-    CURRENT_HASH, QUOTE_COLLECTION, READING_WIDTH,
+    CURRENT_HASH, QUOTE_COLLECTION,
 };
 use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
@@ -109,10 +109,9 @@ pub fn TopBar() -> Element {
         if !sidebar_mode_on_desktop {
             return rsx! {};
         }
-        let bar_container_class = READING_WIDTH.read().container_class();
         return rsx! {
             div { class: "hidden md:block border-b border-border bg-bg/80",
-                div { class: "{bar_container_class} flex items-center justify-between gap-2 py-1.5",
+                div { class: "w-full px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 py-1.5",
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
@@ -231,8 +230,6 @@ pub fn TopBar() -> Element {
         }
     };
 
-    let bar_container_class = READING_WIDTH.read().container_class();
-
     rsx! {
         // In standard TopBar layout, `BoardList` already renders the unified
         // single desktop bar (user avatar left, forum switcher center, icon-only
@@ -240,7 +237,7 @@ pub fn TopBar() -> Element {
         // `BoardList` is hidden on desktop.
         if sidebar_mode_on_desktop {
         div { class: "hidden md:block border-b border-border bg-bg/80",
-            div { class: "{bar_container_class} flex items-center justify-between gap-2",
+            div { class: "w-full px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2",
                 // Profile header. Clicking it opens the identities drawer, the
                 // place where profiles are switched and managed.
                 button {
