@@ -213,3 +213,59 @@ version = "v852"
 description = "Pre-WASM-size-optimization forum contracts (compact CBOR deserializer, CompactSort, slim-root fora-contract)"
 date = "2026-12-06"
 code_hash = "dffa1f765b3581f03b09dfc88fe3f7d643779e827406fd13a0d2917f77f2b7b7"
+
+[[entry]]
+kind = "board"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "8cd9eb3d82f75f8746803bb3d29287f4ae485de22cb275a77b1001af8e3eb2a8"
+
+[[entry]]
+kind = "section"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "3f340227954504c97b0fab733b3c3b9d8cca68df2e1cb8df1b86cf46232b6820"
+
+[[entry]]
+kind = "topic"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "ac3534249325b5693c333db0e28a9baa2be910ffb055b890dfd1558fdb0233dc"
+
+[[entry]]
+kind = "member"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "b0b87418091819e75c1b5597dc1c4816769f1d1ef5564c95f274f805abd83524"
+
+[[entry]]
+kind = "profile"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "bd4eb97371bae87fde558b931714812950a003ff562d37c5461ef6f310c35ad5"
+
+[[entry]]
+kind = "secret"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "a2f047e1e0b3a559c52688c9f855631230b2f71d5bded637c7b14e2bde65f45e"
+
+[[entry]]
+kind = "moderation"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "87db5f24b75cfce48805921d9ad996560104a4b7fb29d5bb96cc941eeafd264d"
+
+[[entry]]
+kind = "activity"
+version = "v855"
+description = "Pre-Passata-2 security hardening (CBOR, forum states, topic-core)"
+date = "2026-12-06"
+code_hash = "86be95197fe7bfa4a6a5f2a98b2cd330daa7f9b4d27b4525fac9f7ac21912a69"

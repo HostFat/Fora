@@ -370,6 +370,9 @@ fn verify_pq_set_standalone(
     if entry.set.version == 0 {
         return Err("PQ secret set version must be positive".to_string());
     }
+    if entry.set.version == u32::MAX {
+        return Err("PQ secret set version cannot be u32::MAX".to_string());
+    }
     let mut seen_members = HashSet::new();
     for secret in &entry.set.secrets {
         if secret_shard_bucket(&secret.member_id) != params.bucket {
@@ -1031,7 +1034,15 @@ impl SecretShardStateV1 {
             .compact_sort_by_key(|e| *e.member_id().as_bytes());
         next.pq_member_keys.truncate(MAX_PQ_KEYS_PER_SHARD);
 
-        // PQ sealed sets (keep highest `(owner_epoch, version, Reverse(sig_tie))` per scope)
+        // PQ sealed sets (keep highest `(owner_epoch, is_owner, version, Reverse(sig_tie))`
+        // per scope so the board owner can always supersede a delegated signer).
+        let current_owner_id = owner_epochs
+            .last()
+            .map(|e| MemberId::from(&e.key))
+            .unwrap_or_else(|| MemberId::from(&params.owner));
+        let board_params_for_signer = crate::board_state::ChatBoardParametersV1 {
+            owner: params.owner,
+        };
         for set in &delta.pq_secrets {
             verify_pq_set_standalone(
                 set,
@@ -1040,8 +1051,10 @@ impl SecretShardStateV1 {
                 &owner_epochs,
                 &next.ownership_transfers,
             )?;
+            let incoming_is_owner = set.signer_id(&board_params_for_signer) == current_owner_id;
             let incoming_rank = (
                 pq_set_epoch(set, &next.ownership_transfers),
+                incoming_is_owner,
                 set.set.version,
                 Reverse(sig_tie_hash(&set.signature)),
             );
@@ -1051,8 +1064,11 @@ impl SecretShardStateV1 {
                 .find(|e| e.set.scope == set.set.scope)
             {
                 Some(existing) => {
+                    let existing_is_owner =
+                        existing.signer_id(&board_params_for_signer) == current_owner_id;
                     let existing_rank = (
                         pq_set_epoch(existing, &next.ownership_transfers),
+                        existing_is_owner,
                         existing.set.version,
                         Reverse(sig_tie_hash(&existing.signature)),
                     );
@@ -2357,11 +2373,34 @@ mod tests {
             "deposed founder post-transfer PQ set must be rejected"
         );
 
-        let evil_pq_backdated = AuthorizedPqSecretSet::new(
+        let evil_pq_max = AuthorizedPqSecretSet::new(
             PqSecretSet {
                 scope: PqScope::Board,
                 version: u32::MAX,
                 secret_version: u32::MAX,
+                secrets: Vec::new(),
+                signed_at: 1_500,
+            },
+            &founder,
+        );
+        assert!(
+            shard
+                .apply_delta(
+                    &params,
+                    &SecretShardDeltaV1 {
+                        pq_secrets: vec![evil_pq_max],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "u32::MAX PQ secret set version must be rejected"
+        );
+
+        let evil_pq_backdated = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Board,
+                version: u32::MAX - 1,
+                secret_version: u32::MAX - 1,
                 secrets: Vec::new(),
                 signed_at: 1_500,
             },

@@ -166,6 +166,11 @@ impl<'de> SliceCborDecoder<'de> {
     /// Skip any transparent CBOR tags (major type 6), enforcing the depth limit.
     #[inline(never)]
     fn skip_tags(&mut self) -> Result<(), CborDeError> {
+        if self.pending_u8.is_some() {
+            return Err(CborDeError::msg(
+                "unexpected type while reading CBOR byte string element",
+            ));
+        }
         let mut skipped = 0u8;
         while let Ok(b) = self.peek_byte() {
             if (b >> 5) != 6 {
@@ -204,6 +209,9 @@ impl<'de> SliceCborDecoder<'de> {
 
     #[inline(never)]
     fn read_i64(&mut self) -> Result<i64, CborDeError> {
+        if let Some(b) = self.pending_u8.take() {
+            return Ok(b as i64);
+        }
         self.skip_tags()?;
         let (major, arg) = self.read_head()?;
         match (major, arg) {
@@ -226,7 +234,7 @@ impl<'de> SliceCborDecoder<'de> {
         let mut acc = 0u128;
         for &b in bytes.as_ref() {
             acc = acc
-                .checked_shl(8)
+                .checked_mul(256)
                 .ok_or_else(|| CborDeError::msg("CBOR bignum overflows u128"))?
                 | (b as u128);
         }
@@ -235,6 +243,9 @@ impl<'de> SliceCborDecoder<'de> {
 
     #[inline(never)]
     fn read_u128(&mut self) -> Result<u128, CborDeError> {
+        if let Some(b) = self.pending_u8.take() {
+            return Ok(b as u128);
+        }
         let mut skipped = 0u8;
         loop {
             let (major, arg) = self.read_head()?;
@@ -254,6 +265,9 @@ impl<'de> SliceCborDecoder<'de> {
 
     #[inline(never)]
     fn read_i128(&mut self) -> Result<i128, CborDeError> {
+        if let Some(b) = self.pending_u8.take() {
+            return Ok(b as i128);
+        }
         let mut skipped = 0u8;
         loop {
             let (major, arg) = self.read_head()?;
@@ -544,10 +558,39 @@ impl<'de> SliceCborDecoder<'de> {
     /// Skip one complete CBOR item without allocating, enforcing `MAX_DEPTH`.
     #[inline(never)]
     fn skip_value(&mut self) -> Result<(), CborDeError> {
+        if self.pending_u8.take().is_some() {
+            return Ok(());
+        }
         self.enter_depth()?;
         let res = self.skip_value_inner();
         self.leave_depth();
         res
+    }
+
+    /// Verify a CBOR sequence finished cleanly (no unconsumed elements/bytes and
+    /// trailing `0xff` break consumed for fixed-length tuples/arrays).
+    #[inline(never)]
+    fn finish_seq(&mut self, mode: SeqMode<'de>) -> Result<(), CborDeError> {
+        match mode {
+            SeqMode::Definite(0) => Ok(()),
+            SeqMode::Definite(_) => Err(CborDeError::msg("trailing elements in CBOR sequence")),
+            SeqMode::Bytes { bytes, pos } => {
+                if pos == bytes.len() {
+                    Ok(())
+                } else {
+                    Err(CborDeError::msg("trailing bytes in CBOR byte string"))
+                }
+            }
+            SeqMode::Indefinite => {
+                if self.check_indefinite_break()? {
+                    Ok(())
+                } else {
+                    Err(CborDeError::msg(
+                        "trailing elements in indefinite CBOR sequence",
+                    ))
+                }
+            }
+        }
     }
 
     fn skip_value_inner(&mut self) -> Result<(), CborDeError> {
@@ -664,19 +707,19 @@ fn decode_f16(bits: u16) -> f64 {
     f64::from_bits(f64_bits)
 }
 
-struct CborSeqAccess<'a, 'de> {
+struct CborSeqAccess<'a, 'b, 'de> {
     de: &'a mut SliceCborDecoder<'de>,
-    mode: SeqMode<'de>,
+    mode: &'b mut SeqMode<'de>,
 }
 
-impl<'de, 'a> de::SeqAccess<'de> for CborSeqAccess<'a, 'de> {
+impl<'de, 'a, 'b> de::SeqAccess<'de> for CborSeqAccess<'a, 'b, 'de> {
     type Error = CborDeError;
 
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
     where
         T: DeserializeSeed<'de>,
     {
-        match &mut self.mode {
+        match &mut *self.mode {
             SeqMode::Definite(rem) => {
                 if *rem == 0 {
                     return Ok(None);
@@ -686,7 +729,7 @@ impl<'de, 'a> de::SeqAccess<'de> for CborSeqAccess<'a, 'de> {
             }
             SeqMode::Indefinite => {
                 if self.de.check_indefinite_break()? {
-                    self.mode = SeqMode::Definite(0);
+                    *self.mode = SeqMode::Definite(0);
                     return Ok(None);
                 }
                 seed.deserialize(&mut *self.de).map(Some)
@@ -707,8 +750,8 @@ impl<'de, 'a> de::SeqAccess<'de> for CborSeqAccess<'a, 'de> {
     }
 
     fn size_hint(&self) -> Option<usize> {
-        match &self.mode {
-            SeqMode::Definite(n) => Some((*n).min(4096)),
+        match &*self.mode {
+            SeqMode::Definite(n) => Some((*n).min(self.de.input.len()).min(4096)),
             SeqMode::Indefinite => None,
             SeqMode::Bytes { bytes, pos } => {
                 Some(bytes.len().saturating_sub(*pos).min(4096))
@@ -755,7 +798,8 @@ impl<'de, 'a> de::MapAccess<'de> for CborMapAccess<'a, 'de> {
     }
 
     fn size_hint(&self) -> Option<usize> {
-        self.remaining.map(|n| n.min(4096))
+        self.remaining
+            .map(|n| n.min(self.de.input.len() / 2).min(4096))
     }
 }
 
@@ -854,11 +898,41 @@ impl<'de> de::Deserializer<'de> for &mut SliceCborDecoder<'de> {
     where
         V: Visitor<'de>,
     {
-        self.skip_tags()?;
+        if let Some(b) = self.pending_u8.take() {
+            return visitor.visit_u8(b);
+        }
+        // Preserve CBOR bignum tags (2 = positive, 3 = negative) before skipping other tags.
+        let mut skipped = 0u8;
+        while let Ok(b) = self.peek_byte() {
+            if (b >> 5) != 6 {
+                break;
+            }
+            if b == 0xc2 {
+                return self.deserialize_u128(visitor);
+            }
+            if b == 0xc3 {
+                return self.deserialize_i128(visitor);
+            }
+            if self.depth.saturating_add(skipped) >= MAX_DEPTH {
+                return Err(CborDeError::msg("CBOR tag recursion limit exceeded"));
+            }
+            let (_, arg) = self.read_head()?;
+            if arg.is_none() {
+                return Err(CborDeError::msg("indefinite-length CBOR tag is invalid"));
+            }
+            skipped += 1;
+        }
         let b = self.peek_byte()?;
         match b >> 5 {
             0 => self.deserialize_u64(visitor),
-            1 => self.deserialize_i128(visitor),
+            1 => {
+                let v = self.read_i128()?;
+                if let Ok(v64) = i64::try_from(v) {
+                    visitor.visit_i64(v64)
+                } else {
+                    visitor.visit_i128(v)
+                }
+            }
             2 => self.deserialize_bytes(visitor),
             3 => self.deserialize_str(visitor),
             4 => self.deserialize_seq(visitor),
@@ -1062,12 +1136,21 @@ impl<'de> de::Deserializer<'de> for &mut SliceCborDecoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mode = self.enter_seq()?;
+        let mut mode = self.enter_seq()?;
         let track_depth = !matches!(mode, SeqMode::Bytes { .. });
-        let res = visitor.visit_seq(CborSeqAccess { de: self, mode });
+        let res = visitor.visit_seq(CborSeqAccess {
+            de: self,
+            mode: &mut mode,
+        });
+        let finish = if res.is_ok() {
+            self.finish_seq(mode)
+        } else {
+            Ok(())
+        };
         if track_depth {
             self.leave_depth();
         }
+        finish?;
         res
     }
 
@@ -1209,7 +1292,7 @@ mod tests {
             b: true,
             u: (u64::MAX as u128) + 42,
             i: -(u64::MAX as i128) - 99,
-            f: 3.14159265,
+            f: 2.75,
             c: '🦀',
             s: "Fora CBOR test".into(),
             opt_some: Some(123456),
@@ -1241,5 +1324,39 @@ mod tests {
         assert!(decode_slice_exact::<u128>(&tag_bomb).is_err());
         // Invalid UTF-8 in text string rejected
         assert!(decode_slice_exact::<String>(&[0x62, 0xff, 0xfe]).is_err());
+
+        // Bignum > u128::MAX (2^128 = 0xc2, 0x51, 0x01, 0x00*16) must error, not wrap to 0.
+        let mut big = vec![0xc2u8, 0x51, 0x01];
+        big.extend_from_slice(&[0u8; 16]);
+        assert!(decode_slice_exact::<u128>(&big).is_err());
+        let mut neg_big = vec![0xc3u8, 0x51, 0x01];
+        neg_big.extend_from_slice(&[0u8; 16]);
+        assert!(decode_slice_exact::<i128>(&neg_big).is_err());
+
+        // Over-long byte string or array into [u8; 4] must be rejected (never silently truncated).
+        assert!(decode_slice_exact::<[u8; 4]>(&[0x46, 1, 2, 3, 4, 5, 6]).is_err());
+        assert!(decode_slice::<[u8; 4]>(&[0x85, 1, 2, 3, 4, 5]).is_err());
+
+        // Indefinite-length array into fixed tuple consumes trailing 0xff cleanly.
+        assert_eq!(
+            decode_slice_exact::<(u32, u32)>(&[0x9f, 0x01, 0x02, 0xff]).unwrap(),
+            (1, 2)
+        );
+        // Indefinite-length array with extra element into fixed tuple is rejected.
+        assert!(decode_slice_exact::<(u32, u32)>(&[0x9f, 0x01, 0x02, 0x03, 0xff]).is_err());
+
+        // Byte string fed into Vec<String> must fail instead of desynchronizing stream.
+        #[derive(Deserialize, Debug)]
+        struct Mismatch {
+            #[allow(dead_code)]
+            a: Vec<String>,
+            #[allow(dead_code)]
+            b: String,
+        }
+        // { "a": h'01', "b": "hello" }
+        let mismatch_cbor = [
+            0xa2, 0x61, b'a', 0x41, 0x01, 0x61, b'b', 0x65, b'h', b'e', b'l', b'l', b'o',
+        ];
+        assert!(decode_slice_exact::<Mismatch>(&mismatch_cbor).is_err());
     }
 }

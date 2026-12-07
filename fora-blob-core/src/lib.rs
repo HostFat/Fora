@@ -133,6 +133,8 @@ pub struct LiveMetadataV1 {
     pub height: u32,
     pub nonce: Option<[u8; 12]>,
     pub secret_version: Option<u32>,
+    #[serde(default)]
+    pub is_manifest: bool,
 }
 
 /// One chunk of a larger payload, with the contract that holds it.
@@ -426,6 +428,7 @@ impl BlobStateV1 {
             height: self.height,
             nonce: self.nonce,
             secret_version: self.secret_version,
+            is_manifest: self.is_manifest(),
         }
     }
 
@@ -626,6 +629,13 @@ pub fn merge_states(
             if current == incoming {
                 return Ok(current.clone());
             }
+            if !current.retired && current.is_manifest() != incoming.is_manifest() {
+                return if incoming.is_manifest() {
+                    Ok(incoming.clone())
+                } else {
+                    Ok(current.clone())
+                };
+            }
             let current_hash = canonical_blob_hash(current)?;
             let incoming_hash = canonical_blob_hash(incoming)?;
             if incoming_hash < current_hash {
@@ -774,6 +784,53 @@ mod tests {
         assert!(state
             .retire(&parameters, stranger.vks.clone(), &stranger.hybrid_sk)
             .is_err());
+    }
+
+    #[test]
+    fn manifest_live_signature_cannot_be_replayed_as_raw_data_blob() {
+        let (uploader, founding, current, _stranger) = keys();
+        let chunks = vec![ChunkRef {
+            instance: [7u8; 32],
+            sha256: [8u8; 32],
+            bytes: 1024,
+        }];
+        let mhash = manifest_sha256(&chunks);
+        let parameters = BlobParametersV1::new(
+            mhash,
+            uploader_key_set_id(&uploader.vks),
+            board_owner_key_set_id(&founding.vks),
+            board_owner_key_set_id(&current.vks),
+        );
+        let manifest = BlobStateV1::manifest(
+            &parameters,
+            "image/webp".to_string(),
+            1200,
+            800,
+            chunks.clone(),
+        )
+        .sign_live(&parameters, &uploader.hybrid_sk)
+        .expect("sign manifest");
+        manifest.validate(&parameters).expect("manifest verifies");
+
+        // An attacker serializes BlobManifestV1 into raw `data` whose SHA-256
+        // collides with `manifest_sha256(&chunks)` and replays `live_signature`.
+        let mut raw_cbor = Vec::new();
+        ciborium::ser::into_writer(&BlobManifestV1 { chunks }, &mut raw_cbor).expect("cbor");
+        assert_eq!(sha256(&raw_cbor), mhash);
+
+        let mut confused = BlobStateV1::live(
+            &parameters,
+            manifest.mime.clone(),
+            manifest.width,
+            manifest.height,
+            raw_cbor,
+        );
+        confused.uploader_keys = manifest.uploader_keys.clone();
+        confused.live_signature = manifest.live_signature.clone();
+
+        // Must be rejected because `LiveMetadataV1::is_manifest` is signed!
+        assert!(confused.validate(&parameters).is_err());
+        assert!(merge_states(&manifest, &confused, &parameters).is_err());
     }
 
     #[test]

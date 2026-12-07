@@ -247,6 +247,14 @@ impl ComposableState for AdminsV1 {
 
         if let Some(delta) = delta {
             let required = parent_state.required_sig_algs()?;
+            let current_epoch = parent_state.ownership.transfers.len();
+            let referenced_by_transfer = |id: &MemberId| -> bool {
+                parent_state.ownership.transfers.iter().any(|t| {
+                    t.transfer.from == *id
+                        || t.transfer.to == *id
+                        || t.succession_approvals.iter().any(|v| v.vote.voter == *id)
+                })
+            };
             for admin in &delta.added {
                 if admin.admin.generation == u64::MAX {
                     return Err("Admin generation cannot be u64::MAX".to_string());
@@ -258,6 +266,22 @@ impl ComposableState for AdminsV1 {
                     {
                         return Err("Admin appointed_at cannot be after signed_at".to_string());
                     }
+                }
+                let admin_epoch = parent_state.ownership.epoch_at(admin.admin.signed_at);
+                if admin_epoch < current_epoch && !referenced_by_transfer(&admin.admin.id()) {
+                    return Err(
+                        "A former owner cannot appoint new admins after ownership transfer"
+                            .to_string(),
+                    );
+                }
+                let owner_id_at = parent_state
+                    .ownership
+                    .owner_at(parameters, admin.admin.signed_at);
+                if parent_state
+                    .ownership
+                    .is_deactivated_at(&owner_id_at, admin.admin.signed_at)
+                {
+                    return Err("Deactivated owner key cannot appoint admins".to_string());
                 }
                 let owner_key = parent_state.ownership.owner_key_at(
                     parent_state,
@@ -326,11 +350,19 @@ impl ComposableState for AdminsV1 {
                 self.revoked.push(revocation.clone());
             }
 
-            // Deterministic ordering and cap for CRDT convergence.
-            self.admins.compact_sort_by_key(|a| a.admin.id());
+            // Deterministic ordering and cap for CRDT convergence: prioritize
+            // newer-epoch admins before truncating so historical epoch-0 grants
+            // can never evict current-epoch admins.
             if self.admins.len() > max_admins {
+                self.admins.compact_sort_by_key(|a| {
+                    (
+                        std::cmp::Reverse(parent_state.ownership.epoch_at(a.admin.signed_at)),
+                        a.admin.id(),
+                    )
+                });
                 self.admins.truncate(max_admins);
             }
+            self.admins.compact_sort_by_key(|a| a.admin.id());
             self.revoked.compact_sort_by_key(|r| r.id());
         }
 

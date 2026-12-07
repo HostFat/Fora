@@ -1176,9 +1176,19 @@ impl ComposableState for RolesV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            // Definitions: verify with the same owner/admin/proof rules as `verify`.
+            // Definitions: verify with the same owner/admin/proof rules as `verify`,
+            // and reject brand-new roles signed by a currently revoked admin or
+            // deposed former owner (preventing post-revocation backdating).
             for role in &delta.roles {
                 verify_role_record(parent_state, parameters, role)?;
+                let signer = role.signer_id(parameters);
+                if !is_active_admin_signer(parent_state, parameters, &signer)
+                    && !self.roles.iter().any(|r| r.role.id == role.role.id)
+                {
+                    return Err(
+                        "A revoked admin or former owner cannot create new roles".to_string(),
+                    );
+                }
             }
 
             let mut combined = self.clone();
@@ -1204,6 +1214,24 @@ impl ComposableState for RolesV1 {
 
             for assignment in &delta.assignments {
                 verify_assignment_record(&parent_with_roles, parameters, assignment)?;
+                if !assignment.assignment.revoked {
+                    let signer = assignment.signer_id(parameters);
+                    let key = (
+                        assignment.assignment.role_id,
+                        assignment.assignment.member_id,
+                    );
+                    if !is_active_manager_signer(&parent_with_roles, parameters, &signer)
+                        && !self
+                            .assignments
+                            .iter()
+                            .any(|a| (a.assignment.role_id, a.assignment.member_id) == key)
+                    {
+                        return Err(
+                            "A revoked admin or manager cannot grant new role assignments"
+                                .to_string(),
+                        );
+                    }
+                }
             }
 
             // Incorporate verified revocations into a ranking view so a manager

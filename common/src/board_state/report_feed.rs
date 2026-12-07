@@ -622,12 +622,38 @@ impl ReportFeedStateV1 {
             .owner_keys
             .clone()
             .ok_or_else(|| "report feed delta is missing owner_keys".to_string())?;
+        let transfers_before = next.ownership_transfers.clone();
         merge_ownership_transfers(
             &owner_keys,
             &mut next.ownership_transfers,
             &delta.ownership_transfers,
         )?;
         let epochs = verify_ownership_epochs(&owner_keys, &next.ownership_transfers)?;
+        if next.ownership_transfers != transfers_before {
+            // Re-validate previously stored board-wide moderation records against
+            // the updated ownership epochs and current owner so transferring
+            // ownership to a previously warned/suspended member never bricks
+            // `validate_state`.
+            let transfers_snapshot = next.ownership_transfers.clone();
+            next.image_retirements.retain(|entry| {
+                verify_image_retirement_standalone(entry, params, &owner_keys, &transfers_snapshot)
+                    .is_ok()
+            });
+            next.warnings.retain(|entry| {
+                verify_warning_standalone(entry, params, &owner_keys, &transfers_snapshot, &epochs)
+                    .is_ok()
+            });
+            next.suspensions.retain(|entry| {
+                verify_suspension_standalone(
+                    entry,
+                    params,
+                    &owner_keys,
+                    &transfers_snapshot,
+                    &epochs,
+                )
+                .is_ok()
+            });
+        }
         for entry in &delta.reports {
             verify_report(entry, &owner_keys)?;
             upsert_report(&mut next.reports, entry);

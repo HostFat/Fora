@@ -794,6 +794,7 @@ impl OwnershipV1 {
 
         // Deactivations name their key, sign with it, and cannot retire the
         // current owner (the board would lose its only authority).
+        let is_slim_root = state.members.members.is_empty();
         let mut seen_deactivated = std::collections::HashSet::new();
         for entry in &self.deactivations {
             if entry.deactivation.generation == 0 {
@@ -805,6 +806,19 @@ impl OwnershipV1 {
             entry.verify_signature_with_algs(&gov_algs)?;
             if entry.deactivation.member == from {
                 return Err("The current owner cannot deactivate its key".to_string());
+            }
+            if is_slim_root
+                && !Self::is_root_referenced_member(
+                    state,
+                    parameters,
+                    &self.transfers,
+                    &entry.deactivation.member,
+                )
+            {
+                return Err(
+                    "Key deactivation on slim-root board must target an owner or admin key"
+                        .to_string(),
+                );
             }
             Self::verify_member_key(
                 state,
@@ -868,8 +882,16 @@ impl OwnershipV1 {
             }
         }
 
+        let is_slim_root = state.members.members.is_empty();
         pending_deactivations.compact_sort_by_cached_key(|entry| {
+            let privileged = Self::is_root_referenced_member(
+                state,
+                parameters,
+                &self.transfers,
+                &entry.deactivation.member,
+            );
             (
+                std::cmp::Reverse(privileged),
                 entry.deactivation.member.0 .0,
                 std::cmp::Reverse(entry.deactivation.generation),
                 std::cmp::Reverse(system_time_ms(entry.deactivation.deactivated_at)),
@@ -895,6 +917,16 @@ impl OwnershipV1 {
                 if entry.deactivation.generation == 0
                     || entry.deactivation.member == current_owner
                     || seen_deactivated.contains(&entry.deactivation.member)
+                {
+                    continue;
+                }
+                if is_slim_root
+                    && !Self::is_root_referenced_member(
+                        state,
+                        parameters,
+                        &self.transfers,
+                        &entry.deactivation.member,
+                    )
                 {
                     continue;
                 }
@@ -956,6 +988,28 @@ pub struct OwnershipDelta {
 }
 
 impl OwnershipV1 {
+    /// True when `member` is a founding/transferred owner or an active/revoked
+    /// admin referenced by the root board state (used to bound slim-root key
+    /// deactivations and prioritize privileged key retirements during cleanup).
+    fn is_root_referenced_member(
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+        transfers: &[AuthorizedOwnerTransfer],
+        member: &MemberId,
+    ) -> bool {
+        if *member == parameters.owner_id() {
+            return true;
+        }
+        if transfers.iter().any(|t| {
+            t.transfer.to == *member
+                || t.succession_approvals.iter().any(|v| v.vote.voter == *member)
+        }) {
+            return true;
+        }
+        state.admin.admins.iter().any(|a| a.admin.id() == *member)
+            || state.admin.revoked.iter().any(|r| r.id() == *member)
+    }
+
     fn authorized_transfer_digest(entry: &AuthorizedOwnerTransfer) -> u64 {
         let mut bytes = [0u8; 40];
         bytes[..8].copy_from_slice(&entry.transfer.digest().to_le_bytes());

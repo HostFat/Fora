@@ -2004,12 +2004,13 @@ async fn process_incoming_entries(
             });
             schedule_persist_ui_state();
             let entry_id_bytes = entry.id;
-            let entry_created_at = entry.created_at;
             let own_sk_for_dismiss = own_sk.clone();
             crate::util::safe_spawn_local(async move {
-                let dismissed_at = now_ms()
-                    .max(entry_created_at)
-                    .clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
+                // Never copy untrusted `entry.created_at` into `dismissed_at`:
+                // Year-2100 invites would otherwise push `min_dismissed_at` to the
+                // ceiling and permanently brick the inbox.
+                let dismissed_at =
+                    now_ms().clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS - 1);
                 let dismissal =
                     DmInboxDismissalV1::new(entry_id_bytes, dismissed_at, &own_sk_for_dismiss);
                 let delta = DmInboxDeltaV1 {
@@ -2094,7 +2095,6 @@ async fn process_incoming_entries(
         let name_for_peer = sender_name.clone();
         let title_for_delegate = Some(sender_name);
         let entry_id_bytes = entry.id;
-        let entry_created_at = entry.created_at;
         let own_sk_for_dismiss = own_sk.clone();
         crate::util::safe_spawn_local(async move {
             let join_res = dm_contract::join_from_link_with_meta_for_seed(
@@ -2142,9 +2142,9 @@ async fn process_incoming_entries(
                         let _ = dm_contract::fetch_conversation(dm_contract_id).await;
                     }
                     // Dismiss the consumed entry from our personal inbox contract.
-                    let dismissed_at = now_ms()
-                        .max(entry_created_at)
-                        .clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
+                    // Never copy untrusted `entry.created_at` into `dismissed_at`.
+                    let dismissed_at =
+                        now_ms().clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS - 1);
                     let dismissal =
                         DmInboxDismissalV1::new(entry_id_bytes, dismissed_at, &own_sk_for_dismiss);
                     let delta = DmInboxDeltaV1 {

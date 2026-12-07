@@ -18,6 +18,7 @@
 
 use crate::sort::CompactSort;
 use crate::board_state::admin::AdminsV1;
+use crate::board_state::configuration::AuthorizedConfigurationV1;
 use crate::board_state::invites::AuthorizedInviteToken;
 use crate::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use crate::board_state::member_shards::{
@@ -27,6 +28,7 @@ use crate::board_state::ownership::{OwnershipV1, MAX_SUCCESSION_VOTES};
 use crate::board_state::pages::{
     AuthorizedTopicPageListV1, TopicPageListV1, MAX_TOPICS_PER_PAGE, MAX_TOPIC_PAGE_SIZE,
 };
+use crate::board_state::privacy::PrivacyMode;
 use crate::board_state::rate_limit::{
     exceeding_member, system_time_from_ms, MAX_TOPICS_PER_WINDOW, TOPIC_RATE_WINDOW_MS,
 };
@@ -287,6 +289,9 @@ impl AuthorizedSectionPageHeaderV1 {
         if self.header.section_chain.first() != Some(&params.section) {
             return Err("section page header chain does not start at its section".to_string());
         }
+        if self.header.created_at < 0 || self.header.created_at == i64::MAX {
+            return Err("section page header timestamp is out of range".to_string());
+        }
         let board_params = ChatBoardParametersV1 {
             owner: params.owner,
         };
@@ -297,6 +302,9 @@ impl AuthorizedSectionPageHeaderV1 {
             ..Default::default()
         };
         let at = system_time_from_ms(self.header.created_at);
+        if ownership.is_deactivated_at(&self.signer, at) {
+            return Err("deactivated key cannot sign a section page header".to_string());
+        }
         let owner_key = ownership.owner_key_at(&board, &board_params, at)?;
         if self.signer == MemberId::from(&owner_key) {
             if let Some(key) = &self.signer_key {
@@ -406,6 +414,9 @@ impl AuthorizedSectionPageSealV1 {
         if self.seal.board != params.owner {
             return Err("section page seal belongs to another board".to_string());
         }
+        if self.seal.sealed_at < 0 || self.seal.sealed_at == i64::MAX {
+            return Err("section page seal timestamp is out of range".to_string());
+        }
         if entries.len() > MAX_TOPICS_PER_PAGE {
             return Err("sealed section page has too many topics".to_string());
         }
@@ -426,6 +437,9 @@ impl AuthorizedSectionPageSealV1 {
             ..Default::default()
         };
         let at = system_time_from_ms(self.seal.sealed_at);
+        if ownership.is_deactivated_at(&self.signer, at) {
+            return Err("deactivated key cannot sign a section page seal".to_string());
+        }
         let owner_key = ownership.owner_key_at(&board, &board_params, at)?;
         if self.signer == MemberId::from(&owner_key) {
             if let Some(key) = &self.signer_key {
@@ -458,18 +472,62 @@ fn sort_entries(entries: &mut [AuthorizedTopicEntryV1]) {
     entries.compact_sort_by_key(|entry| (entry.entry.topic_id.0 .0, entry.entry.generation));
 }
 
-fn header_wins(
-    incoming: &AuthorizedSectionPageHeaderV1,
-    existing: &AuthorizedSectionPageHeaderV1,
+fn is_active_section_signer(
+    signer: &MemberId,
+    params: &SectionParametersV1,
+    ownership: &OwnershipV1,
+    admin: &AdminsV1,
 ) -> bool {
-    (incoming.header.created_at, sig_tie_hash(&incoming.signature))
-        < (existing.header.created_at, sig_tie_hash(&existing.signature))
+    let board_params = ChatBoardParametersV1 {
+        owner: params.owner,
+    };
+    !ownership.is_deactivated_now(signer)
+        && (*signer == ownership.current_owner(&board_params)
+            || admin.admins.iter().any(|a| a.admin.id() == *signer))
 }
 
-fn seal_wins(incoming: &AuthorizedSectionPageSealV1, existing: &AuthorizedSectionPageSealV1) -> bool {
-    incoming.seal.sealed_at > existing.seal.sealed_at
-        || (incoming.seal.sealed_at == existing.seal.sealed_at
-            && sig_tie_hash(&incoming.signature) < sig_tie_hash(&existing.signature))
+fn header_wins_in(
+    incoming: &AuthorizedSectionPageHeaderV1,
+    existing: &AuthorizedSectionPageHeaderV1,
+    params: &SectionParametersV1,
+    ownership: &OwnershipV1,
+    admin: &AdminsV1,
+) -> bool {
+    let inc_key = (
+        is_active_section_signer(&incoming.signer, params, ownership, admin),
+        ownership.epoch_at(system_time_from_ms(incoming.header.created_at)),
+        Reverse(incoming.header.created_at),
+        Reverse(sig_tie_hash(&incoming.signature)),
+    );
+    let cur_key = (
+        is_active_section_signer(&existing.signer, params, ownership, admin),
+        ownership.epoch_at(system_time_from_ms(existing.header.created_at)),
+        Reverse(existing.header.created_at),
+        Reverse(sig_tie_hash(&existing.signature)),
+    );
+    inc_key > cur_key
+}
+
+fn seal_wins_in(
+    incoming: &AuthorizedSectionPageSealV1,
+    existing: &AuthorizedSectionPageSealV1,
+    params: &SectionParametersV1,
+    ownership: &OwnershipV1,
+    admin: &AdminsV1,
+) -> bool {
+    let inc_key = (
+        is_active_section_signer(&incoming.signer, params, ownership, admin),
+        ownership.epoch_at(system_time_from_ms(incoming.seal.sealed_at)),
+        incoming.seal.sealed_at,
+        Reverse(sig_tie_hash(&incoming.signature)),
+    );
+    let cur_key = (
+        is_active_section_signer(&existing.signer, params, ownership, admin),
+        ownership.epoch_at(system_time_from_ms(existing.seal.sealed_at)),
+        existing.seal.sealed_at,
+        Reverse(sig_tie_hash(&existing.signature)),
+    );
+    inc_key > cur_key
 }
 
 fn entry_wins(incoming: &AuthorizedTopicEntryV1, existing: &AuthorizedTopicEntryV1) -> bool {
@@ -684,6 +742,11 @@ pub struct SectionPageStateV1 {
     pub authors: Vec<AuthorizedMember>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invites: Vec<AuthorizedInviteToken>,
+    /// Owner-signed board configuration snapshot required to verify self-signed
+    /// `open_join` authors against `privacy_mode == Public`, `open_join_enabled`,
+    /// PoW, and GhostKey policies while the page is unsealed. Cleared on seal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config: Option<AuthorizedConfigurationV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<AuthorizedRole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -717,6 +780,8 @@ pub struct SectionPageDeltaV1 {
     pub authors: Vec<AuthorizedMember>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invites: Vec<AuthorizedInviteToken>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config: Option<AuthorizedConfigurationV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<AuthorizedRole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -737,6 +802,7 @@ impl SectionPageDeltaV1 {
             && self.author_keys.is_empty()
             && self.authors.is_empty()
             && self.invites.is_empty()
+            && self.board_config.is_none()
             && self.roles.is_empty()
             && self.role_assignments.is_empty()
     }
@@ -800,6 +866,8 @@ pub struct SectionPageSummaryV1 {
     pub admins: BTreeMap<MemberId, (u32, u64, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_admins: BTreeMap<MemberId, (u32, u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config_version: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<RoleId, (u64, bool, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1018,6 +1086,7 @@ impl SectionPageStateV1 {
         }
         self.author_keys.retain(|id, _| entry_authors.contains(id));
 
+        self.board_config = None;
         self.roles.clear();
         self.role_assignments.clear();
         if self.ownership.is_empty() {
@@ -1623,9 +1692,19 @@ impl SectionPageStateV1 {
         if !self.ownership.is_empty() {
             self.verify_ownership(&board, &board_params)?;
         }
+        if let Some(cfg) = &self.board_config {
+            cfg.verify(&board, &board_params)?;
+        }
         board.roles.verify(&board, &board_params)?;
         board.invites.verify(&board, &board_params)?;
         board.members.verify(&board, &board_params)?;
+        for member in &self.authors {
+            if member.member.invited_by == member.member.id() && member.member.join_proof.is_none() {
+                if let Some(cred) = &member.member.open_join {
+                    Self::verify_open_join_policy(member, cred, self.board_config.as_ref())?;
+                }
+            }
+        }
 
         header.verify_with_admins(params, owner_keys, &self.ownership, &self.admin)?;
         self.verify_topic_pages(params, &board)?;
@@ -1651,6 +1730,33 @@ impl SectionPageStateV1 {
         Ok(())
     }
 
+    fn verify_open_join_policy(
+        member: &AuthorizedMember,
+        cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
+        board_config: Option<&AuthorizedConfigurationV1>,
+    ) -> Result<(), String> {
+        let cfg = &board_config
+            .ok_or_else(|| {
+                "open-join author on section page requires an owner-signed board_config snapshot"
+                    .to_string()
+            })?
+            .configuration;
+        if cfg.privacy_mode != PrivacyMode::Public || !cfg.open_join_enabled {
+            return Err(
+                "open-join authors are only allowed when the forum is public and open_join_enabled is true"
+                    .to_string(),
+            );
+        }
+        let id = member.member.id();
+        cred.verify_against_policy(
+            &id,
+            cfg.min_identity_pow_bits,
+            cfg.ghostkey_bypass_min_usd,
+            cfg.ghostkey_only_join,
+        )?;
+        Ok(())
+    }
+
     fn verify_entry_against(
         &self,
         params: &SectionParametersV1,
@@ -1661,6 +1767,9 @@ impl SectionPageStateV1 {
     ) -> Result<(), String> {
         let value = &entry.entry;
         value.verify_basics()?;
+        if value.created_at < 0 {
+            return Err("topic entry timestamp cannot be negative".to_string());
+        }
         if value.section != Some(params.section) {
             return Err("topic entry belongs to another section".to_string());
         }
@@ -1835,9 +1944,22 @@ impl SectionPageStateV1 {
             }
         }
 
+        if let Some(incoming_cfg) = &delta.board_config {
+            let take = next.board_config.as_ref().is_none_or(|cur| {
+                incoming_cfg.configuration.configuration_version
+                    > cur.configuration.configuration_version
+            });
+            if take {
+                let board = next.verification_board();
+                incoming_cfg.verify(&board, &board_params)?;
+                next.board_config = Some(incoming_cfg.clone());
+            }
+        }
+
         // 2. Initialize or deterministically tie-break concurrent valid headers
-        // (earliest `created_at`, lowest `sig_tie_hash`) so concurrent page-creation
-        // merges converge instead of failing.
+        // (active signer + owner epoch + earliest `created_at` + lowest `sig_tie_hash`)
+        // so concurrent page-creation merges converge while revoked/former signers
+        // cannot replace or brick an existing page header.
         let mut header_changed = false;
         if let Some(incoming_header) = &delta.header {
             match &next.header {
@@ -1853,7 +1975,33 @@ impl SectionPageStateV1 {
                         &next.ownership,
                         &next.admin,
                     )?;
-                    if header_wins(incoming_header, existing) {
+                    if !is_active_section_signer(
+                        &incoming_header.signer,
+                        params,
+                        &next.ownership,
+                        &next.admin,
+                    ) {
+                        return Err(
+                            "revoked admin or former owner cannot replace section page header"
+                                .to_string(),
+                        );
+                    }
+                    if next.seal.is_some()
+                        && next.entries.len()
+                            > (incoming_header.header.page_size as usize).min(MAX_TOPICS_PER_PAGE)
+                    {
+                        return Err(
+                            "cannot replace sealed section page header with a smaller page_size"
+                                .to_string(),
+                        );
+                    }
+                    if header_wins_in(
+                        incoming_header,
+                        existing,
+                        params,
+                        &next.ownership,
+                        &next.admin,
+                    ) {
                         next.header = Some(incoming_header.clone());
                         header_changed = true;
                     }
@@ -1867,9 +2015,21 @@ impl SectionPageStateV1 {
 
         // 3. Handle seal transition or already-sealed page.
         if let Some(incoming_seal) = &delta.seal {
+            if !is_active_section_signer(
+                &incoming_seal.signer,
+                params,
+                &next.ownership,
+                &next.admin,
+            ) {
+                return Err(
+                    "revoked admin or former owner cannot seal a section page".to_string(),
+                );
+            }
             let take_seal = match &next.seal {
                 None => true,
-                Some(existing) => seal_wins(incoming_seal, existing),
+                Some(existing) => {
+                    seal_wins_in(incoming_seal, existing, params, &next.ownership, &next.admin)
+                }
             };
             if take_seal {
                 let local_entries = next.entries.clone();
@@ -2266,6 +2426,11 @@ impl SectionPageStateV1 {
                             &board,
                             &board_params,
                         )?;
+                        Self::verify_open_join_policy(
+                            member,
+                            open_join,
+                            next.board_config.as_ref(),
+                        )?;
                     } else {
                         if !board.ownership.was_owner(&member.member.id()) {
                             return Err("Self-invitation detected".to_string());
@@ -2380,8 +2545,20 @@ impl SectionPageStateV1 {
             next.entries = kept_entries;
         }
         if next.entries.len() > max_entries {
-            next.entries
-                .compact_sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
+            // Protect active owner/admin entries from eviction by non-privileged spam.
+            next.entries.compact_sort_by_key(|entry| {
+                let priv_author = is_active_section_signer(
+                    &entry.entry.author,
+                    params,
+                    &next.ownership,
+                    &next.admin,
+                );
+                (
+                    Reverse(priv_author),
+                    entry.entry.created_at,
+                    entry.entry.topic_id,
+                )
+            });
             next.entries.truncate(max_entries);
         }
         let live_topics: HashSet<TopicId> =
@@ -2612,7 +2789,17 @@ impl SectionPageStateV1 {
                 changed = true;
             }
             if let (Some(our_h), Some(their_h)) = (&candidate.header, &source.header) {
-                if their_h != our_h && header_wins(their_h, our_h) {
+                if their_h != our_h
+                    && candidate.entries.len()
+                        <= (their_h.header.page_size as usize).min(MAX_TOPICS_PER_PAGE)
+                    && header_wins_in(
+                        their_h,
+                        our_h,
+                        params,
+                        &candidate.ownership,
+                        &candidate.admin,
+                    )
+                {
                     candidate.header = Some(their_h.clone());
                     changed = true;
                 }
@@ -2633,7 +2820,13 @@ impl SectionPageStateV1 {
         match (&self.seal, &other.seal) {
             (Some(our_seal), Some(their_seal)) => {
                 other.verify(params)?;
-                let (mut winner, loser) = if seal_wins(their_seal, our_seal) {
+                let (mut winner, loser) = if seal_wins_in(
+                    their_seal,
+                    our_seal,
+                    params,
+                    &self.ownership,
+                    &self.admin,
+                ) {
                     (other.clone(), self.clone())
                 } else {
                     (self.clone(), other.clone())
@@ -2701,6 +2894,7 @@ impl SectionPageStateV1 {
                     author_keys: other.author_keys.clone(),
                     authors: other.authors.clone(),
                     invites: other.invites.clone(),
+                    board_config: other.board_config.clone(),
                     roles: other.roles.clone(),
                     role_assignments: other.role_assignments.clone(),
                 };
@@ -2926,6 +3120,10 @@ impl SectionPageStateV1 {
                     )
                 })
                 .collect(),
+            board_config_version: self
+                .board_config
+                .as_ref()
+                .map(|c| c.configuration.configuration_version),
             roles: self
                 .roles
                 .iter()
@@ -2959,6 +3157,14 @@ impl SectionPageStateV1 {
         let mut delta = SectionPageDeltaV1::default();
         if !summary.has_owner_keys {
             delta.owner_keys = self.owner_keys.clone();
+        }
+        if let Some(cfg) = &self.board_config {
+            if summary
+                .board_config_version
+                .is_none_or(|peer_ver| cfg.configuration.configuration_version > peer_ver)
+            {
+                delta.board_config = Some(cfg.clone());
+            }
         }
         if let Some(header) = &self.header {
             let my_key = (header.header.created_at, sig_tie_hash(&header.signature));
@@ -4009,15 +4215,41 @@ mod tests {
             &alice_sk,
         );
 
+        // Without an owner-signed board_config proving open_join_enabled, open-join
+        // authors must be rejected (prevents unauthenticated posts on private boards).
+        assert!(
+            page.apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    authors: vec![open_join_alice.clone()],
+                    entries: vec![topic.clone()],
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+            "open-join author without board_config must be rejected"
+        );
+
+        let open_cfg = crate::board_state::configuration::Configuration {
+            owner_member_id: MemberId::from(&owner_sk.verifying_key()),
+            privacy_mode: PrivacyMode::Public,
+            open_join_enabled: true,
+            min_identity_pow_bits: 0,
+            configuration_version: 1,
+            ..Default::default()
+        };
+        let auth_cfg = AuthorizedConfigurationV1::new(open_cfg, &owner_sk);
+
         page.apply_delta(
             &params,
             &SectionPageDeltaV1 {
+                board_config: Some(auth_cfg),
                 authors: vec![open_join_alice],
                 entries: vec![topic],
                 ..Default::default()
             },
         )
-        .expect("extra section page accepts open-join author delta");
+        .expect("extra section page accepts open-join author delta with board_config");
         assert_eq!(page.entries.len(), 1);
         page.verify(&params)
             .expect("extra section page verifies with open-join author");

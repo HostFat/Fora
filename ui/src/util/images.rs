@@ -741,7 +741,7 @@ pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
         }
     };
 
-    let blob = match fora_core::cbor_de::decode_slice::<BlobStateV1>(state) {
+    let mut blob = match fora_core::cbor_de::decode_slice::<BlobStateV1>(state) {
         Ok(blob) => blob,
         Err(error) => {
             fail_image(instance, error.to_string());
@@ -752,7 +752,11 @@ pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
         fail_image(instance, "retired".to_string());
         return true;
     }
-    if blob.is_manifest() {
+    if let Some(chunks) = resolve_manifest_chunks(&blob) {
+        if !blob.is_manifest() {
+            blob.chunks = chunks;
+            blob.data.clear();
+        }
         start_chunk_load(instance, expected, blob);
         return true;
     }
@@ -1141,9 +1145,10 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     send_retirement(instance, &retired).await?;
 
     // A manifest leaves its chunks reachable by key; the same owner keys are
-    // in every chunk's parameters, so retire them too.
-    if state.is_manifest() {
-        for chunk in &state.chunks {
+    // in every chunk's parameters, so retire them too (including when a legacy
+    // manifest was type-confused into `data`).
+    if let Some(chunks) = resolve_manifest_chunks(&state) {
+        for chunk in &chunks {
             let Ok(chunk_bytes) = fetch_blob_state(chunk.instance).await else {
                 continue;
             };
@@ -1369,6 +1374,31 @@ async fn send_retirement(instance: [u8; 32], retired: &BlobStateV1) -> Result<()
     crate::components::app::send_client_request(ClientRequest::ContractOp(request))
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Resolve a blob's chunk list even if a legacy unauthenticated observer
+/// type-confused a chunk manifest into `blob.data` (where `sha256(data) ==
+/// manifest_sha256(chunks)`).
+fn resolve_manifest_chunks(blob: &BlobStateV1) -> Option<Vec<ChunkRef>> {
+    if blob.is_manifest() {
+        return Some(blob.chunks.clone());
+    }
+    if blob.data.is_empty() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct DecodedManifest {
+        chunks: Vec<ChunkRef>,
+    }
+    let decoded = fora_core::cbor_de::decode_slice_exact::<DecodedManifest>(&blob.data).ok()?;
+    if decoded.chunks.is_empty() || decoded.chunks.len() > fora_blob_core::MAX_CHUNKS {
+        return None;
+    }
+    if manifest_sha256(&decoded.chunks) == image_sha256(&blob.data) {
+        Some(decoded.chunks)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

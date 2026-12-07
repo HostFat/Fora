@@ -335,6 +335,12 @@ fn verify_set(
     keys: &BTreeMap<MemberId, &AuthorizedPqMemberKey>,
     entry: &AuthorizedPqSecretSet,
 ) -> Result<(), String> {
+    if entry.set.version == 0 {
+        return Err("PQ secret set version must be positive".to_string());
+    }
+    if entry.set.version == u32::MAX {
+        return Err("PQ secret set version cannot be u32::MAX".to_string());
+    }
     let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let verifying = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;

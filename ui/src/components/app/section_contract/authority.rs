@@ -477,9 +477,22 @@ pub(super) fn build_compact_page_delta(
         }
     }
 
+    let has_open_join_author = authors
+        .iter()
+        .any(|m| m.member.invited_by == m.member.id() && m.member.open_join.is_some());
+    let needs_board_config = (has_open_join_author
+        || parent.configuration.configuration.open_join_enabled)
+        && page_state.board_config.as_ref().is_none_or(|cur| {
+            cur.configuration.configuration_version
+                < parent.configuration.configuration.configuration_version
+        });
+
     delta.admin = collect_missing_admins(owner_id, parent, page_state, &needed_admin_ids);
     delta.authors = authors;
     delta.invites = invites;
+    if needs_board_config {
+        delta.board_config = Some(parent.configuration.clone());
+    }
     delta.roles = new_roles;
     delta.role_assignments = new_assignments;
     delta

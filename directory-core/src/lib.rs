@@ -47,6 +47,12 @@ pub const MAX_TAG_BYTES: usize = 24;
 pub const MAX_ACTIVE_BUCKET: usize = 50;
 /// Number of protected slots in the "Top (30d)" bucket.
 pub const MAX_TOP_BUCKET: usize = 50;
+/// Reserved slots inside each 50-board bucket for GhostKey-attested or high-PoW
+/// boards so minimum-PoW Year-3000 Sybils cannot evict legitimate communities.
+pub const MAX_PROTECTED_PER_BUCKET: usize = 25;
+/// Listing PoW difficulty (22 bits = 16x baseline) qualifying an unattested
+/// board for the protected directory tier alongside GhostKey-attested boards.
+pub const PROTECTED_LISTING_POW_BITS: u32 = LISTING_POW_BITS + 4;
 /// Maximum boards retained overall (union of the two buckets).
 pub const MAX_DIRECTORY_BOARDS: usize = MAX_ACTIVE_BUCKET + MAX_TOP_BUCKET;
 /// Maximum retained activity pings per board (rolling 30-day window).
@@ -622,8 +628,8 @@ fn validate_listing_fields(
     generation: u64,
     delisted: bool,
 ) -> Result<(), String> {
-    if generation == 0 {
-        return Err("listing generation must be >= 1".into());
+    if generation == 0 || generation == u64::MAX {
+        return Err("listing generation is out of range".into());
     }
     if !(0..=MAX_TIMESTAMP_MS).contains(&first_listed_at)
         || !(0..=MAX_TIMESTAMP_MS).contains(&updated_at)
@@ -1026,8 +1032,8 @@ pub struct DirectoryBoardEntryV1 {
 pub type ActiveNowRankKey = (bool, bool, i64, usize, i64, [u8; 32]);
 /// Ranking key for `Top (30d)`: `(score_30d, active_days, score_7d, last_activity_in_window, board_owner)`.
 pub type Top30dRankKey = (usize, usize, usize, i64, [u8; 32]);
-/// Ranking key for delist tombstones: `(pow_bits, updated_at, generation, board_owner, sig_digest)`.
-pub type TombstoneRankKey = (u32, i64, u64, [u8; 32], [u8; 32]);
+/// Ranking key for delist tombstones: `(has_ghostkey, pow_bits, updated_at, generation, board_owner, sig_digest)`.
+pub type TombstoneRankKey = (bool, u32, i64, u64, [u8; 32], [u8; 32]);
 /// Retention key for per-board activity pings: `(has_gk, gk_usd, pow_bits, day, timestamp_ms, author_tag)`.
 pub type PingRetentionKey = (bool, u32, u32, u32, i64, [u8; 16]);
 
@@ -1178,6 +1184,13 @@ impl DirectoryBoardEntryV1 {
         self.rank_keys().0
     }
 
+    /// Whether this board qualifies for the protected anti-Sybil tier (GhostKey-attested
+    /// listing or high listing PoW >= `PROTECTED_LISTING_POW_BITS`).
+    pub fn is_protected_tier(&self, params: Option<&DirectoryParametersV1>) -> bool {
+        self.listing.ghostkey_proof.is_some()
+            || params.is_some_and(|p| self.listing.pow_bits(p) >= PROTECTED_LISTING_POW_BITS)
+    }
+
     fn max_day(&self) -> u32 {
         let listing_day = utc_day_from_ms(self.listing.updated_at).unwrap_or(0);
         self.recent_pings
@@ -1229,6 +1242,12 @@ pub struct DirectorySummaryV1 {
     /// Eviction floor of the `Active Now` bucket when at `MAX_DIRECTORY_BOARDS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_now_floor: Option<ActiveNowRankKey>,
+    /// Eviction floor of the protected `Top (30d)` sub-bucket when saturated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_top_30d_floor: Option<Top30dRankKey>,
+    /// Eviction floor of the protected `Active Now` sub-bucket when saturated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_active_now_floor: Option<ActiveNowRankKey>,
     /// Eviction floor of delist tombstones when at `MAX_DELISTED_TOMBSTONES`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tombstone_floor: Option<TombstoneRankKey>,
@@ -1305,6 +1324,7 @@ fn tombstone_rank_key(
 ) -> TombstoneRankKey {
     let pow = params.map(|p| listing.pow_bits(p)).unwrap_or(0);
     (
+        listing.ghostkey_proof.is_some(),
         pow,
         listing.updated_at,
         listing.generation,
@@ -1496,6 +1516,11 @@ impl DirectoryStateV1 {
                 }
             }
             if pings.len() > MAX_PINGS_PER_BOARD {
+                // Day-representative protection: reserve the #1 highest-ranked ping
+                // from each of up to ACTIVITY_WINDOW_DAYS (30) distinct UTC days so
+                // a single-day spam burst can never wipe out a board's 30-day
+                // multi-day history, then fill remaining slots up to MAX_PINGS_PER_BOARD
+                // by PingTruncRank descending. Strictly associative and deterministic.
                 let mut ranked: Vec<(PingTruncRank, DirectoryActivityPingV1)> = pings
                     .into_iter()
                     .map(|p| {
@@ -1509,8 +1534,34 @@ impl DirectoryStateV1 {
                     })
                     .collect();
                 ranked.sort_by(|a, b| b.0.cmp(&a.0));
-                ranked.truncate(MAX_PINGS_PER_BOARD);
-                pings = ranked.into_iter().map(|(_, p)| p).collect();
+
+                let mut best_by_day: HashMap<u32, usize> = HashMap::new();
+                for (idx, (_, p)) in ranked.iter().enumerate() {
+                    best_by_day.entry(p.day).or_insert(idx);
+                }
+                let mut day_rep_indices: Vec<usize> = best_by_day.into_values().collect();
+                day_rep_indices.sort_unstable();
+                day_rep_indices.truncate(ACTIVITY_WINDOW_DAYS as usize);
+                let mut keep_mask = vec![false; ranked.len()];
+                let mut kept_count = 0usize;
+                for idx in day_rep_indices {
+                    keep_mask[idx] = true;
+                    kept_count += 1;
+                }
+                for flag in &mut keep_mask {
+                    if kept_count >= MAX_PINGS_PER_BOARD {
+                        break;
+                    }
+                    if !*flag {
+                        *flag = true;
+                        kept_count += 1;
+                    }
+                }
+                pings = ranked
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(idx, (_, p))| keep_mask[idx].then_some(p))
+                    .collect();
             }
             // Canonical deterministic storage order.
             pings.sort_by(|a, b| {
@@ -1556,35 +1607,74 @@ impl DirectoryStateV1 {
             entry_ranks.remove(&owner);
         }
 
-        // 4. Retain Top-50 `Top (30d)` plus Top-50 remaining `Active Now` (up to 100 boards).
-        //    Both rank keys depend strictly on the individual entry, guaranteeing exact
-        //    idempotence (fixpoint) and CRDT commutativity under merge.
+        // 4. Retain Top-50 `Top (30d)` plus Top-50 remaining `Active Now` (up to 100 boards),
+        //    reserving up to `MAX_PROTECTED_PER_BUCKET` (25) slots in each bucket for
+        //    GhostKey-attested or high-PoW boards so minimum-PoW Year-3000 Sybils cannot
+        //    evict legitimate communities. Purely per-entry, associative, and fixpoint-stable.
         let all_entries: Vec<DirectoryBoardEntryV1> = active_map.into_values().collect();
         let all_ranks: Vec<(Top30dRankKey, ActiveNowRankKey)> = all_entries
             .iter()
             .map(|e| entry_ranks[&e.listing.board_owner])
             .collect();
+        let all_protected: Vec<bool> = all_entries
+            .iter()
+            .map(|e| e.is_protected_tier(params))
+            .collect();
         let mut keep_owners: HashSet<[u8; 32]> = HashSet::new();
         let mut bucket_rank: HashMap<[u8; 32], (usize, bool)> = HashMap::new();
 
-        // Bucket 2: Top (30d)
+        // Bucket 2: Top (30d) — up to 25 protected first, then best remaining up to 50.
         let mut top_idx: Vec<usize> = (0..all_entries.len()).collect();
         top_idx.sort_by(|&i, &j| all_ranks[j].0.cmp(&all_ranks[i].0));
-        for (pos, &i) in top_idx.iter().take(MAX_TOP_BUCKET).enumerate() {
+        let mut top_selected: Vec<usize> = Vec::with_capacity(MAX_TOP_BUCKET);
+        for &i in &top_idx {
+            if top_selected.len() >= MAX_PROTECTED_PER_BUCKET {
+                break;
+            }
+            if all_protected[i] {
+                top_selected.push(i);
+                keep_owners.insert(all_entries[i].listing.board_owner);
+            }
+        }
+        for &i in &top_idx {
+            if top_selected.len() >= MAX_TOP_BUCKET {
+                break;
+            }
             let owner = all_entries[i].listing.board_owner;
-            keep_owners.insert(owner);
-            bucket_rank.insert(owner, (pos, true));
+            if keep_owners.insert(owner) {
+                top_selected.push(i);
+            }
+        }
+        for (pos, i) in top_selected.into_iter().enumerate() {
+            bucket_rank.insert(all_entries[i].listing.board_owner, (pos, true));
         }
 
-        // Bucket 1: Active Now (selected from remaining boards not already in Top 30d)
+        // Bucket 1: Active Now — up to 25 protected remaining first, then best remaining up to 50.
         let mut active_idx: Vec<usize> = (0..all_entries.len())
             .filter(|&i| !keep_owners.contains(&all_entries[i].listing.board_owner))
             .collect();
         active_idx.sort_by(|&i, &j| all_ranks[j].1.cmp(&all_ranks[i].1));
-        for (pos, &i) in active_idx.iter().take(MAX_ACTIVE_BUCKET).enumerate() {
+        let mut active_selected: Vec<usize> = Vec::with_capacity(MAX_ACTIVE_BUCKET);
+        for &i in &active_idx {
+            if active_selected.len() >= MAX_PROTECTED_PER_BUCKET {
+                break;
+            }
+            if all_protected[i] {
+                active_selected.push(i);
+                keep_owners.insert(all_entries[i].listing.board_owner);
+            }
+        }
+        for &i in &active_idx {
+            if active_selected.len() >= MAX_ACTIVE_BUCKET {
+                break;
+            }
             let owner = all_entries[i].listing.board_owner;
-            keep_owners.insert(owner);
-            bucket_rank.insert(owner, (pos, false));
+            if keep_owners.insert(owner) {
+                active_selected.push(i);
+            }
+        }
+        for (pos, i) in active_selected.into_iter().enumerate() {
+            bucket_rank.insert(all_entries[i].listing.board_owner, (pos, false));
         }
 
         let mut kept: Vec<DirectoryBoardEntryV1> = all_entries
@@ -1917,31 +2007,84 @@ impl DirectoryStateV1 {
             ));
         }
 
-        let (top_30d_floor, active_now_floor) = if self.entries.len() >= MAX_DIRECTORY_BOARDS {
+        let (
+            top_30d_floor,
+            active_now_floor,
+            protected_top_30d_floor,
+            protected_active_now_floor,
+        ) = if self.entries.len() >= MAX_DIRECTORY_BOARDS {
             let ranks: Vec<(Top30dRankKey, ActiveNowRankKey)> = self
                 .entries
                 .iter()
                 .map(DirectoryBoardEntryV1::rank_keys)
                 .collect();
+            let protected: Vec<bool> = self
+                .entries
+                .iter()
+                .map(|e| e.is_protected_tier(params))
+                .collect();
             let mut top_idx: Vec<usize> = (0..self.entries.len()).collect();
             top_idx.sort_by(|&i, &j| ranks[j].0.cmp(&ranks[i].0));
             let mut top_set: HashSet<usize> = HashSet::with_capacity(MAX_TOP_BUCKET);
-            for &i in top_idx.iter().take(MAX_TOP_BUCKET) {
-                top_set.insert(i);
+            let mut top_prot: Vec<usize> = Vec::new();
+            for &i in &top_idx {
+                if top_prot.len() >= MAX_PROTECTED_PER_BUCKET {
+                    break;
+                }
+                if protected[i] {
+                    top_prot.push(i);
+                    top_set.insert(i);
+                }
             }
-            let top_floor = top_idx
-                .get(MAX_TOP_BUCKET.saturating_sub(1))
-                .map(|&i| ranks[i].0);
+            let mut top_all: Vec<usize> = top_prot.clone();
+            for &i in &top_idx {
+                if top_all.len() >= MAX_TOP_BUCKET {
+                    break;
+                }
+                if top_set.insert(i) {
+                    top_all.push(i);
+                }
+            }
+            let top_floor = top_all.iter().map(|&i| ranks[i].0).min();
+            let prot_top_floor = if top_prot.len() >= MAX_PROTECTED_PER_BUCKET {
+                top_prot.last().map(|&i| ranks[i].0)
+            } else {
+                None
+            };
+
             let mut active_idx: Vec<usize> = (0..self.entries.len())
                 .filter(|i| !top_set.contains(i))
                 .collect();
             active_idx.sort_by(|&i, &j| ranks[j].1.cmp(&ranks[i].1));
-            let active_floor = active_idx
-                .get(MAX_ACTIVE_BUCKET.saturating_sub(1))
-                .map(|&i| ranks[i].1);
-            (top_floor, active_floor)
+            let mut active_set: HashSet<usize> = HashSet::with_capacity(MAX_ACTIVE_BUCKET);
+            let mut active_prot: Vec<usize> = Vec::new();
+            for &i in &active_idx {
+                if active_prot.len() >= MAX_PROTECTED_PER_BUCKET {
+                    break;
+                }
+                if protected[i] {
+                    active_prot.push(i);
+                    active_set.insert(i);
+                }
+            }
+            let mut active_all: Vec<usize> = active_prot.clone();
+            for &i in &active_idx {
+                if active_all.len() >= MAX_ACTIVE_BUCKET {
+                    break;
+                }
+                if active_set.insert(i) {
+                    active_all.push(i);
+                }
+            }
+            let active_floor = active_all.iter().map(|&i| ranks[i].1).min();
+            let prot_active_floor = if active_prot.len() >= MAX_PROTECTED_PER_BUCKET {
+                active_prot.last().map(|&i| ranks[i].1)
+            } else {
+                None
+            };
+            (top_floor, active_floor, prot_top_floor, prot_active_floor)
         } else {
-            (None, None)
+            (None, None, None, None)
         };
 
         let tombstone_floor =
@@ -1959,6 +2102,8 @@ impl DirectoryStateV1 {
             ping_digests,
             top_30d_floor,
             active_now_floor,
+            protected_top_30d_floor,
+            protected_active_now_floor,
             tombstone_floor,
             ping_floors,
         }
@@ -2006,12 +2151,23 @@ impl DirectoryStateV1 {
             let existing_peer = old_listings.get(&entry.listing.board_owner).copied();
             if existing_peer.is_none() {
                 // Skip boards strictly below BOTH bucket eviction horizons on a full peer
-                // to prevent anti-entropy spin at 100-board capacity.
+                // to prevent anti-entropy spin at 100-board capacity, while never filtering
+                // out protected-tier boards unless the peer's protected sub-buckets are also
+                // full and strictly higher-ranked.
                 if let (Some(top_floor), Some(active_floor)) =
                     (old.top_30d_floor, old.active_now_floor)
                 {
                     let (top_k, active_k) = entry.rank_keys();
-                    if top_k < top_floor && active_k < active_floor {
+                    let below_general = top_k < top_floor && active_k < active_floor;
+                    let below_protected = if entry.is_protected_tier(params) {
+                        match (old.protected_top_30d_floor, old.protected_active_now_floor) {
+                            (Some(ptf), Some(paf)) => top_k < ptf && active_k < paf,
+                            _ => false,
+                        }
+                    } else {
+                        true
+                    };
+                    if below_general && below_protected {
                         continue;
                     }
                 }

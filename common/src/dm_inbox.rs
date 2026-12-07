@@ -20,13 +20,16 @@ pub const MAX_DM_INBOX_ENTRIES_PER_SENDER: usize = 4;
 pub const MAX_DM_INBOX_DISMISSED: usize = 64;
 pub const MAX_DM_INBOX_COMMITMENTS: usize = 64;
 pub const MAX_DM_INBOX_CIPHERTEXT_BYTES: usize = 2048;
-pub const MAX_DM_INBOX_STATE_BYTES: usize = 512 * 1024;
+pub const MAX_DM_INBOX_STATE_BYTES: usize = 1024 * 1024;
 /// Upper bound on inbox timestamps (2100-01-01T00:00:00Z in ms) so attackers
 /// cannot pin entries permanently at `i64::MAX` or evade dismissal floors.
 pub const MAX_DM_INBOX_TIMESTAMP_MS: i64 = 4_102_444_800_000;
 /// Minimum leading zero bits required on `blake3(POW_DOMAIN || ... || pow_nonce)`
 /// for every `DmInboxEntryV1` (~32,768 blake3 hashes, ~5-15ms in browser WASM).
 pub const DM_INBOX_POW_BITS: u8 = 15;
+/// Higher PoW threshold (20 bits, 32x baseline cost) granting priority tier 1
+/// over baseline-PoW entries so Year-2100 low-PoW spam cannot blackhole open inboxes.
+pub const DM_INBOX_PRIORITY_POW_BITS: u8 = DM_INBOX_POW_BITS + 5;
 
 const ENTRY_ID_DOMAIN: &[u8] = b"fora-v2-dm-inbox-entry-id";
 const ENTRY_SIGN_DOMAIN: &[u8] = b"fora-dm-inbox-entry-v2\0";
@@ -260,8 +263,8 @@ impl DmInboxPolicyV1 {
         recipient_id: &KeySetId,
         recipient_keys: &VerifyingKeySet,
     ) -> Result<(), String> {
-        if self.generation == 0 {
-            return Err("dm inbox policy generation must be >= 1".to_string());
+        if self.generation == 0 || self.generation == u64::MAX {
+            return Err("dm inbox policy generation is out of range".to_string());
         }
         if self.allowed_tags.len() > MAX_DM_INBOX_COMMITMENTS {
             return Err("dm inbox policy has too many allowed tags".to_string());
@@ -498,7 +501,7 @@ impl DmInboxEntryV1 {
         )
     }
 
-    pub fn verify_pow(&self, params: &DmInboxParametersV1) -> Result<(), String> {
+    pub fn pow_bits(&self, params: &DmInboxParametersV1) -> u32 {
         let sender_id = self.sender_id();
         let digest = dm_inbox_pow_hash(
             &params.recipient_id,
@@ -509,7 +512,11 @@ impl DmInboxEntryV1 {
             &self.ciphertext,
             self.pow_nonce,
         );
-        if leading_zero_bits(&digest) < u32::from(DM_INBOX_POW_BITS) {
+        leading_zero_bits(&digest)
+    }
+
+    pub fn verify_pow(&self, params: &DmInboxParametersV1) -> Result<(), String> {
+        if self.pow_bits(params) < u32::from(DM_INBOX_POW_BITS) {
             return Err(format!(
                 "dm inbox entry proof-of-work below {DM_INBOX_POW_BITS} bits"
             ));
@@ -604,7 +611,7 @@ impl DmInboxDismissalV1 {
     }
 
     pub fn verify(&self, recipient_keys: &VerifyingKeySet) -> Result<(), String> {
-        if self.dismissed_at <= 0 || self.dismissed_at > MAX_DM_INBOX_TIMESTAMP_MS {
+        if self.dismissed_at <= 0 || self.dismissed_at >= MAX_DM_INBOX_TIMESTAMP_MS {
             return Err("dm inbox dismissal timestamp out of allowed range".to_string());
         }
         let msg = Self::sign_bytes(&self.entry_id, self.dismissed_at);
@@ -658,6 +665,9 @@ pub struct DmInboxSummaryV1 {
     /// Minimum retained `(created_at, id)` when `entries` is at `MAX_DM_INBOX_ENTRIES`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entries_horizon: Option<(i64, [u8; 32])>,
+    /// Priority tier of `entries_horizon` (`2` = policy-matched board proof, `1` = priority PoW, `0` = baseline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries_horizon_tier: Option<u8>,
     /// Minimum retained `(dismissed_at, entry_id)` when `dismissed` is at `MAX_DM_INBOX_DISMISSED`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed_horizon: Option<(i64, [u8; 32])>,
@@ -668,6 +678,8 @@ pub struct DmInboxSummaryV1 {
     /// `MAX_DM_INBOX_ENTRIES_PER_SENDER` (prevents anti-entropy spin when per-sender capped).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sender_horizons: BTreeMap<KeySetId, (i64, [u8; 32])>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sender_horizon_tiers: BTreeMap<KeySetId, u8>,
     /// Serialized CBOR byte length of the summarized state (for byte-budget delta filtering).
     #[serde(default)]
     pub state_bytes: usize,
@@ -677,6 +689,37 @@ pub struct DmInboxSummaryV1 {
 }
 
 impl DmInboxStateV1 {
+    fn entry_priority_tier(
+        &self,
+        entry: &DmInboxEntryV1,
+        params: Option<&DmInboxParametersV1>,
+    ) -> u8 {
+        if self.policy.as_ref().is_some_and(|p| {
+            entry
+                .board_proof
+                .as_ref()
+                .is_some_and(|bp| p.allowed_tags.binary_search(&bp.tag).is_ok())
+        }) {
+            return 2;
+        }
+        if params.is_some_and(|pr| entry.pow_bits(pr) >= u32::from(DM_INBOX_PRIORITY_POW_BITS)) {
+            return 1;
+        }
+        0
+    }
+
+    fn entry_order_key(
+        &self,
+        entry: &DmInboxEntryV1,
+        params: Option<&DmInboxParametersV1>,
+    ) -> (u8, i64, [u8; 32]) {
+        (
+            self.entry_priority_tier(entry, params),
+            entry.created_at,
+            entry.id,
+        )
+    }
+
     /// Minimum `dismissed_at` floor when `dismissed` is at capacity.
     /// Entries older than this timestamp are dropped deterministically so evicted
     /// dismissals cannot resurrect ancient entries.
@@ -764,8 +807,8 @@ impl DmInboxStateV1 {
             }
             if idx > 0 {
                 let prev = &self.entries[idx - 1];
-                let prev_key = (prev.created_at, prev.id);
-                let curr_key = (e.created_at, e.id);
+                let prev_key = self.entry_order_key(prev, Some(params));
+                let curr_key = self.entry_order_key(e, Some(params));
                 if prev_key <= curr_key {
                     return Err("dm inbox entries are not in canonical order".to_string());
                 }
@@ -904,8 +947,8 @@ impl DmInboxStateV1 {
         }
         let mut entries: Vec<DmInboxEntryV1> = entries_by_id.into_values().collect();
         entries.compact_sort_by(|a, b| {
-            (b.created_at, b.id)
-                .cmp(&(a.created_at, a.id))
+            self.entry_order_key(b, Some(params))
+                .cmp(&self.entry_order_key(a, Some(params)))
                 .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
         });
 
@@ -937,20 +980,36 @@ impl DmInboxStateV1 {
     }
 
     pub fn summarize(&self) -> DmInboxSummaryV1 {
-        let entries_horizon = if self.entries.len() >= MAX_DM_INBOX_ENTRIES {
-            self.entries.last().map(|e| (e.created_at, e.id))
+        self.summarize_inner(None)
+    }
+
+    pub fn summarize_with_params(&self, params: &DmInboxParametersV1) -> DmInboxSummaryV1 {
+        self.summarize_inner(Some(params))
+    }
+
+    fn summarize_inner(&self, params: Option<&DmInboxParametersV1>) -> DmInboxSummaryV1 {
+        let (entries_horizon, entries_horizon_tier) = if self.entries.len() >= MAX_DM_INBOX_ENTRIES
+        {
+            match self.entries.last() {
+                Some(e) => {
+                    let (tier, ts, id) = self.entry_order_key(e, params);
+                    (Some((ts, id)), Some(tier))
+                }
+                None => (None, None),
+            }
         } else {
-            None
+            (None, None)
         };
         let dismissed_horizon = if self.dismissed.len() >= MAX_DM_INBOX_DISMISSED {
             self.dismissed.last().map(|d| (d.dismissed_at, d.entry_id))
         } else {
             None
         };
-        let mut sender_counts: HashMap<KeySetId, (usize, (i64, [u8; 32]))> = HashMap::new();
+        type EntryOrderKey = (u8, i64, [u8; 32]);
+        let mut sender_counts: HashMap<KeySetId, (usize, EntryOrderKey)> = HashMap::new();
         for e in &self.entries {
             let sender = e.sender_id();
-            let key = (e.created_at, e.id);
+            let key = self.entry_order_key(e, params);
             sender_counts
                 .entry(sender)
                 .and_modify(|(count, oldest)| {
@@ -961,12 +1020,16 @@ impl DmInboxStateV1 {
                 })
                 .or_insert((1, key));
         }
-        let sender_horizons: BTreeMap<KeySetId, (i64, [u8; 32])> = sender_counts
-            .into_iter()
-            .filter_map(|(sender, (count, oldest))| {
-                (count >= MAX_DM_INBOX_ENTRIES_PER_SENDER).then_some((sender, oldest))
-            })
-            .collect();
+        let mut sender_horizons: BTreeMap<KeySetId, (i64, [u8; 32])> = BTreeMap::new();
+        let mut sender_horizon_tiers: BTreeMap<KeySetId, u8> = BTreeMap::new();
+        for (sender, (count, (tier, ts, id))) in sender_counts {
+            if count >= MAX_DM_INBOX_ENTRIES_PER_SENDER {
+                sender_horizons.insert(sender, (ts, id));
+                if tier > 0 {
+                    sender_horizon_tiers.insert(sender, tier);
+                }
+            }
+        }
         let oldest_entry = self.entries.last().map(|e| (e.created_at, e.id));
         let state_bytes = cbor_encoded_len(self);
         DmInboxSummaryV1 {
@@ -978,15 +1041,33 @@ impl DmInboxStateV1 {
                 .map(|d| (d.entry_id, (d.dismissed_at, sig_tie_hash(&d.signature))))
                 .collect(),
             entries_horizon,
+            entries_horizon_tier,
             dismissed_horizon,
             policy: self.policy.as_ref().map(|p| (p.generation, p.digest())),
             sender_horizons,
+            sender_horizon_tiers,
             state_bytes,
             oldest_entry,
         }
     }
 
     pub fn delta(&self, summary: &DmInboxSummaryV1) -> Option<DmInboxDeltaV1> {
+        self.delta_inner(None, summary)
+    }
+
+    pub fn delta_with_params(
+        &self,
+        params: &DmInboxParametersV1,
+        summary: &DmInboxSummaryV1,
+    ) -> Option<DmInboxDeltaV1> {
+        self.delta_inner(Some(params), summary)
+    }
+
+    fn delta_inner(
+        &self,
+        params: Option<&DmInboxParametersV1>,
+        summary: &DmInboxSummaryV1,
+    ) -> Option<DmInboxDeltaV1> {
         let recipient_keys = if !summary.has_recipient_keys {
             self.recipient_keys.clone()
         } else {
@@ -994,6 +1075,9 @@ impl DmInboxStateV1 {
         };
         let known_entries: HashSet<[u8; 32]> = summary.entry_ids.iter().copied().collect();
         let dismissed_floor_ts = summary.dismissed_horizon.map(|(ts, _)| ts);
+        let entries_horizon_full = summary
+            .entries_horizon
+            .map(|(ts, id)| (summary.entries_horizon_tier.unwrap_or(0), ts, id));
         let entries: Vec<_> = self
             .entries
             .iter()
@@ -1001,21 +1085,22 @@ impl DmInboxStateV1 {
                 if known_entries.contains(&e.id) || summary.dismissed.contains_key(&e.id) {
                     return false;
                 }
-                if summary
-                    .entries_horizon
-                    .is_some_and(|horizon| (e.created_at, e.id) < horizon)
-                {
+                let e_key = self.entry_order_key(e, params);
+                if entries_horizon_full.is_some_and(|horizon| e_key < horizon) {
                     return false;
                 }
                 if dismissed_floor_ts.is_some_and(|floor| e.created_at <= floor) {
                     return false;
                 }
-                if summary
-                    .sender_horizons
-                    .get(&e.sender_id())
-                    .is_some_and(|&horizon| (e.created_at, e.id) < horizon)
-                {
-                    return false;
+                if let Some(&(h_ts, h_id)) = summary.sender_horizons.get(&e.sender_id()) {
+                    let h_tier = summary
+                        .sender_horizon_tiers
+                        .get(&e.sender_id())
+                        .copied()
+                        .unwrap_or(0);
+                    if e_key < (h_tier, h_ts, h_id) {
+                        return false;
+                    }
                 }
                 if summary.state_bytes > 0
                     && summary
@@ -1669,9 +1754,15 @@ mod tests {
             "compacted worst-case state ({} bytes) must fit within MAX_DM_INBOX_STATE_BYTES ({MAX_DM_INBOX_STATE_BYTES})",
             encoded.len()
         );
-        assert!(
-            !state.entries.is_empty(),
-            "compacted state should retain newest entries"
+        assert_eq!(
+            state.entries.len(),
+            MAX_DM_INBOX_ENTRIES,
+            "all worst-case entries must fit within 1 MiB budget without non-associative eviction"
+        );
+        assert_eq!(
+            state.dismissed.len(),
+            MAX_DM_INBOX_DISMISSED,
+            "all worst-case dismissals must fit within 1 MiB budget"
         );
         state.verify(&params).expect("compacted state verifies");
 
@@ -1685,26 +1776,36 @@ mod tests {
             "serde_bytes should encode 2048B ciphertext as CBOR bstr (delta {ct_delta} bytes)"
         );
 
-        // An older entry evicted by the byte budget on `state` must NOT spin in delta sync.
+        // Dismissal at MAX_DM_INBOX_TIMESTAMP_MS must be rejected so dismissal floor cannot blackhole inbox.
+        let max_ts_dismiss =
+            DmInboxDismissalV1::new([9u8; 32], MAX_DM_INBOX_TIMESTAMP_MS, &recipient_sk);
+        assert!(max_ts_dismiss.verify(&recipient_sk.verifying_key()).is_err());
+
+        // An older entry below the count-cap horizon on `state` must NOT spin in delta sync.
+        let older_entry = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_id,
+            &senders[0],
+            500,
+            [250u8; 32],
+            [250u8; 12],
+            vec![1, 2, 3],
+            Some(&board_secret),
+        );
         let mut peer_old = DmInboxStateV1::default();
         peer_old
             .apply_delta(
                 &params,
                 &DmInboxDeltaV1 {
                     recipient_keys: Some(recipient_sk.verifying_key()),
-                    entries: vec![entries[0].clone()],
+                    entries: vec![older_entry],
                     dismissed: Vec::new(),
                     policy: Some(policy),
                 },
             )
             .expect("peer_old");
         assert!(
-            !state.entries.iter().any(|e| e.id == entries[0].id),
-            "oldest entry should have been trimmed by byte budget"
-        );
-        assert!(
-            peer_old.delta(&state.summarize()).is_none(),
-            "peer holding byte-budget-evicted older entry must emit empty delta"
+            peer_old.delta_with_params(&params, &state.summarize_with_params(&params)).is_none(),
+            "peer holding count-evicted older entry must emit empty delta"
         );
     }
 

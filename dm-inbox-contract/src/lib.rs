@@ -179,7 +179,7 @@ impl ContractInterface for DmInboxContract {
             check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
             decode_cbor_exact::<DmInboxStateV1>(state.as_ref()).map_err(ContractError::Deser)?
         };
-        let summary = inbox.summarize();
+        let summary = inbox.summarize_with_params(&params);
         let mut bytes = Vec::new();
         into_writer(&summary, &mut bytes)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
@@ -211,7 +211,7 @@ impl ContractInterface for DmInboxContract {
             decode_cbor_exact::<DmInboxSummaryV1>(summary.as_ref())
                 .map_err(ContractError::Deser)?
         };
-        match inbox.delta(&old_summary) {
+        match inbox.delta_with_params(&params, &old_summary) {
             Some(delta) => {
                 let mut bytes = Vec::new();
                 into_writer(&delta, &mut bytes)

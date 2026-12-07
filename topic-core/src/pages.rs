@@ -24,7 +24,8 @@ use crate::{
     actions_would_compact, active_roles_of_at, approval_tie_hash, approval_tie_u64,
     build_board_view, decode_move_snapshot, default_true, encode, enforce_actions_cap,
     enforce_approvals_cap, enforce_participants_cap, enforce_posts_rate_limit_and_cap,
-    has_moderation_power_at, is_member_banned, is_member_suspended, is_owner_or_admin_at,
+    has_moderation_power_at, hash_prefix_bytes, is_member_suspended,
+    is_owner_or_admin_at, is_participant_or_ancestor_banned,
     merge_action, merge_admins, merge_approval, merge_authority, merge_generation, merge_ownership,
     merge_participant, merge_post_entry, merge_source_configuration, merge_trust,
     normalize_approvals, normalize_participants, normalize_trust,
@@ -38,7 +39,7 @@ use crate::{
     AuthorizedTopicActionV1, AuthorizedTopicApprovalV1, AuthorizedTopicHeaderV1,
     AuthorizedTopicPostV1, AuthorizedTrustV1, MoveSnapshotPayload, SectionId, TopicActionKind,
     TopicAuthorityV1, TopicGenerationV1, TopicParamsV1, TopicPowUpdateV1, MAX_ACTIONS,
-    MAX_APPROVALS, MAX_BODY_BYTES, MAX_IMAGES_PER_POST, MAX_JOIN_DEPTH, MAX_PARTS, MAX_POSTS,
+    MAX_APPROVALS, MAX_IMAGES_PER_POST, MAX_JOIN_DEPTH, MAX_PARTS, MAX_POSTS,
     MAX_POST_BYTES, MAX_REACTION_PAYLOAD_BYTES, PROTOCOL_VERSION,
 };
 use freenet_scaffold::ComposableState;
@@ -146,6 +147,9 @@ impl TopicPageHeaderV1 {
         }
         if self.section_chain.len() > 64 {
             return Err("page section chain is too deep".to_string());
+        }
+        if self.created_at < 0 || self.created_at == i64::MAX {
+            return Err("page header timestamp is out of range".to_string());
         }
         if self.initial_post_pow_bits > MAX_POST_POW_BITS {
             return Err("page initial_post_pow_bits exceeds maximum".to_string());
@@ -312,6 +316,9 @@ pub(crate) fn verify_page_seal_authority(
     view: &ChatBoardStateV1,
     board_params: &ChatBoardParametersV1,
 ) -> Result<(), String> {
+    if seal.seal.sealed_at < 0 || seal.seal.sealed_at == i64::MAX {
+        return Err("topic page seal timestamp is out of range".to_string());
+    }
     let required = view.required_sig_algs()?;
     seal.verify_signature_with_algs(&required)?;
     verify_owner_or_admin(
@@ -374,7 +381,7 @@ fn canonical_action_commitment(action: &AuthorizedTopicActionV1) -> [u8; 32] {
             sig_tie_hash(&action.signature),
         ))
     } else {
-        action.id()
+        value_hash(&(action.id(), sig_tie_hash(&action.signature)))
     }
 }
 
@@ -559,8 +566,12 @@ pub struct TopicPageSummaryV1 {
     pub trust: BTreeMap<MemberId, (u64, bool, u64)>,
     #[serde(default)]
     pub posts: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_sig_ties: BTreeMap<MessageId, u64>,
     #[serde(default)]
     pub actions: BTreeSet<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub action_sig_ties: BTreeMap<[u8; 32], u64>,
     #[serde(default)]
     pub approvals: BTreeMap<MessageId, (u64, bool, u64)>,
     #[serde(default)]
@@ -569,6 +580,8 @@ pub struct TopicPageSummaryV1 {
     pub seal_hash: Option<[u8; 32]>,
     #[serde(default)]
     pub post_seal_actions: BTreeSet<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_seal_action_sig_ties: BTreeMap<[u8; 32], u64>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub purged_targets: BTreeSet<MessageId>,
 }
@@ -584,11 +597,14 @@ impl Default for TopicPageSummaryV1 {
             participants: BTreeMap::new(),
             trust: BTreeMap::new(),
             posts: BTreeSet::new(),
+            post_sig_ties: BTreeMap::new(),
             actions: BTreeSet::new(),
+            action_sig_ties: BTreeMap::new(),
             approvals: BTreeMap::new(),
             generation: TopicGenerationV1::default(),
             seal_hash: None,
             post_seal_actions: BTreeSet::new(),
+            post_seal_action_sig_ties: BTreeMap::new(),
             purged_targets: BTreeSet::new(),
         }
     }
@@ -698,6 +714,7 @@ impl TopicPageStateV1 {
                     entry.signer_key = Some(vk);
                 }
             }
+            entry.authority = None;
         }
         for entry in &mut self.post_seal_actions {
             if entry.signer_key.is_none() {
@@ -757,7 +774,7 @@ impl TopicPageStateV1 {
         self.verify_header_creator(&view, &board_params, params)?;
         self.verify_trust(&view, &board_params)?;
         for entry in &self.actions {
-            self.verify_action_record(entry, &view, &board_params)?;
+            self.verify_action_record(entry, &view, &board_params, params)?;
         }
         let mut gk_cache = HashMap::new();
         for (id, entry) in &self.posts {
@@ -858,6 +875,8 @@ impl TopicPageStateV1 {
                 .any(|entry| entry.action.kind == TopicActionKind::Purge);
             let at_capacity = has_purge
                 || self.posts.len() >= header.header.max_posts as usize
+                || self.actions.len() >= MAX_TOPIC_PAGE_ACTIONS * 3 / 4
+                || self.participants.len() >= MAX_TOPIC_PAGE_PARTICIPANTS * 3 / 4
                 || encode(self)
                     .map(|bytes| bytes.len() >= MAX_TOPIC_PAGE_BYTES * 3 / 4)
                     .unwrap_or(false);
@@ -881,11 +900,17 @@ impl TopicPageStateV1 {
         if self.actions.len() > MAX_TOPIC_PAGE_ACTIONS {
             return Err("too many actions on topic page".to_string());
         }
+        if self.seal.is_none() && actions_would_compact(&self.actions, MAX_TOPIC_PAGE_ACTIONS) {
+            return Err("topic page actions exceed per-bucket cap".to_string());
+        }
         if self.approvals.len() > MAX_TOPIC_PAGE_APPROVALS {
             return Err("too many approvals on topic page".to_string());
         }
         if self.post_seal_actions.len() > MAX_POST_SEAL_ACTIONS {
             return Err("too many post-seal actions on topic page".to_string());
+        }
+        if actions_would_compact(&self.post_seal_actions, MAX_POST_SEAL_ACTIONS) {
+            return Err("post-seal actions exceed per-bucket cap".to_string());
         }
         if self.seal.is_none() {
             if !self.post_seal_actions.is_empty() {
@@ -989,6 +1014,18 @@ impl TopicPageStateV1 {
         }
 
         let view = self.board_view(params);
+        if self
+            .authority
+            .ownership
+            .transfers
+            .iter()
+            .any(|entry| !entry.succession_approvals.is_empty())
+        {
+            return Err(
+                "emergency succession transfers cannot be verified in topic contracts without the full board admin set"
+                    .to_string(),
+            );
+        }
         self.authority.ownership.verify(&view, board_params)?;
         if let Some(source) = &self.authority.source_configuration {
             verify_board_config_snapshot(
@@ -1015,6 +1052,9 @@ impl TopicPageStateV1 {
             }
         }
         for entry in &self.actions {
+            if entry.authority.is_some() {
+                return Err("sealed pre-seal actions cannot carry authority proofs".to_string());
+            }
             if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll) {
                 if self.is_purged(entry.action.target) {
                     if entry.action.payload != SealedBytes::public(Vec::new()) {
@@ -1107,8 +1147,17 @@ impl TopicPageStateV1 {
                 if mv.action.kind != TopicActionKind::Move || mv.action.target != topic_hdr.id() {
                     return Err("head_proof move_action must be a Move targeting part 0".to_string());
                 }
-                if mv.action.created_at < topic_hdr.created_at {
-                    return Err("head_proof move_action cannot predate part 0".to_string());
+                if mv.action.created_at < topic_hdr.created_at
+                    || mv.action.created_at == i64::MAX
+                {
+                    return Err("head_proof move_action timestamp is invalid".to_string());
+                }
+                if mv.action.generation == 0 || mv.action.generation == u64::MAX {
+                    return Err("head_proof move_action generation is out of range".to_string());
+                }
+                let mv_at = system_time_from_ms(mv.action.created_at);
+                if view.ownership.is_deactivated_at(&mv.action.signer, mv_at) {
+                    return Err("head_proof move_action signer was deactivated".to_string());
                 }
                 let mv_key = resolve_signer_key(
                     view,
@@ -1118,7 +1167,6 @@ impl TopicPageStateV1 {
                 )?;
                 verify_topic_struct_with_algs(&mv.action, &mv.signature, &mv_key, &required)
                     .map_err(|error| format!("invalid head_proof move_action signature: {error}"))?;
-                let mv_at = system_time_from_ms(mv.action.created_at);
                 let dest_payload = decode_move_snapshot(&mv.action.payload)?;
                 match &dest_payload {
                     MoveSnapshotPayload::Authorized(auth_snap) => {
@@ -1147,6 +1195,33 @@ impl TopicPageStateV1 {
                     }
                 }
                 let dest = dest_payload.snapshot();
+                let source_chain: Vec<SectionId> = if let Some(snap) = &proof.section_snapshot {
+                    if topic_hdr.section != Some(snap.snapshot.section) {
+                        return Err(
+                            "head_proof section_snapshot does not match part 0 header section"
+                                .to_string(),
+                        );
+                    }
+                    verify_authorized_section_snapshot(
+                        snap,
+                        topic_hdr.id(),
+                        &self.authority,
+                        view,
+                        board_params,
+                    )?;
+                    snap.snapshot.chain.clone()
+                } else {
+                    topic_hdr.section_chain.clone()
+                };
+                verify_moderation_authority(
+                    view,
+                    board_params,
+                    &mv.action.signer,
+                    ModerationPower::Move,
+                    &source_chain,
+                    mv.authority.as_deref(),
+                    mv_at,
+                )?;
                 verify_moderation_authority(
                     view,
                     board_params,
@@ -1209,8 +1284,17 @@ impl TopicPageStateV1 {
                     "head_proof post_pow_action must be a SetPostPow targeting part 0".to_string(),
                 );
             }
-            if pow_act.action.created_at < topic_hdr.created_at {
-                return Err("head_proof post_pow_action cannot predate part 0".to_string());
+            if pow_act.action.created_at < topic_hdr.created_at
+                || pow_act.action.created_at == i64::MAX
+            {
+                return Err("head_proof post_pow_action timestamp is invalid".to_string());
+            }
+            if pow_act.action.generation == 0 || pow_act.action.generation == u64::MAX {
+                return Err("head_proof post_pow_action generation is out of range".to_string());
+            }
+            let pow_at = system_time_from_ms(pow_act.action.created_at);
+            if view.ownership.is_deactivated_at(&pow_act.action.signer, pow_at) {
+                return Err("head_proof post_pow_action signer was deactivated".to_string());
             }
             let pow_key = resolve_signer_key(
                 view,
@@ -1228,16 +1312,25 @@ impl TopicPageStateV1 {
             if update.pow_bits > MAX_POST_POW_BITS {
                 return Err("head_proof post_pow_action exceeds maximum PoW".to_string());
             }
-            let pow_at = system_time_from_ms(pow_act.action.created_at);
             if pow_act.action.signer == topic_hdr.author {
+                if pow_act.authority.is_some() {
+                    return Err(
+                        "head_proof author post_pow_action cannot carry an authority proof"
+                            .to_string(),
+                    );
+                }
                 let owner_at = self.authority.ownership.owner_at(board_params, pow_at);
                 if pow_act.action.signer != owner_at
-                    && (is_member_banned(&self.authority, pow_act.action.signer, pow_act.action.created_at)
-                        || is_member_suspended(
-                            &self.authority,
-                            pow_act.action.signer,
-                            pow_act.action.created_at,
-                        ))
+                    && (is_participant_or_ancestor_banned(
+                        &self.authority,
+                        &self.participants,
+                        pow_act.action.signer,
+                        pow_act.action.created_at,
+                    ) || is_member_suspended(
+                        &self.authority,
+                        pow_act.action.signer,
+                        pow_act.action.created_at,
+                    ))
                 {
                     return Err("head_proof post_pow_action signer was banned or suspended".to_string());
                 }
@@ -1279,6 +1372,9 @@ impl TopicPageStateV1 {
         let creator = header.header.creator;
         let at_ms = header.header.created_at;
         let at = system_time_from_ms(at_ms);
+        if view.ownership.is_deactivated_at(&creator, at) {
+            return Err("a deactivated key cannot open a topic page".to_string());
+        }
         let policy = self.authority.policy();
         let policy_active = policy_applies_at(&policy, at_ms);
         if header.header.auto_moderated
@@ -1328,7 +1424,7 @@ impl TopicPageStateV1 {
         } else if let Some(proof) = self.head_proof.as_deref() {
             self.verify_head_proof(header, proof, view, board_params, params)?;
         }
-        if is_member_banned(&self.authority, creator, at_ms) {
+        if is_participant_or_ancestor_banned(&self.authority, &self.participants, creator, at_ms) {
             return Err("a banned member cannot open a topic page".to_string());
         }
         if is_member_suspended(&self.authority, creator, at_ms) {
@@ -1448,6 +1544,9 @@ impl TopicPageStateV1 {
         if entry.purged_id.is_some() || post.id() != *id {
             return Err("post id does not match its content".to_string());
         }
+        if post.created_at < 0 || post.created_at == i64::MAX {
+            return Err("post timestamp is out of range".to_string());
+        }
         if post.content.declared_len() > MAX_POST_BYTES
             || (policy_active && post.content.declared_len() > policy.max_post_size)
         {
@@ -1503,14 +1602,20 @@ impl TopicPageStateV1 {
         verify_topic_struct_with_algs(post, &entry.signature, &author_key, &required)
             .map_err(|error| format!("invalid post signature: {error}"))?;
 
-        let owner_at = self
-            .authority
-            .ownership
-            .owner_at(board_params, system_time_from_ms(post.created_at));
+        let post_at = system_time_from_ms(post.created_at);
+        if view.ownership.is_deactivated_at(&post.author, post_at) {
+            return Err("a deactivated key cannot post".to_string());
+        }
+        let owner_at = self.authority.ownership.owner_at(board_params, post_at);
         if post.author == owner_at {
             return Ok(());
         }
-        if is_member_banned(&self.authority, post.author, post.created_at) {
+        if is_participant_or_ancestor_banned(
+            &self.authority,
+            &self.participants,
+            post.author,
+            post.created_at,
+        ) {
             return Err("a banned member cannot post".to_string());
         }
         if is_member_suspended(&self.authority, post.author, post.created_at) {
@@ -1600,10 +1705,14 @@ impl TopicPageStateV1 {
         entry: &AuthorizedTopicActionV1,
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
+        params: &TopicParamsV1,
     ) -> Result<(), String> {
         let action = &entry.action;
-        if action.created_at < 0 {
-            return Err("action timestamp cannot be negative".to_string());
+        if action.created_at < 0 || action.created_at == i64::MAX {
+            return Err("action timestamp is out of range".to_string());
+        }
+        if action.generation == 0 || action.generation == u64::MAX {
+            return Err("action generation is out of range".to_string());
         }
         if matches!(
             action.kind,
@@ -1615,7 +1724,20 @@ impl TopicPageStateV1 {
         if !is_page_post_action_kind(action.kind) {
             return Err("topic-level actions belong on part 0".to_string());
         }
-        if action.payload.declared_len() > MAX_BODY_BYTES {
+        let policy = self.authority.policy();
+        let policy_active = policy_applies_at(&policy, action.created_at);
+        let max_payload_bytes = match action.kind {
+            TopicActionKind::Edit | TopicActionKind::EditPoll => {
+                let post_limit = if policy_active {
+                    policy.max_post_size.min(MAX_POST_BYTES)
+                } else {
+                    MAX_POST_BYTES
+                };
+                post_limit.saturating_add(1024)
+            }
+            _ => MAX_REACTION_PAYLOAD_BYTES,
+        };
+        if action.payload.declared_len() > max_payload_bytes {
             return Err("action payload is too large".to_string());
         }
         let target_post = self
@@ -1628,6 +1750,10 @@ impl TopicPageStateV1 {
         let target_author = target_post.post.author;
 
         let signer = action.signer;
+        let at = system_time_from_ms(action.created_at);
+        if view.ownership.is_deactivated_at(&signer, at) {
+            return Err("a deactivated key cannot perform topic actions".to_string());
+        }
         let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
         let required = view.required_sig_algs()?;
         verify_topic_struct_with_algs(action, &entry.signature, &key, &required)
@@ -1637,20 +1763,16 @@ impl TopicPageStateV1 {
             action.kind,
             TopicActionKind::React | TopicActionKind::Unreact | TopicActionKind::Vote
         ) {
-            if action.payload.declared_len() > MAX_REACTION_PAYLOAD_BYTES {
-                return Err("reaction or vote payload is too large".to_string());
+            if entry.authority.is_some() {
+                return Err("reactions and votes cannot carry an authority proof".to_string());
             }
-            let policy = self.authority.policy();
             if matches!(action.kind, TopicActionKind::React | TopicActionKind::Unreact)
-                && policy_applies_at(&policy, action.created_at)
+                && policy_active
                 && !policy.reactions_enabled
             {
                 return Err("reactions are disabled by the topic policy".to_string());
             }
-            let owner_at = self
-                .authority
-                .ownership
-                .owner_at(board_params, system_time_from_ms(action.created_at));
+            let owner_at = self.authority.ownership.owner_at(board_params, at);
             let is_member = signer == owner_at
                 || self
                     .participants
@@ -1659,10 +1781,24 @@ impl TopicPageStateV1 {
             if !is_member {
                 return Err("only a board member can react or vote".to_string());
             }
-            if is_member_banned(&self.authority, signer, action.created_at)
-                || is_member_suspended(&self.authority, signer, action.created_at)
-            {
-                return Err("a banned or suspended member cannot react or vote".to_string());
+            if signer != owner_at {
+                if is_participant_or_ancestor_banned(
+                    &self.authority,
+                    &self.participants,
+                    signer,
+                    action.created_at,
+                ) || is_member_suspended(&self.authority, signer, action.created_at)
+                {
+                    return Err("a banned or suspended member cannot react or vote".to_string());
+                }
+                let is_admin =
+                    is_owner_or_admin_at(view, board_params, &signer, action.created_at);
+                if policy_active && policy.read_only && !is_admin {
+                    return Err("the topic is read-only".to_string());
+                }
+                if !self.section_allows(signer, action.created_at, view, board_params, params) {
+                    return Err("the member cannot participate in this section".to_string());
+                }
             }
             return Ok(());
         }
@@ -1673,20 +1809,23 @@ impl TopicPageStateV1 {
                 TopicActionKind::Edit | TopicActionKind::Delete | TopicActionKind::EditPoll
             )
         {
-            let owner_at = self
-                .authority
-                .ownership
-                .owner_at(board_params, system_time_from_ms(action.created_at));
+            if entry.authority.is_some() {
+                return Err("author self-action cannot carry an authority proof".to_string());
+            }
+            let owner_at = self.authority.ownership.owner_at(board_params, at);
             if signer != owner_at
-                && (is_member_banned(&self.authority, signer, action.created_at)
-                    || is_member_suspended(&self.authority, signer, action.created_at))
+                && (is_participant_or_ancestor_banned(
+                    &self.authority,
+                    &self.participants,
+                    signer,
+                    action.created_at,
+                ) || is_member_suspended(&self.authority, signer, action.created_at))
             {
                 return Err("a banned or suspended member cannot modify posts".to_string());
             }
             return Ok(());
         }
 
-        let at = system_time_from_ms(action.created_at);
         if action.kind == TopicActionKind::Purge {
             verify_owner_or_admin(view, board_params, &signer, entry.authority.as_deref(), at)?;
             return Ok(());
@@ -1714,15 +1853,22 @@ impl TopicPageStateV1 {
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         let action = &entry.action;
-        if action.created_at < 0 {
-            return Err("post-seal action timestamp cannot be negative".to_string());
+        if action.created_at < 0 || action.created_at == i64::MAX {
+            return Err("post-seal action timestamp is out of range".to_string());
+        }
+        if action.generation == 0 || action.generation == u64::MAX {
+            return Err("post-seal action generation is out of range".to_string());
         }
         if matches!(action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
             && self.is_purged(action.target)
         {
             return Err("post-seal edit action targets a purged record".to_string());
         }
-        if action.payload.declared_len() > MAX_BODY_BYTES {
+        let max_payload_bytes = match action.kind {
+            TopicActionKind::Edit | TopicActionKind::EditPoll => MAX_POST_BYTES.saturating_add(1024),
+            _ => MAX_REACTION_PAYLOAD_BYTES,
+        };
+        if action.payload.declared_len() > max_payload_bytes {
             return Err("post-seal action payload is too large".to_string());
         }
         let target_post = self
@@ -1733,6 +1879,10 @@ impl TopicPageStateV1 {
             return Err("post-seal action timestamp cannot predate its target".to_string());
         }
         let signer = action.signer;
+        let at = system_time_from_ms(action.created_at);
+        if view.ownership.is_deactivated_at(&signer, at) {
+            return Err("a deactivated key cannot perform post-seal actions".to_string());
+        }
 
         let required = view.required_sig_algs()?;
         // Post author can edit/delete their own post on a sealed page using
@@ -1744,6 +1894,11 @@ impl TopicPageStateV1 {
                 TopicActionKind::Edit | TopicActionKind::Delete | TopicActionKind::EditPoll
             )
         {
+            if entry.authority.is_some() {
+                return Err(
+                    "post-seal author self-action cannot carry an authority proof".to_string(),
+                );
+            }
             let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())
                 .map_err(|_| "post-seal author action requires matching signer_key".to_string())?;
             verify_topic_struct_with_algs(action, &entry.signature, &key, &required)
@@ -1762,7 +1917,7 @@ impl TopicPageStateV1 {
             board_params,
             &signer,
             entry.authority.as_deref(),
-            system_time_from_ms(action.created_at),
+            at,
         )?;
         Ok(())
     }
@@ -1856,7 +2011,7 @@ impl TopicPageStateV1 {
         params: &TopicParamsV1,
         delta: &TopicPageDeltaV1,
         full_verify_follows: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, bool), String> {
         merge_owner_keys(
             &mut self.board_owner_keys,
             &delta.board_owner_keys,
@@ -1981,6 +2136,18 @@ impl TopicPageStateV1 {
                         // ignore its sealed content and keep our winning seal.
                         let board_params = params.board_parameters();
                         let view = self.board_view(params);
+                        if self
+                            .authority
+                            .ownership
+                            .transfers
+                            .iter()
+                            .any(|entry| !entry.succession_approvals.is_empty())
+                        {
+                            return Err(
+                                "emergency succession transfers cannot be verified in topic contracts without the full board admin set"
+                                    .to_string(),
+                            );
+                        }
                         self.authority.ownership.verify(&view, &board_params)?;
                         if let Some(source) = &self.authority.source_configuration {
                             verify_board_config_snapshot(
@@ -2082,7 +2249,7 @@ impl TopicPageStateV1 {
             }
             self.apply_purges();
             self.enforce_caps();
-            return Ok(replaced_seal);
+            return Ok((replaced_seal, false));
         }
 
         // Open page path (possibly transitioning to sealed in this delta).
@@ -2096,8 +2263,11 @@ impl TopicPageStateV1 {
         if let Some(authority) = &delta.authority {
             self.authority = merge_authority(&self.authority, authority);
         }
+        let mut participant_replaced = false;
         for participant in &delta.participants {
-            merge_participant(&mut self.participants, participant);
+            if merge_participant(&mut self.participants, participant) {
+                participant_replaced = true;
+            }
         }
         for trust in &delta.trust {
             merge_trust(&mut self.trust, trust);
@@ -2202,7 +2372,7 @@ impl TopicPageStateV1 {
                                 || actions_may_trim
                                 || !self.actions.contains(entry))
                         {
-                            self.verify_action_record(entry, &view, &board_params)?;
+                            self.verify_action_record(entry, &view, &board_params, params)?;
                         }
                     }
                     for entry in &delta.actions {
@@ -2239,7 +2409,7 @@ impl TopicPageStateV1 {
                             || actions_may_trim
                             || !self.actions.contains(entry)
                         {
-                            self.verify_action_record(entry, &view, &board_params)?;
+                            self.verify_action_record(entry, &view, &board_params, params)?;
                         }
                     }
                     for entry in &delta.posts {
@@ -2319,7 +2489,7 @@ impl TopicPageStateV1 {
             self.apply_purges();
             self.enforce_caps();
         }
-        Ok(just_sealed)
+        Ok((just_sealed, participant_replaced))
     }
 
     fn enforce_caps(&mut self) {
@@ -2490,9 +2660,10 @@ impl TopicPageStateV1 {
             || delta.board_owner_keys.is_some()
             || delta.authority.is_some();
         let mut next = self.clone();
-        let just_sealed = next.apply_delta_merge(params, delta, needs_full_verify)?;
+        let (just_sealed, participant_replaced) =
+            next.apply_delta_merge(params, delta, needs_full_verify)?;
         next.normalize();
-        if needs_full_verify {
+        if needs_full_verify || participant_replaced {
             next.verify(params)?;
         } else {
             next.verify_incremental(params, delta, just_sealed)?;
@@ -2658,7 +2829,17 @@ impl TopicPageStateV1 {
             participants,
             trust,
             posts: self.posts.keys().copied().collect(),
+            post_sig_ties: self
+                .posts
+                .iter()
+                .map(|(id, post)| (*id, hash_prefix_bytes(sig_tie_hash(&post.signature))))
+                .collect(),
             actions: self.actions.iter().map(AuthorizedTopicActionV1::id).collect(),
+            action_sig_ties: self
+                .actions
+                .iter()
+                .map(|a| (a.id(), hash_prefix_bytes(sig_tie_hash(&a.signature))))
+                .collect(),
             approvals,
             generation: self.generation.clone(),
             seal_hash: self.seal.as_ref().map(seal_summary_hash),
@@ -2666,6 +2847,11 @@ impl TopicPageStateV1 {
                 .post_seal_actions
                 .iter()
                 .map(AuthorizedTopicActionV1::id)
+                .collect(),
+            post_seal_action_sig_ties: self
+                .post_seal_actions
+                .iter()
+                .map(|a| (a.id(), hash_prefix_bytes(sig_tie_hash(&a.signature))))
                 .collect(),
             purged_targets,
         }
@@ -2708,9 +2894,25 @@ impl TopicPageStateV1 {
                     .approvals
                     .iter()
                     .any(|(t, peer_val)| my_approvals_summary.get(t) != Some(peer_val));
+                let post_sig_mismatch = self.posts.iter().any(|(id, post)| {
+                    summary
+                        .post_sig_ties
+                        .get(id)
+                        .is_some_and(|&tie| tie != hash_prefix_bytes(sig_tie_hash(&post.signature)))
+                });
+                let action_sig_mismatch = self.actions.iter().any(|action| {
+                    summary
+                        .action_sig_ties
+                        .get(&action.id())
+                        .is_some_and(|&tie| {
+                            tie != hash_prefix_bytes(sig_tie_hash(&action.signature))
+                        })
+                });
                 summary.seal_hash.is_some()
                     || self_has_unseen_purge
                     || approvals_conflict
+                    || post_sig_mismatch
+                    || action_sig_mismatch
                     || summary.posts.iter().any(|id| !self.posts.contains_key(id))
                     || summary
                         .purged_targets
@@ -2743,7 +2945,12 @@ impl TopicPageStateV1 {
                 }
             }
             for (id, post) in &self.posts {
-                if send_full_sealed_content || !summary.posts.contains(id) {
+                let sig_tie_better = !summary.purged_targets.contains(id)
+                    && summary
+                        .post_sig_ties
+                        .get(id)
+                        .is_some_and(|&tie| hash_prefix_bytes(sig_tie_hash(&post.signature)) < tie);
+                if send_full_sealed_content || !summary.posts.contains(id) || sig_tie_better {
                     delta.posts.push(post.clone());
                 }
             }
@@ -2759,7 +2966,15 @@ impl TopicPageStateV1 {
                 {
                     continue;
                 }
-                if send_full_sealed_content || !summary.actions.contains(&action.id()) {
+                let action_id = action.id();
+                let sig_tie_better = summary
+                    .action_sig_ties
+                    .get(&action_id)
+                    .is_some_and(|&tie| hash_prefix_bytes(sig_tie_hash(&action.signature)) < tie);
+                if send_full_sealed_content
+                    || !summary.actions.contains(&action_id)
+                    || sig_tie_better
+                {
                     delta.actions.push(action.clone());
                 }
             }
@@ -2792,7 +3007,12 @@ impl TopicPageStateV1 {
             {
                 continue;
             }
-            if !summary.post_seal_actions.contains(&action.id()) {
+            let action_id = action.id();
+            let sig_tie_better = summary
+                .post_seal_action_sig_ties
+                .get(&action_id)
+                .is_some_and(|&tie| hash_prefix_bytes(sig_tie_hash(&action.signature)) < tie);
+            if !summary.post_seal_actions.contains(&action_id) || sig_tie_better {
                 delta.post_seal_actions.push(action.clone());
             }
         }
@@ -2820,7 +3040,7 @@ impl TopicPageStateV1 {
     }
 
     pub fn is_banned_member(&self, member: MemberId, at_ms: i64) -> bool {
-        is_member_banned(&self.authority, member, at_ms)
+        is_participant_or_ancestor_banned(&self.authority, &self.participants, member, at_ms)
     }
 
     pub fn is_suspended_member(&self, member: MemberId, at_ms: i64) -> bool {

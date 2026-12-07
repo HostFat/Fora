@@ -125,6 +125,9 @@ impl TopicHeaderV1 {
                 "header author key must include Ed25519 and ML-DSA-65 verifying keys".to_string(),
             );
         }
+        if self.created_at < 0 || self.created_at == i64::MAX {
+            return Err("topic header timestamp is out of range".to_string());
+        }
         if self.title.declared_len() > MAX_TITLE_BYTES {
             return Err("topic title is too large".to_string());
         }
@@ -1130,8 +1133,12 @@ pub struct TopicStateSummaryV1 {
     pub trust: BTreeMap<MemberId, (u64, bool, u64)>,
     #[serde(default)]
     pub posts: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_sig_ties: BTreeMap<MessageId, u64>,
     #[serde(default)]
     pub actions: BTreeSet<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub action_sig_ties: BTreeMap<[u8; 32], u64>,
     #[serde(default)]
     pub approvals: BTreeMap<MessageId, (u64, bool, u64)>,
     #[serde(default)]
@@ -1153,7 +1160,9 @@ impl Default for TopicStateSummaryV1 {
             participants: BTreeMap::new(),
             trust: BTreeMap::new(),
             posts: BTreeSet::new(),
+            post_sig_ties: BTreeMap::new(),
             actions: BTreeSet::new(),
+            action_sig_ties: BTreeMap::new(),
             approvals: BTreeMap::new(),
             generation: TopicGenerationV1::default(),
             posts_seal_hash: None,

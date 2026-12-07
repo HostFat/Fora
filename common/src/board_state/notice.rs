@@ -55,6 +55,9 @@ impl BoardNoticeV1 {
         if self.version == 0 {
             return Err("Board notice version must be >= 1".to_string());
         }
+        if self.version == u64::MAX {
+            return Err("Board notice version cannot be u64::MAX".to_string());
+        }
         if self.text.declared_len() > MAX_BOARD_NOTICE_BYTES {
             return Err(format!(
                 "Board notice length {} exceeds maximum {}",
@@ -133,8 +136,29 @@ impl AuthorizedBoardNoticeV1 {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    fn rank(&self) -> (u64, Reverse<[u8; 32]>) {
-        (self.notice.version, Reverse(sig_tie_hash(&self.signature)))
+    fn rank_in(
+        &self,
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> (bool, u32, u64, Reverse<[u8; 32]>) {
+        let signer = self.signer_id(parameters);
+        let active_editor = !state.ownership.is_deactivated_now(&signer)
+            && (signer == state.ownership.current_owner(parameters)
+                || state
+                    .admin
+                    .admins
+                    .iter()
+                    .any(|a| a.admin.id() == signer && a.admin.can_edit_news));
+        let epoch = state
+            .ownership
+            .epoch_at(self.notice.updated_at)
+            .min(u32::MAX as usize) as u32;
+        (
+            active_editor,
+            epoch,
+            self.notice.version,
+            Reverse(sig_tie_hash(&self.signature)),
+        )
     }
 }
 
@@ -313,8 +337,9 @@ impl ComposableState for OptionalBoardNoticeV1 {
         match old_state_summary {
             None => Some(self.clone()),
             Some(peer) => {
-                let peer_rank = (peer.version, Reverse(peer.sig_tie_hash));
-                if mine.rank() > peer_rank {
+                if mine.notice.version != peer.version
+                    || sig_tie_hash(&mine.signature) != peer.sig_tie_hash
+                {
                     Some(self.clone())
                 } else {
                     None
@@ -335,7 +360,10 @@ impl ComposableState for OptionalBoardNoticeV1 {
         Self::verify_entry(incoming, parent_state, parameters)?;
         let take = match &self.0 {
             None => true,
-            Some(current) => incoming.rank() > current.rank(),
+            Some(current) => {
+                incoming.rank_in(parent_state, parameters)
+                    > current.rank_in(parent_state, parameters)
+            }
         };
         if take {
             self.0 = Some(incoming.clone());

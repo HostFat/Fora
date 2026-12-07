@@ -58,15 +58,20 @@ pub(crate) fn is_owner_or_admin_at(
     if view.ownership.is_deactivated_at(member, at) {
         return false;
     }
-    view.admin.revoked.iter().any(|rev| {
-        rev.id() == *member
-            && rev.revocation.signed_at != SystemTime::UNIX_EPOCH
-            && system_time_ms(rev.revocation.signed_at) > at_ms
-            && rev
-                .revocation
-                .appointed_at
-                .is_none_or(|appointed| system_time_ms(appointed) <= at_ms)
-    })
+    if at != SystemTime::UNIX_EPOCH
+        && view.admin.revoked.iter().any(|rev| {
+            rev.id() == *member
+                && rev.revocation.signed_at != SystemTime::UNIX_EPOCH
+                && system_time_ms(rev.revocation.signed_at) > at_ms
+                && rev
+                    .revocation
+                    .appointed_at
+                    .is_some_and(|appointed| system_time_ms(appointed) <= at_ms)
+        })
+    {
+        return true;
+    }
+    false
 }
 
 /// Whether `role` was active (not yet deleted) at `at_ms`.
@@ -151,6 +156,8 @@ pub(crate) fn build_board_view(
     };
     let config_sig = if let Some(src) = &authority.source_configuration {
         configuration.required_sig_algs = src.configuration.required_sig_algs.clone();
+        configuration.succession_timelock_secs = src.configuration.succession_timelock_secs;
+        configuration.updated_at = src.configuration.updated_at;
         src.signature.clone()
     } else {
         dummy_view_config_sig()
@@ -219,6 +226,9 @@ pub(crate) fn verify_participant_record(
     required: &[AlgId],
 ) -> Result<(), String> {
     let record = &participant.record;
+    if record.joined_at < 0 || record.joined_at == i64::MAX {
+        return Err("participant joined_at timestamp is out of range".to_string());
+    }
     if record.member_id != MemberId::from(&record.member_vk) {
         return Err("participant id does not match its key".to_string());
     }
@@ -417,9 +427,18 @@ pub(crate) fn verify_participant_certificate(
     {
         return Err("member verifying key must include Ed25519 and ML-DSA-65".to_string());
     }
+    if view
+        .ownership
+        .is_deactivated_at(&member.id(), system_time_from_ms(joined_at))
+    {
+        return Err("the participant key was deactivated before joining".to_string());
+    }
     let join_cfg = resolve_join_configuration(authority, view, certificate, board_params, owner_id)?;
 
     if certificate.token.is_some() || certificate.join_proof.is_some() {
+        if !certificate.chain.is_empty() {
+            return Err("a token join cannot carry an unused invite chain".to_string());
+        }
         let token = certificate
             .token
             .as_ref()
@@ -494,6 +513,9 @@ pub(crate) fn verify_participant_certificate(
 
     if member.invited_by == member.id() {
         if let Some(open_join) = &member.open_join {
+            if !certificate.chain.is_empty() {
+                return Err("an open join cannot carry an unused invite chain".to_string());
+            }
             certificate
                 .member
                 .verify_signature_with_algs(&member.member_vk, &required)
@@ -529,12 +551,15 @@ pub(crate) fn verify_participant_certificate(
     }
 
     // Invite chain up to the owner.
+    if certificate.chain.len() > MAX_JOIN_DEPTH {
+        return Err("the invite chain is too deep".to_string());
+    }
     let founding_owner_key = view.founding_owner_keys(board_params)?;
     let mut current = &certificate.member;
     let mut seen = HashSet::new();
-    let current_owner = authority
-        .ownership
-        .owner_at(board_params, system_time_from_ms(joined_at));
+    let mut used_chain_ids = HashSet::new();
+    let joined_at_time = system_time_from_ms(joined_at);
+    let current_owner = authority.ownership.owner_at(board_params, joined_at_time);
     let mut chain_verified = false;
     for _ in 0..MAX_JOIN_DEPTH {
         let current_member = &current.member;
@@ -576,6 +601,27 @@ pub(crate) fn verify_participant_certificate(
             .iter()
             .find(|candidate| candidate.member.id() == inviter)
             .ok_or("the invite chain is incomplete")?;
+        let parent_id = parent.member.id();
+        if is_member_banned(authority, parent_id, joined_at) {
+            return Err("an ancestor in the invite chain was banned".to_string());
+        }
+        if view.ownership.is_deactivated_at(&parent_id, joined_at_time) {
+            return Err("an ancestor in the invite chain was deactivated".to_string());
+        }
+        if let Some(cred) = &parent.member.open_join {
+            let verified = cred.verify_against_policy(&parent_id, 0, None, false)?;
+            if let Some(gk) = &verified.ghostkey {
+                if is_ghostkey_banned(authority, &gk.fingerprint, parent_id, joined_at) {
+                    return Err("an ancestor GhostKey in the invite chain is banned".to_string());
+                }
+            }
+            if let Some(vpk) = &verified.viso_pk {
+                if is_viso_pk_banned(authority, vpk, parent_id, joined_at) {
+                    return Err("an ancestor Viso identity in the invite chain is banned".to_string());
+                }
+            }
+        }
+        used_chain_ids.insert(parent_id);
         current
             .verify_signature_with_algs(&parent.member.member_vk, &required)
             .map_err(|error| format!("invalid invite chain signature: {error}"))?;
@@ -583,6 +629,9 @@ pub(crate) fn verify_participant_certificate(
     }
     if !chain_verified {
         return Err("the invite chain is too deep".to_string());
+    }
+    if certificate.chain.len() != used_chain_ids.len() {
+        return Err("the invite chain contains unused or duplicate entries".to_string());
     }
     verify_invite_join_credential(authority, member, joined_at, join_cfg, false)?;
     Ok(())
@@ -727,6 +776,17 @@ pub(crate) fn verify_authority_records(
     board_params: &ChatBoardParametersV1,
     params: &TopicParamsV1,
 ) -> Result<(), String> {
+    if authority
+        .ownership
+        .transfers
+        .iter()
+        .any(|entry| !entry.succession_approvals.is_empty())
+    {
+        return Err(
+            "emergency succession transfers cannot be verified in topic contracts without the full board admin set"
+                .to_string(),
+        );
+    }
     authority.ownership.verify(view, board_params)?;
     authority.admins.verify(view, board_params)?;
     authority.roles.verify(view, board_params)?;
@@ -997,6 +1057,47 @@ pub(crate) fn is_viso_pk_banned(
                 true
             }
         })
+}
+
+pub(crate) fn is_participant_or_ancestor_banned(
+    authority: &TopicAuthorityV1,
+    participants: &[AuthorizedParticipantV1],
+    member: MemberId,
+    at_ms: i64,
+) -> bool {
+    if is_member_banned(authority, member, at_ms) {
+        return true;
+    }
+    let Some(participant) = participants.iter().find(|p| p.record.member_id == member) else {
+        return false;
+    };
+    let cert = &participant.record.certificate;
+    let check_open_join = |m: &fora_core::board_state::member::Member, id: MemberId| -> bool {
+        let Some(oj) = &m.open_join else {
+            return false;
+        };
+        if let Some(fp) = oj.ghostkey_fingerprint_if_valid() {
+            if is_ghostkey_banned(authority, &fp, id, at_ms) {
+                return true;
+            }
+        }
+        if let Some(vpk) = oj.viso_pk() {
+            if is_viso_pk_banned(authority, &vpk, id, at_ms) {
+                return true;
+            }
+        }
+        false
+    };
+    if check_open_join(&cert.member.member, member) {
+        return true;
+    }
+    for anc in &cert.chain {
+        let anc_id = anc.member.id();
+        if is_member_banned(authority, anc_id, at_ms) || check_open_join(&anc.member, anc_id) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Verify and cache per `MemberId` whether a participant carries a valid GhostKey
@@ -1594,23 +1695,48 @@ pub(crate) fn merge_suspensions(left: &SuspensionsV1, right: &SuspensionsV1) -> 
     }
 }
 
+fn participant_has_ghostkey(p: &AuthorizedParticipantV1) -> bool {
+    p.record
+        .certificate
+        .member
+        .member
+        .open_join
+        .as_ref()
+        .and_then(|oj| oj.ghostkey.as_ref())
+        .is_some()
+}
+
 pub(crate) fn merge_participant(
     participants: &mut Vec<AuthorizedParticipantV1>,
     incoming: &AuthorizedParticipantV1,
-) {
+) -> bool {
     if let Some(existing) = participants
         .iter_mut()
         .find(|entry| entry.record.member_id == incoming.record.member_id)
     {
-        if incoming.record.joined_at < existing.record.joined_at
-            || (incoming.record.joined_at == existing.record.joined_at
-                && (incoming.hash(), value_hash(incoming))
-                    < (existing.hash(), value_hash(existing)))
-        {
-            *existing = incoming.clone();
+        if existing == incoming {
+            return false;
         }
+        let incoming_key = (
+            !participant_has_ghostkey(incoming),
+            incoming.record.joined_at,
+            incoming.hash(),
+            value_hash(incoming),
+        );
+        let existing_key = (
+            !participant_has_ghostkey(existing),
+            existing.record.joined_at,
+            existing.hash(),
+            value_hash(existing),
+        );
+        if incoming_key < existing_key {
+            *existing = incoming.clone();
+            return true;
+        }
+        false
     } else {
         participants.push(incoming.clone());
+        false
     }
 }
 
@@ -1620,9 +1746,19 @@ pub(crate) fn merge_action(
 ) {
     let id = incoming.id();
     if let Some(existing) = actions.iter_mut().find(|entry| entry.id() == id) {
-        if (sig_tie_hash(&incoming.signature), value_hash(incoming))
-            < (sig_tie_hash(&existing.signature), value_hash(existing))
-        {
+        let incoming_key = (
+            incoming.authority.is_some(),
+            incoming.signer_key.is_some(),
+            sig_tie_hash(&incoming.signature),
+            value_hash(incoming),
+        );
+        let existing_key = (
+            existing.authority.is_some(),
+            existing.signer_key.is_some(),
+            sig_tie_hash(&existing.signature),
+            value_hash(existing),
+        );
+        if incoming_key < existing_key {
             *existing = incoming.clone();
         }
     } else {
@@ -1876,7 +2012,7 @@ pub(crate) fn enforce_participants_cap(
     participants.truncate(max_participants);
 }
 
-const MAX_EDITS_PER_TARGET: usize = 16;
+const MAX_EDITS_PER_TARGET: usize = 4;
 const MAX_POW_UPDATES_PER_TARGET: usize = 16;
 const MAX_MOVES_PER_TARGET: usize = 16;
 const MAX_REACTIONS_PER_MEMBER_TARGET: usize = 16;
@@ -1974,7 +2110,10 @@ pub(crate) fn enforce_actions_cap(
             match bucket {
                 ActionBucket::PowUpdates(_) => {
                     list.compact_sort_by_cached_key(|a| {
+                        let is_mod_override =
+                            target_authors.get(&a.action.target) != Some(&a.action.signer);
                         (
+                            std::cmp::Reverse(is_mod_override),
                             std::cmp::Reverse(a.action.created_at),
                             std::cmp::Reverse(a.action.generation),
                             a.id(),
@@ -2067,7 +2206,13 @@ pub(crate) fn verify_close_proof_authority(
         return Err("topic close proof next_part is invalid".to_string());
     }
     let signer = proof.close.signer;
+    if at_ms < 0 || at_ms == i64::MAX {
+        return Err("topic close timestamp is out of range".to_string());
+    }
     let at = system_time_from_ms(at_ms);
+    if view.ownership.is_deactivated_at(&signer, at) {
+        return Err("a deactivated key cannot close a topic part".to_string());
+    }
     let owner_at = authority.ownership.owner_at(board_params, at);
     if signer == owner_at {
         let owner_key = authority.ownership.owner_key_at(view, board_params, at)?;
@@ -2086,7 +2231,9 @@ pub(crate) fn verify_close_proof_authority(
     if participant.record.member_vk != proof.signer_key {
         return Err("topic close signer key does not match participant".to_string());
     }
-    if is_member_banned(authority, signer, at_ms) || is_member_suspended(authority, signer, at_ms) {
+    if is_participant_or_ancestor_banned(authority, participants, signer, at_ms)
+        || is_member_suspended(authority, signer, at_ms)
+    {
         return Err("a banned or suspended member cannot close a topic part".to_string());
     }
     Ok(())
@@ -2203,8 +2350,11 @@ pub(crate) fn verify_trust_records(
         if !participant_ids.contains(&entry.trust.member_id) {
             return Err("trust targets a non-participant".to_string());
         }
-        if entry.trust.generation == 0 {
-            return Err("trust generation must be positive".to_string());
+        if entry.trust.generation == 0 || entry.trust.generation == u64::MAX {
+            return Err("trust generation is out of range".to_string());
+        }
+        if entry.trust.created_at < 0 || entry.trust.created_at == i64::MAX {
+            return Err("trust timestamp is out of range".to_string());
         }
         let signer = entry.trust.signed_by;
         let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
@@ -2235,8 +2385,11 @@ pub(crate) fn verify_approval_record_common(
     if !target_exists {
         return Err("approval targets a missing post".to_string());
     }
-    if approval.generation == 0 {
-        return Err("approval generation must be positive".to_string());
+    if approval.generation == 0 || approval.generation == u64::MAX {
+        return Err("approval generation is out of range".to_string());
+    }
+    if approval.created_at < 0 || approval.created_at == i64::MAX {
+        return Err("approval timestamp is out of range".to_string());
     }
     if let Some(scope) = approval.scope {
         if !section_chain.contains(&scope) {

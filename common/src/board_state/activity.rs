@@ -123,6 +123,14 @@ impl ActivityEntryV1 {
         if self.activity.activity.generation == 0 {
             return Err("activity generation must be positive".to_string());
         }
+        if self.activity.activity.generation == u64::MAX {
+            return Err("activity generation cannot be u64::MAX".to_string());
+        }
+        if self.activity.activity.last_activity < 0
+            || self.activity.activity.last_activity == i64::MAX
+        {
+            return Err("activity timestamp is out of range".to_string());
+        }
         if self.activity.activity.reply_count > MAX_ACTIVITY_COUNT {
             return Err("activity reply count is out of range".to_string());
         }
@@ -211,6 +219,7 @@ impl ActivityStateV1 {
             }
         }
         self.owner_keys = next_owner_keys;
+        let owner_id = MemberId::from(&params.owner);
         for entry in &delta.entries {
             match self
                 .entries
@@ -218,11 +227,19 @@ impl ActivityStateV1 {
                 .find(|existing| existing.key() == entry.key())
             {
                 Some(existing) => {
-                    let take = entry.version_tuple() > existing.version_tuple()
-                        || (entry.version_tuple() == existing.version_tuple()
-                            && sig_tie_hash(&entry.activity.signature)
-                                < sig_tie_hash(&existing.activity.signature));
-                    if take {
+                    let inc_owner = entry.activity.signer == Some(owner_id);
+                    let cur_owner = existing.activity.signer == Some(owner_id);
+                    let inc_rank = (
+                        inc_owner,
+                        entry.version_tuple(),
+                        std::cmp::Reverse(sig_tie_hash(&entry.activity.signature)),
+                    );
+                    let cur_rank = (
+                        cur_owner,
+                        existing.version_tuple(),
+                        std::cmp::Reverse(sig_tie_hash(&existing.activity.signature)),
+                    );
+                    if inc_rank > cur_rank {
                         *existing = entry.clone();
                     }
                 }
@@ -344,6 +361,7 @@ impl ActivityStateV1 {
     }
 
     fn normalize(&mut self, params: &ActivityParametersV1) {
+        let owner_id = MemberId::from(&params.owner);
         self.entries.compact_sort_by(|left, right| {
             right
                 .activity
@@ -353,7 +371,6 @@ impl ActivityStateV1 {
                 .then_with(|| left.topic_id.cmp(&right.topic_id))
                 .then_with(|| left.part.cmp(&right.part))
         });
-        let owner_id = MemberId::from(&params.owner);
         let mut per_author: BTreeMap<MemberId, usize> = BTreeMap::new();
         self.entries.retain(|entry| {
             let Some(signer) = entry.activity.signer else {
@@ -369,7 +386,35 @@ impl ActivityStateV1 {
             *count += 1;
             true
         });
-        self.entries.truncate(MAX_ACTIVITY_ENTRIES);
+        if self.entries.len() > MAX_ACTIVITY_ENTRIES {
+            // Protect owner-signed entries from eviction by non-owner spam.
+            self.entries.compact_sort_by(|left, right| {
+                let left_owner = left.activity.signer == Some(owner_id);
+                let right_owner = right.activity.signer == Some(owner_id);
+                right_owner
+                    .cmp(&left_owner)
+                    .then_with(|| {
+                        right
+                            .activity
+                            .activity
+                            .last_activity
+                            .cmp(&left.activity.activity.last_activity)
+                    })
+                    .then_with(|| left.topic_id.cmp(&right.topic_id))
+                    .then_with(|| left.part.cmp(&right.part))
+            });
+            self.entries.truncate(MAX_ACTIVITY_ENTRIES);
+            // Restore canonical ordering expected by `verify()`.
+            self.entries.compact_sort_by(|left, right| {
+                right
+                    .activity
+                    .activity
+                    .last_activity
+                    .cmp(&left.activity.activity.last_activity)
+                    .then_with(|| left.topic_id.cmp(&right.topic_id))
+                    .then_with(|| left.part.cmp(&right.part))
+            });
+        }
     }
 
     pub fn merged_with(

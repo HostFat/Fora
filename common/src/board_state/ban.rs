@@ -895,7 +895,6 @@ impl BansV1 {
         parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
     ) {
-        let owner_id = parameters.owner_id();
         let current_owner = parent_state.ownership.current_owner(parameters);
         let max_bans = parent_state.configuration.configuration.max_user_bans;
 
@@ -912,7 +911,7 @@ impl BansV1 {
         let mut to_remove = self.0.len() - max_bans;
         let mut kept = Vec::with_capacity(max_bans.min(self.0.len()));
         for ban in std::mem::take(&mut self.0) {
-            if to_remove > 0 && ban.banned_by != owner_id && ban.banned_by != current_owner {
+            if to_remove > 0 && ban.banned_by != current_owner {
                 to_remove -= 1;
                 continue;
             }
@@ -1169,6 +1168,18 @@ fn verify_revocation(
         .owner_at(parameters, entry.revocation.revoked_at)
     {
         return Err("Only the board owner can lift a ban".to_string());
+    }
+    // Prevent a deposed former owner from backdating a revocation before the
+    // target ban was issued by a later owner.
+    if let Some(target_ban) = state
+        .bans
+        .0
+        .iter()
+        .find(|b| b.id() == entry.revocation.ban_id)
+    {
+        if entry.revocation.revoked_at < target_ban.ban.banned_at {
+            return Err("Ban revocation timestamp cannot predate the ban itself".to_string());
+        }
     }
     Ok(())
 }
