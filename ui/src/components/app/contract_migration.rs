@@ -1150,3 +1150,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod golden_cbor_tests;
