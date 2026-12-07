@@ -26,6 +26,8 @@ param(
     [switch]$Production,
     # Use the fastest wasm-dev profile (opt-level 1, no LTO) for rapid local UI iteration.
     [switch]$DevBuild,
+    # Skip rebuilding the UI WASM with dx and reuse the existing built bundle in $TargetDir.
+    [switch]$SkipBuild,
     # Do not touch ui/build.rs (skips forcing a UI relink when sources are unchanged).
     [switch]$SkipBuildStamp,
     # Do nothing when no source is newer than the last built bundle.
@@ -49,6 +51,13 @@ param(
     # Force republishing the separate contracts web-container even when the
     # 13 contract WASM hashes have not changed.
     [switch]$PublishContractsContainer,
+    # Keep fora-ui_bg-*.wasm inside the main UI web-container instead of
+    # splitting it across immutable ~0.85 MiB chunk web-containers.
+    [switch]$InlineUiWasm,
+    # Number of chunks to split fora-ui_bg-*.wasm into when chunked mode is active.
+    [int]$UiWasmChunkCount = 3,
+    # Force republishing UI WASM chunks even when the compiled UI WASM hash matches cache.
+    [switch]$PublishUiChunks,
     [string]$StateDir = $(
         $cfgRoot = if ($env:APPDATA) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
         Join-Path $cfgRoot 'fora'
@@ -479,30 +488,34 @@ if (-not $InlineAllContracts) {
     $env:CONTRACTS_WEB_CONTAINER_ID = ''
 }
 
-Write-Host "Building UI with profile $buildProfile (first run is a full build, later runs are incremental)..."
-$buildTimer = [System.Diagnostics.Stopwatch]::StartNew()
-# Touch the build script so Cargo embeds the current commit and build time even
-# when only the version or a commit changed and no source file has a newer
-# timestamp. Without this, dx reuses the previous wasm and About shows stale
-# build details.
-if (-not $SkipBuildStamp) {
-    (Get-Item (Join-Path $repoRoot 'ui\build.rs')).LastWriteTime = Get-Date
-}
-# DWARF debug info is on by default in dx and roughly doubles the wasm. The
-# published bundle does not need it. dx sets itself as RUSTC_WORKSPACE_WRAPPER;
-# sccache rejects wrapping dx-fast-deploy.exe as a compiler, so clear it here.
-$savedRustcWrapper = $env:RUSTC_WRAPPER
-Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
-if ($Production) {
-    & $dx build --package fora-ui --base-path "/v1/contract/web/$contractId/" --release --debug-symbols false
+if (-not $SkipBuild) {
+    Write-Host "Building UI with profile $buildProfile (first run is a full build, later runs are incremental)..."
+    $buildTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    # Touch the build script so Cargo embeds the current commit and build time even
+    # when only the version or a commit changed and no source file has a newer
+    # timestamp. Without this, dx reuses the previous wasm and About shows stale
+    # build details.
+    if (-not $SkipBuildStamp) {
+        (Get-Item (Join-Path $repoRoot 'ui\build.rs')).LastWriteTime = Get-Date
+    }
+    # DWARF debug info is on by default in dx and roughly doubles the wasm. The
+    # published bundle does not need it. dx sets itself as RUSTC_WORKSPACE_WRAPPER;
+    # sccache rejects wrapping dx-fast-deploy.exe as a compiler, so clear it here.
+    $savedRustcWrapper = $env:RUSTC_WRAPPER
+    Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
+    if ($Production) {
+        & $dx build --package fora-ui --base-path "/v1/contract/web/$contractId/" --release --debug-symbols false
+    } else {
+        & $dx build --package fora-ui --base-path "/v1/contract/web/$contractId/" --profile $buildProfile --debug-symbols false
+    }
+    $dxExit = $LASTEXITCODE
+    if ($savedRustcWrapper) { $env:RUSTC_WRAPPER = $savedRustcWrapper }
+    if ($dxExit -ne 0) { throw "dx build failed." }
+    $buildTimer.Stop()
+    Write-Host ("Build finished in {0:n1}s" -f $buildTimer.Elapsed.TotalSeconds)
 } else {
-    & $dx build --package fora-ui --base-path "/v1/contract/web/$contractId/" --profile $buildProfile --debug-symbols false
+    Write-Host "Skipping UI build (-SkipBuild); reusing existing $buildProfile bundle in $TargetDir."
 }
-$dxExit = $LASTEXITCODE
-if ($savedRustcWrapper) { $env:RUSTC_WRAPPER = $savedRustcWrapper }
-if ($dxExit -ne 0) { throw "dx build failed." }
-$buildTimer.Stop()
-Write-Host ("Build finished in {0:n1}s" -f $buildTimer.Elapsed.TotalSeconds)
 
 # dx writes <target>/dx/fora-ui/<profile>/web/public.
 $candidatePublicDirs = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
@@ -522,16 +535,27 @@ if (-not $publicDir) {
 Write-Host "Bundle: $($publicDir.FullName)"
 
 # dx leaves the hashed JS/wasm/css of every earlier build in assets/. Remove the
-# ones index.html does not load: the archive would otherwise carry dozens of
-# multi-megabyte wasm files.
+# ones index.html (and the compiled WASM) do not load: the archive would
+# otherwise carry dozens of multi-megabyte wasm and stale css files.
 $assetsDir = Join-Path $publicDir.FullName 'assets'
 $indexHtml = Get-Content (Join-Path $publicDir.FullName 'index.html') -Raw
 $currentJs = [regex]::Match($indexHtml, 'assets/(fora-ui-[A-Za-z0-9]+\.js)').Groups[1].Value
 $currentCss = [regex]::Match($indexHtml, 'assets/(styles-[A-Za-z0-9]+\.css)').Groups[1].Value
+$currentWasm = ''
 if ($currentJs) {
     $currentJsPath = Join-Path $assetsDir $currentJs
     $jsText = Get-Content $currentJsPath -Raw
     $currentWasm = [regex]::Match($jsText, 'fora-ui_bg-[A-Za-z0-9]+\.wasm').Value
+    # Dioxus 0.7 loads asset!("/assets/styles.css") from WASM rather than index.html,
+    # so extract the active hashed stylesheet name from the current WASM when absent in HTML.
+    if (-not $currentCss -and $currentWasm) {
+        $currentWasmPath = Join-Path $assetsDir $currentWasm
+        if (Test-Path $currentWasmPath) {
+            $wasmAscii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($currentWasmPath))
+            $cssMatch = [regex]::Match($wasmAscii, 'styles-dxh[a-f0-9]+\.css')
+            if ($cssMatch.Success) { $currentCss = $cssMatch.Value }
+        }
+    }
     $stale = Get-ChildItem $assetsDir -File | Where-Object {
         ($_.Name -like 'fora-ui-*.js' -and $_.Name -ne $currentJs) -or
         ($currentWasm -and $_.Name -like 'fora-ui_bg-*.wasm' -and $_.Name -ne $currentWasm) -or
@@ -540,7 +564,7 @@ if ($currentJs) {
     if ($stale) {
         $freed = ($stale | Measure-Object Length -Sum).Sum
         $stale | Remove-Item -Force
-        Write-Host ("Removed {0} stale bundle files ({1:n0} MB)." -f $stale.Count, ($freed / 1MB))
+        Write-Host ("Removed {0} stale bundle files ({1:n2} MiB)." -f $stale.Count, ($freed / 1MB))
     }
 }
 
@@ -564,11 +588,143 @@ if (-not $InlineAllContracts -and $contractsContractId) {
 # after sleep/reconnect without downloading the full web-container state.
 Set-Content -Path (Join-Path $publicDir.FullName 'version.txt') -Value "$chosenVersion" -NoNewline -Encoding ascii
 
+# Stage the final UI archive in a temporary directory so $publicDir remains
+# intact for incremental checks or switching between chunked and inline modes.
+$uiArchiveSourceDir = $publicDir.FullName
+$uiStageDir = $null
+if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $currentWasm) {
+    $currentWasmPath = Join-Path $assetsDir $currentWasm
+    if (-not (Test-Path $currentWasmPath)) {
+        throw "Expected UI WASM at $currentWasmPath but it was not found."
+    }
+
+    $wasmBytes = [IO.File]::ReadAllBytes($currentWasmPath)
+    $wasmTotalBytes = $wasmBytes.Length
+    $wasmSha256 = (Get-FileHash -Path $currentWasmPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $chunksCacheDir = Join-Path $StateDir 'ui-wasm-chunks'
+    $chunksManifestPath = Join-Path $chunksCacheDir 'manifest.json'
+    New-Item -ItemType Directory -Force $chunksCacheDir | Out-Null
+
+    $chunkMetaList = $null
+    if (-not $PublishUiChunks -and (Test-Path $chunksManifestPath)) {
+        try {
+            $cached = Get-Content $chunksManifestPath -Raw | ConvertFrom-Json
+            if ($cached.wasm_sha256 -eq $wasmSha256 -and
+                [int]$cached.wasm_size -eq $wasmTotalBytes -and
+                $cached.chunks.Count -eq $UiWasmChunkCount) {
+                $chunkMetaList = @($cached.chunks)
+                Write-Host ("Reusing {0} cached immutable UI WASM chunks for sha256={1}..." -f $UiWasmChunkCount, $wasmSha256.Substring(0, 12))
+            }
+        } catch {
+            Write-Warning "Failed to read cached UI WASM chunk manifest; republishing chunks."
+        }
+    }
+
+    if (-not $chunkMetaList) {
+        $chunkMetaList = @()
+        $chunkSize = [int][Math]::Ceiling($wasmTotalBytes / $UiWasmChunkCount)
+        Write-Host ("Splitting {0} ({1:n2} MiB raw) into {2} immutable Freenet web-containers..." -f $currentWasm, ($wasmTotalBytes / 1MB), $UiWasmChunkCount)
+        for ($i = 0; $i -lt $UiWasmChunkCount; $i++) {
+            $offset = $i * $chunkSize
+            $len = [Math]::Min($chunkSize, $wasmTotalBytes - $offset)
+            $slice = New-Object byte[] $len
+            [Array]::Copy($wasmBytes, $offset, $slice, 0, $len)
+
+            $chunkWorkDir = Join-Path $tempDir ("fora-ui-chunk-$i-" + [Guid]::NewGuid().ToString('N'))
+            $chunkContentDir = Join-Path $chunkWorkDir 'content'
+            New-Item -ItemType Directory -Force $chunkContentDir | Out-Null
+            try {
+                $partPath = Join-Path $chunkContentDir 'part.bin'
+                [IO.File]::WriteAllBytes($partPath, $slice)
+                $chunkSha256 = (Get-FileHash -Path $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                Set-Content -Path (Join-Path $chunkContentDir 'index.html') -Value "<!doctype html><meta charset=`"utf-8`"><title>Fora UI Chunk $i</title>" -NoNewline -Encoding utf8
+
+                $chunkCode = Join-Path $chunkWorkDir 'web.contract.wasm'
+                $chunkKey = Join-Path $chunkWorkDir 'web-container-keys.toml'
+                $chunkParams = Join-Path $chunkWorkDir 'webapp.parameters'
+                $chunkMeta = Join-Path $chunkWorkDir 'webapp.metadata'
+                $chunkArchive = Join-Path $chunkWorkDir 'webapp.bootstrap.tar.xz'
+                $chunkState = Join-Path $chunkWorkDir 'webapp.state'
+
+                Copy-Item $contractWasm $chunkCode -Force
+                New-TarXzArchive -SourceDir $chunkContentDir -ArchivePath $chunkArchive -CompressionLevel 9
+
+                & $webContainerTool generate --output $chunkKey
+                if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for UI chunk $i." }
+                & $webContainerTool sign --key-file $chunkKey --input $chunkArchive --output $chunkMeta --parameters $chunkParams --version 1
+                if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for UI chunk $i." }
+
+                Write-WebContainerState -MetadataPath $chunkMeta -ArchivePath $chunkArchive -StatePath $chunkState
+                $chunkContractId = (& $fdev get-contract-id --code $chunkCode --parameters $chunkParams).Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $chunkContractId) {
+                    throw "fdev get-contract-id failed for UI chunk $i."
+                }
+                $chunkStateBytes = (Get-Item $chunkState).Length
+                Write-Host ("  Publishing UI chunk {0}/{1} ({2:n2} MiB xz-9) to {3}..." -f ($i + 1), $UiWasmChunkCount, ($chunkStateBytes / 1MB), $chunkContractId)
+                & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $chunkWorkDir -Fdev $fdev
+                foreach ($apiPort in $ExtraApiPorts) {
+                    if ($apiPort -le 0) { continue }
+                    Write-Host "  Publishing UI chunk $($i + 1)/$UiWasmChunkCount to API port $apiPort..."
+                    & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $chunkWorkDir -Fdev $fdev -ApiPort $apiPort
+                }
+
+                $chunkMetaList += [pscustomobject]@{
+                    id     = $chunkContractId
+                    size   = $len
+                    sha256 = $chunkSha256
+                }
+            } finally {
+                Remove-Item $chunkWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        $manifestObj = [pscustomobject]@{
+            wasm_sha256 = $wasmSha256
+            wasm_size   = $wasmTotalBytes
+            chunks      = $chunkMetaList
+        }
+        $manifestObj | ConvertTo-Json -Depth 4 | Set-Content -Path $chunksManifestPath -Encoding utf8
+    }
+
+    # Copy $publicDir to a staging dir, remove the monolithic UI WASM, and patch
+    # the bootstrap JS to fetch + verify + instantiate the chunked WASM.
+    $uiStageDir = Join-Path $tempDir ("fora-ui-stage-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $uiStageDir | Out-Null
+    Copy-Item -Path (Join-Path $publicDir.FullName '*') -Destination $uiStageDir -Recurse -Force
+    Remove-Item (Join-Path $uiStageDir "assets\$currentWasm") -Force
+
+    $stagedJsPath = Join-Path $uiStageDir "assets\$currentJs"
+    $stagedJs = Get-Content $stagedJsPath -Raw
+    $targetPattern = '\{module_or_path:"[^"]*fora-ui_bg-[A-Za-z0-9]+\.wasm"\}'
+    $matchCount = ([regex]::Matches($stagedJs, $targetPattern)).Count
+    if ($matchCount -ne 1) {
+        throw "Expected exactly 1 module_or_path match in $currentJs, found $matchCount."
+    }
+
+    $chunksJson = ConvertTo-Json -InputObject @($chunkMetaList) -Compress
+    $loaderJs = @'
+async function __foraLoadChunkedWasm(chunks,totalBytes,expectedSha256){const m=location.pathname.match(/^(.*\/contract\/web\/)/),prefix=m?m[1]:"/v1/contract/web/",root=document.getElementById("main"),setStatus=(msg,err)=>{if(!root||(root.firstElementChild&&root.firstElementChild.id!=="__fora_chunk_loader"))return;root.innerHTML='<div id="__fora_chunk_loader" style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;color:'+(err?"#ef4444":"#64748b")+'"><div><div style="font-size:15px;font-weight:500">'+msg+"</div>"+(err?'<button onclick="location.reload()" style="margin-top:12px;padding:6px 14px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer">Retry</button>':"")+"</div></div>"},sha256Hex=async buf=>{if(!(globalThis.crypto&&crypto.subtle&&typeof crypto.subtle.digest==="function"))return null;const d=new Uint8Array(await crypto.subtle.digest("SHA-256",buf));let h="";for(let j=0;j<d.length;j++)h+=d[j].toString(16).padStart(2,"0");return h},out=new Uint8Array(totalBytes);let off=0;for(let i=0;i<chunks.length;i++){const c=chunks[i],url=prefix+c.id+"/part.bin";let part=null;for(let attempt=1;attempt<=6;attempt++){setStatus("Loading Fora ("+(i+1)+"/"+chunks.length+")"+(attempt>1?" - retry "+attempt:"")+"...");try{const res=await fetch(url,{cache:attempt===1?"force-cache":"no-store"});if(!res.ok)throw new Error("HTTP "+res.status);const buf=new Uint8Array(await res.arrayBuffer());if(buf.byteLength!==c.size)throw new Error("size "+buf.byteLength+" != "+c.size);const h=await sha256Hex(buf);if(h&&c.sha256&&h!==c.sha256)throw new Error("chunk hash mismatch");part=buf;break}catch(e){if(attempt===6){setStatus("Failed to load Fora chunk "+(i+1)+"/"+chunks.length+" ("+(e&&e.message?e.message:e)+").",!0);throw e}await new Promise(r=>setTimeout(r,Math.min(2000*attempt,10000)))}}out.set(part,off);off+=part.byteLength}if(off!==totalBytes||out[0]!==0||out[1]!==97||out[2]!==115||out[3]!==109){setStatus("Invalid Fora WASM payload.",!0);throw new Error("Invalid reassembled WASM")}const fullHex=await sha256Hex(out);if(fullHex&&expectedSha256&&fullHex!==expectedSha256){setStatus("Fora WASM integrity check failed.",!0);throw new Error("SHA-256 mismatch")}const el=document.getElementById("__fora_chunk_loader");if(el)el.remove();return out}
+'@.Trim()
+    $replacement = "{module_or_path:__foraLoadChunkedWasm($chunksJson,$wasmTotalBytes,`"$wasmSha256`")}"
+    $patchedJs = ([regex]::Replace($stagedJs, $targetPattern, { param($m) $replacement }, 1)) + "`n" + $loaderJs + "`n"
+    [IO.File]::WriteAllText($stagedJsPath, $patchedJs, [Text.UTF8Encoding]::new($false))
+    $uiArchiveSourceDir = $uiStageDir
+    Write-Host ("Chunked UI mode: omitted {0} ({1:n2} MiB raw) from main container; split across {2} chunks." -f $currentWasm, ($wasmTotalBytes / 1MB), $UiWasmChunkCount)
+}
+
 # Build the tar.xz exactly like deploy-tool: entries relative to public, no ./.
-# For local dev deploys use fast multi-threaded xz (level 1, all cores);
-# production keeps the maximum size-focused compression (level 9).
-$compressionLevel = if ($Production) { 9 } else { 1 }
-New-TarXzArchive -SourceDir $publicDir.FullName -ArchivePath $archive -CompressionLevel $compressionLevel
+# Use level 9 for production or chunked shell (tiny ~0.55 MiB shell compresses in <2s);
+# inline local dev deploys keep fast multi-threaded xz (level 1, all cores).
+$compressionLevel = if ($Production -or $uiStageDir) { 9 } else { 1 }
+try {
+    New-TarXzArchive -SourceDir $uiArchiveSourceDir -ArchivePath $archive -CompressionLevel $compressionLevel
+} finally {
+    if ($uiStageDir) {
+        Remove-Item $uiStageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+$mainArchiveSize = (Get-Item $archive).Length
+Write-Host ("Main UI archive: {0:n2} MiB (xz -{1})" -f ($mainArchiveSize / 1MB), $compressionLevel)
 
 Write-Host "Signing web container..."
 $env:PROJECT_ID = $projectId
