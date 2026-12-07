@@ -1,0 +1,388 @@
+//! Local key & board state store for `fora-cli`.
+//!
+//! Private signing keys are generated and stored exclusively on local disk
+//! (`%APPDATA%\fora-cli\store.cbor` on Windows, `~/.config/fora-cli/store.cbor`
+//! on Unix, or `--state-dir`). They are never printed to stdout or stderr.
+
+use fora_core::board_state::invites::{AuthorizedInviteToken, TokenId};
+use fora_core::board_state::member::{AuthorizedMember, MemberId};
+use fora_core::board_state::message::MessageId;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Direct invite payload matching `ui/src/components/members.rs::Invitation`.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DirectInvitation {
+    pub board: KeySetId,
+    pub invitee_signing_key: ForaSigningKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitee: Option<AuthorizedMember>,
+}
+
+/// Reusable invite-token link matching `ui/src/util/access.rs::JoinLinkWire`.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct TokenJoinLink {
+    pub board: KeySetId,
+    pub token_id: TokenId,
+    pub token_key: ForaSigningKey,
+    #[serde(default)]
+    pub category_keys: Vec<(MessageId, [u8; 32])>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum: Option<[u8; 4]>,
+}
+
+const INVITE_CHECKSUM_DOMAIN: &[u8] = b"fora-invite-link-v1";
+
+fn token_link_checksum(wire: &TokenJoinLink) -> [u8; 4] {
+    let unsigned = TokenJoinLink {
+        checksum: None,
+        ..wire.clone()
+    };
+    let mut data = Vec::new();
+    ciborium::ser::into_writer(&unsigned, &mut data).expect("CBOR serialization cannot fail");
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(INVITE_CHECKSUM_DOMAIN);
+    hasher.update(&data);
+    let hash = hasher.finalize();
+    let mut out = [0u8; 4];
+    out.copy_from_slice(&hash.as_bytes()[..4]);
+    out
+}
+
+pub enum ParsedInvite {
+    Direct(Box<DirectInvitation>),
+    Token(Box<TokenJoinLink>),
+}
+
+fn extract_invite_payload(input: &str) -> (Option<&'static str>, String) {
+    let trimmed = input.trim();
+    let (hint, raw) = if let Some((_, rest)) = trimmed
+        .split_once("#/invite/")
+        .or_else(|| trimmed.split_once("/invite/"))
+    {
+        (Some("direct"), rest)
+    } else if let Some((_, rest)) = trimmed
+        .split_once("#/join/")
+        .or_else(|| trimmed.split_once("/join/"))
+    {
+        (Some("token"), rest)
+    } else {
+        (None, trimmed)
+    };
+    let cut = raw.split(['?', '&', '#']).next().unwrap_or(raw);
+    let cleaned: String = cut
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .trim_end_matches('/')
+        .to_string();
+    (hint, cleaned)
+}
+
+/// Parse either a direct `#/invite/...` link, a reusable `#/join/...` token
+/// link, or a bare base58 string of either format.
+pub fn parse_invite_input(input: &str) -> Result<ParsedInvite, String> {
+    let (hint, encoded) = extract_invite_payload(input);
+    if encoded.is_empty() {
+        return Err("Invite input is empty".to_string());
+    }
+    let bytes = bs58::decode(&encoded)
+        .into_vec()
+        .map_err(|e| format!("Invite is not valid base58: {e}"))?;
+
+    let try_direct = || -> Result<ParsedInvite, String> {
+        let inv: DirectInvitation = fora_core::cbor_de::decode_slice(&bytes)
+            .map_err(|e| format!("Direct invite CBOR decode error: {e}"))?;
+        Ok(ParsedInvite::Direct(Box::new(inv)))
+    };
+
+    let try_token = || -> Result<ParsedInvite, String> {
+        let link: TokenJoinLink = fora_core::cbor_de::decode_slice(&bytes)
+            .map_err(|e| format!("Token invite CBOR decode error: {e}"))?;
+        if let Some(expected) = link.checksum {
+            if expected != token_link_checksum(&link) {
+                return Err("Token invite checksum mismatch (link may be truncated)".to_string());
+            }
+        }
+        Ok(ParsedInvite::Token(Box::new(link)))
+    };
+
+    match hint {
+        Some("direct") => try_direct(),
+        Some("token") => try_token(),
+        _ => try_token().or_else(|_| try_direct()),
+    }
+}
+
+pub fn encode_direct_invite(inv: &DirectInvitation) -> Result<String, String> {
+    let mut data = Vec::new();
+    ciborium::ser::into_writer(inv, &mut data)
+        .map_err(|e| format!("Failed to serialize direct invite: {e}"))?;
+    Ok(bs58::encode(data).into_string())
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct StoredBoardEntry {
+    pub board_owner: KeySetId,
+    /// Signing key used by the CLI on this board. For token/open joins this
+    /// matches `CliStore::identity_sk`; for direct invites it is the
+    /// `invitee_signing_key` generated by the inviter.
+    pub self_sk: ForaSigningKey,
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_member: Option<AuthorizedMember>,
+    #[serde(default)]
+    pub invite_chain: Vec<AuthorizedMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_token: Option<AuthorizedInviteToken>,
+    #[serde(default)]
+    pub category_keys: Vec<(MessageId, [u8; 32])>,
+}
+
+impl StoredBoardEntry {
+    pub fn self_member_id(&self) -> MemberId {
+        self.self_sk.member_id()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CliStore {
+    pub version: u32,
+    pub identity_sk: ForaSigningKey,
+    pub default_nickname: String,
+    /// Map of base58 board owner `KeySetId` -> local credentials & cached proofs.
+    #[serde(default)]
+    pub boards: BTreeMap<String, StoredBoardEntry>,
+}
+
+impl CliStore {
+    pub fn generate(default_nickname: String) -> Self {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        Self {
+            version: 1,
+            identity_sk: ForaSigningKey::from_bytes(&seed),
+            default_nickname,
+            boards: BTreeMap::new(),
+        }
+    }
+
+    pub fn identity_member_id(&self) -> MemberId {
+        self.identity_sk.member_id()
+    }
+
+    pub fn identity_key_set_id(&self) -> KeySetId {
+        self.identity_sk.key_set_id()
+    }
+
+    pub fn board_entry(&self, board_owner: &KeySetId) -> Option<&StoredBoardEntry> {
+        self.boards.get(&key_set_id_to_b58(board_owner))
+    }
+
+    pub fn board_entry_mut(&mut self, board_owner: &KeySetId) -> Option<&mut StoredBoardEntry> {
+        self.boards.get_mut(&key_set_id_to_b58(board_owner))
+    }
+
+    pub fn upsert_board(&mut self, entry: StoredBoardEntry) {
+        self.boards
+            .insert(key_set_id_to_b58(&entry.board_owner), entry);
+    }
+}
+
+pub fn default_state_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = dirs::config_dir() {
+        return Ok(dir.join("fora-cli"));
+    }
+    Err("Could not determine local config directory; pass --state-dir".to_string())
+}
+
+pub fn store_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("store.cbor")
+}
+
+pub fn load_store(state_dir: &Path) -> Result<CliStore, String> {
+    let path = store_path(state_dir);
+    if !path.exists() {
+        return Err(format!(
+            "CLI identity store not found at {}. Run `fora-cli identity init` first.",
+            path.display()
+        ));
+    }
+    let bytes =
+        fs::read(&path).map_err(|e| format!("Failed to read store {}: {e}", path.display()))?;
+    fora_core::cbor_de::decode_slice(&bytes)
+        .map_err(|e| format!("Failed to decode store {}: {e}", path.display()))
+}
+
+pub fn save_store(state_dir: &Path, store: &CliStore) -> Result<PathBuf, String> {
+    fs::create_dir_all(state_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", state_dir.display()))?;
+    let path = store_path(state_dir);
+    let tmp = state_dir.join("store.cbor.tmp");
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(store, &mut bytes)
+        .map_err(|e| format!("Failed to encode CLI store: {e}"))?;
+    fs::write(&tmp, &bytes)
+        .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("Failed to atomically persist {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+pub fn key_set_id_to_b58(id: &KeySetId) -> String {
+    bs58::encode(id.as_bytes()).into_string()
+}
+
+pub fn parse_key_set_id(input: &str) -> Result<KeySetId, String> {
+    let trimmed = input.trim();
+    // Accept full `#/forum/<id>` URLs too for ergonomics!
+    let token = trimmed
+        .split_once("#/forum/")
+        .or_else(|| trimmed.split_once("/forum/"))
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed)
+        .split(['/', '?', '&', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    let bytes = bs58::decode(token)
+        .into_vec()
+        .map_err(|e| format!("Invalid base58 KeySetId '{token}': {e}"))?;
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|v: Vec<u8>| format!("KeySetId must be 32 bytes, got {}", v.len()))?;
+    Ok(KeySetId::from_bytes(arr))
+}
+
+pub fn member_id_to_hex(id: &MemberId) -> String {
+    hex::encode(id.as_bytes())
+}
+
+pub fn parse_member_id(input: &str) -> Result<MemberId, String> {
+    let trimmed = input.trim();
+    if trimmed.len() == 64 {
+        if let Ok(bytes) = hex::decode(trimmed) {
+            if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+                return Ok(MemberId::from_bytes(arr));
+            }
+        }
+    }
+    let bytes = bs58::decode(trimmed)
+        .into_vec()
+        .map_err(|e| format!("Invalid MemberId '{trimmed}' (expected 64-char hex or base58): {e}"))?;
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|v: Vec<u8>| format!("MemberId must be 32 bytes, got {}", v.len()))?;
+    Ok(MemberId::from_bytes(arr))
+}
+
+pub fn message_id_to_hex(id: &MessageId) -> String {
+    hex::encode(id.as_bytes())
+}
+
+pub fn parse_message_id(input: &str) -> Result<MessageId, String> {
+    let trimmed = input.trim();
+    if let Ok(bytes) = hex::decode(trimmed) {
+        if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+            return Ok(MessageId::from_bytes(arr));
+        }
+    }
+    let bytes = bs58::decode(trimmed)
+        .into_vec()
+        .map_err(|e| format!("Invalid 32-byte ID '{trimmed}' (expected hex or base58): {e}"))?;
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|v: Vec<u8>| format!("ID must be 32 bytes, got {}", v.len()))?;
+    Ok(MessageId::from_bytes(arr))
+}
+
+pub fn parse_role_id(input: &str) -> Result<[u8; 16], String> {
+    let trimmed = input.trim();
+    let bytes = hex::decode(trimmed)
+        .map_err(|e| format!("Invalid 16-byte hex RoleId '{trimmed}': {e}"))?;
+    bytes
+        .try_into()
+        .map_err(|v: Vec<u8>| format!("RoleId must be 16 bytes (32 hex chars), got {} bytes", v.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_roundtrip_and_url_parsers() {
+        let dir = std::env::temp_dir().join(format!(
+            "fora-cli-test-{}",
+            rand::random::<u64>()
+        ));
+        let store = CliStore::generate("TestBot".to_string());
+        let saved_path = save_store(&dir, &store).expect("save store");
+        assert!(saved_path.exists());
+
+        let loaded = load_store(&dir).expect("load store");
+        assert_eq!(loaded.default_nickname, "TestBot");
+        assert_eq!(loaded.identity_member_id(), store.identity_member_id());
+        assert_eq!(loaded.identity_key_set_id(), store.identity_key_set_id());
+
+        // Board URL parsing (`#/forum/<b58>`)
+        let b58 = key_set_id_to_b58(&store.identity_key_set_id());
+        let url = format!("http://127.0.0.1:7509/v1/contract/web/BvbQP/#/forum/{b58}?tab=topics");
+        assert_eq!(parse_key_set_id(&url).unwrap(), store.identity_key_set_id());
+        assert_eq!(parse_key_set_id(&b58).unwrap(), store.identity_key_set_id());
+
+        // Direct invite encode/decode from `#/invite/...` URL
+        let inv = DirectInvitation {
+            board: store.identity_key_set_id(),
+            invitee_signing_key: ForaSigningKey::from_bytes(&[7u8; 32]),
+            board_name: Some("Support".to_string()),
+            invitee: None,
+        };
+        let code = encode_direct_invite(&inv).unwrap();
+        let inv_url = format!("https://freenet.org/open#BvbQP/#/invite/{code}");
+        match parse_invite_input(&inv_url).unwrap() {
+            ParsedInvite::Direct(decoded) => {
+                assert_eq!(decoded.board, inv.board);
+                assert_eq!(
+                    decoded.invitee_signing_key.member_id(),
+                    inv.invitee_signing_key.member_id()
+                );
+            }
+            ParsedInvite::Token(_) => panic!("expected direct invite"),
+        }
+
+        // Token invite checksum + `#/join/...` URL parsing
+        let mut wire = TokenJoinLink {
+            board: store.identity_key_set_id(),
+            token_id: [3u8; 16],
+            token_key: ForaSigningKey::from_bytes(&[9u8; 32]),
+            category_keys: Vec::new(),
+            checksum: None,
+        };
+        wire.checksum = Some(token_link_checksum(&wire));
+        let mut data = Vec::new();
+        ciborium::ser::into_writer(&wire, &mut data).unwrap();
+        let token_b58 = bs58::encode(data).into_string();
+        let join_url = format!("https://freenet.org/open#BvbQP/#/join/{token_b58}");
+        match parse_invite_input(&join_url).unwrap() {
+            ParsedInvite::Token(decoded) => {
+                assert_eq!(decoded.board, wire.board);
+                assert_eq!(decoded.token_id, wire.token_id);
+            }
+            ParsedInvite::Direct(_) => panic!("expected token invite"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

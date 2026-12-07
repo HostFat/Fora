@@ -25,6 +25,7 @@ exclude = [
     "directory-contract",
     "vault-contract",
     "tools/wasm-tool",
+    "tools/fora-cli",
 ]
 resolver = "2"
 
