@@ -681,32 +681,53 @@ impl FreenetSynchronizer {
                                 }
 
                                 // If the error references our public directory contract (e.g. not
-                                // found / GET failed before any forum is published), clear the
-                                // Explore loading spinner right away.
-                                let dir_id = crate::components::app::directory_contract::directory_contract_id()
-                                    .to_string();
+                                // found / GET failed before any forum is published), first try
+                                // legacy carry-forward probing before clearing the Explore spinner.
+                                let dir_contract_id =
+                                    crate::components::app::directory_contract::directory_contract_id();
+                                let dir_id = dir_contract_id.to_string();
                                 if err_str.contains(&dir_id) {
-                                    info!(
-                                        "Public directory contract {dir_id} error/not found on Freenet ({err_str}); clearing Explore loading state"
+                                    let dir_params = crate::util::to_cbor_vec(
+                                        &crate::components::app::directory_contract::directory_params(),
                                     );
-                                    crate::util::defer(|| {
-                                        crate::components::app::directory_contract::handle_directory_not_found();
-                                    });
+                                    if !crate::components::app::contract_migration::maybe_start_standalone_probe(
+                                        crate::components::app::contract_migration::ContractKind::Directory,
+                                        dir_contract_id,
+                                        dir_params,
+                                    )
+                                    .await
+                                    {
+                                        info!(
+                                            "Public directory contract {dir_id} error/not found on Freenet ({err_str}); clearing Explore loading state"
+                                        );
+                                        crate::util::defer(|| {
+                                            crate::components::app::directory_contract::handle_directory_not_found();
+                                        });
+                                    }
                                     continue;
                                 }
 
                                 // If the error references the active personal encrypted vault
                                 // contract (e.g. GET failed / not found before first publish),
-                                // wake any pending 24-word restore waiter immediately.
-                                if let Some(vault_id) =
-                                    crate::components::app::vault_contract::active_vault_contract_id()
+                                // first try legacy carry-forward probing before waking any
+                                // pending 24-word restore waiter.
+                                if let Some((vault_id, vault_params)) =
+                                    crate::components::app::vault_contract::active_vault_params_bytes()
                                 {
                                     let vault_id_str = vault_id.to_string();
                                     if err_str.contains(&vault_id_str) {
-                                        info!(
-                                            "Personal vault contract {vault_id_str} error/not found on Freenet ({err_str}); notifying pending restore waiter"
-                                        );
-                                        crate::components::app::vault_contract::notify_vault_get_not_found();
+                                        if !crate::components::app::contract_migration::maybe_start_standalone_probe(
+                                            crate::components::app::contract_migration::ContractKind::Vault,
+                                            vault_id,
+                                            vault_params,
+                                        )
+                                        .await
+                                        {
+                                            info!(
+                                                "Personal vault contract {vault_id_str} error/not found on Freenet ({err_str}); notifying pending restore waiter"
+                                            );
+                                            crate::components::app::vault_contract::notify_vault_get_not_found();
+                                        }
                                         continue;
                                     }
                                 }
@@ -726,6 +747,34 @@ impl FreenetSynchronizer {
                                         )
                                         .await
                                         {
+                                            continue;
+                                        }
+
+                                        if let Some((dm_id, dm_params)) =
+                                            crate::components::app::dm_contract::find_instance_by_id_str(
+                                                contract_id,
+                                            )
+                                        {
+                                            let _ = crate::components::app::contract_migration::maybe_start_standalone_probe(
+                                                crate::components::app::contract_migration::ContractKind::Dm,
+                                                dm_id,
+                                                dm_params,
+                                            )
+                                            .await;
+                                            continue;
+                                        }
+
+                                        if let Some((inbox_id, inbox_params)) =
+                                            crate::components::app::dm_inbox_contract::find_instance_by_id_str(
+                                                contract_id,
+                                            )
+                                        {
+                                            let _ = crate::components::app::contract_migration::maybe_start_standalone_probe(
+                                                crate::components::app::contract_migration::ContractKind::DmInbox,
+                                                inbox_id,
+                                                inbox_params,
+                                            )
+                                            .await;
                                             continue;
                                         }
 

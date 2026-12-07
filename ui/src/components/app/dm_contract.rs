@@ -620,6 +620,39 @@ fn apply_state_to_dm(
     true
 }
 
+pub fn params_bytes_for_instance_id(id: &ContractInstanceId) -> Option<Vec<u8>> {
+    if let Some((root_id, part_num)) = DM_PART_INDEX.peek().get(id).copied() {
+        return DM_CONVERSATIONS
+            .peek()
+            .get(&root_id)
+            .and_then(|conv| conv.parts.get(&part_num))
+            .map(|part| to_cbor_vec(&part.params));
+    }
+    DM_CONVERSATIONS
+        .peek()
+        .get(id)
+        .map(|conv| to_cbor_vec(&conv.params))
+}
+
+pub fn find_instance_by_id_str(id_str: &str) -> Option<(ContractInstanceId, Vec<u8>)> {
+    if let Some((&part_id, &(root_id, part_num))) = DM_PART_INDEX
+        .peek()
+        .iter()
+        .find(|(id, _)| id.to_string() == id_str)
+    {
+        return DM_CONVERSATIONS
+            .peek()
+            .get(&root_id)
+            .and_then(|conv| conv.parts.get(&part_num))
+            .map(|part| (part_id, to_cbor_vec(&part.params)));
+    }
+    DM_CONVERSATIONS
+        .peek()
+        .iter()
+        .find(|(id, _)| id.to_string() == id_str)
+        .map(|(&id, conv)| (id, to_cbor_vec(&conv.params)))
+}
+
 pub fn is_dm_contract_response(response: &ContractResponse) -> bool {
     match response {
         ContractResponse::GetResponse { key, .. }
@@ -789,6 +822,16 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         ContractResponse::SubscribeResponse { key, subscribed } => {
             if subscribed && is_dm_key(&key) && !is_dm_key_synced(key.id()) {
                 fetch_dm_state_only(*key.id()).await?;
+            }
+        }
+        ContractResponse::NotFound { instance_id } => {
+            if let Some(params_bytes) = params_bytes_for_instance_id(&instance_id) {
+                let _ = crate::components::app::contract_migration::maybe_start_standalone_probe(
+                    crate::components::app::contract_migration::ContractKind::Dm,
+                    instance_id,
+                    params_bytes,
+                )
+                .await;
             }
         }
         _ => {}

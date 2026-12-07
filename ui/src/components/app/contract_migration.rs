@@ -1,5 +1,7 @@
-//! Lazy backward-probe and fail-closed carry-forward for Fora's 8 forum-family
-//! contracts across compatible WASM upgrades (inspired by River / `freenet-migrate`).
+//! Lazy backward-probe and fail-closed carry-forward for Fora's 12 migratable
+//! contracts — 8 forum-family contracts plus 4 standalone contracts (`vault`,
+//! `dm`, `dm_inbox`, `directory`) — across compatible WASM upgrades (inspired
+//! by River / `freenet-migrate`).
 //!
 //! Scalability safeguards built in:
 //! 1. **Zero-cost dormant mode:** when `legacy_contracts.toml` has no historical
@@ -41,7 +43,11 @@ use fora_core::board_state::section_pages::SectionPageStateV1;
 use fora_core::board_state::sections::SectionParametersV1;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use fora_core::crypto::KeySetId;
+use fora_core::dm_inbox::{DmInboxParametersV1, DmInboxStateV1};
+use fora_directory_core::{DirectoryParametersV1, DirectoryStateV1};
+use fora_dm_core::{DmParamsV1, DmStateV1};
 use fora_topic_core::{TopicPageStateV1, TopicParamsV1, TopicStateV1};
+use fora_vault_core::{VaultContractStateV1, VaultParametersV1};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -74,10 +80,14 @@ pub enum ContractKind {
     Secret,
     Moderation,
     Activity,
+    Vault,
+    Dm,
+    DmInbox,
+    Directory,
 }
 
 impl ContractKind {
-    pub const ALL: [Self; 8] = [
+    pub const FORUM_ALL: [Self; 8] = [
         Self::Board,
         Self::Section,
         Self::Topic,
@@ -86,6 +96,14 @@ impl ContractKind {
         Self::Secret,
         Self::Moderation,
         Self::Activity,
+    ];
+
+    #[cfg(test)]
+    pub const STANDALONE_ALL: [Self; 4] = [
+        Self::Vault,
+        Self::Dm,
+        Self::DmInbox,
+        Self::Directory,
     ];
 
     pub const fn wasm_asset(self) -> WasmAsset {
@@ -98,6 +116,10 @@ impl ContractKind {
             Self::Secret => WasmAsset::SecretContract,
             Self::Moderation => WasmAsset::ModerationContract,
             Self::Activity => WasmAsset::ActivityContract,
+            Self::Vault => WasmAsset::VaultContract,
+            Self::Dm => WasmAsset::DmContract,
+            Self::DmInbox => WasmAsset::DmInboxContract,
+            Self::Directory => WasmAsset::DirectoryContract,
         }
     }
 
@@ -111,6 +133,10 @@ impl ContractKind {
             Self::Secret => "secret",
             Self::Moderation => "moderation",
             Self::Activity => "activity",
+            Self::Vault => "vault",
+            Self::Dm => "dm",
+            Self::DmInbox => "dm_inbox",
+            Self::Directory => "directory",
         }
     }
 
@@ -124,6 +150,10 @@ impl ContractKind {
             Self::Secret => LEGACY_SECRET_CONTRACTS,
             Self::Moderation => LEGACY_MODERATION_CONTRACTS,
             Self::Activity => LEGACY_ACTIVITY_CONTRACTS,
+            Self::Vault => LEGACY_VAULT_CONTRACTS,
+            Self::Dm => LEGACY_DM_CONTRACTS,
+            Self::DmInbox => LEGACY_DM_INBOX_CONTRACTS,
+            Self::Directory => LEGACY_DIRECTORY_CONTRACTS,
         }
     }
 
@@ -177,7 +207,7 @@ pub enum BoardMigrationState {
 #[derive(Clone)]
 struct ActiveProbe {
     kind: ContractKind,
-    owner: KeySetId,
+    owner: Option<KeySetId>,
     current_key: ContractKey,
     params_bytes: Vec<u8>,
     /// Remaining candidate generations to try (popped from the front).
@@ -421,7 +451,7 @@ pub fn mark_board_migrated_from(owner: KeySetId, version: &'static str) {
 ///   `Section` skips probing while any child kind with an independent legacy
 ///   generation can still carry forward.
 pub fn inspect_board_lineage(owner: KeySetId, board_state: &ChatBoardStateV1) {
-    if !ContractKind::ALL
+    if !ContractKind::FORUM_ALL
         .iter()
         .any(|k| k.has_legacy_generations())
     {
@@ -526,6 +556,10 @@ pub fn should_probe_child(owner: &KeySetId, kind: ContractKind) -> Option<Option
                     None
                 }
             }
+            ContractKind::Vault
+            | ContractKind::Dm
+            | ContractKind::DmInbox
+            | ContractKind::Directory => None,
         },
     }
 }
@@ -562,7 +596,7 @@ pub async fn maybe_start_board_probe(owner: KeySetId, current_id: ContractInstan
     }
     let params = ChatBoardParametersV1 { owner };
     let params_bytes = to_cbor_vec(&params);
-    start_probe_inner(ContractKind::Board, owner, current_id, params_bytes, None).await
+    start_probe_inner(ContractKind::Board, Some(owner), current_id, params_bytes, None).await
 }
 
 /// Start a lazy backward probe for any of the 7 child forum contract families
@@ -576,12 +610,27 @@ pub async fn maybe_start_child_probe(
     let Some(hint) = should_probe_child(&owner, kind) else {
         return false;
     };
-    start_probe_inner(kind, owner, current_id, params_bytes, hint).await
+    start_probe_inner(kind, Some(owner), current_id, params_bytes, hint).await
+}
+
+/// Start a lazy backward probe for any of the 4 standalone contract families
+/// (`Vault`, `Dm`, `DmInbox`, `Directory`) when a `GET` on the current key
+/// returns `NotFound`. Returns `false` immediately (zero allocations/network)
+/// when `legacy_contracts.toml` has no historical entries for `kind`.
+pub async fn maybe_start_standalone_probe(
+    kind: ContractKind,
+    current_id: ContractInstanceId,
+    params_bytes: Vec<u8>,
+) -> bool {
+    if !kind.has_legacy_generations() {
+        return false;
+    }
+    start_probe_inner(kind, None, current_id, params_bytes, None).await
 }
 
 async fn start_probe_inner(
     kind: ContractKind,
-    owner: KeySetId,
+    owner: Option<KeySetId>,
     current_id: ContractInstanceId,
     params_bytes: Vec<u8>,
     hint: Option<&'static str>,
@@ -723,7 +772,9 @@ pub async fn handle_probe_response(response: ContractResponse) -> Option<Carried
                         probe.current_key.id()
                     );
                     if probe.kind == ContractKind::Board {
-                        mark_board_migrated_from(probe.owner, probe.active_gen.version);
+                        if let Some(owner) = probe.owner {
+                            mark_board_migrated_from(owner, probe.active_gen.version);
+                        }
                     }
                     // Free the active probe slot now, but only record `target` in
                     // `EXHAUSTED_PROBES` after the carry-forward PUT succeeds so a
@@ -803,6 +854,17 @@ async fn advance_or_finish_probe(
             probe.current_key.id()
         );
         cleanup_probe(*probe.current_key.id(), target, true);
+        match probe.kind {
+            ContractKind::Vault => {
+                crate::components::app::vault_contract::notify_vault_get_not_found();
+            }
+            ContractKind::Directory => {
+                crate::util::defer(|| {
+                    crate::components::app::directory_contract::handle_directory_not_found();
+                });
+            }
+            _ => {}
+        }
         return None;
     }
 
@@ -935,6 +997,42 @@ pub fn verify_carry_forward_state(
             let state: ActivityStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
                 .map_err(|e| format!("decode activity state: {e}"))?;
             state.verify(&params)
+        }
+        ContractKind::Vault => {
+            let params: VaultParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
+                .map_err(|e| format!("decode vault params: {e}"))?;
+            let state: VaultContractStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
+                .map_err(|e| format!("decode vault state: {e}"))?;
+            state.verify(&params)?;
+            if state.snapshot.is_none() {
+                return Err("legacy vault state has no snapshot".to_string());
+            }
+            Ok(())
+        }
+        ContractKind::Dm => {
+            let params: DmParamsV1 = fora_core::cbor_de::decode_slice(params_bytes)
+                .map_err(|e| format!("decode dm params: {e}"))?;
+            let state: DmStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
+                .map_err(|e| format!("decode dm state: {e}"))?;
+            state.verify(&params)
+        }
+        ContractKind::DmInbox => {
+            let params: DmInboxParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
+                .map_err(|e| format!("decode dm_inbox params: {e}"))?;
+            let state: DmInboxStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
+                .map_err(|e| format!("decode dm_inbox state: {e}"))?;
+            state.verify(&params)
+        }
+        ContractKind::Directory => {
+            let params: DirectoryParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
+                .map_err(|e| format!("decode directory params: {e}"))?;
+            let state: DirectoryStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
+                .map_err(|e| format!("decode directory state: {e}"))?;
+            state.verify(&params)?;
+            if state.entries.is_empty() && state.delisted.is_empty() {
+                return Err("legacy directory state is empty".to_string());
+            }
+            Ok(())
         }
     }
 }
@@ -1097,7 +1195,7 @@ mod tests {
 
         let probe = ActiveProbe {
             kind: ContractKind::Topic,
-            owner,
+            owner: Some(owner),
             current_key,
             params_bytes: b"curr".to_vec(),
             remaining: Vec::new(),
@@ -1135,7 +1233,7 @@ mod tests {
             hints.insert(owner, BoardMigrationState::SectionsCurrent);
         }
         assert_eq!(should_probe_child(&owner, ContractKind::Section), None);
-        for kind in ContractKind::ALL {
+        for kind in ContractKind::FORUM_ALL {
             if kind == ContractKind::Section {
                 continue;
             }
@@ -1147,6 +1245,36 @@ mod tests {
                 None
             };
             assert_eq!(should_probe_child(&owner, kind), expected);
+        }
+    }
+
+    #[test]
+    fn standalone_carry_forward_rejects_empty_vault_and_empty_directory() {
+        let vault_params = VaultParametersV1::from_master_seed(&[0x55u8; 32]);
+        let empty_vault = VaultContractStateV1 { snapshot: None };
+        assert!(verify_carry_forward_state(
+            ContractKind::Vault,
+            &to_cbor_vec(&vault_params),
+            &to_cbor_vec(&empty_vault),
+        )
+        .is_err());
+
+        let dir_params = DirectoryParametersV1::default();
+        let empty_dir = DirectoryStateV1::default();
+        assert!(verify_carry_forward_state(
+            ContractKind::Directory,
+            &to_cbor_vec(&dir_params),
+            &to_cbor_vec(&empty_dir),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn standalone_kinds_are_excluded_from_forum_child_probing() {
+        let sk = ForaSigningKey::from_bytes(&[101u8; 32]);
+        let owner = identity_key_set_id(&sk.verifying_key());
+        for kind in ContractKind::STANDALONE_ALL {
+            assert_eq!(should_probe_child(&owner, kind), None);
         }
     }
 }

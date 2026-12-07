@@ -333,6 +333,10 @@ fn generate_legacy_contracts() {
         ("secret", "LEGACY_SECRET_CONTRACTS"),
         ("moderation", "LEGACY_MODERATION_CONTRACTS"),
         ("activity", "LEGACY_ACTIVITY_CONTRACTS"),
+        ("vault", "LEGACY_VAULT_CONTRACTS"),
+        ("dm", "LEGACY_DM_CONTRACTS"),
+        ("dm_inbox", "LEGACY_DM_INBOX_CONTRACTS"),
+        ("directory", "LEGACY_DIRECTORY_CONTRACTS"),
     ];
 
     let mut by_kind: std::collections::BTreeMap<String, Vec<(String, [u8; 32])>> =

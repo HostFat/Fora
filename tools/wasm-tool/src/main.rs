@@ -23,9 +23,10 @@ const COMMITTED_DM_WASM: &str = "ui/public/contracts/fora_dm_delegate.wasm";
 const DM_REGISTRY: &str = "legacy_dm_delegates.toml";
 const CONTRACTS_REGISTRY: &str = "legacy_contracts.toml";
 
-/// Forum-family contracts tracked in `legacy_contracts.toml` for lazy
-/// backward-probe carry-forward across compatible WASM upgrades.
-const TRACKED_FORUM_CONTRACTS: &[(&str, &str)] = &[
+/// Contracts tracked in `legacy_contracts.toml` for lazy backward-probe
+/// carry-forward across compatible WASM upgrades (8 forum-family contracts +
+/// 4 standalone contracts: vault, dm, dm_inbox, directory).
+const TRACKED_CONTRACTS: &[(&str, &str)] = &[
     ("board", "ui/public/contracts/fora_contract.wasm"),
     ("section", "ui/public/contracts/fora_section_contract.wasm"),
     ("topic", "ui/public/contracts/fora_topic_contract.wasm"),
@@ -34,6 +35,10 @@ const TRACKED_FORUM_CONTRACTS: &[(&str, &str)] = &[
     ("secret", "ui/public/contracts/fora_secret_contract.wasm"),
     ("moderation", "ui/public/contracts/fora_moderation_contract.wasm"),
     ("activity", "ui/public/contracts/fora_activity_contract.wasm"),
+    ("vault", "ui/public/contracts/fora_vault_contract.wasm"),
+    ("dm", "ui/public/contracts/fora_dm_contract.wasm"),
+    ("dm_inbox", "ui/public/contracts/fora_dm_inbox_contract.wasm"),
+    ("directory", "ui/public/contracts/fora_directory_contract.wasm"),
 ];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -66,7 +71,7 @@ fn main() {
 
 fn usage() -> Result<(), String> {
     eprintln!(
-        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool verify-committed\n  wasm-tool sync [--changed] [--dry-run] [--only <package>...]"
+        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts [--only <kind>...] <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool verify-committed\n  wasm-tool sync [--changed] [--dry-run] [--only <package>...]"
     );
     Err("no subcommand".into())
 }
@@ -246,13 +251,31 @@ fn registry_contains_kind_and_hash(registry: &str, kind: &str, hash: &str) -> bo
 }
 
 fn cmd_add_contracts(args: &[String]) -> Result<(), String> {
-    let version = args
+    let mut only_kinds: Vec<&str> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--only" {
+            i += 1;
+            let k = args
+                .get(i)
+                .map(String::as_str)
+                .ok_or("--only requires a contract kind")?;
+            if !TRACKED_CONTRACTS.iter().any(|(known, _)| *known == k) {
+                return Err(format!("unknown contract kind '{k}'"));
+            }
+            only_kinds.push(k);
+        } else {
+            positional.push(args[i].as_str());
+        }
+        i += 1;
+    }
+
+    let version = *positional
         .first()
-        .map(String::as_str)
         .ok_or("add-contracts needs a version, e.g. V1")?;
-    let description = args
+    let description = *positional
         .get(1)
-        .map(String::as_str)
         .ok_or("add-contracts needs a description")?;
 
     let root = repo_root();
@@ -265,7 +288,10 @@ fn cmd_add_contracts(args: &[String]) -> Result<(), String> {
     let escaped_description = escape_toml_string(description);
 
     let mut added = 0usize;
-    for (kind, wasm_rel) in TRACKED_FORUM_CONTRACTS {
+    for (kind, wasm_rel) in TRACKED_CONTRACTS {
+        if !only_kinds.is_empty() && !only_kinds.contains(kind) {
+            continue;
+        }
         let wasm = root.join(wasm_rel);
         let bytes = fs::read(&wasm).map_err(|e| {
             format!(
@@ -290,7 +316,7 @@ fn cmd_add_contracts(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("cannot write {}: {e}", registry.display()))?;
         println!("\nRecorded {added} contract hash(es) in {CONTRACTS_REGISTRY}.");
     } else {
-        println!("\nAll current forum contract hashes are already in {CONTRACTS_REGISTRY}.");
+        println!("\nAll selected contract hashes are already in {CONTRACTS_REGISTRY}.");
     }
     Ok(())
 }

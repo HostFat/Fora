@@ -623,10 +623,18 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::SubscribeResponse { .. } => {}
         ContractResponse::NotFound { instance_id } => {
-            *DIRECTORY_LOADING.write() = false;
-            dioxus::logger::tracing::debug!(
-                "Directory contract not found on network yet: {instance_id}"
-            );
+            let probed = crate::components::app::contract_migration::maybe_start_standalone_probe(
+                crate::components::app::contract_migration::ContractKind::Directory,
+                instance_id,
+                to_cbor_vec(&params),
+            )
+            .await;
+            if !probed {
+                *DIRECTORY_LOADING.write() = false;
+                dioxus::logger::tracing::debug!(
+                    "Directory contract not found on network yet: {instance_id}"
+                );
+            }
         }
         ContractResponse::UpdateNotification { update, .. } => {
             let mut merged = DIRECTORY_STATE.peek().clone();

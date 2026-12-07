@@ -841,34 +841,6 @@ fn verify_standalone_fixture(
     state_bytes: &[u8],
 ) -> Result<(), String> {
     match name {
-        "dm" => {
-            let params: DmParamsV1 = fora_core::cbor_de::decode_slice(params_bytes)
-                .map_err(|e| format!("decode dm params: {e}"))?;
-            let state: DmStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
-                .map_err(|e| format!("decode dm state: {e}"))?;
-            state.verify(&params)
-        }
-        "dm_inbox" => {
-            let params: DmInboxParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
-                .map_err(|e| format!("decode dm_inbox params: {e}"))?;
-            let state: DmInboxStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
-                .map_err(|e| format!("decode dm_inbox state: {e}"))?;
-            state.verify(&params)
-        }
-        "directory" => {
-            let params: DirectoryParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
-                .map_err(|e| format!("decode directory params: {e}"))?;
-            let state: DirectoryStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
-                .map_err(|e| format!("decode directory state: {e}"))?;
-            state.verify(&params)
-        }
-        "vault" => {
-            let params: VaultParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
-                .map_err(|e| format!("decode vault params: {e}"))?;
-            let state: VaultContractStateV1 = fora_core::cbor_de::decode_slice(state_bytes)
-                .map_err(|e| format!("decode vault state: {e}"))?;
-            state.verify(&params)
-        }
         "blob" => {
             let params: BlobParametersV1 = fora_core::cbor_de::decode_slice(params_bytes)
                 .map_err(|e| format!("decode blob params: {e}"))?;
@@ -880,7 +852,7 @@ fn verify_standalone_fixture(
     }
 }
 
-fn forum_v864_fixtures() -> [(&'static str, ContractKind, &'static [u8], &'static [u8]); 9] {
+fn carry_forward_v864_fixtures() -> [(&'static str, ContractKind, &'static [u8], &'static [u8]); 13] {
     let (board_p, board_s) = golden_v864_pair!("board");
     let (sec_p, sec_s) = golden_v864_pair!("section");
     let (th_p, th_s) = golden_v864_pair!("topic_head");
@@ -890,6 +862,10 @@ fn forum_v864_fixtures() -> [(&'static str, ContractKind, &'static [u8], &'stati
     let (secr_p, secr_s) = golden_v864_pair!("secret");
     let (mod_p, mod_s) = golden_v864_pair!("moderation");
     let (act_p, act_s) = golden_v864_pair!("activity");
+    let (dm_p, dm_s) = golden_v864_pair!("dm");
+    let (inb_p, inb_s) = golden_v864_pair!("dm_inbox");
+    let (dir_p, dir_s) = golden_v864_pair!("directory");
+    let (vlt_p, vlt_s) = golden_v864_pair!("vault");
     [
         ("board", ContractKind::Board, board_p, board_s),
         ("section", ContractKind::Section, sec_p, sec_s),
@@ -900,27 +876,21 @@ fn forum_v864_fixtures() -> [(&'static str, ContractKind, &'static [u8], &'stati
         ("secret", ContractKind::Secret, secr_p, secr_s),
         ("moderation", ContractKind::Moderation, mod_p, mod_s),
         ("activity", ContractKind::Activity, act_p, act_s),
+        ("dm", ContractKind::Dm, dm_p, dm_s),
+        ("dm_inbox", ContractKind::DmInbox, inb_p, inb_s),
+        ("directory", ContractKind::Directory, dir_p, dir_s),
+        ("vault", ContractKind::Vault, vlt_p, vlt_s),
     ]
 }
 
-fn standalone_v864_fixtures() -> [(&'static str, &'static [u8], &'static [u8]); 5] {
-    let (dm_p, dm_s) = golden_v864_pair!("dm");
-    let (inb_p, inb_s) = golden_v864_pair!("dm_inbox");
-    let (dir_p, dir_s) = golden_v864_pair!("directory");
-    let (vlt_p, vlt_s) = golden_v864_pair!("vault");
+fn standalone_v864_fixtures() -> [(&'static str, &'static [u8], &'static [u8]); 1] {
     let (blb_p, blb_s) = golden_v864_pair!("blob");
-    [
-        ("dm", dm_p, dm_s),
-        ("dm_inbox", inb_p, inb_s),
-        ("directory", dir_p, dir_s),
-        ("vault", vlt_p, vlt_s),
-        ("blob", blb_p, blb_s),
-    ]
+    [("blob", blb_p, blb_s)]
 }
 
 #[test]
 fn golden_v864_forum_contracts_pass_carry_forward_gate() {
-    for (name, kind, params, state) in forum_v864_fixtures() {
+    for (name, kind, params, state) in carry_forward_v864_fixtures() {
         verify_carry_forward_state(kind, params, state)
             .unwrap_or_else(|err| panic!("golden v864 {name} failed carry-forward verify: {err}"));
     }
@@ -936,7 +906,7 @@ fn golden_v864_standalone_contracts_decode_and_verify() {
 
 #[test]
 fn golden_v864_tampered_bytes_fail_closed() {
-    for (name, kind, params, state) in forum_v864_fixtures() {
+    for (name, kind, params, state) in carry_forward_v864_fixtures() {
         let mut truncated = state.to_vec();
         truncated.truncate(truncated.len() / 2);
         assert!(
@@ -1020,19 +990,19 @@ fn golden_v864_roundtrip_reencode_verifies() {
 
     let (dm_p, dm_s) = golden_v864_pair!("dm");
     let dm: DmStateV1 = fora_core::cbor_de::decode_slice(dm_s).unwrap();
-    verify_standalone_fixture("dm", dm_p, &to_cbor_vec(&dm)).unwrap();
+    verify_carry_forward_state(ContractKind::Dm, dm_p, &to_cbor_vec(&dm)).unwrap();
 
     let (inb_p, inb_s) = golden_v864_pair!("dm_inbox");
     let inb: DmInboxStateV1 = fora_core::cbor_de::decode_slice(inb_s).unwrap();
-    verify_standalone_fixture("dm_inbox", inb_p, &to_cbor_vec(&inb)).unwrap();
+    verify_carry_forward_state(ContractKind::DmInbox, inb_p, &to_cbor_vec(&inb)).unwrap();
 
     let (dir_p, dir_s) = golden_v864_pair!("directory");
     let dir: DirectoryStateV1 = fora_core::cbor_de::decode_slice(dir_s).unwrap();
-    verify_standalone_fixture("directory", dir_p, &to_cbor_vec(&dir)).unwrap();
+    verify_carry_forward_state(ContractKind::Directory, dir_p, &to_cbor_vec(&dir)).unwrap();
 
     let (vlt_p, vlt_s) = golden_v864_pair!("vault");
     let vlt: VaultContractStateV1 = fora_core::cbor_de::decode_slice(vlt_s).unwrap();
-    verify_standalone_fixture("vault", vlt_p, &to_cbor_vec(&vlt)).unwrap();
+    verify_carry_forward_state(ContractKind::Vault, vlt_p, &to_cbor_vec(&vlt)).unwrap();
 
     let (blb_p, blb_s) = golden_v864_pair!("blob");
     let blb: BlobStateV1 = fora_core::cbor_de::decode_slice(blb_s).unwrap();

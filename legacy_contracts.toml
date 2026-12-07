@@ -1,18 +1,20 @@
 # Legacy Contract Registry
 #
-# Single source of truth for previous WASM code hashes of Fora's 8 forum-family
-# contracts (`board`, `section`, `topic`, `member`, `profile`, `secret`,
-# `moderation`, `activity`).
+# Single source of truth for previous WASM code hashes of Fora's 12 migratable
+# contracts: 8 forum-family contracts (`board`, `section`, `topic`, `member`,
+# `profile`, `secret`, `moderation`, `activity`) plus 4 standalone contracts
+# (`vault`, `dm`, `dm_inbox`, `directory`).
 #
-# When this file has no [[entry]] blocks, backward contract probing is dormant
-# (zero extra GETs). When entries are present, the UI lazily probes older
-# generations on `NotFound`, validates recovered states fail-closed via the
-# current contract's `verify()`, and carries them forward via re-PUT onto the
-# current contract key while preserving `#/forum/<owner_key>` URLs.
+# When a contract kind has no [[entry]] blocks, backward contract probing is
+# dormant (zero extra GETs). When entries are present, the UI lazily probes
+# older generations on `NotFound`, validates recovered states fail-closed via
+# the current contract's `verify()`, and carries them forward via re-PUT onto
+# the current contract key while preserving `#/forum/<owner_key>` URLs, HD
+# vaults, DM conversations/inboxes, and the Explore directory.
 #
 # To record current contract hashes before a compatible WASM upgrade:
 #   cargo make add-contracts V2 "Description of upgrade"
-#   (or: cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- add-contracts V2 "Description")
+#   (or: cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- add-contracts [--only vault] V2 "Description")
 #
 # Entries are ordered oldest -> newest per kind. At runtime the UI probes newest
 # first, capped to MAX_AUTO_PROBE_GENERATIONS (5), using the root board's

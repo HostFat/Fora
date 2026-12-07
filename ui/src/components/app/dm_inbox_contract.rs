@@ -1297,6 +1297,21 @@ pub fn is_known_dm_inbox_contract(id: &ContractInstanceId) -> bool {
     DM_INBOXES.peek().contains_key(id)
 }
 
+pub fn params_bytes_for_instance_id(id: &ContractInstanceId) -> Option<Vec<u8>> {
+    DM_INBOXES
+        .peek()
+        .get(id)
+        .map(|rec| to_cbor_vec(&rec.params))
+}
+
+pub fn find_instance_by_id_str(id_str: &str) -> Option<(ContractInstanceId, Vec<u8>)> {
+    DM_INBOXES
+        .peek()
+        .iter()
+        .find(|(id, _)| id.to_string() == id_str)
+        .map(|(&id, rec)| (id, to_cbor_vec(&rec.params)))
+}
+
 pub fn is_dm_inbox_contract_response(response: &ContractResponse) -> bool {
     match response {
         ContractResponse::GetResponse { key, .. }
@@ -1953,6 +1968,16 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                     process_incoming_entries(*key.id(), own_sk, entries).await;
                 }
+            }
+        }
+        ContractResponse::NotFound { instance_id } => {
+            if let Some(params_bytes) = params_bytes_for_instance_id(&instance_id) {
+                let _ = crate::components::app::contract_migration::maybe_start_standalone_probe(
+                    crate::components::app::contract_migration::ContractKind::DmInbox,
+                    instance_id,
+                    params_bytes,
+                )
+                .await;
             }
         }
         _ => {}

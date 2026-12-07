@@ -196,6 +196,15 @@ pub fn active_vault_contract_id() -> Option<ContractInstanceId> {
         .map(|seed| *vault_contract_key(&seed).id())
 }
 
+pub fn active_vault_params_bytes() -> Option<(ContractInstanceId, Vec<u8>)> {
+    let seed = cached_active_master_seed().or_else(|| {
+        crate::util::with_runtime(|| HD_STORE.peek().as_ref().map(|s| s.master_seed))
+    })?;
+    let id = *vault_contract_key(&seed).id();
+    let params_bytes = to_cbor_vec(&vault_params(&seed));
+    Some((id, params_bytes))
+}
+
 pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
     if let ContractResponse::GetResponse { key, .. } = response {
         let probe_owner = PENDING_GAP_PROBES
@@ -414,8 +423,24 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if was_gap_probe {
                 debug!("HD gap probe board not found on network: {instance_id}");
             } else {
-                debug!("Personal vault contract not found on network: {instance_id}");
-                notify_vault_get_not_found();
+                let probed = if let Some((active_id, params_bytes)) = active_vault_params_bytes() {
+                    if active_id == instance_id {
+                        crate::components::app::contract_migration::maybe_start_standalone_probe(
+                            crate::components::app::contract_migration::ContractKind::Vault,
+                            instance_id,
+                            params_bytes,
+                        )
+                        .await
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !probed {
+                    debug!("Personal vault contract not found on network: {instance_id}");
+                    notify_vault_get_not_found();
+                }
             }
         }
         _ => {}
