@@ -1892,5 +1892,7 @@
   "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.": "各メンバーのアバター下とプロフィールにフォーラム別のトピック数・返信数を表示し、オーナー／管理者による検証と修正に対応しました。",
   "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).": "カスタムアバターが有効なフォーラム向けに、IDパネル内から直接フォーラム別アバターをアップロードできるようになりました。",
   "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.": "分離キー型フォーラムでのオーナーバッジ公開表示（フォーラム設定で切替可能）と、欠落したメンバー／プロフィール情報の自動修復に対応しました。",
-  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "実際のニックネームが表示されるまで読み込みインジケーターを維持し、バックグラウンドで自動再試行するようになりました。"
+  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "実際のニックネームが表示されるまで読み込みインジケーターを維持し、バックグラウンドで自動再試行するようになりました。",
+  "Quoting a post now inserts the quote directly into the Quick Reply box and focuses it, so you can reply without opening the full editor.": "投稿を引用するとクイック返信欄に直接引用が挿入されフォーカスされるようになり、フルエディタを開かずに返信できます。",
+  "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.": "値が 0 のトピック数・返信数カウンターはアバター下やメンバープロフィールで非表示になりました。"
 }

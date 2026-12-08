@@ -1892,5 +1892,7 @@
   "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.": "شمارنده موضوعات و پاسخ‌های اختصاصی هر انجمن زیر آواتار و در پروفایل اعضا، همراه با بررسی و اصلاح برای مالک و مدیران.",
   "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).": "بارگذاری آواتار سفارشی هر انجمن مستقیماً در بخش هویت‌ها (برای انجمن‌هایی که آواتار سفارشی فعال دارند).",
   "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.": "نشان مالک در انجمن‌های دارای کلید مجزا به‌صورت عمومی نمایش داده می‌شود (قابل تنظیم در تنظیمات انجمن) همراه با ترمیم خودکار رکوردهای مفقود اعضا و پروفایل.",
-  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "نشانگر بارگذاری نام کاربری تا رسیدن نام واقعی باقی می‌ماند، همراه با تلاش مجدد خودکار در پس‌زمینه."
+  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "نشانگر بارگذاری نام کاربری تا رسیدن نام واقعی باقی می‌ماند، همراه با تلاش مجدد خودکار در پس‌زمینه.",
+  "Quoting a post now inserts the quote directly into the Quick Reply box and focuses it, so you can reply without opening the full editor.": "نقل‌قول یک پست اکنون متن نقل‌قول را مستقیماً در کادر پاسخ سریع قرار داده و روی آن فوکوس می‌کند تا بدون باز کردن ویرایشگر کامل پاسخ دهید.",
+  "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.": "شمارنده‌های موضوعات و پاسخ‌ها با مقدار ۰ اکنون زیر آواتارها و در پروفایل اعضا پنهان می‌شوند."
 }

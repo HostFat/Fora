@@ -1892,5 +1892,7 @@
   "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.": "عدادات المواضيع والردود لكل منتدى أسفل صورة كل عضو وفي ملفه الشخصي، مع التحقق والمطابقة للمالك والمشرفين.",
   "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).": "رفع صورة رمزية مخصصة لكل منتدى مباشرة من قسم الهويات (للمنتديات التي تفعّل الصور الرمزية).",
   "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.": "شارة المالك مرئية للجميع في المنتديات ذات المفاتيح المنفصلة (قابلة للضبط في إعدادات المنتدى) مع إصلاح تلقائي لسجلات الأعضاء والملفات المفقودة.",
-  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "مؤشر تحميل الاسم المستعار يبقى ظاهرًا حتى وصول الاسم الحقيقي، مع إعادة المحاولة تلقائيًا في الخلفية."
+  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "مؤشر تحميل الاسم المستعار يبقى ظاهرًا حتى وصول الاسم الحقيقي، مع إعادة المحاولة تلقائيًا في الخلفية.",
+  "Quoting a post now inserts the quote directly into the Quick Reply box and focuses it, so you can reply without opening the full editor.": "اقتباس منشور يدرج الاقتباس الآن مباشرة في مربع الرد السريع ويركّز عليه، لتتمكن من الرد دون فتح المحرر الكامل.",
+  "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.": "يتم الآن إخفاء عدادات المواضيع والردود التي قيمتها 0 أسفل الصور الرمزية وفي ملفات الأعضاء."
 }

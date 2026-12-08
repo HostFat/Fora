@@ -1125,14 +1125,24 @@ pub(crate) fn MemberStatsSummary(
     let topics_s = topics.to_string();
     let replies_s = replies.to_string();
 
+    if topics == 0 && replies == 0 && inconsistency.is_none() {
+        return rsx! {};
+    }
+
     rsx! {
         div { class: "mb-4 space-y-2",
-            div { class: "flex items-center gap-3 text-xs text-text-muted",
-                span { class: "px-2 py-1 rounded-md bg-surface border border-border/70 text-text",
-                    {tf("Topics: {count}", &[("count", &topics_s)])}
-                }
-                span { class: "px-2 py-1 rounded-md bg-surface border border-border/70 text-text",
-                    {tf("Replies: {count}", &[("count", &replies_s)])}
+            if topics > 0 || replies > 0 {
+                div { class: "flex items-center gap-3 text-xs text-text-muted",
+                    if topics > 0 {
+                        span { class: "px-2 py-1 rounded-md bg-surface border border-border/70 text-text",
+                            {tf("Topics: {count}", &[("count", &topics_s)])}
+                        }
+                    }
+                    if replies > 0 {
+                        span { class: "px-2 py-1 rounded-md bg-surface border border-border/70 text-text",
+                            {tf("Replies: {count}", &[("count", &replies_s)])}
+                        }
+                    }
                 }
             }
             if let Some(inc) = inconsistency {

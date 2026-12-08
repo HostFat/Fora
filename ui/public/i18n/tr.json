@@ -1892,5 +1892,7 @@
   "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.": "Her üyenin avatarının altında ve profilinde foruma özel Konu ve Yanıt sayaçları, Sahip/Yönetici doğrulama ve düzeltme aracıyla.",
   "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).": "Özel avatarların etkin olduğu forumlar için doğrudan Kimlikler çekmecesinden foruma özel avatar yükleme.",
   "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.": "Ayrı anahtarlı forumlarda herkese açık Sahip rozeti (Forum Ayarlarından yapılandırılabilir) ve eksik üye/profil kayıtları için otomatik onarım.",
-  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "Gerçek takma ad gelene kadar kalıcı yükleme göstergesi ve arka planda otomatik yeniden deneme."
+  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "Gerçek takma ad gelene kadar kalıcı yükleme göstergesi ve arka planda otomatik yeniden deneme.",
+  "Quoting a post now inserts the quote directly into the Quick Reply box and focuses it, so you can reply without opening the full editor.": "Bir gönderiyi alıntılamak artık alıntıyı doğrudan Hızlı Yanıt kutusuna ekler ve oraya odaklanır; tam düzenleyiciyi açmadan yanıtlayabilirsiniz.",
+  "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.": "Değeri 0 olan Konu ve Yanıt sayaçları artık avatarların altında ve üye profillerinde gizleniyor."
 }

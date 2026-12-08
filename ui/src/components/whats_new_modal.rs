@@ -23,15 +23,24 @@ pub struct ReleaseNoteEntry {
 
 /// Chronological user-facing highlights for recent releases (oldest → newest).
 /// Keep entries short, clear, and covered by the 14-language i18n catalogs.
-pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[ReleaseNoteEntry {
-    version: 893,
-    items: &[
-        "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.",
-        "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).",
-        "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.",
-        "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.",
-    ],
-}];
+pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
+    ReleaseNoteEntry {
+        version: 893,
+        items: &[
+            "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.",
+            "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).",
+            "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.",
+            "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 894,
+        items: &[
+            "Quoting a post now inserts the quote directly into the Quick Reply box and focuses it, so you can reply without opening the full editor.",
+            "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.",
+        ],
+    },
+];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
     let mut matched: Vec<&'static ReleaseNoteEntry> = match last_seen {

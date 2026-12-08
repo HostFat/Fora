@@ -166,14 +166,23 @@ pub(super) fn AuthorStatsLine(
     inconsistent: bool,
     compact: bool,
 ) -> Element {
+    if topics == 0 && replies == 0 && !inconsistent {
+        return rsx! {};
+    }
     let topics_s = topics.to_string();
     let replies_s = replies.to_string();
     if compact {
         rsx! {
             div { class: "flex items-center gap-1.5 flex-wrap text-[10px] text-text-muted leading-tight",
-                span { {tf("Topics: {count}", &[("count", &topics_s)])} }
-                span { "·" }
-                span { {tf("Replies: {count}", &[("count", &replies_s)])} }
+                if topics > 0 {
+                    span { {tf("Topics: {count}", &[("count", &topics_s)])} }
+                }
+                if topics > 0 && replies > 0 {
+                    span { "·" }
+                }
+                if replies > 0 {
+                    span { {tf("Replies: {count}", &[("count", &replies_s)])} }
+                }
                 if inconsistent {
                     span {
                         class: "text-icon-warn font-semibold",
@@ -186,17 +195,96 @@ pub(super) fn AuthorStatsLine(
     } else {
         rsx! {
             div { class: "flex flex-col gap-0.5 text-[10px] text-text-muted leading-tight",
-                div { class: "flex items-center gap-1",
-                    span { {tf("Topics: {count}", &[("count", &topics_s)])} }
-                    if inconsistent {
-                        span {
-                            class: "text-icon-warn font-semibold",
-                            title: t("Declared counts exceed visible forum activity"),
-                            "⚠"
+                if topics > 0 {
+                    div { class: "flex items-center gap-1",
+                        span { {tf("Topics: {count}", &[("count", &topics_s)])} }
+                        if inconsistent {
+                            span {
+                                class: "text-icon-warn font-semibold",
+                                title: t("Declared counts exceed visible forum activity"),
+                                "⚠"
+                            }
                         }
                     }
                 }
-                span { {tf("Replies: {count}", &[("count", &replies_s)])} }
+                if replies > 0 {
+                    div { class: "flex items-center gap-1",
+                        span { {tf("Replies: {count}", &[("count", &replies_s)])} }
+                        if topics == 0 && inconsistent {
+                            span {
+                                class: "text-icon-warn font-semibold",
+                                title: t("Declared counts exceed visible forum activity"),
+                                "⚠"
+                            }
+                        }
+                    }
+                }
+                if topics == 0 && replies == 0 && inconsistent {
+                    span {
+                        class: "text-icon-warn font-semibold",
+                        title: t("Declared counts exceed visible forum activity"),
+                        "⚠"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Format a multi-line safe Markdown blockquote for inserting into Quick Reply.
+pub(super) fn format_blockquote(author: &str, body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return format!("> {author}:\n\n");
+    }
+    let mut lines = trimmed.lines();
+    let first = lines.next().unwrap_or("");
+    let mut out = format!("> {author}: {first}\n");
+    for line in lines {
+        if line.trim().is_empty() {
+            out.push_str(">\n");
+        } else {
+            out.push_str(&format!("> {line}\n"));
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Append a quote into `reply` and scroll/focus the Quick Reply textarea.
+pub(super) fn insert_quote_into_reply(mut reply: Signal<String>, author: &str, body: &str) {
+    let block = format_blockquote(author, body);
+    reply.with_mut(|cur| {
+        if !cur.trim().is_empty() {
+            if cur.ends_with("\n\n") {
+                // already separated
+            } else if cur.ends_with('\n') {
+                cur.push('\n');
+            } else {
+                cur.push_str("\n\n");
+            }
+        } else {
+            cur.clear();
+        }
+        cur.push_str(&block);
+    });
+    focus_quick_reply();
+}
+
+/// Scroll the inline Quick Reply textarea into view and focus it at the end.
+pub(super) fn focus_quick_reply() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("topic-quick-reply"))
+        {
+            el.scroll_into_view();
+            if let Ok(ta) = el.dyn_into::<web_sys::HtmlTextAreaElement>() {
+                let _ = ta.focus();
+                let len = ta.value().encode_utf16().count() as u32;
+                let _ = ta.set_selection_range(len, len);
             }
         }
     }

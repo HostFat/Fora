@@ -1892,5 +1892,7 @@
   "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.": "在每位成員頭像下方與個人資料中顯示分論壇的主題與回覆計數，並支援擁有者／管理員驗證與校準。",
   "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).": "可在「身分」面板中直接為啟用自訂頭像的論壇上傳專屬頭像。",
   "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.": "分離金鑰論壇現公開顯示擁有者徽章（可在論壇設定中調整），並自動修復缺失的成員與資料記錄。",
-  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "在真實暱稱載入完成前持續顯示載入指示器，並支援背景自動重試。"
+  "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.": "在真實暱稱載入完成前持續顯示載入指示器，並支援背景自動重試。",
+  "Quoting a post now inserts the quote directly into the Quick Reply box and focuses it, so you can reply without opening the full editor.": "引用貼文現在會直接將引用內容插入快速回覆框並自動聚焦，無需先開啟完整編輯器即可回覆。",
+  "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.": "數值為 0 的主題與回覆計數器現已在頭像下方與成員資料中隱藏。"
 }

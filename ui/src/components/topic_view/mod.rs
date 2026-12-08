@@ -6,15 +6,15 @@ mod reply_composer;
 mod widgets;
 
 use helpers::{
-    author_role_badge, format_full_time, format_time, reactor_names_map, short_id, short_topic,
-    AuthorRoleBadges, AuthorStatsLine,
+    author_role_badge, format_blockquote, format_full_time, format_time, insert_quote_into_reply,
+    reactor_names_map, short_id, short_topic, AuthorRoleBadges, AuthorStatsLine,
 };
 use reply_composer::ReplyComposerView;
 use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
 
 use crate::components::app::topic_contract;
 use crate::components::app::{
-    QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
+    Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
     SCROLL_TO_GROUP,
 };
 use crate::components::conversation::image_composer::{
@@ -472,7 +472,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         if !quotes.is_empty() {
             let mut prefix = String::new();
             for q in &quotes {
-                prefix.push_str(&format!("> {}: {}\n\n", q.author, q.body));
+                prefix.push_str(&format_blockquote(&q.author, &q.body));
             }
             let existing = reply.peek().clone();
             reply.set(format!("{prefix}{existing}"));
@@ -1863,21 +1863,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         },
                                         title: t("Quote topic"),
                                         onclick: {
-                                            let target = header.header.id();
                                             let q_author = author.clone();
                                             let q_body = if body.trim().is_empty() { title.clone() } else { body.clone() };
                                             move |_| {
-                                                QUOTE_COLLECTION.with_mut(|list| {
-                                                    if let Some(pos) = list.iter().position(|q| q.target == target) {
-                                                        list.remove(pos);
-                                                    } else {
-                                                        list.push(QuoteRequest {
-                                                            target,
-                                                            author: q_author.clone(),
-                                                            body: q_body.clone(),
-                                                        });
-                                                    }
-                                                });
+                                                insert_quote_into_reply(reply, &q_author, &q_body);
                                             }
                                         },
                                         {t("Quote")}
@@ -2158,21 +2147,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     title: t("Quote"),
                                     aria_label: t("Quote"),
                                     onclick: {
-                                        let target = header.header.id();
                                         let q_author = author.clone();
                                         let q_body = if body.trim().is_empty() { title.clone() } else { body.clone() };
                                         move |_| {
-                                            QUOTE_COLLECTION.with_mut(|list| {
-                                                if let Some(pos) = list.iter().position(|q| q.target == target) {
-                                                    list.remove(pos);
-                                                } else {
-                                                    list.push(QuoteRequest {
-                                                        target,
-                                                        author: q_author.clone(),
-                                                        body: q_body.clone(),
-                                                    });
-                                                }
-                                            });
+                                            insert_quote_into_reply(reply, &q_author, &q_body);
                                         }
                                     },
                                     Ld { icon: LdQuote, size: 12 }
@@ -2711,17 +2689,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         },
                                                         title: t("Quote reply"),
                                                         onclick: move |_| {
-                                                            QUOTE_COLLECTION.with_mut(|list| {
-                                                                if let Some(pos) = list.iter().position(|q| q.target == id) {
-                                                                    list.remove(pos);
-                                                                } else {
-                                                                    list.push(QuoteRequest {
-                                                                        target: id,
-                                                                        author: q_author.clone(),
-                                                                        body: q_body.clone(),
-                                                                    });
-                                                                }
-                                                            });
+                                                            insert_quote_into_reply(reply, &q_author, &q_body);
                                                         },
                                                         {t("Quote")}
                                                     }
@@ -2995,17 +2963,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     title: t("Quote"),
                                                     aria_label: t("Quote"),
                                                     onclick: move |_| {
-                                                        QUOTE_COLLECTION.with_mut(|list| {
-                                                            if let Some(pos) = list.iter().position(|q| q.target == id) {
-                                                                list.remove(pos);
-                                                            } else {
-                                                                list.push(QuoteRequest {
-                                                                    target: id,
-                                                                    author: q_author_m.clone(),
-                                                                    body: q_body_m.clone(),
-                                                                });
-                                                            }
-                                                        });
+                                                        insert_quote_into_reply(reply, &q_author_m, &q_body_m);
                                                     },
                                                     Ld { icon: LdQuote, size: 12 }
                                                 }
