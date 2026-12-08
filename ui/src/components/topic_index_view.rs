@@ -6,6 +6,7 @@ use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::topic_contract;
 use crate::components::app::{
     QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
+    SCROLL_TO_GROUP,
 };
 use crate::components::category_card::CategoryCard;
 use crate::components::compose_modal::ComposeTopicModal;
@@ -191,6 +192,37 @@ pub fn TopicIndexView(
         }
     });
 
+    // When a user clicks a group name in a breadcrumb (either from a section or
+    // from inside a topic), scroll smoothly to that group once the board home view
+    // is rendered.
+    use_effect(move || {
+        let on_home = active_section_filter.read().is_none();
+        let target = *SCROLL_TO_GROUP.read();
+        if on_home {
+            if let Some(target_gid) = target {
+                *SCROLL_TO_GROUP.write() = None;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let dom_id = format!("group-{}", bs58::encode(target_gid.as_bytes()).into_string());
+                    crate::util::safe_spawn_local(async move {
+                        // Let the newly rendered board-home DOM paint before scrolling.
+                        crate::util::sleep(std::time::Duration::from_millis(30)).await;
+                        if let Some(el) = web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.get_element_by_id(&dom_id))
+                        {
+                            el.scroll_into_view();
+                        }
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let _ = target_gid;
+                }
+            }
+        }
+    });
+
     let board = use_memo(move || {
         let current = CURRENT_BOARD.read();
         let key = current.owner_key?;
@@ -200,6 +232,36 @@ pub fn TopicIndexView(
             .get(&key)
             .cloned()
             .map(|board| board.with_merged_topics())
+    });
+
+    // Gently pre-migrate the most recent topics in the background if this board
+    // originated on an older contract version (capped & paced so large forums
+    // never flood the local Freenet node).
+    use_effect(move || {
+        let Some(board_data) = board.read().clone() else {
+            return;
+        };
+        let owner = board_data.owner_vk;
+        let mut recent: Vec<(i64, MessageId)> = board_data
+            .board_state
+            .topics
+            .entries
+            .iter()
+            .map(|entry| {
+                let ts = board_data
+                    .board_state
+                    .topics
+                    .activity_for(&entry.entry.topic_id)
+                    .map(|a| a.activity.last_activity)
+                    .unwrap_or(entry.entry.created_at);
+                (ts, entry.entry.topic_id)
+            })
+            .collect();
+        recent.sort_by(|a, b| b.0.cmp(&a.0));
+        let topic_ids: Vec<MessageId> = recent.into_iter().map(|(_, id)| id).collect();
+        crate::components::app::contract_migration::maybe_schedule_recent_topics_premigration(
+            owner, topic_ids,
+        );
     });
 
     let mut last_board_key = use_signal(|| CURRENT_BOARD.read().owner_key);
@@ -579,30 +641,37 @@ pub fn TopicIndexView(
                                 }
                                 if idx + 1 == breadcrumbs.len() {
                                     span { class: "font-semibold text-text", "{crumb.name}" }
-                                } else if crumb.is_group {
-                                    span { class: "text-text-muted", "{crumb.name}" }
                                 } else {
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
                                         onclick: {
                                             let target = crumb.id;
+                                            let target_is_group = crumb.is_group;
                                             let nav = navigator;
                                             let bid = board_id.clone();
                                             move |_| {
-                                                active_section_filter.set(target);
                                                 page.set(0);
-                                                match target {
-                                                    Some(sec_id) => {
-                                                        nav.push(Route::PostsInCategory {
-                                                            board_id: bid.clone(),
-                                                            category_id: bs58::encode(sec_id.as_bytes()).into_string(),
-                                                        });
-                                                    }
-                                                    None => {
-                                                        nav.push(Route::Posts {
-                                                            board_id: bid.clone(),
-                                                        });
+                                                if target_is_group {
+                                                    *SCROLL_TO_GROUP.write() = target;
+                                                    active_section_filter.set(None);
+                                                    nav.push(Route::Posts {
+                                                        board_id: bid.clone(),
+                                                    });
+                                                } else {
+                                                    active_section_filter.set(target);
+                                                    match target {
+                                                        Some(sec_id) => {
+                                                            nav.push(Route::PostsInCategory {
+                                                                board_id: bid.clone(),
+                                                                category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                                            });
+                                                        }
+                                                        None => {
+                                                            nav.push(Route::Posts {
+                                                                board_id: bid.clone(),
+                                                            });
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1161,8 +1230,9 @@ pub fn TopicIndexView(
                                             in_reorder && current_drag_over == Some(ReorderDropTarget::Group(gid));
                                         let is_group_dragging =
                                             in_reorder && current_drag == Some(ReorderDragItem::Group(gid));
+                                        let group_dom_id = format!("group-{}", bs58::encode(gid.as_bytes()).into_string());
                                         rsx! {
-                                            div { key: "{gid}", class: "space-y-2.5",
+                                            div { key: "{gid}", id: "{group_dom_id}", class: "space-y-2.5 scroll-mt-4",
                                                 div {
                                                     class: format!(
                                                         "rounded-xl transition-all{}{}",

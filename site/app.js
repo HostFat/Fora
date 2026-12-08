@@ -4,7 +4,7 @@
   // Paste the official Support Forum base58 board ID here once created
   // (e.g. "9ukSZUdajpgnstuUa7ChfRTCy5fKeokbme3tRh3XZ2qU"). When empty, the
   // Support Forum button opens Explore on web.freenet.org.
-  const SUPPORT_BOARD_ID = "";
+  const SUPPORT_BOARD_ID = "FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U";
   const GATEWAY_ORIGIN = "https://web.freenet.org";
   const FREENET_OPEN_ORIGIN = "https://freenet.org/open";
   const STORAGE_KEY = "freefora_site_lang_v1";
@@ -12,7 +12,9 @@
 
   const freenetOpenBase = `${FREENET_OPEN_ORIGIN}/#${CONTRACT_ID}/`;
   const gatewayBase = `${GATEWAY_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
-  const supportRoute = SUPPORT_BOARD_ID ? `#/view/${SUPPORT_BOARD_ID}` : "#/explore";
+  const supportUrl = SUPPORT_BOARD_ID
+    ? `${FREENET_OPEN_ORIGIN}/#${CONTRACT_ID}/?route=/view/${SUPPORT_BOARD_ID}`
+    : `${gatewayBase}#/explore`;
 
   const ctaLocal = document.getElementById("cta-local");
   const ctaGateway = document.getElementById("cta-gateway");
@@ -28,7 +30,7 @@
   if (ctaGateway) ctaGateway.href = `${gatewayBase}#/explore`;
   if (cardGateway) cardGateway.href = `${gatewayBase}#/explore`;
   if (footerGateway) footerGateway.href = `${gatewayBase}#/explore`;
-  if (ctaSupport) ctaSupport.href = `${gatewayBase}${supportRoute}`;
+  if (ctaSupport) ctaSupport.href = supportUrl;
   if (contractCode) contractCode.textContent = CONTRACT_ID;
   if (supportNote && SUPPORT_BOARD_ID) {
     supportNote.style.display = "none";

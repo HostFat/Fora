@@ -257,6 +257,28 @@ static EXHAUSTED_PROBES: LazyLock<Mutex<HashSet<(ContractKind, ContractInstanceI
 static PENDING_CARRY_FORWARD_SUBSCRIPTIONS: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Maximum number of recent topics gently pre-migrated in the background per
+/// board after a contract upgrade, avoiding heavy bursts on very large forums.
+const PREMIGRATE_RECENT_TOPIC_LIMIT: usize = 15;
+
+/// Boards whose recent-topic background pre-migration has already started or
+/// completed in this session.
+static PREMIGRATED_BOARDS: LazyLock<Mutex<HashSet<KeySetId>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Active recent-topic pre-migration progress `(done, total)` per board.
+static PREMIGRATING_PROGRESS: LazyLock<Mutex<BTreeMap<KeySetId, (usize, usize)>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// User-facing migration status for a board, rendered in `BoardSyncChip`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardMigrationStatus {
+    /// One or more legacy backward probes are currently in flight for this board.
+    ActiveProbes(usize),
+    /// Gentle background pre-migration of recent topics is in progress.
+    Premigrating { done: usize, total: usize },
+}
+
 struct DeepWaiter {
     tx: oneshot::Sender<Option<Vec<u8>>>,
     /// When true (legacy probe GET), swallow `GetResponse` so normal UI handlers
@@ -415,6 +437,135 @@ pub fn reset_on_disconnect() {
         waiters.clear();
     }
     ACTIVE_DEEP_WAITERS_COUNT.store(0, Ordering::Release);
+    if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
+        prog.clear();
+    }
+    if let Ok(mut done) = PREMIGRATED_BOARDS.lock() {
+        done.clear();
+    }
+}
+
+/// Live legacy migration status for `owner` (used by `BoardSyncChip` and `TopicView`).
+pub fn board_migration_status(owner: KeySetId) -> Option<BoardMigrationStatus> {
+    if let Ok(prog) = PREMIGRATING_PROGRESS.lock() {
+        if let Some(&(done, total)) = prog.get(&owner) {
+            if total > 0 {
+                return Some(BoardMigrationStatus::Premigrating { done, total });
+            }
+        }
+    }
+    if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) > 0 {
+        sweep_expired_probes(now_ms());
+        if let Ok(probes) = IN_FLIGHT_PROBES.lock() {
+            let count = probes.values().filter(|p| p.owner == Some(owner)).count();
+            if count > 0 {
+                return Some(BoardMigrationStatus::ActiveProbes(count));
+            }
+        }
+    }
+    None
+}
+
+/// Gently pre-migrate up to `PREMIGRATE_RECENT_TOPIC_LIMIT` recent topics in
+/// the background when a board originated from an older contract generation.
+///
+/// Processes one topic at a time with a short yield between items and stops
+/// early if the user navigates away from the board, so very large forums never
+/// flood the local Freenet node.
+pub fn maybe_schedule_recent_topics_premigration(
+    owner: KeySetId,
+    recent_topic_ids: Vec<fora_core::board_state::message::MessageId>,
+) {
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = (owner, recent_topic_ids);
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        if recent_topic_ids.is_empty() || !ContractKind::Topic.has_legacy_generations() {
+            return;
+        }
+        let is_legacy = matches!(
+            board_migration_state(&owner),
+            Some(BoardMigrationState::MigratedFrom(_)) | Some(BoardMigrationState::LegacyUnknown)
+        );
+        if !is_legacy {
+            return;
+        }
+
+        // Deduplicate, cap to the most recent topics, and skip any already synced.
+        let mut queue = Vec::new();
+        let mut seen = HashSet::new();
+        for tid in recent_topic_ids {
+            if queue.len() >= PREMIGRATE_RECENT_TOPIC_LIMIT {
+                break;
+            }
+            if seen.insert(tid) && !crate::components::app::topic_contract::is_topic_synced(owner, tid, 0) {
+                queue.push(tid);
+            }
+        }
+        if queue.is_empty() {
+            return;
+        }
+
+        let claimed = PREMIGRATED_BOARDS
+            .lock()
+            .map(|mut set| set.insert(owner))
+            .unwrap_or(false);
+        if !claimed {
+            return;
+        }
+
+        let total = queue.len();
+        if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
+            prog.insert(owner, (0, total));
+        }
+
+        crate::util::safe_spawn_local(async move {
+            use dioxus::prelude::ReadableExt;
+            let mut completed_all = true;
+            for (idx, tid) in queue.into_iter().enumerate() {
+                if crate::components::app::CURRENT_BOARD.peek().owner_key != Some(owner) {
+                    completed_all = false;
+                    break;
+                }
+                if !crate::components::app::topic_contract::is_topic_synced(owner, tid, 0) {
+                    if let Ok(cid) =
+                        crate::components::app::topic_contract::load_topic(owner, tid, 0).await
+                    {
+                        // Give the node a brief window to either serve the current contract
+                        // or finish a single-topic legacy carry-forward before moving on.
+                        for _ in 0..8 {
+                            crate::util::sleep(std::time::Duration::from_millis(350)).await;
+                            if crate::components::app::topic_contract::is_topic_synced(owner, tid, 0)
+                            {
+                                break;
+                            }
+                            if !is_probe_active(ContractKind::Topic, cid)
+                                && idx > 0
+                                && crate::components::app::CURRENT_BOARD.peek().owner_key
+                                    != Some(owner)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
+                    prog.insert(owner, (idx + 1, total));
+                }
+                crate::util::sleep(std::time::Duration::from_millis(450)).await;
+            }
+            if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
+                prog.remove(&owner);
+            }
+            if !completed_all {
+                if let Ok(mut set) = PREMIGRATED_BOARDS.lock() {
+                    set.remove(&owner);
+                }
+            }
+        });
+    }
 }
 
 /// True while a legacy backward probe for `(kind, current_id)` is in flight.

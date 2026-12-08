@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately by emailing **hostfat@gmail.com**.
+Please report security vulnerabilities privately by emailing **info@freefora.org**.
 
 **Do not open public GitHub issues** for undisclosed security vulnerabilities.
 
@@ -22,5 +22,5 @@ Security reports are especially welcome for:
 
 - **Freenet WASM contracts** (`*-contract`, `fora-blob`): signature/authorization bypass, CRDT merge/validation flaws, CBOR deserialization panics, state bloat or retention-cap bypasses, and denial-of-service vectors against untrusted peer states/deltas.
 - **Local delegates** (`fora-delegate`, `fora-dm-delegate`): origin attestation checks, key custody/vault isolation, and secret leakage.
-- **Cryptography & backups**: Ed25519 / ML-DSA / X25519 / ML-KEM-768 / ECIES / Argon2id implementations, key sealing, and encrypted backup handling.
+- **Cryptography & backups**: Ed25519 / ML-DSA / X25519 / ML-KEM-1024 / ECIES / Argon2id implementations, key sealing, and encrypted backup handling.
 - **Web UI** (`ui/`): XSS or unsafe rendering of untrusted remote forum/DM content, and origin/message validation bugs.

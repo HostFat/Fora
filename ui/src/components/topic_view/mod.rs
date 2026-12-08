@@ -12,6 +12,7 @@ use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
 use crate::components::app::topic_contract;
 use crate::components::app::{
     QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
+    SCROLL_TO_GROUP,
 };
 use crate::components::conversation::image_composer::{
     restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, RichMessageBody,
@@ -23,7 +24,7 @@ use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdFlag, LdImage, LdImageOff, LdInfo, LdLink, LdPencil, LdQuote, LdReply, LdTrash2,
+    LdFlag, LdHome, LdImage, LdImageOff, LdInfo, LdLink, LdPencil, LdQuote, LdReply, LdTrash2,
 };
 use fora_core::board_state::content::{PollContentV1, PollResultsVisibility};
 use fora_core::board_state::images::ImageRef;
@@ -634,8 +635,22 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 };
             }
         }
+        let _tick = crate::components::app::SYNC_TICK.read();
+        let topic_cid = topic_contract::topic_instance_id(owner, topic_id_value, part);
+        let migrating_topic = crate::components::app::contract_migration::is_probe_active(
+            crate::components::app::contract_migration::ContractKind::Topic,
+            topic_cid,
+        ) || crate::components::app::contract_migration::board_migration_status(owner)
+            .is_some();
         rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
+            div { class: "max-w-3xl mx-auto px-4 py-8 flex items-center gap-2.5 text-text-muted text-sm",
+                span { class: "h-4 w-4 flex-shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent" }
+                if migrating_topic {
+                    span { {t("Migrating discussion to new version…")} }
+                } else {
+                    span { {t("Loading topic…")} }
+                }
+            }
         }
     };
 
@@ -761,6 +776,37 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         .any(|q| q.target == header.header.id());
     let back_section_name = effective_section_id
         .and_then(|sec| topic_contract::section_name(&board_data, &sec));
+    let topic_breadcrumbs: Vec<(Option<MessageId>, String, bool)> = {
+        let mut crumbs = vec![(None, t("Home"), false)];
+        if let Some(sec_id) = effective_section_id {
+            let mut chain = Vec::new();
+            let mut cur = Some(sec_id);
+            let mut guard = 0;
+            while let Some(id) = cur {
+                guard += 1;
+                if guard > 16 {
+                    break;
+                }
+                if let Some(entry) = board_data
+                    .board_state
+                    .sections
+                    .sections
+                    .iter()
+                    .find(|s| s.section.id == id && !s.section.deleted)
+                {
+                    let name = topic_contract::section_name(&board_data, &id)
+                        .unwrap_or_else(|| entry.section.name.clone());
+                    chain.push((Some(id), name, entry.section.is_group));
+                    cur = entry.section.parent;
+                } else {
+                    break;
+                }
+            }
+            chain.reverse();
+            crumbs.extend(chain);
+        }
+        crumbs
+    };
     let max_message = board_data
         .board_state
         .configuration
@@ -852,28 +898,49 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             // Compact top breadcrumb + action bar (SMF style)
             div { class: "flex items-center justify-between gap-2 flex-wrap",
                 div { class: "flex items-center gap-2 flex-wrap min-w-0",
-                    button {
-                        r#type: "button",
-                        class: "text-xs sm:text-sm text-accent hover:underline font-medium",
-                        onclick: {
-                            let branch = branch.clone();
-                            move |_| {
-                                if let Some(sec_id) = effective_section_id {
-                                    navigator.push(Route::PostsInCategory {
-                                        board_id: branch.clone(),
-                                        category_id: bs58::encode(sec_id.as_bytes()).into_string(),
-                                    });
+                    nav {
+                        class: "flex items-center gap-1.5 text-xs sm:text-sm flex-wrap min-w-0",
+                        aria_label: t("Breadcrumb"),
+                        for (idx, (crumb_id, crumb_name, crumb_is_group)) in topic_breadcrumbs.iter().enumerate() {
+                            if idx > 0 {
+                                span { class: "text-text-muted", "/" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if idx + 1 == topic_breadcrumbs.len() {
+                                    "inline-flex items-center gap-1 font-medium text-accent hover:underline transition-colors"
                                 } else {
-                                    navigator.push(Route::Posts {
-                                        board_id: branch.clone(),
-                                    });
+                                    "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors"
+                                },
+                                onclick: {
+                                    let target_id = *crumb_id;
+                                    let is_group = *crumb_is_group;
+                                    let branch = branch.clone();
+                                    move |_| {
+                                        if is_group {
+                                            *SCROLL_TO_GROUP.write() = target_id;
+                                            navigator.push(Route::Posts {
+                                                board_id: branch.clone(),
+                                            });
+                                        } else if let Some(sec_id) = target_id {
+                                            navigator.push(Route::PostsInCategory {
+                                                board_id: branch.clone(),
+                                                category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                            });
+                                        } else {
+                                            navigator.push(Route::Posts {
+                                                board_id: branch.clone(),
+                                            });
+                                        }
+                                    }
+                                },
+                                if crumb_id.is_none() {
+                                    Ld { icon: LdHome, size: 14, class: "text-accent" }
+                                    span { "{crumb_name}" }
+                                } else {
+                                    "{crumb_name}"
                                 }
                             }
-                        },
-                        if let Some(ref sec_name) = back_section_name {
-                            "← {sec_name}"
-                        } else {
-                            {t("← Topics")}
                         }
                     }
                     if closed {

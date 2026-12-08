@@ -428,6 +428,7 @@ const UI_PREF_DIRTY_BOARD_SWITCHER: u16 = 1 << 9;
 const UI_PREF_DIRTY_LANGUAGE: u16 = 1 << 10;
 const UI_PREF_DIRTY_DIRECTORY_FILTERS: u16 = 1 << 11;
 const UI_PREF_DIRTY_DISMISSED_NOTICES: u16 = 1 << 12;
+const UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED: u16 = 1 << 13;
 
 fn default_max_per_ghostkey() -> u32 {
     3
@@ -991,6 +992,8 @@ struct PersistedUiPrefs {
     directory_filters: Option<DirectoryFilterPrefsV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dismissed_board_notices: Option<std::collections::BTreeMap<String, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup_banner_dismissed: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1008,6 +1011,7 @@ struct UiPrefsSnapshot {
     language: crate::i18n::LanguagePref,
     directory_filters: DirectoryFilterPrefsV1,
     dismissed_board_notices: std::collections::BTreeMap<String, u64>,
+    backup_banner_dismissed: bool,
 }
 
 impl UiPrefsSnapshot {
@@ -1026,6 +1030,7 @@ impl UiPrefsSnapshot {
             && self.language == crate::i18n::LanguagePref::Auto
             && self.directory_filters == DirectoryFilterPrefsV1::default()
             && self.dismissed_board_notices.is_empty()
+            && !self.backup_banner_dismissed
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1048,6 +1053,11 @@ impl UiPrefsSnapshot {
                 None
             } else {
                 Some(self.dismissed_board_notices.clone())
+            },
+            backup_banner_dismissed: if self.backup_banner_dismissed {
+                Some(true)
+            } else {
+                None
             },
         }
     }
@@ -1128,6 +1138,11 @@ fn merge_ui_prefs(
         if dirty_mask & UI_PREF_DIRTY_DISMISSED_NOTICES == 0 {
             if let Some(dismissed) = prefs.dismissed_board_notices {
                 merged.dismissed_board_notices = dismissed;
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED == 0 {
+            if let Some(dismissed) = prefs.backup_banner_dismissed {
+                merged.backup_banner_dismissed = dismissed;
             }
         }
     }
@@ -1214,6 +1229,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         language: *crate::i18n::LANGUAGE_PREF.peek(),
         directory_filters: DIRECTORY_FILTER_PREFS.peek().clone(),
         dismissed_board_notices: DISMISSED_BOARD_NOTICES.peek().clone(),
+        backup_banner_dismissed: *WIP_BANNER_DISMISSED.peek(),
     }
 }
 
@@ -1313,6 +1329,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *DISMISSED_BOARD_NOTICES.write() = merged.dismissed_board_notices.clone();
         save_dismissed_board_notices_to_local_storage(&merged.dismissed_board_notices);
     }
+    if merged.backup_banner_dismissed != current.backup_banner_dismissed {
+        *WIP_BANNER_DISMISSED.write() = merged.backup_banner_dismissed;
+        save_backup_banner_dismissed_to_local_storage(merged.backup_banner_dismissed);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged, dirty_mask);
@@ -1370,6 +1390,43 @@ pub fn dismiss_board_notice(board_vk: KeySetId, version: u64) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DISMISSED_NOTICES);
 }
 
+fn load_backup_banner_dismissed() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-backup-banner-dismissed").ok().flatten())
+        {
+            if val == "1" || val.eq_ignore_ascii_case("true") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn save_backup_banner_dismissed_to_local_storage(dismissed: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(
+                "fora-backup-banner-dismissed",
+                if dismissed { "1" } else { "0" },
+            );
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = dismissed;
+    }
+}
+
+pub fn dismiss_backup_banner() {
+    *WIP_BANNER_DISMISSED.write() = true;
+    save_backup_banner_dismissed_to_local_storage(true);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED);
+}
+
 pub static APP_THEME: GlobalSignal<AppTheme> = Global::new(load_app_theme);
 pub static TOPICS_PER_PAGE: GlobalSignal<usize> =
     Global::new(|| load_page_size("fora-topics-per-page", 20));
@@ -1393,7 +1450,9 @@ pub static BOARD_SWITCHER_LAYOUT: GlobalSignal<BoardSwitcherLayout> =
     Global::new(load_board_switcher_layout);
 pub static IMPORT_IDENTITY_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
-pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
+pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(load_backup_banner_dismissed);
+pub static SCROLL_TO_GROUP: GlobalSignal<Option<fora_core::board_state::message::MessageId>> =
+    Global::new(|| None);
 pub static GATEWAY_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Set when the connected Freenet node refuses local delegate secret writes due
 /// to `freenet-core` v0.2.172 degraded KEK mode (`SecretStoreError::KekMismatch`).
@@ -2083,16 +2142,30 @@ pub fn App() -> Element {
                         }
                     }
                 }
-                // Development warning, dismissible to maximize reading height.
-                if !*WIP_BANNER_DISMISSED.read() {
-                    div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
-                        span { {t("Early release on Freenet: save your 24-word recovery phrase and export .fora-archive backups of forums you own.")} }
+                // 24-word recovery phrase reminder: shown only once the user has
+                // created an identity on this device, and permanently hidden once dismissed.
+                if !*WIP_BANNER_DISMISSED.read()
+                    && (crate::util::hd_wallet::HD_STORE.read().is_some()
+                        || BOARDS.read().map.values().any(|b| !b.spectator))
+                {
+                    div { class: "flex-shrink-0 flex items-center justify-center gap-2 flex-wrap bg-amber-500/10 border-y border-amber-500/30 px-3 py-1 text-center text-[11px] text-amber-200",
+                        span { {t("Save your 24-word recovery phrase so you never lose access to your identities.")} }
+                        button {
+                            r#type: "button",
+                            class: "px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 font-medium transition-colors",
+                            onclick: move |_| {
+                                crate::components::device_drawer::open(
+                                    crate::components::device_drawer::DeviceTab::Identities,
+                                );
+                            },
+                            {t("Identities ›")}
+                        }
                         button {
                             r#type: "button",
                             class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
-                            onclick: move |_| *WIP_BANNER_DISMISSED.write() = true,
+                            onclick: move |_| dismiss_backup_banner(),
                             "×"
                         }
                     }
@@ -3439,6 +3512,7 @@ mod ui_prefs_tests {
             language: crate::i18n::LanguagePref::Auto,
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
+            backup_banner_dismissed: false,
         }
     }
 
@@ -3488,6 +3562,7 @@ mod ui_prefs_tests {
             language: crate::i18n::LanguagePref::Explicit(crate::i18n::Locale::It),
             directory_filters: dir_filters,
             dismissed_board_notices: dismissed_notices,
+            backup_banner_dismissed: true,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -3513,6 +3588,7 @@ mod ui_prefs_tests {
             language: crate::i18n::LanguagePref::Auto,
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
+            backup_banner_dismissed: false,
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -3528,6 +3604,7 @@ mod ui_prefs_tests {
             language: None,
             directory_filters: None,
             dismissed_board_notices: None,
+            backup_banner_dismissed: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -3555,6 +3632,7 @@ mod ui_prefs_tests {
             language: None,
             directory_filters: None,
             dismissed_board_notices: None,
+            backup_banner_dismissed: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -3582,6 +3660,7 @@ mod ui_prefs_tests {
             language: crate::i18n::LanguagePref::Auto,
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
+            backup_banner_dismissed: false,
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

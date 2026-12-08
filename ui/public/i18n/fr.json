@@ -1731,5 +1731,12 @@
   "Website URL must not contain spaces or control characters.": "Website URL must not contain spaces or control characters.",
   "Website URL must start with https:// or be a Freenet link.": "Website URL must start with https:// or be a Freenet link.",
   "Enter a valid https:// website domain.": "Enter a valid https:// website domain.",
-  "Website URL is too long (max 512 bytes).": "Website URL is too long (max 512 bytes)."
+  "Website URL is too long (max 512 bytes).": "Website URL is too long (max 512 bytes).",
+  "Save your 24-word recovery phrase so you never lose access to your identities.": "Sauvegardez votre phrase de récupération de 24 mots pour ne jamais perdre l'accès à vos identités.",
+  "Identities ›": "Identités ›",
+  "Breadcrumb": "Fil d'Ariane",
+  "Migrating ({done}/{total})…": "Migration ({done}/{total})…",
+  "Migrating…": "Migration…",
+  "Updating legacy forum contracts to the latest version in the background": "Mise à jour en arrière-plan des anciens contrats du forum vers la dernière version",
+  "Migrating discussion to new version…": "Migration de la discussion vers la nouvelle version…"
 }

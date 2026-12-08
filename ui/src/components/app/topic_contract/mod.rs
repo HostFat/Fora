@@ -595,6 +595,25 @@ pub fn seed_topic_head(owner: KeySetId, topic_id: MessageId, state: TopicStateV1
     });
 }
 
+/// Derive the current `ContractInstanceId` for a topic part.
+pub fn topic_instance_id(
+    owner: KeySetId,
+    topic_id: MessageId,
+    part: u32,
+) -> ContractInstanceId {
+    *topic_key_for(owner, topic_id, part).id()
+}
+
+/// True when the topic part is already synced in the local in-memory cache.
+pub fn is_topic_synced(owner: KeySetId, topic_id: MessageId, part: u32) -> bool {
+    let contract_id = topic_instance_id(owner, topic_id, part);
+    TOPIC_CACHE
+        .peek()
+        .get(&contract_id)
+        .map(|conversation| conversation.synced && conversation.state.is_loaded())
+        .unwrap_or(false)
+}
+
 /// Ensure a topic part is in the cache and fetch its state. Safe to call on
 /// every render; a loaded state is not fetched again.
 pub async fn load_topic(

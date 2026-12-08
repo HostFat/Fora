@@ -4,8 +4,9 @@
 //! until an UpdateResponse or PutResponse confirms the revision. A failed
 //! request leaves a red chip with a retry that republishes the board.
 
+use crate::components::app::contract_migration::{board_migration_status, BoardMigrationStatus};
 use crate::components::app::sync_info::{retry_board_sync, BoardSyncStatus, SYNC_INFO};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use fora_core::crypto::KeySetId;
 
@@ -18,6 +19,7 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
         let info = SYNC_INFO.read();
         (info.sync_status_of(&board), info.is_syncing(&board))
     };
+    let migration = board_migration_status(board);
 
     match status {
         Some(BoardSyncStatus::Error(message)) => rsx! {
@@ -32,6 +34,23 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
                 }
             }
         },
+        _ if migration.is_some() => {
+            let label = match migration {
+                Some(BoardMigrationStatus::Premigrating { done, total }) => tf(
+                    "Migrating ({done}/{total})…",
+                    &[("done", &done.to_string()), ("total", &total.to_string())],
+                ),
+                _ => t("Migrating…"),
+            };
+            rsx! {
+                div {
+                    class: "flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200",
+                    title: t("Updating legacy forum contracts to the latest version in the background"),
+                    span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-amber-300 border-t-transparent" }
+                    span { "{label}" }
+                }
+            }
+        }
         _ if syncing => rsx! {
             div {
                 class: "flex items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-text-muted",
