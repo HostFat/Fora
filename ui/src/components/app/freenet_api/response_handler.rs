@@ -114,6 +114,11 @@ impl ResponseHandler {
                     }
                     return Ok(flags);
                 }
+                if crate::util::site_mirror::handle_mirror_contract_response(
+                    &contract_response,
+                ) {
+                    return Ok(flags);
+                }
                 if crate::components::app::web_update::is_web_container_response(
                     &contract_response,
                 ) {

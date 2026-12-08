@@ -1637,6 +1637,59 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                             }
 
+                            // Independent Fora mirror (1-click generic personal/community mirror)
+                            {
+                                let saved_mirror =
+                                    crate::components::app::published_site_for_scope("generic");
+                                rsx! {
+                                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-2.5",
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            h3 { class: "text-sm font-semibold text-text",
+                                                {t("Independent Fora mirror")}
+                                            }
+                                            span { class: "text-[11px] text-accent",
+                                                {t("1-click · No CLI")}
+                                            }
+                                        }
+                                        p { class: "text-xs text-text-muted leading-relaxed",
+                                            {t("Publish your own Freenet copy of Fora controlled only by your key (updatable) or frozen immutable forever — independent of the official Fora URL and maintainer keys.")}
+                                        }
+                                        if let Some(ref site) = saved_mirror {
+                                            div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
+                                                span { class: "font-mono text-text truncate min-w-0 flex-1",
+                                                    "https://freenet.org/open/#{site.contract_id}/"
+                                                }
+                                                span { class: "text-text-muted flex-shrink-0",
+                                                    {if site.immutable {
+                                                        t("Immutable")
+                                                    } else {
+                                                        tf("rev {rev}", &[("rev", &site.container_version.to_string())])
+                                                    }}
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
+                                            onclick: move |_| {
+                                                close();
+                                                *crate::components::app::INDEPENDENT_SITE_MODAL.write() = Some(
+                                                    crate::components::app::IndependentSiteModalContext {
+                                                        scope: crate::util::site_mirror::MirrorScope::Generic,
+                                                        initial_title: "Fora".to_string(),
+                                                    },
+                                                );
+                                            },
+                                            {if saved_mirror.is_some() {
+                                                t("Manage / update mirror…")
+                                            } else {
+                                                t("Publish personal mirror…")
+                                            }}
+                                        }
+                                    }
+                                }
+                            }
+
                             details { class: "rounded-xl border border-border bg-panel p-4",
                                 summary { class: "text-xs text-text-muted cursor-pointer hover:text-text", {t("Developer")} }
                                 div { class: "mt-3 space-y-3",

@@ -429,6 +429,7 @@ const UI_PREF_DIRTY_LANGUAGE: u16 = 1 << 10;
 const UI_PREF_DIRTY_DIRECTORY_FILTERS: u16 = 1 << 11;
 const UI_PREF_DIRTY_DISMISSED_NOTICES: u16 = 1 << 12;
 const UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED: u16 = 1 << 13;
+const UI_PREF_DIRTY_PUBLISHED_SITES: u16 = 1 << 14;
 
 fn default_max_per_ghostkey() -> u32 {
     3
@@ -994,6 +995,10 @@ struct PersistedUiPrefs {
     dismissed_board_notices: Option<std::collections::BTreeMap<String, u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backup_banner_dismissed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published_sites: Option<
+        std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
+    >,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1012,6 +1017,8 @@ struct UiPrefsSnapshot {
     directory_filters: DirectoryFilterPrefsV1,
     dismissed_board_notices: std::collections::BTreeMap<String, u64>,
     backup_banner_dismissed: bool,
+    published_sites:
+        std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
 }
 
 impl UiPrefsSnapshot {
@@ -1031,6 +1038,7 @@ impl UiPrefsSnapshot {
             && self.directory_filters == DirectoryFilterPrefsV1::default()
             && self.dismissed_board_notices.is_empty()
             && !self.backup_banner_dismissed
+            && self.published_sites.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1058,6 +1066,11 @@ impl UiPrefsSnapshot {
                 Some(true)
             } else {
                 None
+            },
+            published_sites: if self.published_sites.is_empty() {
+                None
+            } else {
+                Some(self.published_sites.clone())
             },
         }
     }
@@ -1145,6 +1158,11 @@ fn merge_ui_prefs(
                 merged.backup_banner_dismissed = dismissed;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_PUBLISHED_SITES == 0 {
+            if let Some(sites) = prefs.published_sites {
+                merged.published_sites = sites;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1230,6 +1248,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         directory_filters: DIRECTORY_FILTER_PREFS.peek().clone(),
         dismissed_board_notices: DISMISSED_BOARD_NOTICES.peek().clone(),
         backup_banner_dismissed: *WIP_BANNER_DISMISSED.peek(),
+        published_sites: PUBLISHED_SITES.peek().clone(),
     }
 }
 
@@ -1333,6 +1352,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *WIP_BANNER_DISMISSED.write() = merged.backup_banner_dismissed;
         save_backup_banner_dismissed_to_local_storage(merged.backup_banner_dismissed);
     }
+    if merged.published_sites != current.published_sites {
+        *PUBLISHED_SITES.write() = merged.published_sites.clone();
+        save_published_sites_to_local_storage(&merged.published_sites);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged, dirty_mask);
@@ -1426,6 +1449,73 @@ pub fn dismiss_backup_banner() {
     save_backup_banner_dismissed_to_local_storage(true);
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED);
 }
+
+fn load_published_sites(
+) -> std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-published-sites").ok().flatten())
+        {
+            if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
+                std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
+            >(&raw)
+            {
+                return map;
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_published_sites_to_local_storage(
+    map: &std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(map) {
+                let _ = storage.set_item("fora-published-sites", &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = map;
+    }
+}
+
+pub fn save_published_site_record(
+    scope_key: String,
+    record: crate::util::site_mirror::PublishedSiteRecord,
+) {
+    let mut map = PUBLISHED_SITES.peek().clone();
+    map.insert(scope_key, record);
+    save_published_sites_to_local_storage(&map);
+    *PUBLISHED_SITES.write() = map;
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_PUBLISHED_SITES);
+}
+
+pub fn published_site_for_scope(
+    scope_key: &str,
+) -> Option<crate::util::site_mirror::PublishedSiteRecord> {
+    PUBLISHED_SITES.read().get(scope_key).cloned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndependentSiteModalContext {
+    pub scope: crate::util::site_mirror::MirrorScope,
+    pub initial_title: String,
+}
+
+pub static PUBLISHED_SITES: GlobalSignal<
+    std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
+> = Global::new(load_published_sites);
+pub static CURRENT_SITE_CONFIG: GlobalSignal<Option<crate::util::site_mirror::SiteConfig>> =
+    Global::new(|| None);
+pub static INDEPENDENT_SITE_MODAL: GlobalSignal<Option<IndependentSiteModalContext>> =
+    Global::new(|| None);
 
 pub static APP_THEME: GlobalSignal<AppTheme> = Global::new(load_app_theme);
 pub static TOPICS_PER_PAGE: GlobalSignal<usize> =
@@ -2060,14 +2150,110 @@ pub fn App() -> Element {
         }
     });
 
+    // Load optional `./site-config.json` once on startup (present on dedicated
+    // forum sites and custom mirrors published via the 1-click publisher).
+    use_effect(move || {
+        static SITE_CONFIG_FETCHED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if SITE_CONFIG_FETCHED
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+        {
+            crate::util::safe_spawn_local(async move {
+                if let Some(cfg) = crate::util::site_mirror::fetch_current_site_config().await {
+                    *CURRENT_SITE_CONFIG.write() = Some(cfg);
+                    document_title::update_document_title();
+                }
+            });
+        }
+    });
+
+    // When this container declares a `default_forum_id` in `site-config.json`,
+    // land visitors who opened the root URL (`#` / `#/`) directly on that forum
+    // (joined view if already a member, spectator view otherwise), once per load.
+    use_effect(move || {
+        static DEFAULT_FORUM_APPLIED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if DEFAULT_FORUM_APPLIED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let default_forum_id = CURRENT_SITE_CONFIG
+            .read()
+            .as_ref()
+            .and_then(|c| c.default_forum_id.clone())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let boards_loaded = *BOARDS_LOADED.read();
+        let Some(forum_id) = default_forum_id else {
+            return;
+        };
+        if !boards_loaded {
+            return;
+        }
+        DEFAULT_FORUM_APPLIED.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let is_root = window()
+            .and_then(|w| w.location().hash().ok())
+            .map(|h| h.is_empty() || h == "#" || h == "#/")
+            .unwrap_or(true);
+        if !is_root {
+            return;
+        }
+        let Ok(bytes) = bs58::decode(&forum_id).into_vec() else {
+            return;
+        };
+        let Ok(raw_key): Result<[u8; 32], _> = bytes.try_into() else {
+            return;
+        };
+        let owner_key = KeySetId::from_bytes(raw_key);
+        let already_joined = BOARDS
+            .peek()
+            .map
+            .get(&owner_key)
+            .map(|b| !b.spectator)
+            .unwrap_or(false);
+        let target_hash = if already_joined {
+            format!("#/forum/{forum_id}")
+        } else {
+            format!("#/view/{forum_id}")
+        };
+        if let Some(win) = window() {
+            let replaced = win
+                .history()
+                .ok()
+                .and_then(|hist| {
+                    hist.replace_state_with_url(
+                        &wasm_bindgen::JsValue::NULL,
+                        "",
+                        Some(&target_hash),
+                    )
+                    .ok()
+                })
+                .is_some();
+            if replaced {
+                *CURRENT_HASH.write() = target_hash;
+                if let Ok(evt) = web_sys::Event::new("hashchange") {
+                    let _ = win.dispatch_event(&evt);
+                }
+            } else {
+                let _ = win.location().set_hash(&target_hash);
+            }
+        }
+    });
+
     let active_theme = *APP_THEME.read();
     let is_sidebar_mode = *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
     rsx! {
         // Favicon
-        Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/fora_logo.svg") }
+        Link { rel: "icon", r#type: "image/svg+xml", href: crate::util::site_asset_url("fora_logo.svg") }
         // Stylesheets
-        Stylesheet { href: asset!("/assets/styles.css") }
+        Stylesheet { href: crate::util::site_asset_url("styles.css") }
 
         // Main layout with router - app-root fixes iOS Safari viewport issues
         div {
@@ -2183,6 +2369,7 @@ pub fn App() -> Element {
                 MemberInfoModal {}
                 CreateBoardModal {}
                 AboutModal {}
+                crate::components::independent_site_modal::IndependentSiteModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
                 crate::components::confirm_modal::ConfirmModal {}
@@ -2224,7 +2411,7 @@ pub fn AppFooter() -> Element {
                     aria_label: t("About"),
                     onclick: move |_| *ABOUT_MODAL.write() = true,
                     img {
-                        src: asset!("/assets/fora_logo.svg"),
+                        src: crate::util::site_asset_url("fora_logo.svg"),
                         class: "w-3.5 h-3.5 flex-shrink-0",
                         alt: "",
                     }
@@ -2556,7 +2743,7 @@ fn Home() -> Element {
             div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted",
                 div { class: "flex items-center gap-3",
                     img {
-                        src: asset!("/assets/fora_logo.svg"),
+                        src: crate::util::site_asset_url("fora_logo.svg"),
                         class: "w-14 h-14 flex-shrink-0",
                         alt: "",
                     }
@@ -3523,6 +3710,7 @@ mod ui_prefs_tests {
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
+            published_sites: std::collections::BTreeMap::new(),
         }
     }
 
@@ -3558,6 +3746,20 @@ mod ui_prefs_tests {
             board_ping_pow_overrides: ping_pow_overrides,
             board_ping_ghostkey_overrides: ping_gk_overrides,
         };
+        let mut published_sites = std::collections::BTreeMap::new();
+        published_sites.insert(
+            "generic".to_string(),
+            crate::util::site_mirror::PublishedSiteRecord {
+                contract_id: "SiteMirror123".to_string(),
+                container_version: 2,
+                source_ui_version: "883".to_string(),
+                immutable: false,
+                derived_from_seed: true,
+                site_title: "My Mirror".to_string(),
+                default_forum_id: None,
+                updated_at_ms: 1700000000000,
+            },
+        );
         let snap = UiPrefsSnapshot {
             theme: AppTheme::L2,
             reading_width: ReadingWidth::Compact,
@@ -3573,6 +3775,7 @@ mod ui_prefs_tests {
             directory_filters: dir_filters,
             dismissed_board_notices: dismissed_notices,
             backup_banner_dismissed: true,
+            published_sites,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -3599,6 +3802,7 @@ mod ui_prefs_tests {
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
+            published_sites: std::collections::BTreeMap::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -3615,6 +3819,7 @@ mod ui_prefs_tests {
             directory_filters: None,
             dismissed_board_notices: None,
             backup_banner_dismissed: None,
+            published_sites: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -3643,6 +3848,7 @@ mod ui_prefs_tests {
             directory_filters: None,
             dismissed_board_notices: None,
             backup_banner_dismissed: None,
+            published_sites: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -3671,6 +3877,7 @@ mod ui_prefs_tests {
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
+            published_sites: std::collections::BTreeMap::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

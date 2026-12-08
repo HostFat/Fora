@@ -30,6 +30,7 @@ pub mod pow_miner;
 pub mod pq;
 pub mod reset;
 pub mod retry;
+pub mod site_mirror;
 pub mod storage;
 pub mod spectator;
 pub mod uploads;
@@ -383,6 +384,54 @@ pub fn extract_site_contract_id_from_path(path: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extract the web-container base path (`/v1/contract/web/<id>/` or
+/// `/v2/contract/web/<id>/`) from a URL pathname, or return `"/"` outside a
+/// Freenet web-container (e.g. local `dx serve` / Playwright).
+pub fn site_base_path_from_pathname(pathname: &str) -> String {
+    for prefix in ["/v1/contract/web/", "/v2/contract/web/"] {
+        if let Some(pos) = pathname.find(prefix) {
+            let base_prefix = &pathname[..pos + prefix.len()];
+            let after = &pathname[pos + prefix.len()..];
+            if let Some(id) = after.split('/').next().filter(|s| !s.is_empty()) {
+                return format!("{base_prefix}{id}/");
+            }
+        }
+    }
+    "/".to_string()
+}
+
+/// Return the current container base path (`/v1/contract/web/<current-id>/`) or `"/"`.
+pub fn current_site_base_path() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(pathname) = window.location().pathname() {
+                return site_base_path_from_pathname(&pathname);
+            }
+        }
+    }
+    "/".to_string()
+}
+
+/// Build a container-relative static asset URL (e.g. `styles.css`, `fora_logo.svg`)
+/// resolved against the active web-container ID rather than a compile-time
+/// `--base-path`, so cloned mirrors never fetch CSS or icons from another site.
+pub fn site_asset_url(rel_path: &str) -> String {
+    let base = current_site_base_path();
+    let clean = rel_path.trim_start_matches('/');
+    let ver = env!("WEB_CONTAINER_VERSION");
+    let tag = if !ver.is_empty() {
+        ver
+    } else {
+        env!("GIT_COMMIT_HASH")
+    };
+    if tag.is_empty() {
+        format!("{base}{clean}")
+    } else {
+        format!("{base}{clean}?v={tag}")
+    }
 }
 
 /// Extract the web-container contract id from the current window/shell path,

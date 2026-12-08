@@ -172,6 +172,17 @@ Because of this architecture:
 - **No central database to migrate:** Replacing `<CONTAINER_ID>` in any Fora link with a mirror's container ID resolves the exact same on-network forum contracts.
 - **Browser origin isolation:** Each container ID has its own browser origin and delegate storage, so switching to a mirror requires restoring your 24-word Master Seed (or importing a key) — which brings an important security requirement below.
 
+### 1-Click Independent Site & Mirror (Inside the Browser — No CLI Required)
+
+Any forum owner or regular user can publish a completely independent Freenet web container directly from Fora's UI in seconds — with **zero** Git, Rust, or CLI tools:
+
+- **Dedicated Forum Site:** Open **Forum Settings → Independent forum site** to publish a standalone URL (`https://freenet.org/open/#<YOUR_ID>/`) with a custom title that lands visitors directly on that forum (`site-config.json`).
+- **Personal / Community Mirror:** Open **This Device → Independent Fora mirror** to publish a standalone copy of Fora under your own control.
+- **Two custody modes:**
+  - **Updatable (your key only):** Signing key derived deterministically from your 24-word recovery phrase (plus optional `web-container-keys.toml` download for `web-container-tool` CLI compatibility), with a 1-click **"Update my site"** button for future UI releases. Share updatable mirrors only with people who trust you with the signing key.
+  - **Immutable forever (burn-key):** Signed once (`version = 1`) with an ephemeral key wiped from memory immediately after signing. Recommended whenever sharing a mirror link publicly with strangers.
+- **Zero dependency on maintainer keys:** All underlying runtime dependencies (the UI WASM chunks, the 13-contracts container, `web.contract.wasm`, and the pre-compressed base shell) live in **immutable burn-key containers** and are verified by SHA-256 inside the browser before assembly. Once published, even a total loss or compromise of the official maintainer's keys or computer cannot alter or take down your mirror.
+
 ### ⚠️ Mirror Trust & Security Risks
 
 > **WARNING:** Never enter your 24-word Master Seed, import signing keys, or sign administrative actions on an unverified mirror.

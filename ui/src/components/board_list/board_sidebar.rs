@@ -63,7 +63,7 @@ pub fn BoardSidebar() -> Element {
                     aria_label: t("Expand forums sidebar"),
                     onclick: move |_| collapsed.set(false),
                     img {
-                        src: asset!("/assets/fora_logo.svg"),
+                        src: crate::util::site_asset_url("fora_logo.svg"),
                         class: "w-7 h-7",
                         alt: "Fora",
                     }

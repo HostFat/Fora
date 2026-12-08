@@ -320,8 +320,21 @@ def verify_container(args: argparse.Namespace) -> int:
             contracts_container = cid
             report["contracts_mode"] = "inline"
         else:
-            contracts_container = detect_contracts_container_from_wasm(ui_wasm_bytes, cid)
-            report["contracts_mode"] = "hybrid"
+            # Prefer mirror-manifest.json when present (cross-checked against the
+            # actual embedded CONTRACTS_WEB_CONTAINER_ID inside fora-ui_bg.wasm).
+            manifest_bytes = http_get_optional(f"{base}/mirror-manifest.json")
+            if manifest_bytes is not None:
+                try:
+                    mm = json.loads(manifest_bytes.decode("utf-8"))
+                    mm_cid = str(mm.get("contracts_container_id", "")).strip()
+                    if mm_cid and mm_cid.encode("ascii") in ui_wasm_bytes:
+                        contracts_container = mm_cid
+                        report["contracts_mode"] = "hybrid-immutable"
+                except Exception:
+                    pass
+            if not contracts_container:
+                contracts_container = detect_contracts_container_from_wasm(ui_wasm_bytes, cid)
+                report["contracts_mode"] = "hybrid"
     else:
         report["contracts_mode"] = "explicit"
     report["contracts_container_id"] = contracts_container

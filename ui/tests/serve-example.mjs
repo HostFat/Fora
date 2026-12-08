@@ -4,7 +4,7 @@
 // server's "app is being rebuilt" page: the tests never run against a stale
 // wasm bundle. `dx` comes from PATH (Nix) or from DX_BIN (the local wrapper).
 import { spawnSync } from "node:child_process";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { copyFileSync, createReadStream, existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 
@@ -69,6 +69,13 @@ if (process.env.SKIP_DX_BUILD === "1") {
       process.exit(step.status ?? 1);
     }
   }
+  if (existsSync(stylesCss)) {
+    copyFileSync(stylesCss, path.resolve("public", "styles.css"));
+  }
+  const logoSvg = path.resolve("assets", "fora_logo.svg");
+  if (existsSync(logoSvg)) {
+    copyFileSync(logoSvg, path.resolve("public", "fora_logo.svg"));
+  }
 
   // The UI fetches contract and delegate WASMs from ui/public/contracts/.
   // CI downloads the contract bundle there from the `wasms` job; locally, build
@@ -112,6 +119,13 @@ if (process.env.SKIP_DX_BUILD === "1") {
     if (step.status !== 0) {
       process.exit(step.status ?? 1);
     }
+  }
+  if (existsSync(stylesCss)) {
+    copyFileSync(stylesCss, path.resolve("public", "styles.css"));
+  }
+  const logoSvg = path.resolve("assets", "fora_logo.svg");
+  if (existsSync(logoSvg)) {
+    copyFileSync(logoSvg, path.resolve("public", "fora_logo.svg"));
   }
 
   const build = spawnSync(

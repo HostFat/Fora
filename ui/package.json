@@ -2,7 +2,7 @@
   "name": "fora-ui",
   "private": true,
   "scripts": {
-    "build:css": "tailwindcss -i assets/tailwind.css -o assets/styles.css --minify",
+    "build:css": "tailwindcss -i assets/tailwind.css -o assets/styles.css --minify && node -e \"const fs=require('fs');fs.copyFileSync('assets/styles.css','public/styles.css');fs.copyFileSync('assets/fora_logo.svg','public/fora_logo.svg')\"",
     "watch:css": "tailwindcss -i assets/tailwind.css -o assets/styles.css --watch"
   },
   "devDependencies": {

@@ -15,6 +15,7 @@ pub mod conversation;
 pub mod device_drawer;
 pub mod explore_view;
 pub mod icons;
+pub mod independent_site_modal;
 pub mod invite_click_interceptor;
 pub mod join_screen;
 pub mod members;

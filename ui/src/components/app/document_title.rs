@@ -134,20 +134,47 @@ pub fn update_document_title() {
         *TOTAL_UNREAD_COUNT.write() = unread_count;
     }
 
+    let app_name = crate::components::app::CURRENT_SITE_CONFIG
+        .read()
+        .as_ref()
+        .and_then(|c| c.site_title.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(APP_NAME)
+        .to_string();
+
     let title = match (board_name, is_visible, unread_count) {
         // Board selected, tab visible (or no unread).
-        (Some(name), true, _) => format!("{name} · {APP_NAME}"),
-        (Some(name), false, 0) => format!("{name} · {APP_NAME}"),
+        (Some(name), true, _) => {
+            if name.eq_ignore_ascii_case(&app_name) {
+                name
+            } else {
+                format!("{name} · {app_name}")
+            }
+        }
+        (Some(name), false, 0) => {
+            if name.eq_ignore_ascii_case(&app_name) {
+                name
+            } else {
+                format!("{name} · {app_name}")
+            }
+        }
 
         // Board selected, tab hidden with unread topics - show count.
-        (Some(name), false, count) => format!("({count}) {name} · {APP_NAME}"),
+        (Some(name), false, count) => {
+            if name.eq_ignore_ascii_case(&app_name) {
+                format!("({count}) {name}")
+            } else {
+                format!("({count}) {name} · {app_name}")
+            }
+        }
 
-        // No board selected, tab visible (or no unread) - show app name
-        (None, true, _) => APP_NAME.to_string(),
-        (None, false, 0) => APP_NAME.to_string(),
+        // No board selected, tab visible (or no unread) - show app/site name
+        (None, true, _) => app_name,
+        (None, false, 0) => app_name,
 
         // No board selected, tab hidden with unread topics - show count
-        (None, false, count) => format!("({}) {}", count, APP_NAME),
+        (None, false, count) => format!("({count}) {app_name}"),
     };
 
     set_document_title(&title);

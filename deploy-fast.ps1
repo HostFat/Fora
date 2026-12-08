@@ -203,6 +203,8 @@ $dx = Find-Tool -Name 'dx' -Candidates $dxCandidates
 $fdev = Find-Tool -Name 'fdev' -Candidates $fdevCandidates
 $webContainerTool = Find-Tool -Name 'web-container-tool' -Candidates $webContainerCandidates
 $npm = Find-Tool -Name 'npm' -Candidates $npmCandidates
+$python = Find-Tool -Name 'python3' -Candidates @()
+if (-not $python) { $python = Find-Tool -Name 'python' -Candidates @() }
 
 if (-not $dx) { throw "dx not found. Install dioxus-cli." }
 if (-not $fdev) { throw "fdev not found. Install it or run deploy-tool deploy once." }
@@ -455,10 +457,14 @@ if (-not $SkipContractBuild) {
 }
 
 # Hybrid web-container mode (default): keep the 2 delegates inside the UI bundle
-# for self-contained first-run bootstrap, and host the 13 contract WASMs in a
-# dedicated Freenet web-container so UI-only updates stay ~1.1 MiB smaller.
+# for self-contained first-run bootstrap, and host the 13 contract WASMs +
+# web.contract.wasm in a dedicated IMMUTABLE burn-key Freenet web-container so
+# UI-only updates stay ~1.1 MiB smaller AND no rolling key can ever tamper with
+# the contract binaries (giving 1-click user mirrors true zero-dependency on the
+# maintainer's keys).
 $delegateWasmNames = @('fora_delegate.wasm', 'fora_dm_delegate.wasm')
 $contractsContractId = ''
+$webContractSha256 = (Get-FileHash -Path $contractWasm -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $InlineAllContracts) {
     if ($ImmutableRelease) {
         $ContractsStateDir = Join-Path $immutableWorkDir 'contracts-container'
@@ -466,23 +472,7 @@ if (-not $InlineAllContracts) {
         $ContractsStateDir = Join-Path $StateDir 'contracts-container'
     }
     New-Item -ItemType Directory -Force $ContractsStateDir | Out-Null
-    $contractsCode = Join-Path $ContractsStateDir 'web.contract.wasm'
-    $contractsKeyFile = Join-Path $ContractsStateDir 'web-container-keys.toml'
-    $contractsParams = Join-Path $ContractsStateDir 'webapp.parameters'
-    $contractsMeta = Join-Path $ContractsStateDir 'webapp.metadata'
-    $contractsArchive = Join-Path $ContractsStateDir 'webapp.bootstrap.tar.xz'
-    $contractsState = Join-Path $ContractsStateDir 'webapp.state'
-    $contractsVersionFile = Join-Path $ContractsStateDir 'version'
-    $contractsFingerprintFile = Join-Path $ContractsStateDir 'contracts.sha256'
-
-    if (-not (Test-Path $contractsCode)) {
-        Copy-Item $contractWasm $contractsCode -Force
-    }
-    if (-not (Test-Path $contractsKeyFile)) {
-        Write-Host "Generating signing keypair for contracts web-container in $contractsKeyFile..."
-        & $webContainerTool generate --output $contractsKeyFile
-        if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for contracts container." }
-    }
+    $contractsManifestPath = Join-Path $ContractsStateDir 'immutable-manifest.json'
 
     $repoContractsDir = Join-Path $repoRoot 'ui\public\contracts'
     $nonDelegateWasms = Get-ChildItem $repoContractsDir -File -Filter '*.wasm' |
@@ -491,72 +481,85 @@ if (-not $InlineAllContracts) {
     if (-not $nonDelegateWasms) {
         throw "No non-delegate contract WASMs found in $repoContractsDir."
     }
-    $fpLines = $nonDelegateWasms | ForEach-Object {
-        $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$h  $($_.Name)"
+    $fpLines = @()
+    foreach ($wasmFile in $nonDelegateWasms) {
+        $h = (Get-FileHash -Path $wasmFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $fpLines += "$h  $($wasmFile.Name)"
     }
+    $fpLines += "$webContractSha256  web.contract.wasm"
     $contractsFingerprint = ($fpLines -join "`n")
-    $savedFingerprint = if (Test-Path $contractsFingerprintFile) {
-        (Get-Content $contractsFingerprintFile -Raw).Trim()
-    } else {
-        ''
+
+    $cachedContractsId = ''
+    if (-not $ImmutableRelease -and -not $PublishContractsContainer -and (Test-Path $contractsManifestPath)) {
+        try {
+            $cached = Get-Content $contractsManifestPath -Raw | ConvertFrom-Json
+            if ($cached.fingerprint -eq $contractsFingerprint -and $cached.contract_id) {
+                $cachedContractsId = [string]$cached.contract_id
+            }
+        } catch {
+            Write-Warning "Failed to read cached immutable contracts manifest; republishing."
+        }
     }
 
-    $needsContractsPublish = $ImmutableRelease -or
-        $PublishContractsContainer -or
-        (-not (Test-Path $contractsParams)) -or
-        (-not (Test-Path $contractsState)) -or
-        ($contractsFingerprint.Trim() -ne $savedFingerprint)
-
-    if ($needsContractsPublish) {
-        $contractsVersion = if (Test-Path $contractsVersionFile) {
-            [int]((Get-Content $contractsVersionFile -Raw).Trim())
-        } else {
-            1
-        }
-        if ($contractsVersion -le 0) { $contractsVersion = 1 }
-
-        $stageDir = Join-Path $tempDir ("fora-contracts-stage-" + [Guid]::NewGuid().ToString('N'))
+    if (-not $cachedContractsId) {
+        $ephemeralContractsDir = Join-Path $tempDir ("fora-contracts-immutable-" + [Guid]::NewGuid().ToString('N'))
+        $stageDir = Join-Path $ephemeralContractsDir 'stage'
         $stageContractsDir = Join-Path $stageDir 'contracts'
         New-Item -ItemType Directory -Force $stageContractsDir | Out-Null
         try {
-            Set-Content -Path (Join-Path $stageDir 'index.html') -Value '<!doctype html><meta charset="utf-8"><title>Fora Contracts</title>' -NoNewline -Encoding utf8
-            Set-Content -Path (Join-Path $stageDir 'version.txt') -Value "$contractsVersion" -NoNewline -Encoding ascii
+            $cCode = Join-Path $ephemeralContractsDir 'web.contract.wasm'
+            $cKey = Join-Path $ephemeralContractsDir 'web-container-keys.toml'
+            $cParams = Join-Path $ephemeralContractsDir 'webapp.parameters'
+            $cMeta = Join-Path $ephemeralContractsDir 'webapp.metadata'
+            $cArchive = Join-Path $ephemeralContractsDir 'webapp.bootstrap.tar.xz'
+            $cState = Join-Path $ephemeralContractsDir 'webapp.state'
+
+            Copy-Item $contractWasm $cCode -Force
+            Set-Content -Path (Join-Path $stageDir 'index.html') -Value '<!doctype html><meta charset="utf-8"><title>Fora Contracts (Immutable)</title>' -NoNewline -Encoding utf8
+            Set-Content -Path (Join-Path $stageDir 'version.txt') -Value '1' -NoNewline -Encoding ascii
             foreach ($wasmFile in $nonDelegateWasms) {
                 Copy-Item $wasmFile.FullName (Join-Path $stageContractsDir $wasmFile.Name) -Force
             }
-            Write-Host "Packing $($nonDelegateWasms.Count) contract WASMs into contracts web-container (v$contractsVersion)..."
-            New-TarXzArchive -SourceDir $stageDir -ArchivePath $contractsArchive -CompressionLevel 9
+            Copy-Item $contractWasm (Join-Path $stageContractsDir 'web.contract.wasm') -Force
+
+            Write-Host "Packing $($nonDelegateWasms.Count) contract WASMs + web.contract.wasm into IMMUTABLE burn-key contracts container..."
+            New-TarXzArchive -SourceDir $stageDir -ArchivePath $cArchive -CompressionLevel 9
+
+            & $webContainerTool generate --output $cKey
+            if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for immutable contracts container." }
+            & $webContainerTool sign --key-file $cKey --input $cArchive --output $cMeta --parameters $cParams --version 1
+            if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for immutable contracts container." }
+
+            Write-WebContainerState -MetadataPath $cMeta -ArchivePath $cArchive -StatePath $cState
+            $contractsContractId = (& $fdev get-contract-id --code $cCode --parameters $cParams).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $contractsContractId) {
+                throw "fdev get-contract-id failed for immutable contracts container."
+            }
+            $contractsStateSize = (Get-Item $cState).Length
+            Write-Host ("Publishing IMMUTABLE contracts web-container ({0:n2} MiB) to {1}..." -f ($contractsStateSize / 1MB), $contractsContractId)
+            & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ephemeralContractsDir -Fdev $fdev
+            foreach ($apiPort in $ExtraApiPorts) {
+                if ($apiPort -le 0) { continue }
+                Write-Host "Publishing immutable contracts web-container to API port $apiPort..."
+                & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ephemeralContractsDir -Fdev $fdev -ApiPort $apiPort
+            }
+
+            if (-not $ImmutableRelease) {
+                $manifestPayload = [pscustomobject]@{
+                    schema              = 'fora-immutable-contracts-v1'
+                    contract_id         = $contractsContractId
+                    web_contract_sha256 = $webContractSha256
+                    fingerprint         = $contractsFingerprint
+                }
+                $manifestPayload | ConvertTo-Json -Depth 4 | Set-Content -Path $contractsManifestPath -Encoding utf8
+            }
         } finally {
-            Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $ephemeralContractsDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-
-        Write-Host "Signing contracts web-container..."
-        & $webContainerTool sign --key-file $contractsKeyFile --input $contractsArchive --output $contractsMeta --parameters $contractsParams --version $contractsVersion
-        if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for contracts container." }
-
-        Write-WebContainerState -MetadataPath $contractsMeta -ArchivePath $contractsArchive -StatePath $contractsState
-        Set-Content -Path $contractsVersionFile -Value ($contractsVersion + 1) -NoNewline -Encoding ascii
-        Set-Content -Path $contractsFingerprintFile -Value $contractsFingerprint -NoNewline -Encoding ascii
-
-        $contractsContractId = (& $fdev get-contract-id --code $contractsCode --parameters $contractsParams).Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $contractsContractId) {
-            throw "fdev get-contract-id failed for contracts web-container."
-        }
-        $contractsStateSize = (Get-Item $contractsState).Length
-        Write-Host ("Publishing contracts web-container v{0} ({1:n2} MiB) to {2}..." -f $contractsVersion, ($contractsStateSize / 1MB), $contractsContractId)
-        & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ContractsStateDir -Fdev $fdev
-        foreach ($apiPort in $ExtraApiPorts) {
-            if ($apiPort -le 0) { continue }
-            Write-Host "Publishing contracts web-container to API port $apiPort..."
-            & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ContractsStateDir -Fdev $fdev -ApiPort $apiPort
-        }
+        Write-Host "Destroyed ephemeral contracts container signing key (container $contractsContractId is immutable forever)."
     } else {
-        $contractsContractId = (& $fdev get-contract-id --code $contractsCode --parameters $contractsParams).Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $contractsContractId) {
-            throw "fdev get-contract-id failed for existing contracts web-container."
-        }
-        Write-Host "Reusing up-to-date contracts web-container: $contractsContractId"
+        $contractsContractId = $cachedContractsId
+        Write-Host "Reusing up-to-date IMMUTABLE contracts web-container: $contractsContractId"
     }
     $env:CONTRACTS_WEB_CONTAINER_ID = $contractsContractId
 } else {
@@ -634,7 +637,8 @@ if ($currentJs) {
     $stale = Get-ChildItem $assetsDir -File | Where-Object {
         ($_.Name -like 'fora-ui-*.js' -and $_.Name -ne $currentJs) -or
         ($currentWasm -and $_.Name -like 'fora-ui_bg-*.wasm' -and $_.Name -ne $currentWasm) -or
-        ($currentCss -and $_.Name -like 'styles-*.css' -and $_.Name -ne $currentCss)
+        ($_.Name -like 'styles-*.css' -and $_.Name -ne $currentCss) -or
+        ($_.Name -like 'fora_logo-*.svg')
     }
     if ($stale) {
         $freed = ($stale | Measure-Object Length -Sum).Sum
@@ -642,6 +646,11 @@ if ($currentJs) {
         Write-Host ("Removed {0} stale bundle files ({1:n2} MiB)." -f $stale.Count, ($freed / 1MB))
     }
 }
+
+# Ensure container-relative static assets (styles.css & fora_logo.svg) are always
+# fresh at the web-container root so cloned mirrors load them from their own ID.
+Copy-Item (Join-Path $repoRoot 'ui\assets\styles.css') (Join-Path $publicDir.FullName 'styles.css') -Force
+Copy-Item (Join-Path $repoRoot 'ui\assets\fora_logo.svg') (Join-Path $publicDir.FullName 'fora_logo.svg') -Force
 
 # In hybrid mode, keep only the 2 delegate WASMs inside the UI web-container
 # (self-contained first-run bootstrap) and omit the 13 contract WASMs that are
@@ -789,6 +798,115 @@ async function __foraLoadChunkedWasm(chunks,totalBytes,expectedSha256){const m=l
     [IO.File]::WriteAllText($stagedJsPath, $patchedJs, [Text.UTF8Encoding]::new($false))
     $uiArchiveSourceDir = $uiStageDir
     Write-Host ("Chunked UI mode: omitted {0} ({1:n2} MiB raw) from main container; split across {2} chunks." -f $currentWasm, ($wasmTotalBytes / 1MB), $UiWasmChunkCount)
+}
+
+# Build immutable pre-compressed XZ Block 1 (`mirror-base`) + `mirror-manifest.json`
+# so any user can publish an independent forum site or mirror in 1 click directly
+# from the browser without needing a WASM LZMA encoder or maintainer keys.
+if ($contractsContractId -and $python) {
+    if (-not $uiStageDir) {
+        $uiStageDir = Join-Path $tempDir ("fora-ui-stage-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force $uiStageDir | Out-Null
+        Copy-Item -Path (Join-Path $publicDir.FullName '*') -Destination $uiStageDir -Recurse -Force
+        $uiArchiveSourceDir = $uiStageDir
+    }
+    $mirrorBuildDir = Join-Path $tempDir ("fora-mirror-base-build-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $mirrorBuildDir | Out-Null
+    try {
+        $block1Path = Join-Path $mirrorBuildDir 'block1.bin'
+        $metaJsonPath = Join-Path $mirrorBuildDir 'meta.json'
+        $mirrorScript = Join-Path $repoRoot 'scripts\build-mirror-base.py'
+        & $python $mirrorScript --source-dir $uiArchiveSourceDir --out-block $block1Path --out-meta $metaJsonPath --level 9
+        if ($LASTEXITCODE -ne 0) { throw "build-mirror-base.py failed." }
+        $mirrorMeta = Get-Content $metaJsonPath -Raw | ConvertFrom-Json
+
+        $mirrorCacheDir = if ($ImmutableRelease) { Join-Path $immutableWorkDir 'mirror-base-cache' } else { Join-Path $StateDir 'mirror-base-cache' }
+        $mirrorCachePath = Join-Path $mirrorCacheDir 'manifest.json'
+        New-Item -ItemType Directory -Force $mirrorCacheDir | Out-Null
+
+        $mirrorBaseContractId = ''
+        if (-not $ImmutableRelease -and -not $PublishUiChunks -and (Test-Path $mirrorCachePath)) {
+            try {
+                $cachedMirror = Get-Content $mirrorCachePath -Raw | ConvertFrom-Json
+                if ($cachedMirror.block1_sha256 -eq $mirrorMeta.block1_sha256 -and $cachedMirror.contract_id) {
+                    $mirrorBaseContractId = [string]$cachedMirror.contract_id
+                    Write-Host ("Reusing cached immutable mirror-base container: {0} (sha256={1}...)" -f $mirrorBaseContractId, $mirrorMeta.block1_sha256.Substring(0, 12))
+                }
+            } catch {
+                Write-Warning "Failed to read cached mirror-base manifest; republishing."
+            }
+        }
+
+        if (-not $mirrorBaseContractId) {
+            $mbWorkDir = Join-Path $tempDir ("fora-mirror-base-pub-" + [Guid]::NewGuid().ToString('N'))
+            $mbContentDir = Join-Path $mbWorkDir 'content'
+            New-Item -ItemType Directory -Force $mbContentDir | Out-Null
+            try {
+                Copy-Item $block1Path (Join-Path $mbContentDir 'block1.bin') -Force
+                Set-Content -Path (Join-Path $mbContentDir 'index.html') -Value '<!doctype html><meta charset="utf-8"><title>Fora Mirror Base</title>' -NoNewline -Encoding utf8
+
+                $mbCode = Join-Path $mbWorkDir 'web.contract.wasm'
+                $mbKey = Join-Path $mbWorkDir 'web-container-keys.toml'
+                $mbParams = Join-Path $mbWorkDir 'webapp.parameters'
+                $mbMeta = Join-Path $mbWorkDir 'webapp.metadata'
+                $mbArchive = Join-Path $mbWorkDir 'webapp.bootstrap.tar.xz'
+                $mbState = Join-Path $mbWorkDir 'webapp.state'
+
+                Copy-Item $contractWasm $mbCode -Force
+                # block1.bin is already xz-9 compressed, so level 1 wraps it quickly with zero wasted CPU.
+                New-TarXzArchive -SourceDir $mbContentDir -ArchivePath $mbArchive -CompressionLevel 1
+
+                & $webContainerTool generate --output $mbKey
+                if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for mirror-base." }
+                & $webContainerTool sign --key-file $mbKey --input $mbArchive --output $mbMeta --parameters $mbParams --version 1
+                if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for mirror-base." }
+
+                Write-WebContainerState -MetadataPath $mbMeta -ArchivePath $mbArchive -StatePath $mbState
+                $mirrorBaseContractId = (& $fdev get-contract-id --code $mbCode --parameters $mbParams).Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $mirrorBaseContractId) {
+                    throw "fdev get-contract-id failed for mirror-base."
+                }
+                $mbStateBytes = (Get-Item $mbState).Length
+                Write-Host ("Publishing IMMUTABLE mirror-base container ({0:n2} MiB) to {1}..." -f ($mbStateBytes / 1MB), $mirrorBaseContractId)
+                & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $mbWorkDir -Fdev $fdev
+                foreach ($apiPort in $ExtraApiPorts) {
+                    if ($apiPort -le 0) { continue }
+                    Write-Host "Publishing immutable mirror-base container to API port $apiPort..."
+                    & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $mbWorkDir -Fdev $fdev -ApiPort $apiPort
+                }
+
+                if (-not $ImmutableRelease) {
+                    [pscustomobject]@{
+                        block1_sha256 = $mirrorMeta.block1_sha256
+                        contract_id   = $mirrorBaseContractId
+                    } | ConvertTo-Json -Depth 4 | Set-Content -Path $mirrorCachePath -Encoding utf8
+                }
+            } finally {
+                Remove-Item $mbWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        $stagedIndexHtml = Get-Content (Join-Path $uiArchiveSourceDir 'index.html') -Raw
+        $indexTemplate = $stagedIndexHtml.Replace("/v1/contract/web/$contractId/", "/v1/contract/web/{{CONTRACT_ID}}/").Replace("<title>Fora</title>", "<title>{{SITE_TITLE}}</title>")
+        $mirrorManifestObj = [ordered]@{
+            schema                   = 'fora-mirror-manifest-v1'
+            source_ui_version        = "$chosenVersion"
+            contracts_container_id   = $contractsContractId
+            web_contract_path        = 'contracts/web.contract.wasm'
+            web_contract_sha256      = $webContractSha256
+            mirror_base_id           = $mirrorBaseContractId
+            mirror_base_path         = 'block1.bin'
+            mirror_base_sha256       = [string]$mirrorMeta.block1_sha256
+            block1_unpadded_size     = [uint64]$mirrorMeta.block1_unpadded_size
+            block1_uncompressed_size = [uint64]$mirrorMeta.block1_uncompressed_size
+            index_html_template      = $indexTemplate
+        }
+        $mirrorManifestJson = $mirrorManifestObj | ConvertTo-Json -Depth 4 -Compress
+        [IO.File]::WriteAllText((Join-Path $uiArchiveSourceDir 'mirror-manifest.json'), $mirrorManifestJson, [Text.UTF8Encoding]::new($false))
+        Write-Host ("Wrote mirror-manifest.json (contracts={0}, mirror_base={1})." -f $contractsContractId, $mirrorBaseContractId)
+    } finally {
+        Remove-Item $mirrorBuildDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # Build the tar.xz exactly like deploy-tool: entries relative to public, no ./.

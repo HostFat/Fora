@@ -872,7 +872,7 @@ pub fn BoardList() -> Element {
                             }
                         },
                         img {
-                            src: asset!("/assets/fora_logo.svg"),
+                            src: crate::util::site_asset_url("fora_logo.svg"),
                             class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
                             alt: "",
                         }

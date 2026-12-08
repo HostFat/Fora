@@ -23,6 +23,7 @@
       <nav class="header-actions" aria-label="Primary">
         <a class="nav-link" href="./index.html" data-m-i18n="nav_home">Home</a>
         <a class="nav-link" href="#how-it-works" data-m-i18n="nav_how">Architecture</a>
+        <a class="nav-link" href="#one-click" data-m-i18n="nav_oneclick">1-Click</a>
         <a class="nav-link" href="#trust" data-m-i18n="nav_trust">Trust &amp; Risks</a>
         <a class="nav-link" href="#verify" data-m-i18n="nav_verify">Verify</a>
         <a class="nav-link" href="#local-build" data-m-i18n="nav_local">Local Build</a>
@@ -58,9 +59,9 @@
           Forums on Fora live in Freenet contracts, never inside a single web container. Even if the original official site were lost, abandoned, or its signing key compromised, every forum, Explore listing, and Personal Vault remains alive and accessible from any trusted mirror, local build, or frozen immutable snapshot.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="#verify" data-m-i18n="cta_verify">Verify Any Live Container</a>
-          <a class="btn btn-secondary" href="#immutable" data-m-i18n="cta_immutable">Publish an Immutable Release</a>
-          <a class="btn btn-ghost" href="#local-build" data-m-i18n="cta_local">Run Locally from Source</a>
+          <a class="btn btn-primary" href="#one-click" data-m-i18n="cta_oneclick">1-Click Browser Mirror</a>
+          <a class="btn btn-secondary" href="#verify" data-m-i18n="cta_verify">Verify Any Live Container</a>
+          <a class="btn btn-ghost" href="#immutable" data-m-i18n="cta_immutable">Publish an Immutable Release</a>
         </div>
       </div>
     </section>
@@ -96,6 +97,43 @@
               If the original site is lost, enter your 24-word HD Master Seed on a trusted mirror, immutable release, or local build and your encrypted Personal Vault restores all identities and forums automatically.
             </p>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="one-click" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-m-i18n="oc_title">1-Click Independent Site &amp; Mirror (Directly Inside Fora — Zero CLI)</h2>
+          <p data-m-i18n="oc_sub">
+            You do not need Rust, Git, or a terminal to own your own independent Freenet URL. Directly inside Fora, any forum owner or regular user can publish an independent copy controlled solely by their own Ed25519 key (or frozen immutable forever) in seconds.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card card-highlight">
+            <div class="tag-row">
+              <span class="tag tag-accent" data-m-i18n="oc_badge_1">Forum Settings · Dedicated URL</span>
+            </div>
+            <h3 data-m-i18n="oc_c1_title">Dedicated Forum Site</h3>
+            <p data-m-i18n="oc_c1_desc">
+              Open Forum Settings → Independent forum site. Choose a custom site title and publish a standalone Freenet URL (https://freenet.org/open/#&lt;YOUR_ID&gt;/) that lands visitors straight on that forum. Supports 1-click updates ("Update my site") using a key derived from your 24-word recovery phrase (or downloadable web-container-keys.toml), or Burn-Key Immutable mode.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="tag-row">
+              <span class="tag" data-m-i18n="oc_badge_2">This Device → Identities · Full Mirror</span>
+            </div>
+            <h3 data-m-i18n="oc_c2_title">Personal or Community Fora Mirror</h3>
+            <p data-m-i18n="oc_c2_desc">
+              Open This Device → Independent Fora mirror to publish a full standalone copy of Fora. Every underlying asset (UI WASM chunks, all 13 contract WASMs, web.contract.wasm, and the base shell) is served from immutable burn-key containers and verified via SHA-256 — so even if the official maintainer's computer or keys were ever compromised afterward, your mirror cannot be modified or shut down.
+            </p>
+          </article>
+        </div>
+
+        <div class="info-note" data-m-i18n="oc_note">
+          Updatable vs. Immutable: an updatable mirror is ideal for your own personal use or a small community that trusts you with its signing key. When sharing a mirror link publicly with strangers, choose Immutable forever (burn-key) so nobody — not even you — can ever alter that URL.
         </div>
       </div>
     </section>
