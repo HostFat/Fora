@@ -222,6 +222,7 @@ pub async fn handle_get_response(
                         invite_chain: vec![],
                         self_member_info: None,
                         self_avatar: None,
+                        self_stats: None,
                         spectator: false,
                         owner_hd_index: None,
                         standalone: false,

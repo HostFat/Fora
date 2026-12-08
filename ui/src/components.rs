@@ -32,3 +32,4 @@ pub mod system_notifications;
 pub mod top_bar;
 pub mod topic_index_view;
 pub mod topic_view;
+pub mod whats_new_modal;

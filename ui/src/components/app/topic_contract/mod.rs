@@ -472,6 +472,19 @@ pub fn topic_state(
         .map(|conversation| conversation.state.clone())
 }
 
+/// Non-reactive peek of a cached topic part state.
+pub fn topic_state_peek(
+    owner: KeySetId,
+    topic_id: MessageId,
+    part: u32,
+) -> Option<TopicPartState> {
+    let key = topic_key_for(owner, topic_id, part);
+    TOPIC_CACHE
+        .peek()
+        .get(key.id())
+        .map(|conversation| conversation.state.clone())
+}
+
 /// Convenience accessor for the topic head (`part == 0`).
 pub fn topic_head(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> {
     topic_state(owner, topic_id, 0).and_then(|state| match state {
@@ -1484,6 +1497,9 @@ where
             );
         }
     }
+    crate::util::safe_spawn_local(async move {
+        crate::components::app::profile_contract::bump_own_stats(owner, 1, 0).await;
+    });
     Ok(prepared.topic_id)
 }
 
@@ -1664,6 +1680,9 @@ async fn publish_prepared_reply(
             );
         }
     }
+    crate::util::safe_spawn_local(async move {
+        crate::components::app::profile_contract::bump_own_stats(owner, 0, 1).await;
+    });
     Ok(())
 }
 
@@ -1737,12 +1756,24 @@ pub async fn delete_post(
         signer,
         replaces_images: false,
     };
+    let is_topic_header = conversation
+        .state
+        .as_head()
+        .and_then(|head| head.header.as_ref())
+        .is_some_and(|header| header.header.id() == target);
     let mut authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &signing_key, authority);
     if matches!(&conversation.state, TopicPartState::Page(page) if page.is_sealed()) {
         authorized = authorized.with_signer_key(signing_key.verifying_key());
     }
-    publish_part_action(&conversation, authorized).await
+    publish_part_action(&conversation, authorized).await?;
+    if target_author == Some(self_id) {
+        let (dt, dr) = if is_topic_header { (-1, 0) } else { (0, -1) };
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::profile_contract::bump_own_stats(owner, dt, dr).await;
+        });
+    }
+    Ok(())
 }
 
 /// Set one moderation flag on a topic. Topic-level flags always live on

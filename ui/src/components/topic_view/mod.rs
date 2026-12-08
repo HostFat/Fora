@@ -7,7 +7,7 @@ mod widgets;
 
 use helpers::{
     author_role_badge, format_full_time, format_time, reactor_names_map, short_id, short_topic,
-    AuthorRoleBadges,
+    AuthorRoleBadges, AuthorStatsLine,
 };
 use reply_composer::ReplyComposerView;
 use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
@@ -1735,6 +1735,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium flex-shrink-0", {t("OP")} }
                                 }
                                 AuthorRoleBadges { role: op_role.clone(), compact: true }
+                                {
+                                    let (op_topics, op_replies) =
+                                        crate::components::app::profile_contract::stats_for(owner, op_author_id);
+                                    let op_inconsistent =
+                                        crate::components::app::profile_contract::stats_inconsistency_for(&board_data, op_author_id)
+                                            .is_some();
+                                    rsx! {
+                                        AuthorStatsLine {
+                                            topics: op_topics,
+                                            replies: op_replies,
+                                            inconsistent: op_inconsistent,
+                                            compact: true,
+                                        }
+                                    }
+                                }
                             }
                         }
                         div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
@@ -1803,6 +1818,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 src: "{header_avatar}",
                                 alt: "",
                                 class: "w-12 h-12 rounded-full object-cover",
+                            }
+                        }
+                        {
+                            let (op_topics, op_replies) =
+                                crate::components::app::profile_contract::stats_for(owner, op_author_id);
+                            let op_inconsistent =
+                                crate::components::app::profile_contract::stats_inconsistency_for(&board_data, op_author_id)
+                                    .is_some();
+                            rsx! {
+                                AuthorStatsLine {
+                                    topics: op_topics,
+                                    replies: op_replies,
+                                    inconsistent: op_inconsistent,
+                                    compact: false,
+                                }
                             }
                         }
                     }
@@ -2560,6 +2590,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     }
                                                 }
                                                 AuthorRoleBadges { role: post_role.clone(), compact: true }
+                                                {
+                                                    let (post_topics, post_replies) =
+                                                        crate::components::app::profile_contract::stats_for(owner, post_author_id);
+                                                    let post_inconsistent =
+                                                        crate::components::app::profile_contract::stats_inconsistency_for(&board_data, post_author_id)
+                                                            .is_some();
+                                                    rsx! {
+                                                        AuthorStatsLine {
+                                                            topics: post_topics,
+                                                            replies: post_replies,
+                                                            inconsistent: post_inconsistent,
+                                                            compact: true,
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
@@ -2615,6 +2660,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 src: "{post_avatar}",
                                                 alt: "",
                                                 class: "w-11 h-11 rounded-full object-cover",
+                                            }
+                                        }
+                                        {
+                                            let (post_topics, post_replies) =
+                                                crate::components::app::profile_contract::stats_for(owner, post_author_id);
+                                            let post_inconsistent =
+                                                crate::components::app::profile_contract::stats_inconsistency_for(&board_data, post_author_id)
+                                                    .is_some();
+                                            rsx! {
+                                                AuthorStatsLine {
+                                                    topics: post_topics,
+                                                    replies: post_replies,
+                                                    inconsistent: post_inconsistent,
+                                                    compact: false,
+                                                }
                                             }
                                         }
                                         if author_banned {

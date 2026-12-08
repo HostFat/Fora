@@ -259,6 +259,11 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                             avatar_url: profile_avatar_url,
                             id_prefix: "profile",
                         }
+                        crate::components::members::member_info_modal::MemberStatsSummary {
+                            owner: owner_vk,
+                            target_member: target,
+                            is_spectator: viewer_is_spectator,
+                        }
                         p { class: "text-sm text-text", {tf("Member {member}", &[("member", &target.to_string())])} }
                         if !roles.is_empty() {
                             div { class: "flex flex-wrap gap-2 mt-2",

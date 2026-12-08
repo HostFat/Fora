@@ -400,6 +400,119 @@ impl ProfileAvatarEntryV1 {
     }
 }
 
+/// Cap on self-reported or reconciled per-member topic/reply counts.
+pub const MAX_MEMBER_STATS_COUNT: u32 = 10_000_000;
+
+/// One member's per-forum topic & reply counts (stored in `profile-contract`).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MemberStatsRecordV1 {
+    pub member_id: MemberId,
+    pub topic_count: u32,
+    pub reply_count: u32,
+    pub version: u32,
+    pub updated_at: i64,
+}
+
+/// Signed per-member activity counters stored inside a sharded `profile-contract`
+/// bucket.
+///
+/// - When `signer_key` belongs to `record.member_id`, the member updates their
+///   own counts (proving membership via `proof`, omitted only for the founding
+///   owner).
+/// - When `signer_key` belongs to the board owner or an admin, they may override
+///   any member's counts to reconcile inconsistencies (`new_moderator_override`),
+///   verified standalone via `admin_proof` / `ownership_transfers`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ProfileStatsEntryV1 {
+    pub record: MemberStatsRecordV1,
+    pub signer_key: VerifyingKeySet,
+    pub signature: SignatureSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Box<MemberProofV1>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_proof: Option<Box<AuthorityProof>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+}
+
+impl ProfileStatsEntryV1 {
+    pub fn new_self(
+        record: MemberStatsRecordV1,
+        member_key: &ForaSigningKey,
+        proof: Option<MemberProofV1>,
+    ) -> Self {
+        Self {
+            signature: sign_struct(&record, member_key),
+            record,
+            signer_key: member_key.verifying_key(),
+            proof: proof.map(Box::new),
+            admin_proof: None,
+            ownership_transfers: Vec::new(),
+        }
+    }
+
+    pub fn new_moderator_override(
+        record: MemberStatsRecordV1,
+        moderator_key: &ForaSigningKey,
+        admin_proof: Option<AuthorityProof>,
+        ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+    ) -> Self {
+        Self {
+            signature: sign_struct(&record, moderator_key),
+            record,
+            signer_key: moderator_key.verifying_key(),
+            proof: None,
+            admin_proof: admin_proof.map(Box::new),
+            ownership_transfers,
+        }
+    }
+
+    pub fn verify(
+        &self,
+        params: &ProfileShardParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
+        params.verify()?;
+        if profile_shard_bucket(&self.record.member_id) != params.bucket {
+            return Err(format!(
+                "stats {:?} belongs to bucket {}, not {}",
+                self.record.member_id,
+                profile_shard_bucket(&self.record.member_id),
+                params.bucket
+            ));
+        }
+        if self.record.version > MAX_PROFILE_VERSION {
+            return Err("stats version exceeds contract cap".to_string());
+        }
+        if self.record.topic_count > MAX_MEMBER_STATS_COUNT
+            || self.record.reply_count > MAX_MEMBER_STATS_COUNT
+        {
+            return Err("member stats count exceeds contract cap".to_string());
+        }
+        verify_struct(&self.record, &self.signature, &self.signer_key)
+            .map_err(|error| format!("invalid stats signature: {error}"))?;
+
+        let signer_id = MemberId::from(&self.signer_key);
+        if signer_id == self.record.member_id {
+            verify_member_proof(
+                owner_keys,
+                &self.record.member_id,
+                &self.signer_key,
+                self.proof.as_deref(),
+            )
+        } else {
+            verify_admin_proof_standalone_at(
+                owner_keys,
+                &signer_id,
+                &self.signer_key,
+                self.admin_proof.as_deref(),
+                &self.ownership_transfers,
+                Some(self.record.updated_at),
+            )
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ProfileStateV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,6 +523,8 @@ pub struct ProfileStateV1 {
     pub mail_addresses: Vec<ProfileMailEntryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avatars: Vec<ProfileAvatarEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stats: Vec<ProfileStatsEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -422,6 +537,8 @@ pub struct ProfileDeltaV1 {
     pub mail_addresses: Vec<ProfileMailEntryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avatars: Vec<ProfileAvatarEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stats: Vec<ProfileStatsEntryV1>,
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps each
@@ -443,6 +560,10 @@ pub struct ProfileSummaryV1 {
     pub avatar_versions: BTreeMap<MemberId, (u32, i64, u8, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_retention_floor: Option<MemberId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stats_versions: BTreeMap<MemberId, (u32, i64, u8, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats_retention_floor: Option<MemberId>,
 }
 
 fn sig_tie(signature: &SignatureSet) -> u64 {
@@ -482,6 +603,26 @@ fn should_replace_avatar(existing: &ProfileAvatarEntryV1, incoming: &ProfileAvat
                                 < sig_tie_hash(&existing.signature))))))
 }
 
+/// Moderator override rank: `1` for an Owner/Admin override so a moderator
+/// reconciliation at the same `(version, updated_at)` deterministically beats
+/// a self-reported stats update (`0`).
+fn stats_mod_rank(entry: &ProfileStatsEntryV1) -> u8 {
+    u8::from(MemberId::from(&entry.signer_key) != entry.record.member_id)
+}
+
+fn should_replace_stats(existing: &ProfileStatsEntryV1, incoming: &ProfileStatsEntryV1) -> bool {
+    let inc_rank = stats_mod_rank(incoming);
+    let cur_rank = stats_mod_rank(existing);
+    incoming.record.version > existing.record.version
+        || (incoming.record.version == existing.record.version
+            && (incoming.record.updated_at > existing.record.updated_at
+                || (incoming.record.updated_at == existing.record.updated_at
+                    && (inc_rank > cur_rank
+                        || (inc_rank == cur_rank
+                            && sig_tie_hash(&incoming.signature)
+                                < sig_tie_hash(&existing.signature))))))
+}
+
 impl ProfileStateV1 {
     pub fn verify(&self, params: &ProfileShardParametersV1) -> Result<(), String> {
         params.verify()?;
@@ -494,10 +635,17 @@ impl ProfileStateV1 {
         if self.avatars.len() > MAX_PROFILES_PER_SHARD {
             return Err("too many avatars in shard".to_string());
         }
+        if self.stats.len() > MAX_PROFILES_PER_SHARD {
+            return Err("too many member stats in shard".to_string());
+        }
         if let Some(keys) = &self.owner_keys {
             verify_owner_keys_binding(keys, &params.owner)?;
         }
-        if self.entries.is_empty() && self.mail_addresses.is_empty() && self.avatars.is_empty() {
+        if self.entries.is_empty()
+            && self.mail_addresses.is_empty()
+            && self.avatars.is_empty()
+            && self.stats.is_empty()
+        {
             return Ok(());
         }
         let owner_keys = self
@@ -542,6 +690,18 @@ impl ProfileStateV1 {
         }) {
             return Err("member avatars are not in canonical normalized order".to_string());
         }
+        let mut seen_stats = HashSet::new();
+        for entry in &self.stats {
+            entry.verify(params, owner_keys)?;
+            if !seen_stats.insert(entry.record.member_id) {
+                return Err("duplicate member stats".to_string());
+            }
+        }
+        if self.stats.windows(2).any(|pair| {
+            pair[0].record.member_id.as_bytes() >= pair[1].record.member_id.as_bytes()
+        }) {
+            return Err("member stats are not in canonical normalized order".to_string());
+        }
         Ok(())
     }
 
@@ -577,10 +737,17 @@ impl ProfileStateV1 {
             .cloned()
             .map(|entry| (entry.record.member_id, entry))
             .collect();
+        let mut stats_by_member: HashMap<MemberId, ProfileStatsEntryV1> = self
+            .stats
+            .iter()
+            .cloned()
+            .map(|entry| (entry.record.member_id, entry))
+            .collect();
 
         if !delta.entries.is_empty()
             || !delta.mail_addresses.is_empty()
             || !delta.avatars.is_empty()
+            || !delta.stats.is_empty()
         {
             let owner_keys = next_owner_keys
                 .as_ref()
@@ -627,15 +794,31 @@ impl ProfileStateV1 {
                     }
                 }
             }
+            for entry in &delta.stats {
+                entry.verify(params, owner_keys)?;
+                let member_id = entry.record.member_id;
+                match stats_by_member.get_mut(&member_id) {
+                    Some(existing) => {
+                        if should_replace_stats(existing, entry) {
+                            *existing = entry.clone();
+                        }
+                    }
+                    None => {
+                        stats_by_member.insert(member_id, entry.clone());
+                    }
+                }
+            }
         }
         self.owner_keys = next_owner_keys;
         self.entries = by_member.into_values().collect();
         self.mail_addresses = mail_by_member.into_values().collect();
         self.avatars = avatar_by_member.into_values().collect();
+        self.stats = stats_by_member.into_values().collect();
         self.normalize();
         self.entries.truncate(MAX_PROFILES_PER_SHARD);
         self.mail_addresses.truncate(MAX_PROFILES_PER_SHARD);
         self.avatars.truncate(MAX_PROFILES_PER_SHARD);
+        self.stats.truncate(MAX_PROFILES_PER_SHARD);
         Ok(())
     }
 
@@ -658,6 +841,14 @@ impl ProfileStateV1 {
         };
         let avatar_retention_floor = if self.avatars.len() >= MAX_PROFILES_PER_SHARD {
             self.avatars
+                .iter()
+                .map(|entry| entry.record.member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
+        let stats_retention_floor = if self.stats.len() >= MAX_PROFILES_PER_SHARD {
+            self.stats
                 .iter()
                 .map(|entry| entry.record.member_id)
                 .max_by_key(|id| *id.as_bytes())
@@ -703,6 +894,22 @@ impl ProfileStateV1 {
                 })
                 .collect(),
             avatar_retention_floor,
+            stats_versions: self
+                .stats
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.record.member_id,
+                        (
+                            entry.record.version,
+                            entry.record.updated_at,
+                            stats_mod_rank(entry),
+                            sig_tie(&entry.signature),
+                        ),
+                    )
+                })
+                .collect(),
+            stats_retention_floor,
         }
     }
 
@@ -782,10 +989,38 @@ impl ProfileStateV1 {
             })
             .cloned()
             .collect();
+        let missing_stats: Vec<ProfileStatsEntryV1> = self
+            .stats
+            .iter()
+            .filter(|entry| {
+                match summary.stats_versions.get(&entry.record.member_id).copied() {
+                    Some((version, updated_at, rank, tie)) => {
+                        let inc_rank = stats_mod_rank(entry);
+                        entry.record.version > version
+                            || (entry.record.version == version
+                                && (entry.record.updated_at > updated_at
+                                    || (entry.record.updated_at == updated_at
+                                        && (inc_rank > rank
+                                            || (inc_rank == rank
+                                                && sig_tie(&entry.signature) < tie)))))
+                    }
+                    None => {
+                        if let Some(max_id) = summary.stats_retention_floor {
+                            if entry.record.member_id.as_bytes() > max_id.as_bytes() {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
+            })
+            .cloned()
+            .collect();
         if owner_keys.is_none()
             && missing.is_empty()
             && missing_mail.is_empty()
             && missing_avatars.is_empty()
+            && missing_stats.is_empty()
         {
             None
         } else {
@@ -794,6 +1029,7 @@ impl ProfileStateV1 {
                 entries: missing,
                 mail_addresses: missing_mail,
                 avatars: missing_avatars,
+                stats: missing_stats,
             })
         }
     }
@@ -813,6 +1049,12 @@ impl ProfileStateV1 {
             )
         });
         self.avatars.compact_sort_by_key(|entry| {
+            (
+                *entry.record.member_id.as_bytes(),
+                entry.record.version,
+            )
+        });
+        self.stats.compact_sort_by_key(|entry| {
             (
                 *entry.record.member_id.as_bytes(),
                 entry.record.version,
@@ -1146,6 +1388,7 @@ mod tests {
             entries: Vec::with_capacity(MAX_PROFILES_PER_SHARD),
             mail_addresses: Vec::new(),
             avatars: Vec::new(),
+            stats: Vec::new(),
         };
         for i in 0..MAX_PROFILES_PER_SHARD {
             let mut synthetic = template.clone();
@@ -1444,6 +1687,107 @@ mod tests {
         assert!(state.avatars[0].record.avatar.is_none());
 
         let diff = state.delta(&peer_b.summarize()).expect("avatar clear delta");
+        peer_b.apply_delta(&params, &diff).unwrap();
+        assert_eq!(state, peer_b);
+        assert!(state.delta(&peer_b.summarize()).is_none());
+    }
+
+    #[test]
+    fn member_stats_self_update_moderator_override_and_delta_sync() {
+        let owner = owner_sk();
+        let member_sk = key_with_seed(801);
+        let member_id = member_sk.member_id();
+        let other_sk = key_with_seed(802);
+        let bucket = profile_shard_bucket(&member_id);
+        let params = ProfileShardParametersV1::new(owner_id_key(), bucket);
+        let proof = entry_for_key(&member_sk, 0, "Alice").proof.map(|b| *b);
+
+        // Exceeding MAX_MEMBER_STATS_COUNT fails verification
+        let too_high = ProfileStatsEntryV1::new_self(
+            MemberStatsRecordV1 {
+                member_id,
+                topic_count: MAX_MEMBER_STATS_COUNT + 1,
+                reply_count: 0,
+                version: 1,
+                updated_at: 100,
+            },
+            &member_sk,
+            proof.clone(),
+        );
+        assert!(too_high.verify(&params, &owner_vk()).is_err());
+
+        // Valid self-reported stats apply cleanly
+        let self_entry = ProfileStatsEntryV1::new_self(
+            MemberStatsRecordV1 {
+                member_id,
+                topic_count: 2,
+                reply_count: 7,
+                version: 1,
+                updated_at: 100,
+            },
+            &member_sk,
+            proof,
+        );
+        let mut state = ProfileStateV1::default();
+        state
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
+                    stats: vec![self_entry],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+        assert_eq!(state.stats.len(), 1);
+        assert_eq!(state.stats[0].record.topic_count, 2);
+        assert_eq!(state.stats[0].record.reply_count, 7);
+
+        // Non-admin member cannot override another member's stats
+        let bad_override = ProfileStatsEntryV1::new_moderator_override(
+            MemberStatsRecordV1 {
+                member_id,
+                topic_count: 0,
+                reply_count: 0,
+                version: 2,
+                updated_at: 200,
+            },
+            &other_sk,
+            None,
+            Vec::new(),
+        );
+        assert!(bad_override.verify(&params, &owner_vk()).is_err());
+
+        // Owner CAN override to reconcile counters, and delta sync converges
+        let owner_override = ProfileStatsEntryV1::new_moderator_override(
+            MemberStatsRecordV1 {
+                member_id,
+                topic_count: 1,
+                reply_count: 3,
+                version: 1,
+                updated_at: 100, // same version & timestamp: mod rank beats self
+            },
+            &owner,
+            None,
+            Vec::new(),
+        );
+        let mut peer_b = state.clone();
+        state
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
+                    stats: vec![owner_override],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+        assert_eq!(state.stats[0].record.topic_count, 1);
+        assert_eq!(state.stats[0].record.reply_count, 3);
+
+        let diff = state.delta(&peer_b.summarize()).expect("stats override delta");
         peer_b.apply_delta(&params, &diff).unwrap();
         assert_eq!(state, peer_b);
         assert!(state.delta(&peer_b.summarize()).is_none());

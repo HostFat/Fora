@@ -876,6 +876,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
         invite_chain: vec![],
         self_member_info: None,
         self_avatar: None,
+        self_stats: None,
         category_secrets: HashMap::new(),
         old_category_secrets: HashMap::new(),
         collapsed_groups: Vec::new(),

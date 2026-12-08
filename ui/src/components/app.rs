@@ -494,6 +494,7 @@ const UI_PREF_DIRTY_DIRECTORY_FILTERS: u16 = 1 << 11;
 const UI_PREF_DIRTY_DISMISSED_NOTICES: u16 = 1 << 12;
 const UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED: u16 = 1 << 13;
 const UI_PREF_DIRTY_PUBLISHED_SITES: u16 = 1 << 14;
+const UI_PREF_DIRTY_LAST_SEEN_WEB_VERSION: u16 = 1 << 15;
 
 fn default_max_per_ghostkey() -> u32 {
     3
@@ -1027,7 +1028,11 @@ pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
 
 static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(cfg!(feature = "no-sync"));
+pub static UI_PREFS_LOADED_SIGNAL: GlobalSignal<bool> =
+    Global::new(|| cfg!(feature = "no-sync"));
 static UI_PREFS_DIRTY_MASK: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+pub static LAST_SEEN_WEB_VERSION: GlobalSignal<Option<u64>> =
+    Global::new(load_last_seen_web_version);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PersistedUiPrefs {
@@ -1063,6 +1068,8 @@ struct PersistedUiPrefs {
     published_sites: Option<
         std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
     >,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen_web_version: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1083,6 +1090,7 @@ struct UiPrefsSnapshot {
     backup_banner_dismissed: bool,
     published_sites:
         std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
+    last_seen_web_version: Option<u64>,
 }
 
 impl UiPrefsSnapshot {
@@ -1103,6 +1111,7 @@ impl UiPrefsSnapshot {
             && self.dismissed_board_notices.is_empty()
             && !self.backup_banner_dismissed
             && self.published_sites.is_empty()
+            && self.last_seen_web_version.is_none()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1136,6 +1145,7 @@ impl UiPrefsSnapshot {
             } else {
                 Some(self.published_sites.clone())
             },
+            last_seen_web_version: self.last_seen_web_version,
         }
     }
 }
@@ -1227,6 +1237,15 @@ fn merge_ui_prefs(
                 merged.published_sites = sites;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_LAST_SEEN_WEB_VERSION == 0 {
+            if let Some(ver) = prefs.last_seen_web_version {
+                merged.last_seen_web_version = Some(
+                    merged
+                        .last_seen_web_version
+                        .map_or(ver, |cur| cur.max(ver)),
+                );
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1313,6 +1332,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         dismissed_board_notices: DISMISSED_BOARD_NOTICES.peek().clone(),
         backup_banner_dismissed: *WIP_BANNER_DISMISSED.peek(),
         published_sites: PUBLISHED_SITES.peek().clone(),
+        last_seen_web_version: *LAST_SEEN_WEB_VERSION.peek(),
     }
 }
 
@@ -1420,10 +1440,59 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *PUBLISHED_SITES.write() = merged.published_sites.clone();
         save_published_sites_to_local_storage(&merged.published_sites);
     }
+    if merged.last_seen_web_version != current.last_seen_web_version {
+        *LAST_SEEN_WEB_VERSION.write() = merged.last_seen_web_version;
+        if let Some(ver) = merged.last_seen_web_version {
+            save_last_seen_web_version_to_local_storage(ver);
+        }
+    }
+    if !*UI_PREFS_LOADED_SIGNAL.peek() {
+        *UI_PREFS_LOADED_SIGNAL.write() = true;
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged, dirty_mask);
     }
+}
+
+fn load_last_seen_web_version() -> Option<u64> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-last-seen-web-version").ok().flatten())
+        {
+            if let Ok(v) = raw.trim().parse::<u64>() {
+                if v > 0 {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn save_last_seen_web_version_to_local_storage(version: u64) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item("fora-last-seen-web-version", &version.to_string());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = version;
+    }
+}
+
+pub fn mark_web_version_seen(version: u64) {
+    let cur = *LAST_SEEN_WEB_VERSION.peek();
+    if cur.is_some_and(|v| v >= version) {
+        return;
+    }
+    *LAST_SEEN_WEB_VERSION.write() = Some(version);
+    save_last_seen_web_version_to_local_storage(version);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_LAST_SEEN_WEB_VERSION);
 }
 
 fn load_dismissed_board_notices() -> std::collections::BTreeMap<String, u64> {
@@ -2477,6 +2546,7 @@ pub fn App() -> Element {
                 CreateBoardModal {}
                 AboutModal {}
                 crate::components::identity_guide_modal::IdentityGuideModal {}
+                crate::components::whats_new_modal::WhatsNewModal {}
                 crate::components::independent_site_modal::IndependentSiteModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
@@ -3945,6 +4015,7 @@ mod ui_prefs_tests {
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
             published_sites: std::collections::BTreeMap::new(),
+            last_seen_web_version: None,
         }
     }
 
@@ -4010,6 +4081,7 @@ mod ui_prefs_tests {
             dismissed_board_notices: dismissed_notices,
             backup_banner_dismissed: true,
             published_sites,
+            last_seen_web_version: Some(893),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -4037,6 +4109,7 @@ mod ui_prefs_tests {
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
             published_sites: std::collections::BTreeMap::new(),
+            last_seen_web_version: None,
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -4054,6 +4127,7 @@ mod ui_prefs_tests {
             dismissed_board_notices: None,
             backup_banner_dismissed: None,
             published_sites: None,
+            last_seen_web_version: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -4083,6 +4157,7 @@ mod ui_prefs_tests {
             dismissed_board_notices: None,
             backup_banner_dismissed: None,
             published_sites: None,
+            last_seen_web_version: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -4112,6 +4187,7 @@ mod ui_prefs_tests {
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
             published_sites: std::collections::BTreeMap::new(),
+            last_seen_web_version: None,
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

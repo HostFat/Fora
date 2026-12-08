@@ -1,0 +1,222 @@
+//! Centered "What's new" modal shown once after updating to a newer Fora
+//! web-container version. Uses exclusively semantic theme tokens (`bg-panel`,
+//! `bg-surface`, `text-text`, `text-text-muted`, `border-border`, `bg-accent`)
+//! so it remains crisp and readable across every light and dark theme.
+
+use crate::components::app::web_update::current_web_version;
+use crate::components::app::{
+    mark_web_version_seen, BOARDS, LAST_SEEN_WEB_VERSION, UI_PREFS_LOADED_SIGNAL,
+};
+use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
+use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{LdSparkles, LdX};
+
+/// Maximum number of recent release-note versions shown together when a user
+/// jumps across multiple releases.
+const MAX_VERSIONS_SHOWN: usize = 5;
+
+pub struct ReleaseNoteEntry {
+    pub version: u64,
+    pub items: &'static [&'static str],
+}
+
+/// Chronological user-facing highlights for recent releases (oldest → newest).
+/// Keep entries short, clear, and covered by the 14-language i18n catalogs.
+pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[ReleaseNoteEntry {
+    version: 893,
+    items: &[
+        "Per-forum Topics and Replies counters under every member's avatar and in member profiles, with Owner/Admin verification and reconciliation.",
+        "Custom per-forum avatar upload right inside the Identities drawer (for forums where custom avatars are enabled).",
+        "Owner badge publicly visible on split-owner forums (configurable in Forum Settings) and automatic self-heal for missing member/profile records.",
+        "Persistent nickname loading indicator until the real nickname arrives, plus automatic background retry.",
+    ],
+}];
+
+fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
+    let mut matched: Vec<&'static ReleaseNoteEntry> = match last_seen {
+        Some(prev) if prev < current => RELEASE_NOTES
+            .iter()
+            .filter(|entry| entry.version > prev && entry.version <= current && !entry.items.is_empty())
+            .collect(),
+        Some(_) => Vec::new(),
+        // Existing user upgrading from a version before release-notes tracking existed:
+        // show only the current release's highlights once.
+        None => RELEASE_NOTES
+            .iter()
+            .filter(|entry| entry.version == current && !entry.items.is_empty())
+            .collect(),
+    };
+    if matched.len() > MAX_VERSIONS_SHOWN {
+        matched = matched.split_off(matched.len() - MAX_VERSIONS_SHOWN);
+    }
+    matched.reverse(); // Newest version first
+    matched
+}
+
+#[component]
+pub fn WhatsNewModal() -> Element {
+    let mut dismissed_for_session = use_signal(|| false);
+
+    let prefs_loaded = *UI_PREFS_LOADED_SIGNAL.read();
+    let last_seen = *LAST_SEEN_WEB_VERSION.read();
+    let has_existing_user_data = {
+        let boards = BOARDS.read();
+        !boards.map.is_empty() || !boards.profiles.is_empty()
+    };
+
+    let current = current_web_version();
+
+    // Silently record the current version for brand-new devices (no existing
+    // forums/identities) or for minor technical updates that have no release
+    // notes, so they are never shown a stale or empty popup.
+    use_effect(move || {
+        let loaded = *UI_PREFS_LOADED_SIGNAL.read();
+        if !loaded {
+            return;
+        }
+        let Some(cur) = current_web_version() else {
+            return;
+        };
+        let seen = *LAST_SEEN_WEB_VERSION.read();
+        if seen.is_some_and(|v| v >= cur) {
+            return;
+        }
+        let has_data = {
+            let boards = BOARDS.read();
+            !boards.map.is_empty() || !boards.profiles.is_empty()
+        };
+        if seen.is_none() && !has_data {
+            mark_web_version_seen(cur);
+            return;
+        }
+        if notes_for_transition(seen, cur).is_empty() {
+            mark_web_version_seen(cur);
+        }
+    });
+
+    if *dismissed_for_session.read() || !prefs_loaded {
+        return rsx! {};
+    }
+    let Some(cur) = current else {
+        return rsx! {};
+    };
+    if last_seen.is_some_and(|v| v >= cur) {
+        return rsx! {};
+    }
+    if last_seen.is_none() && !has_existing_user_data {
+        return rsx! {};
+    }
+
+    let entries = notes_for_transition(last_seen, cur);
+    if entries.is_empty() {
+        return rsx! {};
+    }
+
+    let mut dismiss = move || {
+        dismissed_for_session.set(true);
+        mark_web_version_seen(cur);
+    };
+
+    let title = tf("What's new in v{version}", &[("version", &cur.to_string())]);
+    let subtitle = match last_seen {
+        Some(prev) => tf(
+            "Updated from v{from} to v{to}.",
+            &[("from", &prev.to_string()), ("to", &cur.to_string())],
+        ),
+        None => t("Fora has been updated with the latest improvements."),
+    };
+
+    rsx! {
+        div {
+            class: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-[1px]",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: "{title}",
+            tabindex: "-1",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    dismiss();
+                }
+            },
+            onclick: move |_| dismiss(),
+            div {
+                class: "relative z-10 w-full max-w-lg rounded-2xl border-2 border-border bg-panel text-text shadow-2xl overflow-hidden",
+                onclick: move |evt| evt.stop_propagation(),
+
+                // Header
+                div { class: "flex items-start justify-between gap-3 px-5 py-4 border-b border-border bg-surface",
+                    div { class: "flex items-start gap-2.5 min-w-0",
+                        div { class: "mt-0.5 text-accent flex-shrink-0",
+                            Ld { icon: LdSparkles, size: 18 }
+                        }
+                        div { class: "min-w-0",
+                            h2 { class: "text-base font-semibold text-text leading-snug",
+                                "{title}"
+                            }
+                            p { class: "text-xs text-text-muted mt-0.5",
+                                "{subtitle}"
+                            }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-surface-hover cursor-pointer transition-colors flex-shrink-0",
+                        aria_label: t("Close"),
+                        title: t("Close"),
+                        onclick: move |_| dismiss(),
+                        Ld { icon: LdX, size: 16 }
+                    }
+                }
+
+                // Body
+                div { class: "px-5 py-4 max-h-[65vh] overflow-y-auto space-y-4 bg-panel text-text",
+                    for entry in entries {
+                        div { key: "rel-{entry.version}", class: "space-y-2.5",
+                            div { class: "flex items-center gap-2",
+                                span { class: "text-xs font-mono font-semibold px-2 py-0.5 rounded-md bg-surface border border-border text-accent",
+                                    "v{entry.version}"
+                                }
+                            }
+                            ul { class: "space-y-2",
+                                for item in entry.items.iter() {
+                                    li { class: "flex items-start gap-2.5 text-sm leading-relaxed text-text",
+                                        span {
+                                            class: "mt-2 w-1.5 h-1.5 rounded-full bg-accent flex-shrink-0",
+                                            aria_hidden: "true",
+                                        }
+                                        span { class: "min-w-0 flex-1", {t(item)} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Footer
+                div { class: "flex items-center justify-end px-5 py-3.5 border-t border-border bg-surface",
+                    button {
+                        r#type: "button",
+                        class: "px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium cursor-pointer transition-colors",
+                        onclick: move |_| dismiss(),
+                        {t("Got it")}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_for_transition_handles_upgrade_and_same_version() {
+        assert!(!notes_for_transition(Some(892), 893).is_empty());
+        assert!(notes_for_transition(Some(893), 893).is_empty());
+        assert!(notes_for_transition(Some(900), 893).is_empty());
+        assert!(!notes_for_transition(None, 893).is_empty());
+    }
+}

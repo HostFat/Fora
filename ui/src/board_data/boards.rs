@@ -1330,6 +1330,7 @@ impl Boards {
             invite_chain: vec![],
             self_member_info: Some(authorized_profile_info),
             self_avatar: None,
+            self_stats: None,
             spectator: false,
             owner_hd_index: None,
             standalone: false,

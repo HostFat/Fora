@@ -295,6 +295,10 @@ pub struct BoardData {
     /// so it can be self-healed to `profile-contract` after transient network drops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_avatar: Option<fora_core::board_state::profiles::ProfileAvatarEntryV1>,
+    /// The user's own signed per-forum topic/reply counts, stored locally so
+    /// they can be self-healed to `profile-contract` after transient network drops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_stats: Option<fora_core::board_state::profiles::ProfileStatsEntryV1>,
     /// A public board opened in read-only mode: this client holds a local
     /// identity that is never published, so the contract grows by nothing.
     #[serde(default)]

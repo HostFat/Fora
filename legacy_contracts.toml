@@ -246,3 +246,10 @@ version = "V5"
 description = "Add owner_display_badge to Configuration"
 date = "2026-12-08"
 code_hash = "b45a3b51a60b7b6871969745a69e73778b99c8ca43b55338164cc3ad659cdc17"
+
+[[entry]]
+kind = "profile"
+version = "V6"
+description = "Add MemberStatsRecordV1 and ProfileStatsEntryV1 to profile-contract"
+date = "2026-12-08"
+code_hash = "4c24c38eb4c08f68e651e5d0646ec329b30fa974e15c5dd6c584ba2fd6e041e4"

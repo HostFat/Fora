@@ -158,3 +158,46 @@ pub(super) fn AuthorRoleBadges(role: AuthorRoleBadge, compact: bool) -> Element 
         },
     }
 }
+
+#[component]
+pub(super) fn AuthorStatsLine(
+    topics: u32,
+    replies: u32,
+    inconsistent: bool,
+    compact: bool,
+) -> Element {
+    let topics_s = topics.to_string();
+    let replies_s = replies.to_string();
+    if compact {
+        rsx! {
+            div { class: "flex items-center gap-1.5 flex-wrap text-[10px] text-text-muted leading-tight",
+                span { {tf("Topics: {count}", &[("count", &topics_s)])} }
+                span { "·" }
+                span { {tf("Replies: {count}", &[("count", &replies_s)])} }
+                if inconsistent {
+                    span {
+                        class: "text-icon-warn font-semibold",
+                        title: t("Declared counts exceed visible forum activity"),
+                        "⚠"
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "flex flex-col gap-0.5 text-[10px] text-text-muted leading-tight",
+                div { class: "flex items-center gap-1",
+                    span { {tf("Topics: {count}", &[("count", &topics_s)])} }
+                    if inconsistent {
+                        span {
+                            class: "text-icon-warn font-semibold",
+                            title: t("Declared counts exceed visible forum activity"),
+                            "⚠"
+                        }
+                    }
+                }
+                span { {tf("Replies: {count}", &[("count", &replies_s)])} }
+            }
+        }
+    }
+}

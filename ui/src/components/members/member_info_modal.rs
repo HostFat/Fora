@@ -481,6 +481,12 @@ pub fn MemberInfoModal() -> Element {
                             id_prefix: "modal",
                         }
 
+                        MemberStatsSummary {
+                            owner: board_owner_vk,
+                            target_member: member_id,
+                            is_spectator: viewer_is_spectator,
+                        }
+
                         if member_id == viewer_id {
                             div { class: "mb-4",
                                 label { class: "flex items-start gap-3 text-sm text-text cursor-pointer",
@@ -1050,6 +1056,151 @@ pub(crate) fn MemberAvatarControls(
                 }
                 if let Some(msg) = error.read().as_ref() {
                     p { class: "text-[11px] text-icon-danger", "{msg}" }
+                }
+            }
+        }
+    }
+}
+
+/// Shared member activity summary (`Topics` / `Replies`) plus local
+/// mathematical-inconsistency warning and optional manual report button.
+#[component]
+pub(crate) fn MemberStatsSummary(
+    owner: fora_core::crypto::KeySetId,
+    target_member: MemberId,
+    is_spectator: bool,
+) -> Element {
+    let mut reporting = use_signal(|| false);
+    let mut reported_local = use_signal(|| false);
+    let mut report_err = use_signal(|| None::<String>);
+
+    let (topics, replies) =
+        crate::components::app::profile_contract::stats_for(owner, target_member);
+    let (inconsistency, already_reported, report_topic_id) = {
+        let boards = BOARDS.read();
+        if let Some(board) = boards.map.get(&owner) {
+            let merged = board.clone().with_merged_topics();
+            let inc = crate::components::app::profile_contract::stats_inconsistency_for(
+                &merged,
+                target_member,
+            );
+            let marker = format!("[stats-audit:{target_member}]");
+            let already = merged
+                .board_state
+                .topics
+                .reports
+                .iter()
+                .any(|r| {
+                    let text = crate::components::app::topic_contract::read_text(
+                        &merged,
+                        &r.report.body,
+                    )
+                    .unwrap_or_default();
+                    text.contains(&marker)
+                });
+            let anchor_topic = merged
+                .board_state
+                .topics
+                .entries
+                .iter()
+                .find(|e| {
+                    e.entry.author == target_member
+                        && !merged.board_state.topics.is_hidden(&e.entry.topic_id)
+                })
+                .or_else(|| {
+                    merged
+                        .board_state
+                        .topics
+                        .entries
+                        .iter()
+                        .find(|e| !merged.board_state.topics.is_hidden(&e.entry.topic_id))
+                })
+                .map(|e| e.entry.topic_id);
+            (inc, already, anchor_topic)
+        } else {
+            (None, false, None)
+        }
+    };
+
+    let topics_s = topics.to_string();
+    let replies_s = replies.to_string();
+
+    rsx! {
+        div { class: "mb-4 space-y-2",
+            div { class: "flex items-center gap-3 text-xs text-text-muted",
+                span { class: "px-2 py-1 rounded-md bg-surface border border-border/70 text-text",
+                    {tf("Topics: {count}", &[("count", &topics_s)])}
+                }
+                span { class: "px-2 py-1 rounded-md bg-surface border border-border/70 text-text",
+                    {tf("Replies: {count}", &[("count", &replies_s)])}
+                }
+            }
+            if let Some(inc) = inconsistency {
+                div { class: "rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2",
+                    p { class: "text-xs text-text",
+                        span { class: "font-semibold text-icon-warn mr-1", "⚠" }
+                        {tf(
+                            "Declared counters ({dt} topics, {dr} replies) exceed the visible totals on this forum ({mt} topics, {mr} replies).",
+                            &[
+                                ("dt", &inc.declared_topics.to_string()),
+                                ("dr", &inc.declared_replies.to_string()),
+                                ("mt", &inc.max_possible_topics.to_string()),
+                                ("mr", &inc.max_possible_replies.to_string()),
+                            ],
+                        )}
+                    }
+                    if !is_spectator {
+                        if already_reported || *reported_local.read() {
+                            p { class: "text-[11px] text-text-muted",
+                                {t("Inconsistency already reported to moderators.")}
+                            }
+                        } else if let Some(tid) = report_topic_id {
+                            button {
+                                r#type: "button",
+                                disabled: *reporting.read(),
+                                class: "px-2.5 py-1 rounded-md border border-amber-500/40 bg-panel hover:bg-surface-hover text-xs text-text cursor-pointer disabled:opacity-50 transition-colors",
+                                onclick: move |_| {
+                                    reporting.set(true);
+                                    report_err.set(None);
+                                    let body = format!(
+                                        "[stats-audit:{target_member}] Declared {} topics / {} replies exceeds visible forum totals ({} topics / {} replies).",
+                                        inc.declared_topics,
+                                        inc.declared_replies,
+                                        inc.max_possible_topics,
+                                        inc.max_possible_replies
+                                    );
+                                    spawn(async move {
+                                        match crate::components::app::topic_contract::report_post(
+                                            owner,
+                                            tid,
+                                            None,
+                                            fora_core::board_state::reports::ReportReason::Other,
+                                            body,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                reported_local.set(true);
+                                                crate::components::app::toasts::show(t(
+                                                    "Inconsistency reported to moderators.",
+                                                ));
+                                            }
+                                            Err(e) => report_err.set(Some(e)),
+                                        }
+                                        reporting.set(false);
+                                    });
+                                },
+                                {if *reporting.read() {
+                                    t("Reporting…")
+                                } else {
+                                    t("Report inconsistency")
+                                }}
+                            }
+                        }
+                    }
+                    if let Some(err) = report_err.read().as_ref() {
+                        p { class: "text-[11px] text-icon-danger", "{err}" }
+                    }
                 }
             }
         }

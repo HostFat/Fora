@@ -262,6 +262,11 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                                 ModerationView { initial_tab: initial.to_string() }
                             }
                         }
+                        if let Some(board_vk) = current_owner_vk {
+                            if *is_owner.read() || *is_admin.read() {
+                                MemberStatsAuditPanel { board_vk }
+                            }
+                        }
                     }
                 }
             } else if is_roles_tab {
@@ -469,6 +474,230 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
         if *show_add_admin_modal.read() {
             AddAdminModal {
                 on_close: move |_| show_add_admin_modal.set(false)
+            }
+        }
+    }
+}
+
+#[component]
+fn MemberStatsAuditPanel(board_vk: fora_core::crypto::KeySetId) -> Element {
+    let mut scanning = use_signal(|| false);
+    let mut reconciling = use_signal(|| false);
+    let mut status_text = use_signal(|| None::<String>);
+    let mut error_text = use_signal(|| None::<String>);
+    let mut results = use_signal(Vec::<crate::components::app::profile_contract::MemberStatsAuditRow>::new);
+    let mut has_scanned = use_signal(|| false);
+
+    let run_scan = move |_| {
+        scanning.set(true);
+        error_text.set(None);
+        status_text.set(Some(t("Loading forum topics and member profiles…")));
+        spawn(async move {
+            crate::components::app::profile_contract::load_all_profile_shards(board_vk).await;
+            let topic_parts: Vec<(fora_core::board_state::message::MessageId, u32)> = {
+                let boards = BOARDS.peek();
+                boards
+                    .map
+                    .get(&board_vk)
+                    .map(|b| {
+                        let merged = b.clone().with_merged_topics();
+                        let mut list = Vec::new();
+                        for te in &merged.board_state.topics.entries {
+                            let tid = te.entry.topic_id;
+                            if merged.board_state.topics.is_hidden(&tid) {
+                                continue;
+                            }
+                            let max_part = merged.board_state.topics.part_of(&tid);
+                            for part in 0..=max_part {
+                                list.push((tid, part));
+                            }
+                        }
+                        list
+                    })
+                    .unwrap_or_default()
+            };
+            for (tid, part) in &topic_parts {
+                let _ = crate::components::app::topic_contract::load_topic(board_vk, *tid, *part)
+                    .await;
+            }
+            // Wait briefly for network responses (up to ~4s) until all topic parts load.
+            for _ in 0..8 {
+                let all_loaded = topic_parts.iter().all(|(tid, part)| {
+                    crate::components::app::topic_contract::topic_state_peek(board_vk, *tid, *part)
+                        .is_some_and(|st| st.is_loaded())
+                });
+                if all_loaded {
+                    break;
+                }
+                crate::util::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            let audit = BOARDS
+                .peek()
+                .map
+                .get(&board_vk)
+                .map(crate::components::app::profile_contract::compute_board_stats_audit);
+            if let Some((loaded, total, rows)) = audit {
+                status_text.set(Some(tf(
+                    "Scanned {loaded}/{total} topic parts.",
+                    &[("loaded", &loaded.to_string()), ("total", &total.to_string())],
+                )));
+                results.set(rows);
+                has_scanned.set(true);
+            }
+            scanning.set(false);
+        });
+    };
+
+    let board_snapshot = BOARDS.read().map.get(&board_vk).cloned();
+
+    rsx! {
+        div { class: "mt-6 rounded-xl border border-border bg-panel p-4 space-y-3",
+            div { class: "flex items-start justify-between gap-3 flex-wrap",
+                div { class: "min-w-0",
+                    h3 { class: "text-sm font-semibold text-text",
+                        {t("Member counters audit")}
+                    }
+                    p { class: "text-xs text-text-muted mt-0.5",
+                        {t("Download forum topics and compare each member's declared topic/reply counts against actual posts. Reconcile any discrepancies with one click.")}
+                    }
+                }
+                div { class: "flex items-center gap-2 flex-shrink-0",
+                    button {
+                        r#type: "button",
+                        disabled: *scanning.read() || *reconciling.read(),
+                        class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors",
+                        onclick: run_scan,
+                        {if *scanning.read() {
+                            t("Verifying…")
+                        } else {
+                            t("Verify & reconcile counters")
+                        }}
+                    }
+                    if !results.read().is_empty() {
+                        button {
+                            r#type: "button",
+                            disabled: *scanning.read() || *reconciling.read(),
+                            class: "px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-hover text-text text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors",
+                            onclick: move |_| {
+                                let to_fix = results.read().clone();
+                                reconciling.set(true);
+                                error_text.set(None);
+                                spawn(async move {
+                                    let mut failed = 0usize;
+                                    for row in to_fix {
+                                        if crate::components::app::profile_contract::moderator_override_stats(
+                                            board_vk,
+                                            row.member_id,
+                                            row.observed_topics,
+                                            row.observed_replies,
+                                        )
+                                        .await
+                                        .is_err()
+                                        {
+                                            failed += 1;
+                                        }
+                                    }
+                                    if let Some(board) = BOARDS.peek().map.get(&board_vk) {
+                                        let (_, _, remaining) =
+                                            crate::components::app::profile_contract::compute_board_stats_audit(board);
+                                        results.set(remaining);
+                                    }
+                                    if failed > 0 {
+                                        error_text.set(Some(tf(
+                                            "Could not reconcile {count} member(s).",
+                                            &[("count", &failed.to_string())],
+                                        )));
+                                    } else {
+                                        crate::components::app::toasts::show(t(
+                                            "All member counters reconciled.",
+                                        ));
+                                    }
+                                    reconciling.set(false);
+                                });
+                            },
+                            {t("Reconcile all")}
+                        }
+                    }
+                }
+            }
+
+            if let Some(status) = status_text.read().as_ref() {
+                p { class: "text-xs text-text-muted", "{status}" }
+            }
+            if let Some(err) = error_text.read().as_ref() {
+                p { class: "text-xs text-icon-danger", "{err}" }
+            }
+
+            if *has_scanned.read() {
+                if results.read().is_empty() {
+                    p { class: "text-xs text-icon-success",
+                        {t("All checked member counters match the visible forum posts.")}
+                    }
+                } else {
+                    div { class: "space-y-2 max-h-72 overflow-y-auto",
+                        for row in results.read().iter().cloned() {
+                            {
+                                let nick = board_snapshot
+                                    .as_ref()
+                                    .and_then(|b| b.display_nickname(row.member_id))
+                                    .unwrap_or_else(|| {
+                                        row.member_id.to_string().chars().take(8).collect()
+                                    });
+                                let mid = row.member_id;
+                                let obs_t = row.observed_topics;
+                                let obs_r = row.observed_replies;
+                                rsx! {
+                                    div {
+                                        key: "{mid}",
+                                        class: "flex items-center justify-between gap-2 flex-wrap rounded-lg border border-border/70 bg-surface/60 px-3 py-2 text-xs",
+                                        div { class: "min-w-0",
+                                            span { class: "font-medium text-text mr-2", "{nick}" }
+                                            span { class: "text-text-muted",
+                                                {tf(
+                                                    "Declared: {dt} topics, {dr} replies · Observed: {ot} topics, {or} replies",
+                                                    &[
+                                                        ("dt", &row.declared_topics.to_string()),
+                                                        ("dr", &row.declared_replies.to_string()),
+                                                        ("ot", &obs_t.to_string()),
+                                                        ("or", &obs_r.to_string()),
+                                                    ],
+                                                )}
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            disabled: *reconciling.read(),
+                                            class: "px-2.5 py-1 rounded-md bg-accent/20 hover:bg-accent/30 text-accent text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors flex-shrink-0",
+                                            onclick: move |_| {
+                                                reconciling.set(true);
+                                                error_text.set(None);
+                                                spawn(async move {
+                                                    match crate::components::app::profile_contract::moderator_override_stats(
+                                                        board_vk, mid, obs_t, obs_r,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(()) => {
+                                                            results.with_mut(|list| {
+                                                                list.retain(|r| r.member_id != mid);
+                                                            });
+                                                            crate::components::app::toasts::show(t(
+                                                                "Member counters reconciled.",
+                                                            ));
+                                                        }
+                                                        Err(e) => error_text.set(Some(e)),
+                                                    }
+                                                    reconciling.set(false);
+                                                });
+                                            },
+                                            {t("Reconcile")}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
