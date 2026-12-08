@@ -1035,11 +1035,12 @@ pub async fn record_mail_address(
 }
 
 /// Look up a member's latest signed avatar entry from loaded profile shards
-/// (reactive: subscribes to `PROFILE_SHARDS`).
+/// (reactive: subscribes to `PROFILE_SHARDS`), falling back to locally stored
+/// `BoardData::self_avatar` for the current user before the shard loads.
 pub fn avatar_entry_for(owner: KeySetId, member_id: MemberId) -> Option<ProfileAvatarEntryV1> {
     let bucket = profile_shard_bucket(&member_id);
     let key = profile_shard_key(owner, bucket);
-    PROFILE_SHARDS
+    let from_shard = PROFILE_SHARDS
         .read()
         .get(key.id())
         .and_then(|shard| {
@@ -1049,7 +1050,26 @@ pub fn avatar_entry_for(owner: KeySetId, member_id: MemberId) -> Option<ProfileA
                 .iter()
                 .find(|entry| entry.record.member_id == member_id)
                 .cloned()
-        })
+        });
+    let from_local = crate::components::app::BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .and_then(|board| board.self_avatar.as_ref())
+        .filter(|entry| entry.record.member_id == member_id)
+        .cloned();
+    match (from_shard, from_local) {
+        (Some(s), Some(l)) => {
+            if s.record.version >= l.record.version {
+                Some(s)
+            } else {
+                Some(l)
+            }
+        }
+        (Some(s), None) => Some(s),
+        (None, Some(l)) => Some(l),
+        (None, None) => None,
+    }
 }
 
 /// Look up a member's active custom avatar `ImageRef`, if any (reactive).
@@ -1061,7 +1081,7 @@ pub fn avatar_ref_for(owner: KeySetId, member_id: MemberId) -> Option<ImageRef> 
 fn avatar_entry_peek(owner: KeySetId, member_id: MemberId) -> Option<ProfileAvatarEntryV1> {
     let bucket = profile_shard_bucket(&member_id);
     let key = profile_shard_key(owner, bucket);
-    PROFILE_SHARDS
+    let from_shard = PROFILE_SHARDS
         .peek()
         .get(key.id())
         .and_then(|shard| {
@@ -1071,7 +1091,26 @@ fn avatar_entry_peek(owner: KeySetId, member_id: MemberId) -> Option<ProfileAvat
                 .iter()
                 .find(|entry| entry.record.member_id == member_id)
                 .cloned()
-        })
+        });
+    let from_local = crate::components::app::BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .and_then(|board| board.self_avatar.as_ref())
+        .filter(|entry| entry.record.member_id == member_id)
+        .cloned();
+    match (from_shard, from_local) {
+        (Some(s), Some(l)) => {
+            if s.record.version >= l.record.version {
+                Some(s)
+            } else {
+                Some(l)
+            }
+        }
+        (Some(s), None) => Some(s),
+        (None, Some(l)) => Some(l),
+        (None, None) => None,
+    }
 }
 
 /// Publish a signed avatar update (or `None` clear tombstone) into the member's

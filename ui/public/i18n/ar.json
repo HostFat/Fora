@@ -1863,5 +1863,6 @@
   "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "يُقص تلقائياً إلى 128×128 WebP (بحد أقصى 32 كيلوبايت) لهذا المنتدى. يؤدي الاستبدال أو الإزالة إلى حذف الصورة القديمة تلقائياً من Freenet.",
   "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "الصور الرمزية المخصصة معطّلة من قِبل مالك المنتدى. تُعرض الأيقونات الافتراضية المشتقة من معرّفك.",
   "Show Owner badge on my profile": "إظهار شارة المالك في ملفي الشخصي",
-  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "مفعّل افتراضيًا. يعرض شارة المالك أسفل اسمك المستعار في المواضيع وقائمة الأعضاء. قم بإيقافه للظهور كمشرف فقط للمستخدمين الآخرين مع الاحتفاظ بجميع صلاحيات المالك."
+  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "مفعّل افتراضيًا. يعرض شارة المالك أسفل اسمك المستعار في المواضيع وقائمة الأعضاء. قم بإيقافه للظهور كمشرف فقط للمستخدمين الآخرين مع الاحتفاظ بجميع صلاحيات المالك.",
+  "By default, avatars are identicons derived from each identity's public ID. On forums where custom avatars are enabled, you can upload one below.": "افتراضيًا، الصور الرمزية هي أيقونات هوية مشتقة من المعرّف العام لكل هوية. في المنتديات التي تفعّل الصور الرمزية المخصصة، يمكنك رفع صورة أدناه."
 }

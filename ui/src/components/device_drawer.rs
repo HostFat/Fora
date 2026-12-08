@@ -73,6 +73,178 @@ fn profile_boards(profile: &crate::board_data::IdentityProfile) -> Vec<(String, 
     rows
 }
 
+/// Boards using `profile` as their active non-spectator posting identity where
+/// the forum owner has enabled custom per-forum avatars.
+fn profile_avatar_boards(
+    profile: &crate::board_data::IdentityProfile,
+) -> Vec<(
+    fora_core::crypto::KeySetId,
+    String,
+    fora_core::board_state::member::MemberId,
+    String,
+)> {
+    let boards = BOARDS.read();
+    let linkability = boards.profile_linkability(profile);
+    let mut rows = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for key in linkability
+        .public_boards
+        .iter()
+        .chain(linkability.private_boards.iter())
+        .chain(linkability.derived_boards.iter())
+    {
+        if !seen.insert(*key) {
+            continue;
+        }
+        if let Some(board) = boards.map.get(key) {
+            if board.spectator || !board.board_state.configuration.configuration.avatars_enabled {
+                continue;
+            }
+            let is_active_profile = boards
+                .profile_for_board(board)
+                .is_some_and(|p| p.id == profile.id)
+                || board.self_sk.key_set_id() == profile.signing_key.key_set_id();
+            if !is_active_profile {
+                continue;
+            }
+            let self_id =
+                fora_core::board_state::member::MemberId::from(&board.self_sk.verifying_key());
+            let avatar_url = crate::util::avatar::member_avatar_url(board, self_id);
+            rows.push((*key, board.display_name(), self_id, avatar_url));
+        }
+    }
+    rows
+}
+
+#[component]
+fn IdentityForumAvatarRow(
+    profile_id: String,
+    owner: fora_core::crypto::KeySetId,
+    board_name: String,
+    member_id: fora_core::board_state::member::MemberId,
+    avatar_url: String,
+) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    use_effect(move || {
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::profile_contract::load_profile_shards_for(
+                owner,
+                std::iter::once(member_id),
+            )
+            .await;
+        });
+    });
+
+    let has_custom_avatar =
+        crate::components::app::profile_contract::avatar_ref_for(owner, member_id).is_some();
+    let owner_short: String = owner.to_string().chars().take(12).collect();
+    let input_id = format!("device-id-avatar-{profile_id}-{owner_short}");
+    let input_id_change = input_id.clone();
+
+    rsx! {
+        div { class: "rounded-lg border border-border/70 bg-surface/60 px-2.5 py-2 space-y-1",
+            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                div { class: "flex items-center gap-2 min-w-0 flex-1",
+                    img {
+                        src: "{avatar_url}",
+                        alt: "",
+                        class: "w-7 h-7 rounded-full object-cover flex-shrink-0 border border-border",
+                    }
+                    span {
+                        class: "text-xs text-text font-medium truncate min-w-0",
+                        title: "{board_name}",
+                        "{board_name}"
+                    }
+                }
+                div { class: "flex items-center gap-1.5 flex-shrink-0",
+                    label {
+                        r#for: "{input_id}",
+                        class: if *busy.read() {
+                            "inline-flex items-center px-2.5 py-1 rounded-md bg-accent/60 text-white text-[11px] font-medium cursor-not-allowed"
+                        } else {
+                            "inline-flex items-center px-2.5 py-1 rounded-md bg-accent hover:bg-accent-hover text-white text-[11px] font-medium cursor-pointer transition-colors"
+                        },
+                        {if *busy.read() {
+                            t("Uploading…")
+                        } else if has_custom_avatar {
+                            t("Change avatar")
+                        } else {
+                            t("Upload avatar")
+                        }}
+                    }
+                    input {
+                        id: "{input_id}",
+                        r#type: "file",
+                        accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif",
+                        disabled: *busy.read(),
+                        class: "hidden",
+                        onchange: move |_| {
+                            if let Some(files) =
+                                crate::components::conversation::image_composer::selected_files_from(
+                                    &input_id_change,
+                                )
+                            {
+                                if let Some(file) = files.into_iter().next() {
+                                    busy.set(true);
+                                    error.set(None);
+                                    spawn(async move {
+                                        match crate::components::app::profile_contract::upload_and_set_own_avatar(
+                                            owner,
+                                            &file,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                crate::components::app::toasts::show(t(
+                                                    "Avatar updated.",
+                                                ));
+                                            }
+                                            Err(msg) => error.set(Some(msg)),
+                                        }
+                                        busy.set(false);
+                                    });
+                                }
+                            }
+                        },
+                    }
+                    if has_custom_avatar {
+                        button {
+                            r#type: "button",
+                            disabled: *busy.read(),
+                            class: "px-2 py-1 rounded-md border border-border bg-panel hover:bg-surface-hover text-[11px] text-text-muted hover:text-text cursor-pointer disabled:opacity-50 transition-colors",
+                            onclick: move |_| {
+                                busy.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    match crate::components::app::profile_contract::clear_own_avatar(
+                                        owner,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            crate::components::app::toasts::show(t(
+                                                "Avatar removed.",
+                                            ));
+                                        }
+                                        Err(msg) => error.set(Some(msg)),
+                                    }
+                                    busy.set(false);
+                                });
+                            },
+                            {t("Remove avatar")}
+                        }
+                    }
+                }
+            }
+            if let Some(msg) = error.read().as_ref() {
+                p { class: "text-[11px] text-icon-danger", "{msg}" }
+            }
+        }
+    }
+}
+
 /// Whether forgetting this profile would remove the root key that a board
 /// relies on for future derivations.
 fn profile_is_a_board_root(id: &str) -> bool {
@@ -445,7 +617,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                             }
                             p { class: "text-xs text-text-muted",
-                                {t("Avatars are automatically generated identicons derived from each identity's public ID.")}
+                                {t("By default, avatars are identicons derived from each identity's public ID. On forums where custom avatars are enabled, you can upload one below.")}
                             }
 
                             for profile in BOARDS.read().profiles.clone() {
@@ -453,7 +625,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     key: "{profile.id}",
                                     class: "profile-row rounded-xl border border-border bg-panel p-4 space-y-3",
                                     div { class: "flex items-start justify-between gap-3",
-                                        div { class: "min-w-0",
+                                        div { class: "min-w-0 flex-1",
                                             div { class: "flex items-center gap-2 flex-wrap",
                                                 span { class: "text-sm font-medium text-text", "{profile.name}" }
                                                 span { class: "text-text-muted text-[10px] font-mono",
@@ -532,6 +704,27 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                             .collect::<Vec<_>>()
                                                             .join(", ");
                                                         tf("Used by: {boards}", &[("boards", &boards)])
+                                                    }
+                                                }
+                                            }
+                                            {
+                                                let avatar_boards = profile_avatar_boards(&profile);
+                                                if avatar_boards.is_empty() {
+                                                    rsx! {}
+                                                } else {
+                                                    rsx! {
+                                                        div { class: "mt-2 space-y-1.5",
+                                                            for (avatar_owner, board_name, member_id, avatar_url) in avatar_boards {
+                                                                IdentityForumAvatarRow {
+                                                                    key: "{profile.id}-{avatar_owner}",
+                                                                    profile_id: profile.id.clone(),
+                                                                    owner: avatar_owner,
+                                                                    board_name,
+                                                                    member_id,
+                                                                    avatar_url,
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
