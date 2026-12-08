@@ -480,6 +480,10 @@ impl FreenetSynchronizer {
                                                     .sections
                                                     .sections
                                                     .iter()
+                                                    .filter(|entry| {
+                                                        !entry.section.deleted
+                                                            && !entry.section.is_group
+                                                    })
                                                     .filter_map(|entry| {
                                                         entry
                                                             .section

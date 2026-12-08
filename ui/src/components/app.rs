@@ -1796,6 +1796,7 @@ pub fn App() -> Element {
                 .sections
                 .sections
                 .iter()
+                .filter(|entry| !entry.section.deleted && !entry.section.is_group)
                 .filter_map(|entry| entry.section.contract.map(|_| entry.section.id))
                 .collect::<Vec<_>>()
         } else {

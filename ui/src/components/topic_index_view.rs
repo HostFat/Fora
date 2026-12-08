@@ -242,11 +242,33 @@ pub fn TopicIndexView(
             return;
         };
         let owner = board_data.owner_vk;
+        let active_sections: std::collections::HashSet<MessageId> = board_data
+            .board_state
+            .sections
+            .sections
+            .iter()
+            .filter(|entry| !entry.section.deleted && !entry.section.is_group)
+            .map(|entry| entry.section.id)
+            .collect();
         let mut recent: Vec<(i64, MessageId)> = board_data
             .board_state
             .topics
             .entries
             .iter()
+            .filter(|entry| {
+                entry
+                    .entry
+                    .section
+                    .is_none_or(|sid| active_sections.contains(&sid))
+            })
+            .filter(|entry| !board_data.board_state.topics.is_hidden(&entry.entry.topic_id))
+            .filter(|entry| {
+                board_data
+                    .board_state
+                    .topics
+                    .merged_into(&entry.entry.topic_id)
+                    .is_none()
+            })
             .map(|entry| {
                 let ts = board_data
                     .board_state

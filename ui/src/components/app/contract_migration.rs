@@ -68,9 +68,9 @@ pub const MAX_AUTO_PROBE_GENERATIONS: usize = 5;
 /// empty shard scans.
 pub const MAX_CONCURRENT_PROBES: usize = 3;
 
-/// Evict silent/stalled legacy probe GETs after 30s so `ACTIVE_TARGETS` slots
-/// never leak permanently when a peer drops a response.
-const PROBE_TIMEOUT_MS: i64 = 30_000;
+/// Evict silent/stalled legacy probe GETs after 12s so `ACTIVE_TARGETS` slots
+/// and the `Migrating…` chip never linger on unreachable/non-existent legacy contracts.
+const PROBE_TIMEOUT_MS: i64 = 12_000;
 
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
