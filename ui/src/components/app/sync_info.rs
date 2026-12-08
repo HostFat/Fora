@@ -387,7 +387,11 @@ impl SyncInfo {
             // Likewise, an HD-vault restored or backup-imported placeholder
             // (`owner_member_id == [0; 32]`) must NEVER be PUT; it is fetched
             // via `placeholder_boards_awaiting_fetch()`.
-            if board_data.spectator || board_data.is_placeholder_state() {
+            // Archived boards stay dormant unless the user explicitly opens them.
+            if board_data.spectator
+                || board_data.is_placeholder_state()
+                || (boards.is_archived(*key) && current_board_key != Some(*key))
+            {
                 if !self.map.contains_key(key) {
                     self.register_new_board(*key);
                 }
@@ -510,10 +514,14 @@ impl SyncInfo {
     pub fn placeholder_boards_awaiting_fetch(&mut self) -> Vec<KeySetId> {
         let mut placeholders = Vec::new();
         let boards = BOARDS.peek();
+        let current_board_key = CURRENT_BOARD.peek().owner_key;
         let current_time = now_ms();
 
         for (key, board_data) in boards.map.iter() {
-            if board_data.spectator || !board_data.is_placeholder_state() {
+            if board_data.spectator
+                || !board_data.is_placeholder_state()
+                || (boards.is_archived(*key) && current_board_key != Some(*key))
+            {
                 continue;
             }
             if !self.map.contains_key(key) {
@@ -552,6 +560,7 @@ impl SyncInfo {
     pub fn needs_to_send_update(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
         let mut boards_needing_update = HashMap::new();
         let boards = BOARDS.peek();
+        let current_board_key = CURRENT_BOARD.peek().owner_key;
 
         debug!(
             "Checking for boards that need updates, total boards: {}",
@@ -560,7 +569,11 @@ impl SyncInfo {
 
         for (key, board_data) in boards.map.iter() {
             // A read-only visitor or unhydrated placeholder has nothing to publish.
-            if board_data.spectator || board_data.is_placeholder_state() {
+            // Archived boards do not sync in the background while closed.
+            if board_data.spectator
+                || board_data.is_placeholder_state()
+                || (boards.is_archived(*key) && current_board_key != Some(*key))
+            {
                 continue;
             }
             // Register new boards automatically

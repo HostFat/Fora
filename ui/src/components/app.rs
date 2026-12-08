@@ -3390,9 +3390,18 @@ pub fn select_board(board_id: Option<KeySetId>) {
         *CURRENT_BOARD.write() = CurrentBoard {
             owner_key: Some(resolved),
         };
-        BOARDS.with_mut(|boards| {
+        let was_archived = BOARDS.with_mut(|boards| {
             boards.current_board_key = Some(resolved);
+            boards.is_archived(resolved)
         });
+        // Archived boards stay dormant while closed; wake the synchronizer on
+        // demand when the user explicitly opens one.
+        if was_archived {
+            let _ = SYNCHRONIZER
+                .peek()
+                .get_message_sender()
+                .unbounded_send(SynchronizerMessage::ProcessBoards);
+        }
     }
     dm_delegate::ensure_identity_for_active_board();
 }

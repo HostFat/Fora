@@ -624,11 +624,13 @@ impl BoardSynchronizer {
         if web_api_available {
             let secret_targets: Vec<(KeySetId, ChatBoardStateV1)> = {
                 let boards = BOARDS.peek();
+                let current_board_key = crate::components::app::CURRENT_BOARD.peek().owner_key;
                 boards
                     .map
                     .iter()
-                    .filter(|(_, b)| {
+                    .filter(|(vk, b)| {
                         !b.spectator
+                            && (!boards.is_archived(**vk) || current_board_key == Some(**vk))
                             && (!b.board_state.secrets.encrypted_secrets.is_empty()
                                 || !b.board_state.category_secrets.categories.is_empty()
                                 || !b.board_state.pq_secrets.keys.is_empty()
