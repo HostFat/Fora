@@ -1850,5 +1850,16 @@
   "How it works?": "Как это работает?",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Краткое руководство по локальным ключам, бесплатному антиспам-PoW и необязательным GhostKey.",
   "Member": "Участник",
-  "View member profile": "Открыть профиль участника"
+  "View member profile": "Открыть профиль участника",
+  "Custom user avatars": "Пользовательские аватары",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "Отключено по умолчанию. Позволяет участникам загружать небольшой аватар для этого форума (автообрезка до 128×128 WebP, макс. 32 КиБ) в Freenet. При отключении для всех сразу возвращаются идентиконы.",
+  "Forum avatar": "Аватар форума",
+  "Change avatar": "Сменить аватар",
+  "Upload avatar": "Загрузить аватар",
+  "Avatar updated.": "Аватар обновлён.",
+  "Remove avatar": "Удалить аватар",
+  "Avatar removed.": "Аватар удалён.",
+  "Member avatar removed.": "Аватар участника удалён.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Автоматически обрезается до 128×128 WebP (макс. 32 КиБ) для этого форума. При замене или удалении старое изображение автоматически удаляется из Freenet.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Пользовательские аватары отключены владельцем форума. Показываются стандартные идентиконы на основе вашего ID."
 }

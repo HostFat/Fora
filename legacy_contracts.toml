@@ -134,3 +134,59 @@ version = "V3"
 description = "Add edit_history_policy and image editing to topics"
 date = "2026-12-08"
 code_hash = "3a94dafcf813a202c416d71bf828970b80f7a56e5b0123473810753eb4c2fcfd"
+
+[[entry]]
+kind = "board"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "e6e50c96cfa25e93a788ff53e08b738c1c8a6fca7bd9ffe4c41ef8f2ae4be192"
+
+[[entry]]
+kind = "section"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "2c1b338c436e81a4be9a16d6d0980a90995ff70f266c60cee0659160bea71bf5"
+
+[[entry]]
+kind = "topic"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "83ffd1414fc9947ca9bb94bea18aaf0454b7e6532a30cb2d566eea5877ac3add"
+
+[[entry]]
+kind = "member"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "59e481f8803db0e1df5ce8b4b1301f5634771d68d292bdea7b5e2ce2dc09d75c"
+
+[[entry]]
+kind = "profile"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "a2aca1433d5d858604560d16955b602fa9058f4dddc95c797efa700735cd5b27"
+
+[[entry]]
+kind = "secret"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "ba1cbfcb48ce2685e220c6102ba54a0eb2e21336bc8aef2ab9f044eb0cc62831"
+
+[[entry]]
+kind = "moderation"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "9901ca0d433774b43d679f17e3ac826e176ec2cef9a86771b3ab6d1779422a99"
+
+[[entry]]
+kind = "activity"
+version = "V4"
+description = "Add custom per-forum avatars and avatars_enabled flag"
+date = "2026-12-08"
+code_hash = "953d7217cdd49f4f35f949c4b852c1c03ad8a4190c0ef1d5593730d9f4bae906"

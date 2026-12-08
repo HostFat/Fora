@@ -106,6 +106,7 @@ impl ContractInterface for ProfileContract {
                                 owner_keys: next.owner_keys,
                                 entries: next.entries,
                                 mail_addresses: next.mail_addresses,
+                                avatars: next.avatars,
                             },
                         )
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -144,6 +145,7 @@ impl ContractInterface for ProfileContract {
                                     owner_keys: next.owner_keys,
                                     entries: next.entries,
                                     mail_addresses: next.mail_addresses,
+                                    avatars: next.avatars,
                                 },
                             )
                             .map_err(|error| ContractError::InvalidUpdateWithInfo {

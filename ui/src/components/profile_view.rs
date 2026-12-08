@@ -125,6 +125,11 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
         assigned_role_ids,
         how_joined,
         invited_by_target,
+        profile_avatar_url,
+        is_self_profile,
+        can_moderate_avatar,
+        avatars_enabled,
+        viewer_is_spectator,
     ) = {
         let boards = BOARDS.read();
         match boards.map.get(&owner_vk) {
@@ -184,6 +189,8 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                     && !target_is_owner
                     && (!viewer_is_owner || target != self_id)
                     && !all_roles.is_empty();
+                let avatar_url = crate::util::avatar::member_avatar_url(board, target);
+                let avatars_on = board.board_state.configuration.configuration.avatars_enabled;
                 (
                     notices,
                     suspension,
@@ -194,6 +201,11 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                     assigned_ids,
                     how_joined,
                     invited,
+                    avatar_url,
+                    self_id == target,
+                    is_moderator,
+                    avatars_on,
+                    board.spectator,
                 )
             }
             None => (
@@ -206,6 +218,11 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                 std::collections::HashSet::new(),
                 None,
                 Vec::new(),
+                crate::util::avatar::get_avatar(&target),
+                false,
+                false,
+                false,
+                true,
             ),
         }
     };
@@ -232,6 +249,16 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     div { class: "bg-panel border border-border rounded-lg p-4 mb-6",
+                        crate::components::members::member_info_modal::MemberAvatarControls {
+                            owner: owner_vk,
+                            target_member: target,
+                            is_self: is_self_profile,
+                            can_moderate_avatar,
+                            avatars_enabled,
+                            is_spectator: viewer_is_spectator,
+                            avatar_url: profile_avatar_url,
+                            id_prefix: "profile",
+                        }
                         p { class: "text-sm text-text", {tf("Member {member}", &[("member", &target.to_string())])} }
                         if !roles.is_empty() {
                             div { class: "flex flex-wrap gap-2 mt-2",

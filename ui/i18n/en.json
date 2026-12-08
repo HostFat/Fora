@@ -1850,5 +1850,16 @@
   "How it works?": "How it works?",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.",
   "Member": "Member",
-  "View member profile": "View member profile"
+  "View member profile": "View member profile",
+  "Custom user avatars": "Custom user avatars",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.",
+  "Forum avatar": "Forum avatar",
+  "Change avatar": "Change avatar",
+  "Upload avatar": "Upload avatar",
+  "Avatar updated.": "Avatar updated.",
+  "Remove avatar": "Remove avatar",
+  "Avatar removed.": "Avatar removed.",
+  "Member avatar removed.": "Member avatar removed.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown."
 }

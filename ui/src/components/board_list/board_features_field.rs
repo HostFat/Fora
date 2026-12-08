@@ -221,11 +221,13 @@ pub fn BoardFeatureSwitchesField(
     let reactions_enabled = config.reactions_enabled;
     let auto_moderated_topics = config.auto_moderated_topics;
     let personal_invites_enabled = config.personal_invites_enabled;
+    let avatars_enabled = config.avatars_enabled;
     let edit_history_policy = config.edit_history_policy;
 
     let cfg_reactions = config.clone();
     let cfg_auto = config.clone();
     let cfg_invites = config.clone();
+    let cfg_avatars = config.clone();
     let cfg_edit_visible = config.clone();
     let cfg_edit_hidden = config.clone();
     let cfg_edit_purged = config;
@@ -292,6 +294,27 @@ pub fn BoardFeatureSwitchesField(
                     span { class: "block text-sm font-medium text-text", {t("Personal 1-to-1 invites")} }
                     span { class: "block text-xs text-text-muted",
                         {t("Allow any member to generate personal 1-to-1 invite links from the Members page.")}
+                    }
+                }
+            }
+            label { class: "flex items-start gap-3 cursor-pointer",
+                input {
+                    id: "{id_prefix}board-feature-avatars",
+                    name: "avatars_enabled",
+                    r#type: "checkbox",
+                    checked: avatars_enabled,
+                    disabled: !is_owner,
+                    class: "mt-1",
+                    onchange: move |_| {
+                        apply_config_change(board_vk, cfg_avatars.clone(), is_owner, |c| {
+                            c.avatars_enabled = !c.avatars_enabled;
+                        });
+                    },
+                }
+                div {
+                    span { class: "block text-sm font-medium text-text", {t("Custom user avatars")} }
+                    span { class: "block text-xs text-text-muted",
+                        {t("Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.")}
                     }
                 }
             }

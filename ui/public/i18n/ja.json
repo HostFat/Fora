@@ -1850,5 +1850,16 @@
   "How it works?": "仕組みを見る",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "ローカル鍵・無料のスパム対策 Proof-of-Work・任意の GhostKey の簡単ガイド。",
   "Member": "メンバー",
-  "View member profile": "メンバープロフィールを表示"
+  "View member profile": "メンバープロフィールを表示",
+  "Custom user avatars": "カスタムユーザーアバター",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "デフォルトで無効。メンバーがこのフォーラム用の小さなアバター（128×128 WebP に自動トリミング、最大 32 KiB）を Freenet にアップロードできます。無効にすると全員が即座にアイデンティコンに戻ります。",
+  "Forum avatar": "フォーラムアバター",
+  "Change avatar": "アバターを変更",
+  "Upload avatar": "アバターをアップロード",
+  "Avatar updated.": "アバターを更新しました。",
+  "Remove avatar": "アバターを削除",
+  "Avatar removed.": "アバターを削除しました。",
+  "Member avatar removed.": "メンバーのアバターを削除しました。",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "このフォーラム用に 128×128 WebP（最大 32 KiB）へ自動トリミングされます。変更または削除すると古い画像は Freenet から自動的に削除されます。",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "カスタムアバターはフォーラムオーナーにより無効化されています。ID から生成されたデフォルトのアイデンティコンが表示されます。"
 }

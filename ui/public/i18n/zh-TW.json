@@ -1850,5 +1850,16 @@
   "How it works?": "如何運作？",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "本機金鑰、免費防垃圾工作量證明與可選 GhostKey 快速指南。",
   "Member": "成員",
-  "View member profile": "檢視成員資料"
+  "View member profile": "檢視成員資料",
+  "Custom user avatars": "自訂使用者頭像",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "預設關閉。允許成員為本論壇上傳小型頭像（自動裁切為 128×128 WebP，最大 32 KiB）並儲存在 Freenet 上。關閉後所有人立即恢復為預設幾何頭像。",
+  "Forum avatar": "論壇頭像",
+  "Change avatar": "更換頭像",
+  "Upload avatar": "上傳頭像",
+  "Avatar updated.": "頭像已更新。",
+  "Remove avatar": "移除頭像",
+  "Avatar removed.": "頭像已移除。",
+  "Member avatar removed.": "已移除成員頭像。",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "將自動為本論壇裁切為 128×128 WebP（最大 32 KiB）。更換或移除時會自動從 Freenet 刪除舊圖片。",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "論壇擁有者已停用自訂頭像。將顯示由你的 ID 產生的預設幾何頭像。"
 }

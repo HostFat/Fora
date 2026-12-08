@@ -23,7 +23,7 @@ use crate::components::conversation::image_composer::{
 };
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
-use crate::util::avatar::get_avatar;
+use crate::util::avatar::member_avatar_url;
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
@@ -965,7 +965,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     let auto_load = crate::util::images::auto_load_for(&topic_key);
     let topic_key_for_toggle = topic_key.clone();
-    let header_avatar = get_avatar(&header.header.author);
+    let header_avatar = member_avatar_url(&board_data, header.header.author);
     let header_images = topic_contract::effective_topic_images(&board_data, &head);
     let header_versions = topic_contract::topic_versions(&board_data, &head);
     let header_is_quoted = QUOTE_COLLECTION
@@ -2284,7 +2284,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 _ => (String::new(), None),
                                             };
                                             let post_images = topic_contract::effective_post_images(&board_data, &previous_state, post.id());
-                                            let prev_avatar = get_avatar(&post.post.author);
+                                            let prev_avatar = member_avatar_url(&board_for_reply, post.post.author);
                                             rsx! {
                                                 div { class: "bg-panel border border-border rounded-lg px-3 py-2",
                                                     div { class: "flex items-center gap-2",
@@ -2432,7 +2432,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let prof_board_av_m = board_id.clone();
                             let post_reactions = topic_contract::reactions_for(&board_for_reply, &state, id);
                             let post_reactor_names = reactor_names_map(&board_for_reply, &post_reactions);
-                            let post_avatar = get_avatar(&post_value.author);
+                            let post_avatar = member_avatar_url(&board_for_reply, post_value.author);
                             let post_versions = topic_contract::post_versions(&board_for_reply, &state, id);
                             let post_is_quoted = QUOTE_COLLECTION
                                 .read()

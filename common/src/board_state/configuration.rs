@@ -417,6 +417,7 @@ impl Default for Configuration {
             chat_url: None,
             website_url: None,
             edit_history_policy: EditHistoryPolicy::Visible,
+            avatars_enabled: false,
         }
     }
 }
@@ -616,6 +617,12 @@ pub struct Configuration {
     /// byte for byte.
     #[serde(default, skip_serializing_if = "EditHistoryPolicy::is_default")]
     pub edit_history_policy: EditHistoryPolicy,
+
+    /// Whether forum members may upload custom profile avatars (`fora-blob` pointers
+    /// stored in `profile-contract`). Disabled (`false`) by default; skipped when false
+    /// so older signed configurations keep verifying byte for byte.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub avatars_enabled: bool,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).

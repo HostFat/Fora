@@ -1850,5 +1850,16 @@
   "How it works?": "كيف يعمل؟",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "دليل سريع للمفاتيح المحلية وإثبات العمل المجاني ضد السبام ومفاتيح GhostKey الاختيارية.",
   "Member": "عضو",
-  "View member profile": "عرض ملف العضو"
+  "View member profile": "عرض ملف العضو",
+  "Custom user avatars": "صور رمزية مخصصة للمستخدمين",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "معطّل افتراضياً. يتيح للأعضاء رفع صورة رمزية صغيرة لهذا المنتدى (تُقص تلقائياً إلى 128×128 WebP بحد أقصى 32 كيلوبايت) على Freenet. عند إيقافه يعود الجميع فوراً إلى الأيقونات التلقائية.",
+  "Forum avatar": "الصورة الرمزية في المنتدى",
+  "Change avatar": "تغيير الصورة الرمزية",
+  "Upload avatar": "رفع صورة رمزية",
+  "Avatar updated.": "تم تحديث الصورة الرمزية.",
+  "Remove avatar": "إزالة الصورة الرمزية",
+  "Avatar removed.": "تمت إزالة الصورة الرمزية.",
+  "Member avatar removed.": "تمت إزالة الصورة الرمزية للعضو.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "يُقص تلقائياً إلى 128×128 WebP (بحد أقصى 32 كيلوبايت) لهذا المنتدى. يؤدي الاستبدال أو الإزالة إلى حذف الصورة القديمة تلقائياً من Freenet.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "الصور الرمزية المخصصة معطّلة من قِبل مالك المنتدى. تُعرض الأيقونات الافتراضية المشتقة من معرّفك."
 }

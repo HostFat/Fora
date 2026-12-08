@@ -9,7 +9,7 @@ use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
-use crate::util::avatar::get_avatar;
+use crate::util::avatar::member_avatar_url;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdMessagesSquare, LdQuote,
@@ -190,7 +190,7 @@ pub fn TopBar() -> Element {
             .unwrap_or_else(|| t("You"))
     };
 
-    let self_avatar = get_avatar(&self_member_id);
+    let self_avatar = member_avatar_url(&board_data, self_member_id);
     let suspended_until = board_data
         .board_state
         .suspensions

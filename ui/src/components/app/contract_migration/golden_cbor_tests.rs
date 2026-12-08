@@ -448,6 +448,7 @@ fn build_profile_fixture() -> (Vec<u8>, Vec<u8>) {
                 owner_keys: Some(owner.verifying_key()),
                 entries: vec![entry],
                 mail_addresses: Vec::new(),
+                avatars: Vec::new(),
             },
         )
         .expect("profile shard delta applies");

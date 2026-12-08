@@ -1,13 +1,73 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use dioxus::prelude::ReadableExt;
 use fora_core::board_state::member::MemberId;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex};
 
 const MAX_AVATAR_CACHE_ENTRIES: usize = 512;
+const MAX_CUSTOM_AVATAR_CACHE_ENTRIES: usize = 256;
 
 static AVATAR_CACHE: LazyLock<Mutex<HashMap<MemberId, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static CUSTOM_AVATAR_URL_CACHE: LazyLock<Mutex<HashMap<[u8; 32], String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Resolve the display avatar URL for `member_id` on `board`:
+/// - Returns the custom `fora-blob` avatar (cached on demand as a safe data URL)
+///   when the forum owner has enabled `avatars_enabled` and the member has a
+///   published avatar in `profile-contract`.
+/// - Falls back instantly to the deterministic identicon while the small blob
+///   loads, when the blob fails/is retired, or when `avatars_enabled` is false.
+pub fn member_avatar_url(board: &crate::board_data::BoardData, member_id: MemberId) -> String {
+    if !board.board_state.configuration.configuration.avatars_enabled {
+        return get_avatar(&member_id);
+    }
+    let Some(img_ref) =
+        crate::components::app::profile_contract::avatar_ref_for(board.owner_vk, member_id)
+    else {
+        return get_avatar(&member_id);
+    };
+    if let Ok(cache) = CUSTOM_AVATAR_URL_CACHE.lock() {
+        if let Some(url) = cache.get(&img_ref.instance) {
+            return url.clone();
+        }
+    }
+    let fetch_state = crate::util::images::IMAGES
+        .read()
+        .get(&img_ref.instance)
+        .cloned();
+    match fetch_state {
+        Some(fetch) => match fetch.status {
+            crate::util::images::ImageStatus::Ready(bytes) => {
+                if bytes.len() <= fora_core::board_state::profiles::MAX_AVATAR_BYTES as usize {
+                    if let Some(safe_mime) = crate::util::images::safe_raster_mime(&img_ref.mime) {
+                        let url = format!("data:{safe_mime};base64,{}", STANDARD.encode(&bytes));
+                        if let Ok(mut cache) = CUSTOM_AVATAR_URL_CACHE.lock() {
+                            if cache.len() >= MAX_CUSTOM_AVATAR_CACHE_ENTRIES {
+                                cache.clear();
+                            }
+                            cache.insert(img_ref.instance, url.clone());
+                        }
+                        return url;
+                    }
+                }
+                get_avatar(&member_id)
+            }
+            crate::util::images::ImageStatus::Loading
+            | crate::util::images::ImageStatus::Failed(_) => get_avatar(&member_id),
+        },
+        None => {
+            let instance = img_ref.instance;
+            let sha256 = img_ref.sha256;
+            crate::util::defer(move || {
+                crate::util::images::request_image(instance, sha256);
+            });
+            get_avatar(&member_id)
+        }
+    }
+}
 
 /// Generate a crisp deterministic 5×5 symmetric SVG identicon data URL from a
 /// `MemberId`, cached in memory so list renders stay O(1) without pulling the

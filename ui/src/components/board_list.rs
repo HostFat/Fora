@@ -26,7 +26,7 @@ use crate::components::device_drawer::{open as open_device, DeviceTab};
 use crate::components::icons::Ld;
 use crate::components::members::ImportIdentityModal;
 use crate::i18n::{t, tf};
-use crate::util::avatar::get_avatar;
+use crate::util::avatar::member_avatar_url;
 use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
@@ -765,7 +765,7 @@ pub fn BoardList() -> Element {
                 .display_nickname(self_member_id)
                 .unwrap_or_else(|| t("You"))
         };
-        let avatar = get_avatar(&self_member_id);
+        let avatar = member_avatar_url(board, self_member_id);
         let unread_count = current_unread;
         let board_id = bs58::encode(owner_vk.as_bytes()).into_string();
         let chat_href = board

@@ -362,6 +362,12 @@ pub fn MemberInfoModal() -> Element {
             .unwrap_or_default();
         let dm_nickname = target_nickname.clone();
         let viewer_is_spectator = board_state.spectator;
+        let avatars_enabled = board_state.board_state.configuration.configuration.avatars_enabled;
+        let target_avatar_url = crate::util::avatar::member_avatar_url(board_state, member_id);
+        let viewer_can_mod_avatar = !viewer_is_spectator
+            && !crate::components::app::view_as_member()
+            && (board_state.is_active_owner() || board_state.is_active_admin());
+        let board_owner_vk = board_state.owner_vk;
 
         rsx! {
             // Modal backdrop
@@ -470,10 +476,18 @@ pub fn MemberInfoModal() -> Element {
                             member_info: member_info.clone()
                         }
 
+                        MemberAvatarControls {
+                            owner: board_owner_vk,
+                            target_member: member_id,
+                            is_self: member_id == viewer_id,
+                            can_moderate_avatar: viewer_can_mod_avatar,
+                            avatars_enabled,
+                            is_spectator: viewer_is_spectator,
+                            avatar_url: target_avatar_url,
+                            id_prefix: "modal",
+                        }
+
                         if member_id == viewer_id {
-                            p { class: "mb-4 text-xs text-text-muted",
-                                {t("Avatars are automatically generated identicons derived from each identity's public ID.")}
-                            }
                             div { class: "mb-4",
                                 label { class: "flex items-start gap-3 text-sm text-text cursor-pointer",
                                     input {
@@ -884,6 +898,164 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
                             "{report_reason_label(warning.warning.reason)} · {format_utc_as_local_time(warning.warning.created_at)}"
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Reusable per-forum avatar preview + self upload/remove + owner/admin clear.
+#[component]
+pub(crate) fn MemberAvatarControls(
+    owner: fora_core::crypto::KeySetId,
+    target_member: MemberId,
+    is_self: bool,
+    can_moderate_avatar: bool,
+    avatars_enabled: bool,
+    is_spectator: bool,
+    avatar_url: String,
+    id_prefix: &'static str,
+) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    let has_custom_avatar =
+        crate::components::app::profile_contract::avatar_ref_for(owner, target_member).is_some();
+    let can_upload_own = is_self && !is_spectator && avatars_enabled;
+    let can_clear_own = is_self && !is_spectator && has_custom_avatar;
+    let can_mod_clear = !is_self && can_moderate_avatar && has_custom_avatar;
+    let input_id = format!("{id_prefix}-avatar-upload-{target_member}");
+    let input_id_change = input_id.clone();
+
+    rsx! {
+        div { class: "mb-4 flex items-start gap-3 rounded-lg border border-border/70 bg-surface/50 p-3",
+            img {
+                src: "{avatar_url}",
+                alt: "",
+                class: "w-12 h-12 rounded-full object-cover flex-shrink-0 border border-border",
+            }
+            div { class: "min-w-0 flex-1 space-y-1.5",
+                div { class: "flex items-center gap-2 flex-wrap",
+                    span { class: "text-xs font-medium text-text", {t("Forum avatar")} }
+                    if can_upload_own {
+                        label {
+                            r#for: "{input_id}",
+                            class: if *busy.read() {
+                                "inline-flex items-center px-2.5 py-1 rounded-md bg-accent/60 text-white text-xs font-medium cursor-not-allowed"
+                            } else {
+                                "inline-flex items-center px-2.5 py-1 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-medium cursor-pointer transition-colors"
+                            },
+                            {if *busy.read() {
+                                t("Uploading…")
+                            } else if has_custom_avatar {
+                                t("Change avatar")
+                            } else {
+                                t("Upload avatar")
+                            }}
+                        }
+                        input {
+                            id: "{input_id}",
+                            r#type: "file",
+                            accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif",
+                            disabled: *busy.read(),
+                            class: "hidden",
+                            onchange: move |_| {
+                                if let Some(files) =
+                                    crate::components::conversation::image_composer::selected_files_from(
+                                        &input_id_change,
+                                    )
+                                {
+                                    if let Some(file) = files.into_iter().next() {
+                                        busy.set(true);
+                                        error.set(None);
+                                        spawn(async move {
+                                            match crate::components::app::profile_contract::upload_and_set_own_avatar(
+                                                owner,
+                                                &file,
+                                            )
+                                            .await
+                                            {
+                                                Ok(()) => {
+                                                    crate::components::app::toasts::show(t(
+                                                        "Avatar updated.",
+                                                    ));
+                                                }
+                                                Err(msg) => error.set(Some(msg)),
+                                            }
+                                            busy.set(false);
+                                        });
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    if can_clear_own {
+                        button {
+                            r#type: "button",
+                            disabled: *busy.read(),
+                            class: "px-2.5 py-1 rounded-md border border-border bg-panel hover:bg-surface-hover text-xs text-text-muted hover:text-text cursor-pointer disabled:opacity-50 transition-colors",
+                            onclick: move |_| {
+                                busy.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    match crate::components::app::profile_contract::clear_own_avatar(
+                                        owner,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            crate::components::app::toasts::show(t(
+                                                "Avatar removed.",
+                                            ));
+                                        }
+                                        Err(msg) => error.set(Some(msg)),
+                                    }
+                                    busy.set(false);
+                                });
+                            },
+                            {t("Remove avatar")}
+                        }
+                    }
+                    if can_mod_clear {
+                        button {
+                            r#type: "button",
+                            disabled: *busy.read(),
+                            class: "px-2.5 py-1 rounded-md border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-xs text-icon-danger cursor-pointer disabled:opacity-50 transition-colors",
+                            onclick: move |_| {
+                                busy.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    match crate::components::app::profile_contract::moderator_clear_avatar(
+                                        owner,
+                                        target_member,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            crate::components::app::toasts::show(t(
+                                                "Member avatar removed.",
+                                            ));
+                                        }
+                                        Err(msg) => error.set(Some(msg)),
+                                    }
+                                    busy.set(false);
+                                });
+                            },
+                            {t("Remove avatar")}
+                        }
+                    }
+                }
+                p { class: "text-[11px] text-text-muted leading-snug",
+                    {if can_upload_own {
+                        t("Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.")
+                    } else if is_self && !avatars_enabled {
+                        t("Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.")
+                    } else {
+                        t("Avatars are automatically generated identicons derived from each identity's public ID.")
+                    }}
+                }
+                if let Some(msg) = error.read().as_ref() {
+                    p { class: "text-[11px] text-icon-danger", "{msg}" }
                 }
             }
         }

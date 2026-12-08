@@ -1850,5 +1850,16 @@
   "How it works?": "Nasıl çalışır?",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Yerel anahtarlar, ücretsiz spam önleme Proof-of-Work ve isteğe bağlı GhostKey'ler için hızlı rehber.",
   "Member": "Üye",
-  "View member profile": "Üye profilini görüntüle"
+  "View member profile": "Üye profilini görüntüle",
+  "Custom user avatars": "Özel kullanıcı avatarları",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "Varsayılan olarak kapalı. Üyelerin bu forum için Freenet'te saklanan küçük bir avatar (otomatik 128×128 WebP kırpma, maks. 32 KiB) yüklemesini sağlar. Kapatıldığında herkes hemen identicon'a döner.",
+  "Forum avatar": "Forum avatarı",
+  "Change avatar": "Avatarı değiştir",
+  "Upload avatar": "Avatar yükle",
+  "Avatar updated.": "Avatar güncellendi.",
+  "Remove avatar": "Avatarı kaldır",
+  "Avatar removed.": "Avatar kaldırıldı.",
+  "Member avatar removed.": "Üye avatarı kaldırıldı.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Bu forum için otomatik olarak 128×128 WebP (maks. 32 KiB) boyutuna kırpılır. Değiştirme veya kaldırma eski görseli Freenet'ten otomatik olarak siler.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Özel avatarlar forum sahibi tarafından devre dışı bırakıldı. Kimliğinizden türetilen varsayılan identicon'lar gösterilir."
 }

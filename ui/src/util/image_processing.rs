@@ -108,6 +108,98 @@ pub async fn thumbnail(bytes: &[u8], mime: &str) -> Option<PreparedImage> {
     reencode_webp(&blob, 320).await.ok()
 }
 
+/// Center-crop and downscale any image into a square 128×128 (or 96×96 fallback)
+/// static WebP/JPEG avatar guaranteed to stay within `MAX_AVATAR_BYTES` (32 KiB)
+/// with all EXIF/XMP metadata stripped.
+pub async fn prepare_avatar(file: &web_sys::File) -> Result<PreparedImage, String> {
+    let url = web_sys::Url::create_object_url_with_blob(file)
+        .map_err(|e| format!("blob url: {e:?}"))?;
+    let result = prepare_avatar_from_url(&url).await;
+    let _ = web_sys::Url::revoke_object_url(&url);
+    result
+}
+
+async fn prepare_avatar_from_url(url: &str) -> Result<PreparedImage, String> {
+    let image = HtmlImageElement::new().map_err(|e| format!("image: {e:?}"))?;
+    image.set_src(url);
+    JsFuture::from(image.decode())
+        .await
+        .map_err(|_| "Could not decode this image file. Use PNG, JPEG, or WebP.".to_string())?;
+
+    let (natural_width, natural_height) = (image.natural_width(), image.natural_height());
+    if natural_width == 0 || natural_height == 0 {
+        return Err("The image has no readable dimensions".to_string());
+    }
+    let crop_side = natural_width.min(natural_height) as f64;
+    let sx = ((natural_width as f64) - crop_side) / 2.0;
+    let sy = ((natural_height as f64) - crop_side) / 2.0;
+
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| "No document available".to_string())?;
+
+    let max_bytes = fora_core::board_state::profiles::MAX_AVATAR_BYTES as usize;
+    let attempts: &[(u32, &str, f64)] = &[
+        (128, "image/webp", 0.82),
+        (128, "image/webp", 0.65),
+        (128, "image/jpeg", 0.78),
+        (96, "image/webp", 0.68),
+        (96, "image/jpeg", 0.70),
+    ];
+
+    let mut last_size = 0usize;
+    for &(side, mime_req, quality) in attempts {
+        let canvas: HtmlCanvasElement = document
+            .create_element("canvas")
+            .map_err(|e| format!("canvas: {e:?}"))?
+            .dyn_into()
+            .map_err(|_| "canvas element".to_string())?;
+        canvas.set_width(side);
+        canvas.set_height(side);
+        let context: web_sys::CanvasRenderingContext2d = canvas
+            .get_context("2d")
+            .map_err(|e| format!("context: {e:?}"))?
+            .ok_or_else(|| "canvas context unavailable".to_string())?
+            .dyn_into()
+            .map_err(|_| "2d context".to_string())?;
+        context
+            .draw_image_with_html_image_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                &image,
+                sx,
+                sy,
+                crop_side,
+                crop_side,
+                0.0,
+                0.0,
+                side as f64,
+                side as f64,
+            )
+            .map_err(|e| format!("draw: {e:?}"))?;
+
+        let data_url = canvas
+            .to_data_url_with_type_and_encoder_options(
+                mime_req,
+                &wasm_bindgen::JsValue::from_f64(quality),
+            )
+            .map_err(|e| format!("encode: {e:?}"))?;
+        let (bytes, mime) = decode_canvas_data_url(&data_url)?;
+        last_size = bytes.len();
+        if bytes.len() <= max_bytes {
+            return Ok(PreparedImage {
+                bytes,
+                mime,
+                width: side,
+                height: side,
+                animated: false,
+            });
+        }
+    }
+
+    Err(format!(
+        "Avatar is still too large after resizing ({last_size} bytes > {max_bytes} byte limit)."
+    ))
+}
+
 /// Edits offered on an attachment before it is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transform {

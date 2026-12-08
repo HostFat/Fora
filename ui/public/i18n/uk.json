@@ -1850,5 +1850,16 @@
   "How it works?": "Як це працює?",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Короткий посібник щодо локальних ключів, безкоштовного антиспам-PoW та необов'язкових GhostKey.",
   "Member": "Учасник",
-  "View member profile": "Переглянути профіль учасника"
+  "View member profile": "Переглянути профіль учасника",
+  "Custom user avatars": "Користувацькі аватари",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "Вимкнено за замовчуванням. Дозволяє учасникам завантажувати невеликий аватар для цього форуму (автообрізання до 128×128 WebP, макс. 32 КіБ) у Freenet. Після вимкнення для всіх одразу повертаються ідентикони.",
+  "Forum avatar": "Аватар форуму",
+  "Change avatar": "Змінити аватар",
+  "Upload avatar": "Завантажити аватар",
+  "Avatar updated.": "Аватар оновлено.",
+  "Remove avatar": "Видалити аватар",
+  "Avatar removed.": "Аватар видалено.",
+  "Member avatar removed.": "Аватар учасника видалено.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Автоматично обрізається до 128×128 WebP (макс. 32 КіБ) для цього форуму. Під час заміни або видалення старе зображення автоматично видаляється з Freenet.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Користувацькі аватари вимкнено власником форуму. Показуються стандартні ідентикони на основі вашого ID."
 }

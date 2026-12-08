@@ -1850,5 +1850,16 @@
   "How it works?": "چگونه کار می‌کند؟",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "راهنمای سریع کلیدهای محلی، Proof-of-Work ضداسپم رایگان و GhostKeyهای اختیاری.",
   "Member": "عضو",
-  "View member profile": "مشاهده نمایه عضو"
+  "View member profile": "مشاهده نمایه عضو",
+  "Custom user avatars": "آواتارهای سفارشی کاربران",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "به‌طور پیش‌فرض غیرفعال است. به اعضا اجازه می‌دهد یک آواتار کوچک مخصوص این انجمن (برش خودکار ۱۲۸×۱۲۸ WebP، حداکثر ۳۲ کیلوبایت) در Freenet بارگذاری کنند. با غیرفعال کردن آن، فوراً آیکون‌های پیش‌فرض برای همه نمایش داده می‌شود.",
+  "Forum avatar": "آواتار انجمن",
+  "Change avatar": "تغییر آواتار",
+  "Upload avatar": "بارگذاری آواتار",
+  "Avatar updated.": "آواتار به‌روزرسانی شد.",
+  "Remove avatar": "حذف آواتار",
+  "Avatar removed.": "آواتار حذف شد.",
+  "Member avatar removed.": "آواتار عضو حذف شد.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "به‌طور خودکار برای این انجمن به ۱۲۸×۱۲۸ WebP (حداکثر ۳۲ کیلوبایت) برش می‌خورد. جایگزینی یا حذف آن، تصویر قدیمی را خودکار از Freenet پاک می‌کند.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "آواتارهای سفارشی توسط مالک انجمن غیرفعال شده‌اند. آیکون‌های پیش‌فرض مشتق از شناسه شما نمایش داده می‌شوند."
 }

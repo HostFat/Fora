@@ -15,7 +15,7 @@ use crate::components::icons::Ld;
 use crate::components::structure_modal::{StructureModal, StructureRequest};
 use crate::components::topic_view::helpers::{format_full_time, format_time, short_id};
 use crate::i18n::{t, tf};
-use crate::util::avatar::get_avatar;
+use crate::util::avatar::member_avatar_url;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArrowUpDown, LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdGlobe,
@@ -1779,7 +1779,7 @@ pub fn TopicIndexView(
                                 };
                                 let author = author_nickname
                                     .unwrap_or_else(|| short_id(entry_value.author));
-                                let avatar = get_avatar(&entry_value.author);
+                                let avatar = member_avatar_url(&board_data, entry_value.author);
                                 let section_label = topics_idx
                                     .section_of(&tid_val)
                                     .0

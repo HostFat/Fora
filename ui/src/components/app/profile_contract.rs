@@ -14,12 +14,14 @@ use freenet_stdlib::prelude::{
 };
 #[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::prelude::WrappedState;
+use fora_core::board_state::images::ImageRef;
 use fora_core::board_state::mail_addresses::AuthorizedMailAddress;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfoV1};
 use fora_core::board_state::profiles::{
-    merge_into, merge_into_mail_addresses, profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1,
-    ProfileMailEntryV1, ProfileShardParametersV1, ProfileStateV1, PROFILE_SHARD_COUNT,
+    merge_into, merge_into_mail_addresses, profile_shard_bucket, AvatarRecordV1,
+    ProfileAvatarEntryV1, ProfileDeltaV1, ProfileEntryV1, ProfileMailEntryV1,
+    ProfileShardParametersV1, ProfileStateV1, PROFILE_SHARD_COUNT,
 };
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use fora_core::crypto::{KeySetId, VerifyingKeySet};
@@ -232,7 +234,9 @@ fn evict_profile_shards(protect: ContractInstanceId) {
                 .min_by_key(|(_, board)| {
                     (
                         board.synced,
-                        !board.state.entries.is_empty() || !board.state.mail_addresses.is_empty(),
+                        !board.state.entries.is_empty()
+                            || !board.state.mail_addresses.is_empty()
+                            || !board.state.avatars.is_empty(),
                         board.last_fetch,
                     )
                 })
@@ -479,6 +483,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         owner_keys: network.owner_keys.clone(),
                         entries: network.entries.clone(),
                         mail_addresses: network.mail_addresses.clone(),
+                        avatars: network.avatars.clone(),
                     };
                     if merged.apply_delta(&params, &delta).is_ok() {
                         merged
@@ -596,6 +601,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             owner_keys: network.owner_keys,
                             entries: network.entries,
                             mail_addresses: network.mail_addresses,
+                            avatars: network.avatars,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -624,6 +630,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             owner_keys: network.owner_keys,
                             entries: network.entries,
                             mail_addresses: network.mail_addresses,
+                            avatars: network.avatars,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -836,6 +843,7 @@ pub async fn record_mail_address(
         owner_keys: Some(owner_keys),
         entries: Vec::new(),
         mail_addresses: vec![entry],
+        avatars: Vec::new(),
     };
     next_state
         .apply_delta(&params, &delta)
@@ -888,4 +896,336 @@ pub async fn record_mail_address(
         .await
         .map_err(|error| format!("put profile shard for mail failed: {error}"))
     }
+}
+
+/// Look up a member's latest signed avatar entry from loaded profile shards
+/// (reactive: subscribes to `PROFILE_SHARDS`).
+pub fn avatar_entry_for(owner: KeySetId, member_id: MemberId) -> Option<ProfileAvatarEntryV1> {
+    let bucket = profile_shard_bucket(&member_id);
+    let key = profile_shard_key(owner, bucket);
+    PROFILE_SHARDS
+        .read()
+        .get(key.id())
+        .and_then(|shard| {
+            shard
+                .state
+                .avatars
+                .iter()
+                .find(|entry| entry.record.member_id == member_id)
+                .cloned()
+        })
+}
+
+/// Look up a member's active custom avatar `ImageRef`, if any (reactive).
+pub fn avatar_ref_for(owner: KeySetId, member_id: MemberId) -> Option<ImageRef> {
+    avatar_entry_for(owner, member_id).and_then(|entry| entry.record.avatar)
+}
+
+/// Non-reactive peek of a member's current avatar entry (used before mutating).
+fn avatar_entry_peek(owner: KeySetId, member_id: MemberId) -> Option<ProfileAvatarEntryV1> {
+    let bucket = profile_shard_bucket(&member_id);
+    let key = profile_shard_key(owner, bucket);
+    PROFILE_SHARDS
+        .peek()
+        .get(key.id())
+        .and_then(|shard| {
+            shard
+                .state
+                .avatars
+                .iter()
+                .find(|entry| entry.record.member_id == member_id)
+                .cloned()
+        })
+}
+
+/// Publish a signed avatar update (or `None` clear tombstone) into the member's
+/// deterministic profile shard, and automatically retire any replaced/removed
+/// `fora-blob` so superseded avatar files do not linger on Freenet.
+async fn record_avatar_entry(
+    owner: KeySetId,
+    entry: ProfileAvatarEntryV1,
+    old_avatar: Option<ImageRef>,
+) -> Result<(), String> {
+    let new_instance = entry.record.avatar.as_ref().map(|img| img.instance);
+    let bucket = profile_shard_bucket(&entry.record.member_id);
+    let params = ProfileShardParametersV1::new(owner, bucket);
+    let key = profile_shard_key(owner, bucket);
+    let contract_id = *key.id();
+    let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)
+        .or_else(|| {
+            PROFILE_SHARDS
+                .peek()
+                .get(&contract_id)
+                .and_then(|board| board.state.owner_keys.clone())
+        })
+        .ok_or_else(|| "missing board owner verifying keys for profile shard".to_string())?;
+    entry.verify(&params, &owner_keys)?;
+
+    let (already_synced, mut next_state) = PROFILE_SHARDS
+        .peek()
+        .get(&contract_id)
+        .map(|board| (board.synced, board.state.clone()))
+        .unwrap_or_else(|| (false, ProfileStateV1::default()));
+    let delta = ProfileDeltaV1 {
+        owner_keys: Some(owner_keys),
+        entries: Vec::new(),
+        mail_addresses: Vec::new(),
+        avatars: vec![entry],
+    };
+    next_state
+        .apply_delta(&params, &delta)
+        .map_err(|error| format!("apply profile avatar delta failed: {error}"))?;
+    if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
+        pending.remove(&contract_id);
+    }
+    let now = now_ms();
+    PROFILE_SHARDS.with_mut(|shards| {
+        let board = shards.entry(contract_id).or_insert(ProfileShardBoard {
+            params: params.clone(),
+            state: ProfileStateV1::default(),
+            synced: false,
+            dirty: false,
+            last_fetch: now,
+        });
+        board.state = next_state.clone();
+        board.dirty = true;
+        board.last_fetch = now;
+    });
+    evict_profile_shards(contract_id);
+
+    #[cfg(feature = "no-sync")]
+    {
+        PROFILE_SHARDS.with_mut(|shards| {
+            if let Some(board) = shards.get_mut(&contract_id) {
+                board.synced = true;
+                board.dirty = false;
+            }
+        });
+        let _ = (already_synced, key, owner, bucket, next_state);
+    }
+    #[cfg(not(feature = "no-sync"))]
+    if already_synced {
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+            key,
+            data: UpdateData::Delta(to_cbor_vec(&delta).into()),
+        }))
+        .await
+        .map_err(|error| format!("send profile avatar delta failed: {error}"))?;
+    } else {
+        let contract = profile_shard_contract(owner, bucket).await?;
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+            contract,
+            state: WrappedState::new(to_cbor_vec(&next_state)),
+            related_contracts: Default::default(),
+            subscribe: false,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|error| format!("put profile shard for avatar failed: {error}"))?;
+    }
+
+    // Automatically retire the replaced/removed blob from Freenet.
+    if let Some(prev) = old_avatar {
+        if new_instance != Some(prev.instance) {
+            crate::util::owned_images::forget(prev.instance);
+            crate::util::safe_spawn_local(async move {
+                if let Err(err) = crate::util::images::retire_in_contract(prev.instance).await {
+                    dioxus::logger::tracing::debug!(
+                        "Old avatar blob retirement skipped/failed: {err}"
+                    );
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Center-crop and resize `file` into a 128×128 WebP/JPEG (≤ 32 KiB), upload it
+/// to `fora-blob` (sealed on private boards), publish the pointer in
+/// `profile-contract`, and automatically retire any previous avatar blob.
+pub async fn upload_and_set_own_avatar(owner: KeySetId, file: &web_sys::File) -> Result<(), String> {
+    let (self_sk, current_owner, secret_opt, avatars_enabled) = {
+        let boards = crate::components::app::BOARDS.peek();
+        let board = boards
+            .map
+            .get(&owner)
+            .ok_or_else(|| "Forum not found".to_string())?;
+        if board.spectator {
+            return Err("Join this forum to set an avatar.".to_string());
+        }
+        let cfg = &board.board_state.configuration.configuration;
+        let is_private = cfg.privacy_mode == fora_core::board_state::privacy::PrivacyMode::Private;
+        let secret = if is_private {
+            let (s, ver) = board
+                .get_secret()
+                .ok_or_else(|| "Missing private forum encryption key".to_string())?;
+            Some((*s, ver))
+        } else {
+            None
+        };
+        (
+            board.self_sk.clone(),
+            board.current_owner_key(),
+            secret,
+            cfg.avatars_enabled,
+        )
+    };
+    if !avatars_enabled {
+        return Err("Custom avatars are disabled on this forum.".to_string());
+    }
+
+    let prepared = crate::util::image_processing::prepare_avatar(file).await?;
+    let preview_bytes = prepared.bytes.clone();
+    let payload = crate::util::images::ImageUploadPayload {
+        bytes: prepared.bytes,
+        mime: prepared.mime.clone(),
+        width: prepared.width,
+        height: prepared.height,
+    };
+    let (instance, sha256, bytes_len, copy_opt) = crate::util::images::upload_image(
+        payload,
+        &self_sk,
+        owner,
+        current_owner,
+        secret_opt,
+        None,
+    )
+    .await?;
+
+    let image_ref = ImageRef {
+        instance,
+        sha256,
+        mime: prepared.mime,
+        width: prepared.width,
+        height: prepared.height,
+        bytes: bytes_len,
+        alt: "avatar".to_string(),
+        display: 0,
+        sealed: secret_opt.is_some(),
+        animated: false,
+        nsfw: false,
+        thumb: None,
+        placement: fora_core::board_state::images::ImagePlacement::After,
+        align: fora_core::board_state::images::ImageAlign::Center,
+    };
+
+    if let Some(copy) = copy_opt {
+        crate::util::owned_images::record(&image_ref, copy);
+        crate::util::owned_images::mark_published(std::slice::from_ref(&image_ref));
+    }
+    // Warm local image cache immediately so the new avatar renders without waiting for a GET.
+    crate::util::images::IMAGES.with_mut(|images| {
+        images.insert(
+            instance,
+            crate::util::images::ImageFetch {
+                expected: sha256,
+                status: crate::util::images::ImageStatus::Ready(preview_bytes),
+            },
+        );
+    });
+
+    let self_vk = self_sk.verifying_key();
+    let self_id = MemberId::from(&self_vk);
+    let existing = avatar_entry_peek(owner, self_id);
+    let old_avatar = existing.as_ref().and_then(|e| e.record.avatar.clone());
+    let next_version = existing
+        .as_ref()
+        .map(|e| e.record.version.saturating_add(1))
+        .unwrap_or(1);
+    let record = AvatarRecordV1 {
+        member_id: self_id,
+        avatar: Some(image_ref),
+        version: next_version,
+        updated_at: now_ms(),
+    };
+    let proof = crate::components::app::member_contract::build_member_proof(owner, &self_vk);
+    let entry = ProfileAvatarEntryV1::new_self(record, &self_sk, proof);
+    record_avatar_entry(owner, entry, old_avatar).await
+}
+
+/// Clear the current user's own custom avatar back to the identicon and
+/// automatically retire the previous `fora-blob`.
+pub async fn clear_own_avatar(owner: KeySetId) -> Result<(), String> {
+    let self_sk = {
+        let boards = crate::components::app::BOARDS.peek();
+        let board = boards
+            .map
+            .get(&owner)
+            .ok_or_else(|| "Forum not found".to_string())?;
+        if board.spectator {
+            return Err("Join this forum first.".to_string());
+        }
+        board.self_sk.clone()
+    };
+    let self_vk = self_sk.verifying_key();
+    let self_id = MemberId::from(&self_vk);
+    let existing = avatar_entry_peek(owner, self_id);
+    let old_avatar = existing.as_ref().and_then(|e| e.record.avatar.clone());
+    let next_version = existing
+        .as_ref()
+        .map(|e| e.record.version.saturating_add(1))
+        .unwrap_or(1);
+    let record = AvatarRecordV1 {
+        member_id: self_id,
+        avatar: None,
+        version: next_version,
+        updated_at: now_ms(),
+    };
+    let proof = crate::components::app::member_contract::build_member_proof(owner, &self_vk);
+    let entry = ProfileAvatarEntryV1::new_self(record, &self_sk, proof);
+    record_avatar_entry(owner, entry, old_avatar).await
+}
+
+/// Owner/Admin moderation action: clear another member's custom avatar back to
+/// the identicon and automatically retire the removed `fora-blob` from Freenet.
+pub async fn moderator_clear_avatar(
+    owner: KeySetId,
+    target_member: MemberId,
+) -> Result<(), String> {
+    let (signing_sk, admin_proof, ownership_transfers) = {
+        let boards = crate::components::app::BOARDS.peek();
+        let board = boards
+            .map
+            .get(&owner)
+            .ok_or_else(|| "Forum not found".to_string())?;
+        if board.spectator {
+            return Err("Moderators only.".to_string());
+        }
+        let is_owner = board.is_active_owner();
+        let is_admin = board.is_active_admin();
+        if !is_owner && !is_admin {
+            return Err("Only the forum owner or an admin can remove another member's avatar.".to_string());
+        }
+        let sk = if is_owner {
+            board.management_signer().0
+        } else {
+            board.self_sk.clone()
+        };
+        let signer_id = sk.member_id();
+        let proof = fora_core::board_state::roles::admin_authority_proof(
+            &board.board_state,
+            &signer_id,
+        );
+        let transfers = board.board_state.ownership.transfers.clone();
+        (sk, proof, transfers)
+    };
+    let existing = avatar_entry_peek(owner, target_member);
+    let old_avatar = existing.as_ref().and_then(|e| e.record.avatar.clone());
+    let next_version = existing
+        .as_ref()
+        .map(|e| e.record.version.saturating_add(1))
+        .unwrap_or(1);
+    let record = AvatarRecordV1 {
+        member_id: target_member,
+        avatar: None,
+        version: next_version,
+        updated_at: now_ms(),
+    };
+    let entry = ProfileAvatarEntryV1::new_moderator_clear(
+        record,
+        &signing_sk,
+        admin_proof,
+        ownership_transfers,
+    );
+    record_avatar_entry(owner, entry, old_avatar).await
 }

@@ -10,14 +10,18 @@
 //! - `summarize`/`delta` sync only new or bumped versions instead of full state.
 
 use crate::sort::CompactSort;
+use crate::board_state::images::ImageRef;
 use crate::board_state::mail_addresses::{
     AuthorizedMailAddress, MailAddressRecord, MailAddressesV1, MAX_MAIL_ADDRESS_BYTES,
 };
 use crate::board_state::member::MemberId;
 use crate::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use crate::board_state::member_shards::{
-    merge_owner_keys, verify_member_proof, verify_owner_keys_binding, MemberProofV1,
+    merge_owner_keys, verify_admin_proof_standalone_at, verify_member_proof,
+    verify_owner_keys_binding, MemberProofV1,
 };
+use crate::board_state::ownership::AuthorizedOwnerTransfer;
+use crate::board_state::roles::AuthorityProof;
 use crate::crypto::{
     sig_tie_hash, sig_tie_u64, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet,
 };
@@ -42,6 +46,10 @@ fn is_zero_u32(v: &u32) -> bool {
 pub const MAX_PROFILE_NICKNAME_BYTES: usize = 4_096;
 /// Absolute upper bound on profile versions.
 pub const MAX_PROFILE_VERSION: u32 = 1_000_000;
+/// Hard cap on custom avatar blob payload bytes (32 KiB).
+pub const MAX_AVATAR_BYTES: u32 = 32 * 1024;
+/// Hard cap on custom avatar width/height in pixels (clients resize to 128x128 WebP).
+pub const MAX_AVATAR_DIMENSION: u32 = 256;
 
 /// Deterministic bucket index for a member id.
 pub fn profile_shard_bucket(member_id: &MemberId) -> u16 {
@@ -256,6 +264,142 @@ impl ProfileMailEntryV1 {
     }
 }
 
+/// One member's custom per-forum avatar reference (backed by a small `fora-blob`
+/// contract) or a `None` tombstone resetting back to the deterministic identicon.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct AvatarRecordV1 {
+    pub member_id: MemberId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<ImageRef>,
+    pub version: u32,
+    pub updated_at: i64,
+}
+
+/// Signed avatar record stored inside a sharded `profile-contract` bucket.
+///
+/// - When `signer_key` belongs to `record.member_id`, the member may set or
+///   clear their own avatar (proving membership via `proof`, omitted only for
+///   the founding owner).
+/// - When `signer_key` belongs to the board owner or an admin, they may **only**
+///   clear (`record.avatar == None`) another member's avatar for moderation,
+///   verified standalone via `admin_proof` / `ownership_transfers`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ProfileAvatarEntryV1 {
+    pub record: AvatarRecordV1,
+    pub signer_key: VerifyingKeySet,
+    pub signature: SignatureSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Box<MemberProofV1>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_proof: Option<Box<AuthorityProof>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+}
+
+impl ProfileAvatarEntryV1 {
+    pub fn new_self(
+        record: AvatarRecordV1,
+        member_key: &ForaSigningKey,
+        proof: Option<MemberProofV1>,
+    ) -> Self {
+        Self {
+            signature: sign_struct(&record, member_key),
+            record,
+            signer_key: member_key.verifying_key(),
+            proof: proof.map(Box::new),
+            admin_proof: None,
+            ownership_transfers: Vec::new(),
+        }
+    }
+
+    pub fn new_moderator_clear(
+        record: AvatarRecordV1,
+        moderator_key: &ForaSigningKey,
+        admin_proof: Option<AuthorityProof>,
+        ownership_transfers: Vec<AuthorizedOwnerTransfer>,
+    ) -> Self {
+        Self {
+            signature: sign_struct(&record, moderator_key),
+            record,
+            signer_key: moderator_key.verifying_key(),
+            proof: None,
+            admin_proof: admin_proof.map(Box::new),
+            ownership_transfers,
+        }
+    }
+
+    pub fn verify(
+        &self,
+        params: &ProfileShardParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
+        params.verify()?;
+        if profile_shard_bucket(&self.record.member_id) != params.bucket {
+            return Err(format!(
+                "avatar {:?} belongs to bucket {}, not {}",
+                self.record.member_id,
+                profile_shard_bucket(&self.record.member_id),
+                params.bucket
+            ));
+        }
+        if self.record.version > MAX_PROFILE_VERSION {
+            return Err("avatar version exceeds contract cap".to_string());
+        }
+        verify_struct(&self.record, &self.signature, &self.signer_key)
+            .map_err(|error| format!("invalid avatar signature: {error}"))?;
+
+        let signer_id = MemberId::from(&self.signer_key);
+        if signer_id == self.record.member_id {
+            if let Some(img) = &self.record.avatar {
+                img.validate(MAX_AVATAR_BYTES, MAX_AVATAR_BYTES)?;
+                if img.animated {
+                    return Err("custom avatars cannot be animated".to_string());
+                }
+                if img.bytes == 0 || img.bytes > MAX_AVATAR_BYTES {
+                    return Err(format!(
+                        "avatar size {} exceeds {} byte cap",
+                        img.bytes, MAX_AVATAR_BYTES
+                    ));
+                }
+                if img.width == 0
+                    || img.width > MAX_AVATAR_DIMENSION
+                    || img.height == 0
+                    || img.height > MAX_AVATAR_DIMENSION
+                {
+                    return Err(format!(
+                        "avatar dimensions {}x{} exceed {}px cap",
+                        img.width, img.height, MAX_AVATAR_DIMENSION
+                    ));
+                }
+                if img.thumb.is_some() {
+                    return Err("avatars must not carry a separate thumbnail".to_string());
+                }
+            }
+            verify_member_proof(
+                owner_keys,
+                &self.record.member_id,
+                &self.signer_key,
+                self.proof.as_deref(),
+            )
+        } else {
+            if self.record.avatar.is_some() {
+                return Err(
+                    "only a member can set their own avatar; moderators may only clear avatars"
+                        .to_string(),
+                );
+            }
+            verify_admin_proof_standalone_at(
+                owner_keys,
+                &signer_id,
+                &self.signer_key,
+                self.admin_proof.as_deref(),
+                &self.ownership_transfers,
+                Some(self.record.updated_at),
+            )
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ProfileStateV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +408,8 @@ pub struct ProfileStateV1 {
     pub entries: Vec<ProfileEntryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_addresses: Vec<ProfileMailEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avatars: Vec<ProfileAvatarEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -274,6 +420,8 @@ pub struct ProfileDeltaV1 {
     pub entries: Vec<ProfileEntryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_addresses: Vec<ProfileMailEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avatars: Vec<ProfileAvatarEntryV1>,
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps each
@@ -291,6 +439,10 @@ pub struct ProfileSummaryV1 {
     pub mail_versions: BTreeMap<MemberId, (u32, i64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_retention_floor: Option<MemberId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub avatar_versions: BTreeMap<MemberId, (u32, i64, u8, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_retention_floor: Option<MemberId>,
 }
 
 fn sig_tie(signature: &SignatureSet) -> u64 {
@@ -311,6 +463,25 @@ fn should_replace_mail(existing: &ProfileMailEntryV1, incoming: &ProfileMailEntr
                     && sig_tie_hash(&incoming.signature) < sig_tie_hash(&existing.signature))))
 }
 
+/// Tombstone rank: `1` for cleared avatar (`None`) so a moderator clear at the
+/// same `(version, updated_at)` deterministically beats a live avatar (`0`).
+fn avatar_clear_rank(entry: &ProfileAvatarEntryV1) -> u8 {
+    u8::from(entry.record.avatar.is_none())
+}
+
+fn should_replace_avatar(existing: &ProfileAvatarEntryV1, incoming: &ProfileAvatarEntryV1) -> bool {
+    let inc_rank = avatar_clear_rank(incoming);
+    let cur_rank = avatar_clear_rank(existing);
+    incoming.record.version > existing.record.version
+        || (incoming.record.version == existing.record.version
+            && (incoming.record.updated_at > existing.record.updated_at
+                || (incoming.record.updated_at == existing.record.updated_at
+                    && (inc_rank > cur_rank
+                        || (inc_rank == cur_rank
+                            && sig_tie_hash(&incoming.signature)
+                                < sig_tie_hash(&existing.signature))))))
+}
+
 impl ProfileStateV1 {
     pub fn verify(&self, params: &ProfileShardParametersV1) -> Result<(), String> {
         params.verify()?;
@@ -320,10 +491,13 @@ impl ProfileStateV1 {
         if self.mail_addresses.len() > MAX_PROFILES_PER_SHARD {
             return Err("too many mail addresses in shard".to_string());
         }
+        if self.avatars.len() > MAX_PROFILES_PER_SHARD {
+            return Err("too many avatars in shard".to_string());
+        }
         if let Some(keys) = &self.owner_keys {
             verify_owner_keys_binding(keys, &params.owner)?;
         }
-        if self.entries.is_empty() && self.mail_addresses.is_empty() {
+        if self.entries.is_empty() && self.mail_addresses.is_empty() && self.avatars.is_empty() {
             return Ok(());
         }
         let owner_keys = self
@@ -356,6 +530,18 @@ impl ProfileStateV1 {
         }) {
             return Err("member mail addresses are not in canonical normalized order".to_string());
         }
+        let mut seen_avatars = HashSet::new();
+        for entry in &self.avatars {
+            entry.verify(params, owner_keys)?;
+            if !seen_avatars.insert(entry.record.member_id) {
+                return Err("duplicate member avatar".to_string());
+            }
+        }
+        if self.avatars.windows(2).any(|pair| {
+            pair[0].record.member_id.as_bytes() >= pair[1].record.member_id.as_bytes()
+        }) {
+            return Err("member avatars are not in canonical normalized order".to_string());
+        }
         Ok(())
     }
 
@@ -385,8 +571,17 @@ impl ProfileStateV1 {
             .cloned()
             .map(|entry| (entry.record.member_id, entry))
             .collect();
+        let mut avatar_by_member: HashMap<MemberId, ProfileAvatarEntryV1> = self
+            .avatars
+            .iter()
+            .cloned()
+            .map(|entry| (entry.record.member_id, entry))
+            .collect();
 
-        if !delta.entries.is_empty() || !delta.mail_addresses.is_empty() {
+        if !delta.entries.is_empty()
+            || !delta.mail_addresses.is_empty()
+            || !delta.avatars.is_empty()
+        {
             let owner_keys = next_owner_keys
                 .as_ref()
                 .ok_or_else(|| "profile shard delta is missing owner_keys".to_string())?;
@@ -418,13 +613,29 @@ impl ProfileStateV1 {
                     }
                 }
             }
+            for entry in &delta.avatars {
+                entry.verify(params, owner_keys)?;
+                let member_id = entry.record.member_id;
+                match avatar_by_member.get_mut(&member_id) {
+                    Some(existing) => {
+                        if should_replace_avatar(existing, entry) {
+                            *existing = entry.clone();
+                        }
+                    }
+                    None => {
+                        avatar_by_member.insert(member_id, entry.clone());
+                    }
+                }
+            }
         }
         self.owner_keys = next_owner_keys;
         self.entries = by_member.into_values().collect();
         self.mail_addresses = mail_by_member.into_values().collect();
+        self.avatars = avatar_by_member.into_values().collect();
         self.normalize();
         self.entries.truncate(MAX_PROFILES_PER_SHARD);
         self.mail_addresses.truncate(MAX_PROFILES_PER_SHARD);
+        self.avatars.truncate(MAX_PROFILES_PER_SHARD);
         Ok(())
     }
 
@@ -439,6 +650,14 @@ impl ProfileStateV1 {
         };
         let mail_retention_floor = if self.mail_addresses.len() >= MAX_PROFILES_PER_SHARD {
             self.mail_addresses
+                .iter()
+                .map(|entry| entry.record.member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
+        let avatar_retention_floor = if self.avatars.len() >= MAX_PROFILES_PER_SHARD {
+            self.avatars
                 .iter()
                 .map(|entry| entry.record.member_id)
                 .max_by_key(|id| *id.as_bytes())
@@ -468,6 +687,22 @@ impl ProfileStateV1 {
                 })
                 .collect(),
             mail_retention_floor,
+            avatar_versions: self
+                .avatars
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.record.member_id,
+                        (
+                            entry.record.version,
+                            entry.record.updated_at,
+                            avatar_clear_rank(entry),
+                            sig_tie(&entry.signature),
+                        ),
+                    )
+                })
+                .collect(),
+            avatar_retention_floor,
         }
     }
 
@@ -520,13 +755,45 @@ impl ProfileStateV1 {
             )
             .cloned()
             .collect();
-        if owner_keys.is_none() && missing.is_empty() && missing_mail.is_empty() {
+        let missing_avatars: Vec<ProfileAvatarEntryV1> = self
+            .avatars
+            .iter()
+            .filter(|entry| {
+                match summary.avatar_versions.get(&entry.record.member_id).copied() {
+                    Some((version, updated_at, rank, tie)) => {
+                        let inc_rank = avatar_clear_rank(entry);
+                        entry.record.version > version
+                            || (entry.record.version == version
+                                && (entry.record.updated_at > updated_at
+                                    || (entry.record.updated_at == updated_at
+                                        && (inc_rank > rank
+                                            || (inc_rank == rank
+                                                && sig_tie(&entry.signature) < tie)))))
+                    }
+                    None => {
+                        if let Some(max_id) = summary.avatar_retention_floor {
+                            if entry.record.member_id.as_bytes() > max_id.as_bytes() {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+        if owner_keys.is_none()
+            && missing.is_empty()
+            && missing_mail.is_empty()
+            && missing_avatars.is_empty()
+        {
             None
         } else {
             Some(ProfileDeltaV1 {
                 owner_keys,
                 entries: missing,
                 mail_addresses: missing_mail,
+                avatars: missing_avatars,
             })
         }
     }
@@ -540,6 +807,12 @@ impl ProfileStateV1 {
             )
         });
         self.mail_addresses.compact_sort_by_key(|entry| {
+            (
+                *entry.record.member_id.as_bytes(),
+                entry.record.version,
+            )
+        });
+        self.avatars.compact_sort_by_key(|entry| {
             (
                 *entry.record.member_id.as_bytes(),
                 entry.record.version,
@@ -872,6 +1145,7 @@ mod tests {
             owner_keys: Some(owner_vk()),
             entries: Vec::with_capacity(MAX_PROFILES_PER_SHARD),
             mail_addresses: Vec::new(),
+            avatars: Vec::new(),
         };
         for i in 0..MAX_PROFILES_PER_SHARD {
             let mut synthetic = template.clone();
@@ -1002,5 +1276,176 @@ mod tests {
         let mut unsorted = sorted.clone();
         unsorted.entries.reverse();
         assert!(unsorted.verify(&params).is_err());
+    }
+
+    #[test]
+    fn avatar_records_verify_self_updates_limits_and_moderator_clears() {
+        let owner = owner_sk();
+        let owner_id = owner.member_id();
+        let member_sk = key_with_seed(777);
+        let member_id = member_sk.member_id();
+        let other_sk = key_with_seed(888);
+        let bucket = profile_shard_bucket(&member_id);
+        let params = ProfileShardParametersV1::new(owner_id_key(), bucket);
+
+        let authorized_member = crate::board_state::member::AuthorizedMember::new(
+            crate::board_state::member::Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: member_sk.verifying_key(),
+                open_join: None,
+                join_proof: None,
+            },
+            &owner,
+        );
+        let member_proof = MemberProofV1 {
+            ownership_transfers: Vec::new(),
+            membership: Some(Box::new(crate::board_state::member_shards::MemberShardEntryV1 {
+                member: authorized_member,
+                invite_chain: Vec::new(),
+                invite_token: None,
+                ownership_transfers: Vec::new(),
+                board_config: None,
+                grandfathered_proof: None,
+            })),
+        };
+
+        let sample_img = |bytes: u32, width: u32, animated: bool| ImageRef {
+            instance: [1u8; 32],
+            sha256: [2u8; 32],
+            mime: "image/webp".to_string(),
+            width,
+            height: width,
+            bytes,
+            alt: "avatar".to_string(),
+            display: 0,
+            sealed: false,
+            animated,
+            nsfw: false,
+            thumb: None,
+            placement: crate::board_state::images::ImagePlacement::After,
+            align: crate::board_state::images::ImageAlign::Center,
+        };
+
+        // Oversized, over-dimensioned, and animated avatars are rejected
+        let too_big = ProfileAvatarEntryV1::new_self(
+            AvatarRecordV1 {
+                member_id,
+                avatar: Some(sample_img(MAX_AVATAR_BYTES + 1, 128, false)),
+                version: 1,
+                updated_at: 100,
+            },
+            &member_sk,
+            Some(member_proof.clone()),
+        );
+        assert!(too_big.verify(&params, &owner_vk()).is_err());
+
+        let too_wide = ProfileAvatarEntryV1::new_self(
+            AvatarRecordV1 {
+                member_id,
+                avatar: Some(sample_img(4_096, MAX_AVATAR_DIMENSION + 1, false)),
+                version: 1,
+                updated_at: 100,
+            },
+            &member_sk,
+            Some(member_proof.clone()),
+        );
+        assert!(too_wide.verify(&params, &owner_vk()).is_err());
+
+        let animated = ProfileAvatarEntryV1::new_self(
+            AvatarRecordV1 {
+                member_id,
+                avatar: Some(sample_img(4_096, 128, true)),
+                version: 1,
+                updated_at: 100,
+            },
+            &member_sk,
+            Some(member_proof.clone()),
+        );
+        assert!(animated.verify(&params, &owner_vk()).is_err());
+
+        // Valid 128x128 WebP avatar applies cleanly
+        let valid_set = ProfileAvatarEntryV1::new_self(
+            AvatarRecordV1 {
+                member_id,
+                avatar: Some(sample_img(6_000, 128, false)),
+                version: 1,
+                updated_at: 100,
+            },
+            &member_sk,
+            Some(member_proof),
+        );
+        let mut state = ProfileStateV1::default();
+        state
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
+                    avatars: vec![valid_set],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(state.avatars.len(), 1);
+        assert!(state.avatars[0].record.avatar.is_some());
+
+        // Owner cannot SET another member's avatar (only clear)
+        let owner_forged_set = ProfileAvatarEntryV1::new_moderator_clear(
+            AvatarRecordV1 {
+                member_id,
+                avatar: Some(sample_img(5_000, 128, false)),
+                version: 2,
+                updated_at: 200,
+            },
+            &owner,
+            None,
+            Vec::new(),
+        );
+        assert!(owner_forged_set.verify(&params, &owner_vk()).is_err());
+
+        // Non-admin member cannot clear another member's avatar
+        let unauthorized_clear = ProfileAvatarEntryV1::new_moderator_clear(
+            AvatarRecordV1 {
+                member_id,
+                avatar: None,
+                version: 2,
+                updated_at: 200,
+            },
+            &other_sk,
+            None,
+            Vec::new(),
+        );
+        assert!(unauthorized_clear.verify(&params, &owner_vk()).is_err());
+
+        // Owner CAN clear another member's avatar and tombstone wins on merge + delta sync
+        let owner_clear = ProfileAvatarEntryV1::new_moderator_clear(
+            AvatarRecordV1 {
+                member_id,
+                avatar: None,
+                version: 2,
+                updated_at: 200,
+            },
+            &owner,
+            None,
+            Vec::new(),
+        );
+        let mut peer_b = state.clone();
+        state
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
+                    avatars: vec![owner_clear],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+        assert!(state.avatars[0].record.avatar.is_none());
+
+        let diff = state.delta(&peer_b.summarize()).expect("avatar clear delta");
+        peer_b.apply_delta(&params, &diff).unwrap();
+        assert_eq!(state, peer_b);
+        assert!(state.delta(&peer_b.summarize()).is_none());
     }
 }

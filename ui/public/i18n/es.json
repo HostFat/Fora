@@ -1850,5 +1850,16 @@
   "How it works?": "¿Cómo funciona?",
   "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Guía rápida sobre claves locales, Proof-of-Work antispam gratuito y GhostKeys opcionales.",
   "Member": "Miembro",
-  "View member profile": "Ver perfil del miembro"
+  "View member profile": "Ver perfil del miembro",
+  "Custom user avatars": "Avatares de usuario personalizados",
+  "Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.": "Desactivado por defecto. Permite a los miembros subir un pequeño avatar para este foro (recortado automáticamente a 128×128 WebP, máx. 32 KiB) en Freenet. Al desactivarlo, todos vuelven al instante a los identicones.",
+  "Forum avatar": "Avatar del foro",
+  "Change avatar": "Cambiar avatar",
+  "Upload avatar": "Subir avatar",
+  "Avatar updated.": "Avatar actualizado.",
+  "Remove avatar": "Quitar avatar",
+  "Avatar removed.": "Avatar eliminado.",
+  "Member avatar removed.": "Avatar del miembro eliminado.",
+  "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Recortado automáticamente a 128×128 WebP (máx. 32 KiB) para este foro. Al reemplazarlo o quitarlo, la imagen anterior se elimina automáticamente de Freenet.",
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Los avatares personalizados están desactivados por el propietario del foro. Se muestran los identicones predeterminados derivados de tu ID."
 }
