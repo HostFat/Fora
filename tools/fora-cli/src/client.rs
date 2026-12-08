@@ -49,12 +49,37 @@ impl ContractKind {
             ContractKind::Activity => "fora_activity_contract.wasm",
         }
     }
+
+    pub fn embedded_wasm(self) -> &'static [u8] {
+        match self {
+            ContractKind::Board => include_bytes!("../../../ui/public/contracts/fora_contract.wasm"),
+            ContractKind::MemberShard => {
+                include_bytes!("../../../ui/public/contracts/fora_member_contract.wasm")
+            }
+            ContractKind::ProfileShard => {
+                include_bytes!("../../../ui/public/contracts/fora_profile_contract.wasm")
+            }
+            ContractKind::Section => {
+                include_bytes!("../../../ui/public/contracts/fora_section_contract.wasm")
+            }
+            ContractKind::Topic => {
+                include_bytes!("../../../ui/public/contracts/fora_topic_contract.wasm")
+            }
+            ContractKind::Activity => {
+                include_bytes!("../../../ui/public/contracts/fora_activity_contract.wasm")
+            }
+        }
+    }
 }
 
-pub fn locate_contracts_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
+/// Locate an on-disk `contracts/` directory if explicitly specified or present
+/// in an enclosing repository checkout. Returns `Ok(None)` when running as a
+/// standalone binary outside a checkout, in which case built-in embedded WASMs
+/// are used automatically.
+pub fn locate_contracts_dir(override_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
     if let Some(dir) = override_dir {
         if dir.join("fora_contract.wasm").exists() {
-            return Ok(dir.to_path_buf());
+            return Ok(Some(dir.to_path_buf()));
         }
         return Err(format!(
             "fora_contract.wasm not found in {}",
@@ -81,13 +106,10 @@ pub fn locate_contracts_dir(override_dir: Option<&Path>) -> Result<PathBuf, Stri
 
     for candidate in candidates {
         if candidate.join("fora_contract.wasm").exists() {
-            return Ok(candidate);
+            return Ok(Some(candidate));
         }
     }
-    Err(
-        "Could not locate ui/public/contracts/fora_contract.wasm; pass --contracts-dir"
-            .to_string(),
-    )
+    Ok(None)
 }
 
 pub fn to_cbor_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -99,13 +121,13 @@ pub fn to_cbor_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 
 pub struct FreenetClient {
     api: WebApi,
-    contracts_dir: PathBuf,
+    contracts_dir: Option<PathBuf>,
     wasm_cache: HashMap<ContractKind, Vec<u8>>,
     op_timeout: Duration,
 }
 
 impl FreenetClient {
-    pub async fn connect(ws_url: &str, contracts_dir: PathBuf) -> Result<Self, String> {
+    pub async fn connect(ws_url: &str, contracts_dir: Option<PathBuf>) -> Result<Self, String> {
         let (ws_stream, _) = timeout(
             Duration::from_secs(15),
             tokio_tungstenite::connect_async(ws_url),
@@ -126,9 +148,14 @@ impl FreenetClient {
         if let Some(bytes) = self.wasm_cache.get(&kind) {
             return Ok(bytes.clone());
         }
-        let path = self.contracts_dir.join(kind.wasm_filename());
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("Failed to read contract WASM {}: {e}", path.display()))?;
+        let bytes = match &self.contracts_dir {
+            Some(dir) => {
+                let path = dir.join(kind.wasm_filename());
+                fs::read(&path)
+                    .map_err(|e| format!("Failed to read contract WASM {}: {e}", path.display()))?
+            }
+            None => kind.embedded_wasm().to_vec(),
+        };
         self.wasm_cache.insert(kind, bytes.clone());
         Ok(bytes)
     }
@@ -393,5 +420,43 @@ impl FreenetClient {
             self.put_raw(container, full_state_bytes).await?;
         }
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_wasms_have_valid_magic_header() {
+        let kinds = [
+            ContractKind::Board,
+            ContractKind::MemberShard,
+            ContractKind::ProfileShard,
+            ContractKind::Section,
+            ContractKind::Topic,
+            ContractKind::Activity,
+        ];
+        for kind in kinds {
+            let bytes = kind.embedded_wasm();
+            assert!(
+                bytes.len() > 1024,
+                "{:?} embedded WASM unexpectedly small ({} bytes)",
+                kind,
+                bytes.len()
+            );
+            assert_eq!(
+                &bytes[..4],
+                b"\0asm",
+                "{:?} embedded WASM missing \\0asm header",
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_missing_contracts_dir_returns_error() {
+        let missing = PathBuf::from("nonexistent_contracts_dir_for_test_12345");
+        assert!(locate_contracts_dir(Some(&missing)).is_err());
     }
 }

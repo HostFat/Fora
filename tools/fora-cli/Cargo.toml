@@ -44,3 +44,7 @@ opt-level = 3
 
 [profile.dev.package.blake3]
 opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

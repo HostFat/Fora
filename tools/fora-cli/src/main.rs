@@ -31,7 +31,7 @@ struct Cli {
     #[arg(long, env = "FORA_CLI_DIR", global = true)]
     state_dir: Option<PathBuf>,
 
-    /// Directory containing compiled Fora contract `.wasm` files (defaults to ui/public/contracts).
+    /// Optional directory with contract `.wasm` files (auto-detects ui/public/contracts or uses built-in embedded WASMs).
     #[arg(long, env = "FORA_CONTRACTS_DIR", global = true)]
     contracts_dir: Option<PathBuf>,
 

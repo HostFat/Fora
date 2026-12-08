@@ -1,0 +1,180 @@
+name: Release fora-cli
+
+on:
+  push:
+    tags:
+      - "fora-cli-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (e.g. fora-cli-v0.1.0). Defaults to fora-cli-v<Cargo.toml version>."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            bin: fora-cli
+            cross: false
+          - label: Linux ARM64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            bin: fora-cli
+            cross: false
+          - label: macOS Apple Silicon (ARM64)
+            os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: fora-cli
+            cross: false
+          - label: macOS Intel (x86_64)
+            os: macos-14
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            bin: fora-cli
+            cross: true
+          - label: Windows x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: fora-cli.exe
+            cross: false
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/fora-cli
+          key: fora-cli-${{ matrix.target }}
+
+      - name: Run unit tests
+        if: ${{ !matrix.cross }}
+        run: cargo test --locked --manifest-path tools/fora-cli/Cargo.toml
+
+      - name: Build release binary
+        run: cargo build --locked --release --manifest-path tools/fora-cli/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Package archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="fora-cli-${{ matrix.target }}"
+          mkdir -p "dist/${STAGE}"
+          cp "tools/fora-cli/target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${STAGE}/${{ matrix.bin }}"
+          chmod +x "dist/${STAGE}/${{ matrix.bin }}"
+          cp "tools/fora-cli/README.md" "dist/${STAGE}/README.md"
+          if [ -f LICENSE ]; then cp LICENSE "dist/${STAGE}/LICENSE"; fi
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Package archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "fora-cli-${{ matrix.target }}"
+          $dir = "dist/$stage"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "tools/fora-cli/target/${{ matrix.target }}/release/${{ matrix.bin }}" "$dir/${{ matrix.bin }}"
+          Copy-Item "tools/fora-cli/README.md" "$dir/README.md"
+          if (Test-Path LICENSE) { Copy-Item LICENSE "$dir/LICENSE" }
+          Compress-Archive -Path $dir -DestinationPath "dist/$stage.zip" -Force
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: fora-cli-${{ matrix.target }}
+          path: dist/fora-cli-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VER="$(sed -n 's/^version = "\(.*\)"/\1/p' tools/fora-cli/Cargo.toml | head -n1)"
+            TAG="fora-cli-v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fora-cli-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum fora-cli-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<'EOF'
+          Standalone prebuilt binaries for **`fora-cli`** — the headless admin & AI-agent CLI for managing [Fora](https://freefora.org) boards on Freenet.
+
+          Each archive contains a single self-contained `fora-cli` binary (with embedded Fora contract WASMs — no repository checkout required), `README.md`, and `LICENSE`.
+
+          ### Downloads
+          - **Linux (x86_64):** `fora-cli-x86_64-unknown-linux-gnu.tar.gz`
+          - **Linux (ARM64):** `fora-cli-aarch64-unknown-linux-gnu.tar.gz`
+          - **macOS (Apple Silicon / ARM64):** `fora-cli-aarch64-apple-darwin.tar.gz`
+          - **macOS (Intel / x86_64):** `fora-cli-x86_64-apple-darwin.tar.gz`
+          - **Windows (x86_64):** `fora-cli-x86_64-pc-windows-msvc.zip`
+          - **Checksums:** `SHA256SUMS.txt`
+
+          ### Documentation
+          - [CLI Guide on freefora.org](https://freefora.org/cli.html)
+          - [tools/fora-cli/README.md](https://github.com/HostFat/Fora/blob/trunk/tools/fora-cli/README.md)
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "fora-cli ${TAG#fora-cli-}" \
+              --notes "$NOTES"
+          fi

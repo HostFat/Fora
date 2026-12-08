@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fora-cli — Headless Admin &amp; AI-Agent CLI for Fora</title>
+  <meta name="description" content="Download and use fora-cli to administer Fora boards on Freenet from the terminal or AI agents — standalone binaries for Linux, macOS, and Windows with an instant Owner kill-switch.">
+  <meta property="og:title" content="fora-cli — Headless Admin &amp; AI-Agent CLI for Fora">
+  <meta property="og:description" content="Standalone cross-platform CLI for managing Fora forums on Freenet directly over your local node's WebSocket API, with local-only keys and an instant Owner kill-switch.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://freefora.org/cli.html">
+  <link rel="icon" type="image/svg+xml" href="./fora_logo.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./index.html" aria-label="Fora Home">
+        <img src="./fora_logo.svg" alt="" width="30" height="30">
+        <span>Fora</span>
+        <span class="brand-badge">CLI</span>
+      </a>
+      <nav class="header-actions" aria-label="Primary">
+        <a class="nav-link" href="./index.html" data-cli-i18n="nav_home">Home</a>
+        <a class="nav-link" href="#downloads" data-cli-i18n="nav_downloads">Downloads</a>
+        <a class="nav-link" href="#security" data-cli-i18n="nav_security">Security</a>
+        <a class="nav-link" href="#quickstart" data-cli-i18n="nav_quickstart">Quick Start</a>
+        <a class="nav-link" href="#commands" data-cli-i18n="nav_commands">Commands</a>
+        <a class="nav-link" href="https://github.com/HostFat/Fora/releases" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <select id="cli-lang-select" name="language" class="lang-select" aria-label="Choose language">
+          <option value="en">English</option>
+          <option value="it">Italiano</option>
+        </select>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-pill" data-cli-i18n="hero_pill">Standalone Binary · Post-Quantum · Local Freenet Node</div>
+        <h1 data-cli-i18n="hero_title">fora-cli — Headless admin &amp; AI-agent CLI for Fora.</h1>
+        <p class="hero-sub" data-cli-i18n="hero_sub">
+          Provision categories, sections, roles, topics, replies, news banners, and member moderation straight from your terminal or AI assistant — talking natively to your local Freenet node with zero browser automation and an instant Owner kill-switch.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/HostFat/Fora/releases" target="_blank" rel="noopener noreferrer" data-cli-i18n="cta_releases">
+            Download from GitHub Releases
+          </a>
+          <a class="btn btn-secondary" href="#quickstart" data-cli-i18n="cta_quickstart">
+            Quick Start Guide
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/HostFat/Fora/blob/trunk/tools/fora-cli/README.md" target="_blank" rel="noopener noreferrer" data-cli-i18n="cta_readme">
+            Full README on GitHub
+          </a>
+        </div>
+        <div class="contract-bar">
+          <span data-cli-i18n="ws_label">Default local Freenet WebSocket API:</span>
+          <code>ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=native</code>
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-cli-i18n="dl_title">Prebuilt Binaries (Linux, macOS, Windows)</h2>
+          <p data-cli-i18n="dl_sub">
+            Every release archive contains a single self-contained binary with Fora's contract WASMs embedded inside — no repository clone or extra files required.
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card">
+            <div class="tag-row"><span class="tag tag-accent">Linux</span><span class="tag">.tar.gz</span></div>
+            <h3>Linux (x86_64)</h3>
+            <div class="dl-arch">x86_64-unknown-linux-gnu</div>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases/latest/download/fora-cli-x86_64-unknown-linux-gnu.tar.gz" target="_blank" rel="noopener noreferrer" data-cli-i18n="dl_btn">
+                Download latest
+              </a>
+            </div>
+          </article>
+
+          <article class="download-card">
+            <div class="tag-row"><span class="tag tag-accent">Linux</span><span class="tag">.tar.gz</span></div>
+            <h3>Linux (ARM64)</h3>
+            <div class="dl-arch">aarch64-unknown-linux-gnu</div>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases/latest/download/fora-cli-aarch64-unknown-linux-gnu.tar.gz" target="_blank" rel="noopener noreferrer" data-cli-i18n="dl_btn">
+                Download latest
+              </a>
+            </div>
+          </article>
+
+          <article class="download-card">
+            <div class="tag-row"><span class="tag tag-accent">macOS</span><span class="tag">.tar.gz</span></div>
+            <h3>macOS (Apple Silicon)</h3>
+            <div class="dl-arch">aarch64-apple-darwin</div>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases/latest/download/fora-cli-aarch64-apple-darwin.tar.gz" target="_blank" rel="noopener noreferrer" data-cli-i18n="dl_btn">
+                Download latest
+              </a>
+            </div>
+          </article>
+
+          <article class="download-card">
+            <div class="tag-row"><span class="tag tag-accent">macOS</span><span class="tag">.tar.gz</span></div>
+            <h3>macOS (Intel)</h3>
+            <div class="dl-arch">x86_64-apple-darwin</div>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases/latest/download/fora-cli-x86_64-apple-darwin.tar.gz" target="_blank" rel="noopener noreferrer" data-cli-i18n="dl_btn">
+                Download latest
+              </a>
+            </div>
+          </article>
+
+          <article class="download-card">
+            <div class="tag-row"><span class="tag tag-accent">Windows</span><span class="tag">.zip</span></div>
+            <h3>Windows (x86_64)</h3>
+            <div class="dl-arch">x86_64-pc-windows-msvc</div>
+            <div class="card-actions">
+              <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases/latest/download/fora-cli-x86_64-pc-windows-msvc.zip" target="_blank" rel="noopener noreferrer" data-cli-i18n="dl_btn">
+                Download latest
+              </a>
+            </div>
+          </article>
+
+          <article class="download-card card-highlight">
+            <div class="tag-row"><span class="tag tag-accent">SHA-256</span><span class="tag">Source</span></div>
+            <h3 data-cli-i18n="dl_verify_title">Checksums &amp; All Releases</h3>
+            <div class="dl-arch">SHA256SUMS.txt</div>
+            <div class="card-actions">
+              <a class="btn btn-ghost" href="https://github.com/HostFat/Fora/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+              <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases" target="_blank" rel="noopener noreferrer" data-cli-i18n="dl_all_btn">All releases</a>
+            </div>
+          </article>
+        </div>
+
+        <div class="info-note" data-cli-i18n="dl_note">
+          macOS tip: if Gatekeeper warns about an unsigned binary on first launch, run xattr -d com.apple.quarantine ./fora-cli. To compile from source instead, run cargo build --release --manifest-path tools/fora-cli/Cargo.toml inside the Fora repository.
+        </div>
+      </div>
+    </section>
+
+    <section id="security" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-cli-i18n="sec_head_title">Security Model &amp; Instant Owner Kill-Switch</h2>
+          <p data-cli-i18n="sec_head_sub">
+            Delegate day-to-day forum administration to a script or AI agent without ever sharing your 24-word Owner Master Seed.
+          </p>
+        </div>
+
+        <div class="security-box" role="note">
+          <h3 data-cli-i18n="sec_box_title">No Owner powers — enforced cryptographically by Freenet contracts</h3>
+          <p data-cli-i18n="sec_box_desc">
+            fora-cli joins your board as a separate identity and only gains authority when you promote it to Admin from the Fora UI. It can never change board privacy/Open Join/PoW settings, appoint or revoke other admins, or transfer ownership. Clicking Revoke Admin (or Ban) in the UI cuts off all CLI writes immediately.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">🔑</div>
+            <h3 data-cli-i18n="sec_c1_title">Local-only key store</h3>
+            <p data-cli-i18n="sec_c1_desc">
+              Hybrid Ed25519 + ML-DSA-65 keys are generated and stored strictly on local disk (%APPDATA%\fora-cli\store.cbor on Windows, ~/.config/fora-cli/store.cbor on Linux, or ~/Library/Application Support/fora-cli/store.cbor on macOS). Private keys are never printed to stdout or stderr.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">🛡️</div>
+            <h3 data-cli-i18n="sec_c2_title">Granular news permission</h3>
+            <p data-cli-i18n="sec_c2_desc">
+              Editing the board-wide top News banner is disabled by default even for admins. Enable "Can edit news" on the CLI account in the Fora UI only if you want automated announcements.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">⚡</div>
+            <h3 data-cli-i18n="sec_c3_title">Pause &amp; resume anytime</h3>
+            <p data-cli-i18n="sec_c3_desc">
+              Revoke Admin to pause the CLI at any moment, and click Make Admin later to resume with zero re-setup — all earlier groups, sections, roles, and topics stay cryptographically valid via AuthorityProof.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-cli-i18n="qs_title">Quick Start (4 Steps)</h2>
+          <p data-cli-i18n="qs_sub">
+            Make sure your local Freenet node is running, then initialize an agent identity and grant it Admin rights on your board.
+          </p>
+        </div>
+
+        <ol class="steps-list-4">
+          <li class="step-card">
+            <div class="step-num">1</div>
+            <h4 data-cli-i18n="qs_1_title">Create a dedicated local identity</h4>
+            <p data-cli-i18n="qs_1_desc">Generates a post-quantum signing keypair stored strictly on local disk.</p>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button type="button" class="copy-btn" data-copy-target="code-qs-1" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-qs-1"><code>fora-cli identity init --nickname "ForaAssistant"
+fora-cli identity show</code></pre>
+            </div>
+          </li>
+
+          <li class="step-card">
+            <div class="step-num">2</div>
+            <h4 data-cli-i18n="qs_2_title">Join your board</h4>
+            <p data-cli-i18n="qs_2_desc">Use --open-join for public boards, or --invite-file for private/invite-only boards so invite links never appear in shell history.</p>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button type="button" class="copy-btn" data-copy-target="code-qs-2" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-qs-2"><code># Public Open-Join board
+fora-cli join --open-join &lt;BOARD_ID&gt; --nickname "ForaAssistant"
+
+# Or via invite file (private or invite-only)
+fora-cli join --invite-file ./invite.txt --nickname "ForaAssistant"</code></pre>
+            </div>
+          </li>
+
+          <li class="step-card">
+            <div class="step-num">3</div>
+            <h4 data-cli-i18n="qs_3_title">Approve as Admin in the Fora UI</h4>
+            <p data-cli-i18n="qs_3_desc">
+              Open your forum in Fora as Owner → Members → locate "ForaAssistant" → click Promote to full member (if joined via Open Join) → click Make Admin. Optionally toggle "Can edit news".
+            </p>
+          </li>
+
+          <li class="step-card">
+            <div class="step-num">4</div>
+            <h4 data-cli-i18n="qs_4_title">Verify live status &amp; start managing</h4>
+            <p data-cli-i18n="qs_4_desc">Export FORA_BOARD once so you don't need to pass --board on every command.</p>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button type="button" class="copy-btn" data-copy-target="code-qs-4" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-qs-4"><code>export FORA_BOARD=&lt;BOARD_ID&gt;
+fora-cli board status --json</code></pre>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="commands" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-cli-i18n="cmd_title">Command Reference</h2>
+          <p data-cli-i18n="cmd_sub">
+            Every command supports --json for structured automation output and reads FORA_BOARD and FORA_WS_URL from the environment.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <h3 data-cli-i18n="cmd_g1_title">Board Status &amp; Top News Banner</h3>
+            <p data-cli-i18n="cmd_g1_desc">Check active admin / kill-switch status, list members, and publish or hide the board-wide news bar.</p>
+            <div class="code-block">
+              <div class="code-head"><span>board &amp; news</span><button type="button" class="copy-btn" data-copy-target="code-cmd-board" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-cmd-board"><code>fora-cli board status --board &lt;ID&gt; --json
+fora-cli board members --board &lt;ID&gt;
+
+fora-cli news show --board &lt;ID&gt;
+fora-cli news set --board &lt;ID&gt; --text "Welcome to Fora!"
+fora-cli news disable --board &lt;ID&gt;</code></pre>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3 data-cli-i18n="cmd_g2_title">Groups &amp; Sections</h3>
+            <p data-cli-i18n="cmd_g2_desc">Organize your forum structure with emoji icons, colors, descriptions, sort order, and role-restricted access.</p>
+            <div class="code-block">
+              <div class="code-head"><span>group &amp; section</span><button type="button" class="copy-btn" data-copy-target="code-cmd-sec" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-cmd-sec"><code>fora-cli group create --board &lt;ID&gt; --name "Support" --icon "🧭" --color "#10b981"
+fora-cli section create --board &lt;ID&gt; --parent &lt;GROUP_ID&gt; \
+  --name "Bug Reports" --icon "🐛" --color "#ef4444" \
+  --description "Report issues and reproduction steps"
+fora-cli section list --board &lt;ID&gt;
+fora-cli section update --board &lt;ID&gt; --section &lt;SEC_ID&gt; --name "Bugs"
+fora-cli section delete --board &lt;ID&gt; --section &lt;SEC_ID&gt;</code></pre>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3 data-cli-i18n="cmd_g3_title">Topics, Icons &amp; Replies</h3>
+            <p data-cli-i18n="cmd_g3_desc">Publish starter threads with BitcoinTalk-style message icons (--icon), multi-line --body-file Markdown, pins, and topic flags.</p>
+            <div class="code-block">
+              <div class="code-head"><span>topic</span><button type="button" class="copy-btn" data-copy-target="code-cmd-topic" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-cmd-topic"><code>fora-cli topic create --board &lt;ID&gt; --section &lt;SEC_ID&gt; \
+  --icon "📢" --title "Welcome &amp; Rules" \
+  --body-file ./welcome.md --pin
+
+fora-cli topic list --board &lt;ID&gt; --section &lt;SEC_ID&gt;
+fora-cli topic read --board &lt;ID&gt; --topic &lt;TOPIC_ID&gt;
+fora-cli topic reply --board &lt;ID&gt; --topic &lt;TOPIC_ID&gt; --body "Thanks!"
+fora-cli topic flag --board &lt;ID&gt; --section &lt;SEC_ID&gt; --topic &lt;TOPIC_ID&gt; --action close</code></pre>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3 data-cli-i18n="cmd_g4_title">Roles &amp; Member Moderation</h3>
+            <p data-cli-i18n="cmd_g4_desc">Define custom moderator roles, generate invites, promote open-join members, or apply temporary/permanent bans.</p>
+            <div class="code-block">
+              <div class="code-head"><span>role &amp; member</span><button type="button" class="copy-btn" data-copy-target="code-cmd-role" data-cli-i18n="copy_btn">Copy</button></div>
+              <pre id="code-cmd-role"><code>fora-cli role create --board &lt;ID&gt; --name "Moderator" --pin --close --move --delete --edit
+fora-cli role assign --board &lt;ID&gt; --role &lt;ROLE_ID&gt; --member &lt;MEMBER_ID&gt;
+fora-cli role list --board &lt;ID&gt;
+
+fora-cli member invite --board &lt;ID&gt;
+fora-cli member promote --board &lt;ID&gt; --member &lt;MEMBER_ID&gt;
+fora-cli member ban --board &lt;ID&gt; --member &lt;MEMBER_ID&gt; --hours 24
+fora-cli member unban --board &lt;ID&gt; --member &lt;MEMBER_ID&gt;</code></pre>
+            </div>
+          </article>
+        </div>
+
+        <div class="section-head section-subhead">
+          <h3 data-cli-i18n="flags_title">Global Flags &amp; Environment Variables</h3>
+        </div>
+        <div class="table-wrap">
+          <table class="cli-table">
+            <thead>
+              <tr>
+                <th data-cli-i18n="tbl_flag">Flag</th>
+                <th data-cli-i18n="tbl_env">Env Variable</th>
+                <th data-cli-i18n="tbl_desc">Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code class="inline-code">--ws-url &lt;URL&gt;</code></td>
+                <td><code class="inline-code">FORA_WS_URL</code></td>
+                <td data-cli-i18n="flag_ws">Local Freenet node WebSocket API URL (default: ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=native).</td>
+              </tr>
+              <tr>
+                <td><code class="inline-code">--state-dir &lt;DIR&gt;</code></td>
+                <td><code class="inline-code">FORA_CLI_DIR</code></td>
+                <td data-cli-i18n="flag_state">Directory holding local store.cbor keys &amp; joined board metadata (never commit to git).</td>
+              </tr>
+              <tr>
+                <td><code class="inline-code">--contracts-dir &lt;DIR&gt;</code></td>
+                <td><code class="inline-code">FORA_CONTRACTS_DIR</code></td>
+                <td data-cli-i18n="flag_contracts">Optional override directory for contract .wasm files (defaults to embedded WASMs or repo ui/public/contracts).</td>
+              </tr>
+              <tr>
+                <td><code class="inline-code">--board &lt;ID_OR_URL&gt;</code></td>
+                <td><code class="inline-code">FORA_BOARD</code></td>
+                <td data-cli-i18n="flag_board">Base58 Board ID or #/forum/&lt;ID&gt; URL used by board, group, section, role, topic, member, and news commands.</td>
+              </tr>
+              <tr>
+                <td><code class="inline-code">--json</code></td>
+                <td>—</td>
+                <td data-cli-i18n="flag_json">Emit machine-readable JSON output for shell scripts and AI agents.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <img src="./fora_logo.svg" alt="" width="22" height="22">
+        <span>Fora</span>
+        <span data-cli-i18n="footer_tagline">— Decentralized forums on Freenet</span>
+      </div>
+      <div class="footer-links">
+        <a href="./index.html" data-cli-i18n="nav_home">Home</a>
+        <a href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/HostFat/Fora/releases" target="_blank" rel="noopener noreferrer" data-cli-i18n="footer_releases">Releases</a>
+        <a href="https://github.com/HostFat/Fora/blob/trunk/SECURITY.md" target="_blank" rel="noopener noreferrer" data-cli-i18n="footer_security">Security</a>
+        <a href="https://freenet.org/" target="_blank" rel="noopener noreferrer">Freenet</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./cli.js"></script>
+</body>
+</html>

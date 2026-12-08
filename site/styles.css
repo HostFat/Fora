@@ -487,3 +487,170 @@ a {
     padding: 44px 0 32px;
   }
 }
+
+/* CLI Documentation Page */
+.nav-link-active {
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.download-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.download-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.download-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.download-card .dl-arch {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.download-card .card-actions {
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.code-block {
+  position: relative;
+  background: #070b10;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 10px 0 0;
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  background: rgba(23, 33, 48, 0.7);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.code-block pre {
+  margin: 0;
+  padding: 13px 14px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+  line-height: 1.55;
+  color: #dbe7f5;
+}
+
+.code-block code {
+  font-family: inherit;
+}
+
+.inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: #e6eef7;
+}
+
+.steps-list-4 {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.cli-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.cli-table th,
+.cli-table td {
+  text-align: left;
+  padding: 11px 14px;
+  border-bottom: 1px solid rgba(37, 52, 71, 0.65);
+  vertical-align: top;
+}
+
+.cli-table tr:last-child td {
+  border-bottom: none;
+}
+
+.cli-table th {
+  background: rgba(23, 33, 48, 0.65);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.cli-table td {
+  color: var(--text-muted);
+}
+
+.cli-table td:first-child {
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.section-subhead {
+  margin-top: 28px;
+}
+
+.section-subhead h3 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+}
+
+.info-note {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.info-note a {
+  color: #6ee7b7;
+  text-decoration: underline;
+}
+
+@media (max-width: 860px) {
+  .download-grid,
+  .steps-list-4 {
+    grid-template-columns: 1fr;
+  }
+}

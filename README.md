@@ -4,10 +4,10 @@ Decentralized forums and end-to-end encrypted direct messages on **Freenet** —
 
 Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet/river) that replaces chat rooms with a full forum and private messaging stack on top of `freenet-stdlib 0.12`, Dioxus `0.7`, and Tailwind CSS `v4`.
 
-- **Website:** [freefora.org](https://freefora.org)
+- **Website:** [freefora.org](https://freefora.org) ([`fora-cli` Guide](https://freefora.org/cli.html))
 - **Live Freenet Web Container:** `BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`
   (`https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/`)
-- **Source & Issues:** [github.com/HostFat/Fora](https://github.com/HostFat/Fora)
+- **Source, Releases & Issues:** [github.com/HostFat/Fora](https://github.com/HostFat/Fora) · [CLI Releases](https://github.com/HostFat/Fora/releases)
 - **Security Policy:** [SECURITY.md](SECURITY.md)
 
 > **v1.0 Launch Baseline:** Fora runs on a clean post-quantum baseline (`freenet-stdlib 0.12.3`, `freenet-crypto 0.1.1`, hybrid `Ed25519 + ML-DSA-65` signatures, `SLH-DSA-SHA2-128s` governance, and strict `X25519 + ML-KEM-1024` encryption). Keep your 24-word Master Seed and owner-signed `.fora-archive` forum backups safe.
@@ -50,6 +50,25 @@ Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet
 | Forum delegate | `fora-delegate` | Origin-attested local secret store, signing vault, and `ExportAll` migration |
 | DM delegate | `dm-delegate` | Origin-attested DM identity, device keys, hybrid key sealing, and `ExportAll` |
 | Web UI | `ui` (`fora-ui`) | Dioxus 0.7 + Tailwind CSS v4 frontend |
+| Headless CLI | `tools/fora-cli` | Standalone admin & AI-agent CLI with embedded contract WASMs |
+
+---
+
+## Headless Admin & AI-Agent CLI (`fora-cli`)
+
+`fora-cli` is a self-contained command-line client for provisioning, moderating, and automating Fora boards directly over your local Freenet node's WebSocket API — without touching browser storage or sharing your Owner Master Seed.
+
+- **Prebuilt binaries (Linux, macOS, Windows):** [GitHub Releases](https://github.com/HostFat/Fora/releases)
+- **Documentation:** [freefora.org/cli.html](https://freefora.org/cli.html) · [`tools/fora-cli/README.md`](tools/fora-cli/README.md)
+- **Instant Owner kill-switch:** Runs strictly as an Owner-appointed Admin (never Owner). Revoke Admin or Ban the CLI account in the Fora UI at any time to immediately halt writes, and re-enable whenever needed.
+
+```sh
+fora-cli identity init --nickname "ForaAssistant"
+fora-cli join --open-join <BOARD_ID> --nickname "ForaAssistant"
+# Promote & Make Admin in the Fora UI, then:
+fora-cli board status --board <BOARD_ID> --json
+fora-cli section create --board <BOARD_ID> --name "General" --icon "💬"
+```
 
 ---
 
