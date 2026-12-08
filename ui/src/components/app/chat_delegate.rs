@@ -2587,6 +2587,18 @@ async fn fire_legacy_migration_request() {
             _ => None,
         };
 
+    // Guard against the startup race where `fire_legacy_migration_request()`
+    // runs before the asynchronous `GetResponse("skip_legacy_migration")` arrives.
+    if skip_legacy_cached()
+        || current_keys
+            .as_ref()
+            .is_some_and(|keys| keys.contains(SKIP_LEGACY_STORAGE_KEY))
+    {
+        set_skip_legacy_cached(true);
+        info!("Legacy migration disabled by stored skip marker in delegate");
+        return;
+    }
+
     let mut any_incomplete = false;
 
     for (idx, (key_bytes, code_hash_bytes)) in legacy_targets.into_iter().enumerate() {

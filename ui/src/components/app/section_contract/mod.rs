@@ -174,6 +174,9 @@ fn cbor_len<T: serde::Serialize>(value: &T) -> usize {
         .unwrap_or(0)
 }
 
+static LAST_PERSISTED_SECTION_HASH: std::sync::LazyLock<std::sync::Mutex<Option<[u8; 32]>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
 async fn save_section_boards_now() -> Result<(), String> {
     if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
         return Ok(());
@@ -225,13 +228,29 @@ async fn save_section_boards_now() -> Result<(), String> {
     let mut bytes = Vec::new();
     ciborium::ser::into_writer(&entries, &mut bytes)
         .map_err(|error| format!("serialize section boards: {error}"))?;
+    let payload_hash = *blake3::hash(&bytes).as_bytes();
+    if LAST_PERSISTED_SECTION_HASH
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|prev| prev == payload_hash)
+    {
+        return Ok(());
+    }
     match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
         key: ChatDelegateKey::new(SECTION_BOARDS_STORAGE_KEY.to_vec()),
         value: bytes,
     })
     .await
     {
-        Ok(ChatDelegateResponseMsg::StoreResponse { result, .. }) => result,
+        Ok(ChatDelegateResponseMsg::StoreResponse { result, .. }) => {
+            if result.is_ok() {
+                if let Ok(mut guard) = LAST_PERSISTED_SECTION_HASH.lock() {
+                    *guard = Some(payload_hash);
+                }
+            }
+            result
+        }
         Ok(other) => Err(format!("unexpected section store response: {other:?}")),
         Err(error) => Err(error),
     }
@@ -251,6 +270,9 @@ pub async fn load_persisted_section_boards() {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
         }) => {
+            if let Ok(mut guard) = LAST_PERSISTED_SECTION_HASH.lock() {
+                *guard = Some(*blake3::hash(bytes.as_slice()).as_bytes());
+            }
             match fora_core::cbor_de::decode_slice::<Vec<PersistedSectionBoard>>(bytes.as_slice()) {
                 Ok(entries) => {
                     let mut inserted_extra = false;
