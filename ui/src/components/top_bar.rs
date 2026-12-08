@@ -421,11 +421,11 @@ pub fn TopBar() -> Element {
                     t("Open public join")
                 } else if let Some(usd) = gk_usd {
                     tf(
-                        "{min_pow}-bit PoW or GhostKey ≥ ${usd}",
+                        "free {min_pow}-bit anti-spam PoW or GhostKey ≥ ${usd}",
                         &[("min_pow", &min_pow.to_string()), ("usd", &usd.to_string())],
                     )
                 } else {
-                    tf("{min_pow}-bit identity PoW", &[("min_pow", &min_pow.to_string())])
+                    tf("free {min_pow}-bit anti-spam PoW", &[("min_pow", &min_pow.to_string())])
                 };
                 rsx! {
                     div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
@@ -436,6 +436,16 @@ pub fn TopBar() -> Element {
                             if open_join {
                                 span { class: "text-text-muted text-xs",
                                     {tf("Join this forum to post ({req_summary}).", &[("req_summary", &req_summary)])}
+                                }
+                                if min_pow > 0 || gk_only {
+                                    button {
+                                        r#type: "button",
+                                        class: "text-xs text-accent hover:underline flex-shrink-0",
+                                        onclick: move |_| {
+                                            crate::components::identity_guide_modal::open();
+                                        },
+                                        {t("How it works?")}
+                                    }
                                 }
                             } else {
                                 span { class: "text-text-muted text-xs",

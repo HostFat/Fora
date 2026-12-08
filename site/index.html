@@ -165,7 +165,33 @@
       </div>
     </section>
 
-    <section id="migration" class="section">
+    <section id="how-it-works" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="how_title">How Identities, PoW &amp; GhostKey work together</h2>
+          <p data-i18n="how_sub">No central server means no accounts or email signups. You start with a local Identity, use free Proof-of-Work to stop spam, and optionally attach a GhostKey to skip PoW waits.</p>
+        </div>
+        <ol class="steps-list">
+          <li class="step-card">
+            <div class="step-num">1</div>
+            <h4 data-i18n="how_1_title">Identity (your local key)</h4>
+            <p data-i18n="how_1_desc">A cryptographic keypair stored on your device. Keep multiple separate identities for privacy; your 24-word phrase backs up your HD identities and forums.</p>
+          </li>
+          <li class="step-card">
+            <div class="step-num">2</div>
+            <h4 data-i18n="how_2_title">Proof-of-Work (free anti-spam)</h4>
+            <p data-i18n="how_2_desc">Public forums can ask your browser for a few seconds of free computation when joining or posting so bots cannot flood the network.</p>
+          </li>
+          <li class="step-card">
+            <div class="step-num">3</div>
+            <h4 data-i18n="how_3_title">GhostKey (optional fast pass)</h4>
+            <p data-i18n="how_3_desc">An optional Freenet donation certificate you can link to an identity to skip PoW waits, join GhostKey-only forums, and add a verifiable anti-spam badge in Explore.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="migration" class="section section-alt">
       <div class="container">
         <div class="section-head">
           <h2 data-i18n="mig_title">Gateway security &amp; moving your identity to Freenet</h2>

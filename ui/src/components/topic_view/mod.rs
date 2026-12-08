@@ -852,9 +852,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let head_is_sealed = head_part_state.is_sealed();
     let is_sealed_page = state.is_sealed();
     let can_edit_topic = can_participate && !head_is_sealed && header.header.author == self_id;
-    let author = board_data
-        .display_nickname(header.header.author)
-        .unwrap_or_else(|| short_id(header.header.author));
+    let op_nickname = board_data.display_nickname(header.header.author);
+    let op_nick_missing = op_nickname.is_none();
+    let op_nick_loading = op_nick_missing
+        && crate::components::app::profile_contract::is_nickname_loading(
+            owner,
+            header.header.author,
+        );
+    let op_author_title = if op_nick_loading {
+        t("Looking up nickname on Freenet…")
+    } else if op_nick_missing {
+        t("This member has not published a nickname yet")
+    } else {
+        String::new()
+    };
+    let author = op_nickname.unwrap_or_else(|| short_id(header.header.author));
     let closed = head.is_closed();
     let deleted = head.is_deleted(header.header.id());
     let pinned = head.is_pinned();
@@ -1637,7 +1649,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         });
                                     }
                                 },
-                                "{author}"
+                                title: "{op_author_title}",
+                                span {
+                                    class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
+                                    "{author}"
+                                    if op_nick_loading {
+                                        span {
+                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                            aria_hidden: "true",
+                                        }
+                                    }
+                                }
                             }
                             span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                         }
@@ -1672,7 +1694,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         });
                                     }
                                 },
-                                "{author}"
+                                title: "{op_author_title}",
+                                span {
+                                    class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
+                                    "{author}"
+                                    if op_nick_loading {
+                                        span {
+                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                            aria_hidden: "true",
+                                        }
+                                    }
+                                }
                             }
                             span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                         }
@@ -2276,9 +2308,22 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let id = post.id();
                             let post_author_id = post_value.author;
                             let is_op_author = post_author_id == op_author_id;
-                            let author = board_for_reply
-                                .display_nickname(post_value.author)
-                                .unwrap_or_else(|| short_id(post_value.author));
+                            let post_nickname = board_for_reply.display_nickname(post_value.author);
+                            let post_nick_missing = post_nickname.is_none();
+                            let post_nick_loading = post_nick_missing
+                                && crate::components::app::profile_contract::is_nickname_loading(
+                                    board_for_reply.owner_vk,
+                                    post_value.author,
+                                );
+                            let post_author_title = if post_nick_loading {
+                                t("Looking up nickname on Freenet…")
+                            } else if post_nick_missing {
+                                t("This member has not published a nickname yet")
+                            } else {
+                                String::new()
+                            };
+                            let author =
+                                post_nickname.unwrap_or_else(|| short_id(post_value.author));
                             let sealed_content = topic_contract::effective_post_content(
                                 &board_for_reply,
                                 &state,
@@ -2386,7 +2431,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         member_key: post_author_id.to_string(),
                                                     });
                                                 },
-                                                "{author}"
+                                                title: "{post_author_title}",
+                                                span {
+                                                    class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
+                                                    "{author}"
+                                                    if post_nick_loading {
+                                                        span {
+                                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                                            aria_hidden: "true",
+                                                        }
+                                                    }
+                                                }
                                             }
                                             if is_op_author {
                                                 span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
@@ -2419,7 +2474,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         member_key: post_author_id.to_string(),
                                                     });
                                                 },
-                                                "{author}"
+                                                title: "{post_author_title}",
+                                                span {
+                                                    class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
+                                                    "{author}"
+                                                    if post_nick_loading {
+                                                        span {
+                                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                                            aria_hidden: "true",
+                                                        }
+                                                    }
+                                                }
                                             }
                                             if is_op_author {
                                                 span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }

@@ -280,7 +280,8 @@ pub fn init_document_title_manager() {
         }
     }
 
-    // Track the active hash so the top-bar tabs can highlight themselves.
+    // Track the active hash so the top-bar tabs can highlight themselves
+    // across `hashchange`, `popstate`, and Dioxus `history.pushState`/`replaceState`.
     if let Some(window) = web_sys::window() {
         if let Ok(hash) = window.location().hash() {
             *CURRENT_HASH.write() = hash;
@@ -289,13 +290,21 @@ pub fn init_document_title_manager() {
             crate::util::defer(|| {
                 if let Some(window) = web_sys::window() {
                     if let Ok(hash) = window.location().hash() {
-                        *CURRENT_HASH.write() = hash;
+                        if *CURRENT_HASH.peek() != hash {
+                            *CURRENT_HASH.write() = hash;
+                        }
                     }
                 }
             });
         }) as Box<dyn Fn()>);
         let _ = window
             .add_event_listener_with_callback("hashchange", callback.as_ref().unchecked_ref());
+        let _ = window
+            .add_event_listener_with_callback("popstate", callback.as_ref().unchecked_ref());
+        let _ = window.add_event_listener_with_callback(
+            "fora-route-change",
+            callback.as_ref().unchecked_ref(),
+        );
         callback.forget();
     }
 }

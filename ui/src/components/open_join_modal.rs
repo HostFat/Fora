@@ -180,18 +180,26 @@ pub fn OpenJoinModal() -> Element {
                                     &[("usd", &required_gk_usd.to_string())],
                                 )
                             } else if min_pow == 0 {
-                                t("Open public forum — no identity PoW required.")
+                                t("Open public forum — free to join, no anti-spam PoW required.")
                             } else if let Some(usd) = gk_min_usd {
                                 tf(
-                                    "Requires {bits}-bit identity PoW (or Viso ante ≥ {bits}b), or GhostKey ≥ ${usd}.",
+                                    "Free anti-spam check ({bits}-bit PoW or Viso ante), or skip with GhostKey ≥ ${usd}.",
                                     &[("bits", &min_pow.to_string()), ("usd", &usd.to_string())],
                                 )
                             } else {
                                 tf(
-                                    "Requires {bits}-bit identity PoW (native or Viso ante).",
+                                    "Free anti-spam check ({bits}-bit identity PoW or Viso ante).",
                                     &[("bits", &min_pow.to_string())],
                                 )
                             }}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "mt-1 text-[11px] text-accent hover:underline",
+                            onclick: move |_| {
+                                crate::components::identity_guide_modal::open();
+                            },
+                            {t("How do Identities, PoW & GhostKey work?")}
                         }
                     }
                     button {

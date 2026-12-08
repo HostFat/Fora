@@ -58,16 +58,64 @@ static PENDING_PROFILE_SHARDS: LazyLock<
 static SELF_HEALED_PROFILES: LazyLock<Mutex<HashSet<(KeySetId, MemberId)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Reactive version counter bumped whenever a profile shard enters/leaves the
+/// in-flight GET or legacy-migration probe state so author labels can show a
+/// subtle loading indicator while nicknames are resolving.
+pub static PROFILE_FETCH_TICK: GlobalSignal<u64> = Global::new(|| 0);
+
+pub fn notify_profile_fetch_state_changed() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::util::defer(|| {
+            let next = PROFILE_FETCH_TICK.peek().wrapping_add(1);
+            *PROFILE_FETCH_TICK.write() = next;
+        });
+    }
+}
+
+/// True while the profile shard holding `member_id`'s nickname is actively
+/// being fetched from Freenet or lazily migrated from a legacy contract
+/// generation. Reads reactive signals so author labels re-render as soon as
+/// the lookup finishes.
+pub fn is_nickname_loading(owner: KeySetId, member_id: MemberId) -> bool {
+    let _tick = *PROFILE_FETCH_TICK.read();
+    let bucket = profile_shard_bucket(&member_id);
+    let key = profile_shard_key(owner, bucket);
+    let contract_id = *key.id();
+    if PROFILE_SHARDS
+        .read()
+        .get(&contract_id)
+        .is_some_and(|shard| shard.synced)
+    {
+        return false;
+    }
+    if crate::components::app::contract_migration::is_probe_active(
+        crate::components::app::contract_migration::ContractKind::Profile,
+        contract_id,
+    ) {
+        return true;
+    }
+    let now = now_ms();
+    PENDING_PROFILE_SHARDS
+        .lock()
+        .ok()
+        .and_then(|pending| {
+            pending.get(&contract_id).map(|entry| {
+                entry.not_found_at.is_none()
+                    && now.saturating_sub(entry.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// If the current user has a local nickname on `owner` whose bucket is `bucket`,
 /// but the synced (or `NotFound`) profile shard on Freenet does not contain an
 /// entry for them yet (for example on forums created before initial owner
 /// profile publishing existed), publish it automatically once per session.
 fn maybe_self_heal_own_profile(owner: KeySetId, bucket: u16) {
-    let candidate = crate::components::app::BOARDS
-        .peek()
-        .map
-        .get(&owner)
-        .and_then(|board| {
+    let candidate = {
+        let boards = crate::components::app::BOARDS.peek();
+        boards.map.get(&owner).and_then(|board| {
             if board.spectator {
                 return None;
             }
@@ -83,9 +131,56 @@ fn maybe_self_heal_own_profile(owner: KeySetId, bucket: u16) {
                 .iter()
                 .filter(|mi| mi.member_info.member_id == self_id)
                 .max_by_key(|mi| mi.member_info.version)
-                .cloned()?;
+                .cloned()
+                .or_else(|| {
+                    board
+                        .self_member_info
+                        .as_ref()
+                        .filter(|mi| mi.member_info.member_id == self_id)
+                        .cloned()
+                })
+                .or_else(|| {
+                    let profile_name = board
+                        .profile_id
+                        .as_deref()
+                        .and_then(|pid| boards.profiles.iter().find(|p| p.id == pid))
+                        .or_else(|| {
+                            boards
+                                .profiles
+                                .iter()
+                                .find(|p| p.signing_key.key_set_id() == board.self_sk.key_set_id())
+                        })
+                        .map(|p| p.name.trim().to_string())
+                        .filter(|n| !n.is_empty())?;
+                    let is_private = matches!(
+                        board.board_state.configuration.configuration.privacy_mode,
+                        fora_core::board_state::privacy::PrivacyMode::Private
+                    );
+                    let preferred_nickname = if is_private {
+                        let (secret, secret_version) = board.get_secret()?;
+                        crate::util::ecies::seal_bytes(
+                            profile_name.as_bytes(),
+                            secret,
+                            secret_version,
+                        )
+                    } else {
+                        fora_core::board_state::privacy::SealedBytes::public(
+                            profile_name.into_bytes(),
+                        )
+                    };
+                    let info = fora_core::board_state::member_info::MemberInfo {
+                        member_id: self_id,
+                        version: 0,
+                        preferred_nickname,
+                    };
+                    Some(AuthorizedMemberInfo::new_with_member_key(
+                        info,
+                        &board.self_sk,
+                    ))
+                })?;
             Some((self_id, self_vk, local_info))
-        });
+        })
+    };
     let Some((self_id, self_vk, local_info)) = candidate else {
         return;
     };
@@ -181,6 +276,7 @@ pub fn reset_sync_state_on_disconnect() {
             board.last_fetch = 0;
         }
     });
+    notify_profile_fetch_state_changed();
 }
 
 pub fn profile_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
@@ -287,6 +383,7 @@ async fn load_profile_shard_inner(
                 }
             }
         }
+        notify_profile_fetch_state_changed();
         if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
             key: contract_id,
             return_contract_code: false,
@@ -298,8 +395,18 @@ async fn load_profile_shard_inner(
             if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
                 pending.remove(&contract_id);
             }
+            notify_profile_fetch_state_changed();
             return Err(format!("get profile shard {bucket}: {error}"));
         }
+        // Wake the UI once the GET retry window expires so a silently dropped
+        // request never leaves the nickname loading indicator spinning forever.
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(
+                (UNSYNCED_RETRY_COOLDOWN_MS as u64).saturating_add(250),
+            ))
+            .await;
+            notify_profile_fetch_state_changed();
+        });
         Ok(())
     }
 }
@@ -397,6 +504,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
             });
             evict_profile_shards(*key.id());
+            notify_profile_fetch_state_changed();
             if let Some((owner, mail_entries)) = hydrated_mail {
                 crate::components::app::BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner) {
@@ -440,6 +548,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 )
                 .await;
             }
+            notify_profile_fetch_state_changed();
         }
         ContractResponse::PutResponse { key } => {
             PROFILE_SHARDS.with_mut(|shards| {

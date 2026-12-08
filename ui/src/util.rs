@@ -321,17 +321,41 @@ export function install_shell_hash_bridge() {
         }
         return h;
     };
-    const send = () => {
+    let lastHash = null;
+    const send = (raw) => {
         try {
             if (!window.parent || window.parent === window) return;
             window.parent.postMessage(
-                { __freenet_shell__: true, type: 'hash', hash: safeHash(location.hash) },
+                { __freenet_shell__: true, type: 'hash', hash: safeHash(raw) },
                 targetOrigin
             );
         } catch (e) {}
     };
-    window.addEventListener('hashchange', send);
-    send();
+    const notify = () => {
+        const raw = location.hash || '#/';
+        if (raw === lastHash) return;
+        lastHash = raw;
+        send(raw);
+        try {
+            window.dispatchEvent(new Event('fora-route-change'));
+        } catch (e) {}
+    };
+    const wrapHistory = (method) => {
+        try {
+            const orig = history[method];
+            if (typeof orig !== 'function') return;
+            history[method] = function (...args) {
+                const ret = orig.apply(this, args);
+                notify();
+                return ret;
+            };
+        } catch (e) {}
+    };
+    wrapHistory('pushState');
+    wrapHistory('replaceState');
+    window.addEventListener('hashchange', notify);
+    window.addEventListener('popstate', notify);
+    notify();
 }
 export function js_parent_shell_origin() {
     try {

@@ -1762,8 +1762,22 @@ pub fn TopicIndexView(
                                 let preview = topic_contract::read_text(&board_data, &entry_value.preview)
                                     .map(|raw| crate::util::mentions::readable_mentions(&raw))
                                     .unwrap_or_default();
-                                let author = board_data
-                                    .display_nickname(entry_value.author)
+                                let author_nickname =
+                                    board_data.display_nickname(entry_value.author);
+                                let author_nick_missing = author_nickname.is_none();
+                                let author_nick_loading = author_nick_missing
+                                    && crate::components::app::profile_contract::is_nickname_loading(
+                                        owner,
+                                        entry_value.author,
+                                    );
+                                let author_title = if author_nick_loading {
+                                    t("Looking up nickname on Freenet…")
+                                } else if author_nick_missing {
+                                    t("This member has not published a nickname yet")
+                                } else {
+                                    String::new()
+                                };
+                                let author = author_nickname
                                     .unwrap_or_else(|| short_id(entry_value.author));
                                 let avatar = get_avatar(&entry_value.author);
                                 let section_label = topics_idx
@@ -1889,7 +1903,17 @@ pub fn TopicIndexView(
                                                     }
                                                 }
                                                 div { class: "mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-text-muted",
-                                                    span { {tf("by {author}", &[("author", &author)])} }
+                                                    span {
+                                                        class: "inline-flex items-center gap-1",
+                                                        title: "{author_title}",
+                                                        {tf("by {author}", &[("author", &author)])}
+                                                        if author_nick_loading {
+                                                            span {
+                                                                class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-70 flex-shrink-0",
+                                                                aria_hidden: "true",
+                                                            }
+                                                        }
+                                                    }
                                                     span { "·" }
                                                     span {
                                                         title: "{format_full_time(entry_value.created_at)}",

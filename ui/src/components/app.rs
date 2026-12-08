@@ -2476,6 +2476,7 @@ pub fn App() -> Element {
                 MemberInfoModal {}
                 CreateBoardModal {}
                 AboutModal {}
+                crate::components::identity_guide_modal::IdentityGuideModal {}
                 crate::components::independent_site_modal::IndependentSiteModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}

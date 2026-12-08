@@ -58,7 +58,15 @@ window.FREEFORA_I18N = {
     "local_step_2": "Install and start the Freenet node on your computer.",
     "local_step_3": "Click “Open Fora on Freenet” below (it connects to your local node automatically, regardless of port) or open the Web Container ID on your node.",
     "footer_security": "Security",
-    "nav_mirror": "Mirror"
+    "nav_mirror": "Mirror",
+    "how_title": "How Identities, PoW & GhostKey work together",
+    "how_sub": "No central server means no accounts or email signups. You start with a local Identity, use free Proof-of-Work to stop spam, and optionally attach a GhostKey to skip PoW waits.",
+    "how_1_title": "Identity (your local key)",
+    "how_1_desc": "A cryptographic keypair stored on your device. Keep multiple separate identities for privacy; your 24-word phrase backs up your HD identities and forums.",
+    "how_2_title": "Proof-of-Work (free anti-spam)",
+    "how_2_desc": "Public forums can ask your browser for a few seconds of free computation when joining or posting so bots cannot flood the network.",
+    "how_3_title": "GhostKey (optional fast pass)",
+    "how_3_desc": "An optional Freenet donation certificate you can link to an identity to skip PoW waits, join GhostKey-only forums, and add a verifiable anti-spam badge in Explore."
   },
   "it": {
     "page_title": "Fora — Forum decentralizzati su Freenet",
@@ -119,7 +127,15 @@ window.FREEFORA_I18N = {
     "local_step_2": "Installa e avvia il nodo Freenet sul tuo computer.",
     "local_step_3": "Clicca «Apri Fora su Freenet» qui sotto (si collega automaticamente al tuo nodo locale, su qualunque porta sia in ascolto) oppure apri il Web Container ID dal tuo nodo.",
     "footer_security": "Sicurezza",
-    "nav_mirror": "Mirror"
+    "nav_mirror": "Mirror",
+    "how_title": "Come lavorano insieme Identità, PoW e GhostKey",
+    "how_sub": "Senza server centrale non esistono account o iscrizioni via email. Si parte da un'Identità locale, si usa il Proof-of-Work gratuito contro lo spam e opzionalmente si collega un GhostKey per saltare le attese PoW.",
+    "how_1_title": "Identità (la tua chiave locale)",
+    "how_1_desc": "Una coppia di chiavi crittografiche salvata sul tuo dispositivo. Tieni più identità separate per privacy; le 24 parole salvano le tue identità HD e i forum.",
+    "how_2_title": "Proof-of-Work (anti-spam gratuito)",
+    "how_2_desc": "I forum pubblici possono chiedere al browser pochi secondi di calcolo gratuito per iscriversi o pubblicare, impedendo ai bot di intasare la rete.",
+    "how_3_title": "GhostKey (pass rapido opzionale)",
+    "how_3_desc": "Un certificato di donazione Freenet opzionale da collegare a un'identità per saltare le attese PoW, entrare nei forum solo-GhostKey e mostrare un badge anti-spam verificabile in Esplora."
   },
   "de": {
     "page_title": "Fora — Dezentrale Foren auf Freenet",
@@ -180,7 +196,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Sicherheit",
     "nav_chat": "Chat (River)",
     "cta_chat": "Offizieller Chat (River)",
-    "nav_mirror": "Mirror"
+    "nav_mirror": "Mirror",
+    "how_title": "Wie Identitäten, PoW & GhostKey zusammenspielen",
+    "how_sub": "Ohne zentralen Server gibt es keine Konten oder E-Mail-Registrierung. Du startest mit einer lokalen Identität, nutzt kostenloses Proof-of-Work gegen Spam und verknüpfst optional einen GhostKey, um PoW-Wartezeiten zu überspringen.",
+    "how_1_title": "Identität (dein lokaler Schlüssel)",
+    "how_1_desc": "Ein kryptografisches Schlüsselpaar auf deinem Gerät. Nutze mehrere getrennte Identitäten für Datenschutz; deine 24 Wörter sichern HD-Identitäten und Foren.",
+    "how_2_title": "Proof-of-Work (kostenloser Spamschutz)",
+    "how_2_desc": "Öffentliche Foren können deinen Browser beim Beitreten oder Posten um wenige Sekunden kostenloser Rechenarbeit bitten, damit Bots das Netzwerk nicht überfluten.",
+    "how_3_title": "GhostKey (optionaler Schnellpass)",
+    "how_3_desc": "Ein optionales Freenet-Spendenzertifikat für eine Identität, um PoW-Wartezeiten zu überspringen, GhostKey-Foren beizutreten und ein verifizierbares Anti-Spam-Abzeichen in Entdecken anzuzeigen."
   },
   "es": {
     "page_title": "Fora — Foros descentralizados en Freenet",
@@ -241,7 +265,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Seguridad",
     "nav_chat": "Chat (River)",
     "cta_chat": "Chat oficial (River)",
-    "nav_mirror": "Mirror"
+    "nav_mirror": "Mirror",
+    "how_title": "Cómo funcionan juntos Identidades, PoW y GhostKey",
+    "how_sub": "Sin servidor central no hay cuentas ni registros por correo. Empiezas con una Identidad local, usas Proof-of-Work gratuito contra el spam y opcionalmente vinculas un GhostKey para omitir las esperas de PoW.",
+    "how_1_title": "Identidad (tu clave local)",
+    "how_1_desc": "Un par de claves criptográficas guardado en tu dispositivo. Mantén varias identidades separadas por privacidad; tu frase de 24 palabras respalda tus identidades HD y foros.",
+    "how_2_title": "Proof-of-Work (antispam gratuito)",
+    "how_2_desc": "Los foros públicos pueden pedir a tu navegador unos segundos de cálculo gratuito al unirte o publicar para que los bots no inunden la red.",
+    "how_3_title": "GhostKey (pase rápido opcional)",
+    "how_3_desc": "Un certificado opcional de donación de Freenet que puedes vincular a una identidad para omitir esperas de PoW, unirte a foros solo con GhostKey y mostrar una insignia antispam verificable en Explorar."
   },
   "fr": {
     "page_title": "Fora — Forums décentralisés sur Freenet",
@@ -302,7 +334,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Sécurité",
     "nav_chat": "Chat (River)",
     "cta_chat": "Chat officiel (River)",
-    "nav_mirror": "Miroir"
+    "nav_mirror": "Miroir",
+    "how_title": "Comment Identités, PoW et GhostKey fonctionnent ensemble",
+    "how_sub": "Sans serveur central, il n'y a ni compte ni inscription par e-mail. Vous commencez avec une Identité locale, utilisez le Proof-of-Work gratuit contre le spam et associez en option un GhostKey pour éviter l'attente PoW.",
+    "how_1_title": "Identité (votre clé locale)",
+    "how_1_desc": "Une paire de clés cryptographiques stockée sur votre appareil. Gardez plusieurs identités séparées pour votre vie privée ; vos 24 mots sauvegardent vos identités HD et forums.",
+    "how_2_title": "Proof-of-Work (anti-spam gratuit)",
+    "how_2_desc": "Les forums publics peuvent demander à votre navigateur quelques secondes de calcul gratuit lors de l'inscription ou de la publication afin d'empêcher les bots de saturer le réseau.",
+    "how_3_title": "GhostKey (passe rapide optionnel)",
+    "how_3_desc": "Un certificat de don Freenet optionnel à lier à une identité pour éviter les attentes PoW, rejoindre des forums réservés aux GhostKey et afficher un badge anti-spam vérifiable dans Explorer."
   },
   "pt-BR": {
     "page_title": "Fora — Fóruns descentralizados no Freenet",
@@ -363,7 +403,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Segurança",
     "nav_chat": "Chat (River)",
     "cta_chat": "Chat oficial (River)",
-    "nav_mirror": "Espelho"
+    "nav_mirror": "Espelho",
+    "how_title": "Como Identidades, PoW e GhostKey funcionam juntos",
+    "how_sub": "Sem servidor central, não há contas nem cadastro por e-mail. Você começa com uma Identidade local, usa Proof-of-Work gratuito contra spam e opcionalmente vincula um GhostKey para pular as esperas de PoW.",
+    "how_1_title": "Identidade (sua chave local)",
+    "how_1_desc": "Um par de chaves criptográficas armazenado no seu dispositivo. Mantenha várias identidades separadas para privacidade; suas 24 palavras fazem backup de identidades HD e fóruns.",
+    "how_2_title": "Proof-of-Work (antispam gratuito)",
+    "how_2_desc": "Fóruns públicos podem pedir ao navegador alguns segundos de cálculo gratuito ao entrar ou postar, impedindo que bots inundem a rede.",
+    "how_3_title": "GhostKey (passe rápido opcional)",
+    "how_3_desc": "Um certificado opcional de doação da Freenet que você vincula a uma identidade para pular esperas de PoW, entrar em fóruns só com GhostKey e adicionar um selo antispam verificável no Explorar."
   },
   "ru": {
     "page_title": "Fora — Децентрализованные форумы на Freenet",
@@ -424,7 +472,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Безопасность",
     "nav_chat": "Чат (River)",
     "cta_chat": "Официальный чат (River)",
-    "nav_mirror": "Зеркало"
+    "nav_mirror": "Зеркало",
+    "how_title": "Как вместе работают личности, PoW и GhostKey",
+    "how_sub": "Без центрального сервера нет аккаунтов и регистрации по email. Вы начинаете с локальной личности, используете бесплатный Proof-of-Work против спама и при желании привязываете GhostKey, чтобы пропускать ожидание PoW.",
+    "how_1_title": "Личность (ваш локальный ключ)",
+    "how_1_desc": "Криптографическая пара ключей на вашем устройстве. Держите несколько отдельных личностей для приватности; фраза из 24 слов сохраняет ваши HD-личности и форумы.",
+    "how_2_title": "Proof-of-Work (бесплатный антиспам)",
+    "how_2_desc": "Публичные форумы могут запрашивать у браузера несколько секунд бесплатных вычислений при вступлении или публикации, чтобы боты не засоряли сеть.",
+    "how_3_title": "GhostKey (необязательный быстрый пропуск)",
+    "how_3_desc": "Необязательный сертификат пожертвования Freenet, который можно привязать к личности, чтобы пропускать PoW, вступать в форумы только с GhostKey и добавлять проверяемый антиспам-значок в «Обзоре»."
   },
   "uk": {
     "page_title": "Fora — Децентралізовані форуми у Freenet",
@@ -485,7 +541,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Безпека",
     "nav_chat": "Чат (River)",
     "cta_chat": "Офіційний чат (River)",
-    "nav_mirror": "Дзеркало"
+    "nav_mirror": "Дзеркало",
+    "how_title": "Як разом працюють ідентичності, PoW і GhostKey",
+    "how_sub": "Без центрального сервера немає акаунтів чи реєстрації за email. Ви починаєте з локальної ідентичності, використовуєте безкоштовний Proof-of-Work проти спаму та за бажанням прив'язуєте GhostKey, щоб пропускати очікування PoW.",
+    "how_1_title": "Ідентичність (ваш локальний ключ)",
+    "how_1_desc": "Криптографічна пара ключів на вашому пристрої. Зберігайте кілька окремих ідентичностей для приватності; 24 слова створюють резервну копію HD-ідентичностей і форумів.",
+    "how_2_title": "Proof-of-Work (безкоштовний антиспам)",
+    "how_2_desc": "Публічні форуми можуть просити браузер виконати кілька секунд безкоштовних обчислень при вступі чи публікації, щоб боти не перевантажували мережу.",
+    "how_3_title": "GhostKey (необов'язкова швидка перепустка)",
+    "how_3_desc": "Необов'язковий сертифікат пожертви Freenet, який можна прив'язати до ідентичності, щоб пропускати PoW, вступати до форумів лише з GhostKey і додавати перевірений антиспам-значок в «Огляді»."
   },
   "tr": {
     "page_title": "Fora — Freenet Üzerinde Merkeziyetsiz Forumlar",
@@ -546,7 +610,15 @@ window.FREEFORA_I18N = {
     "footer_security": "Güvenlik",
     "nav_chat": "Sohbet (River)",
     "cta_chat": "Resmi Sohbet (River)",
-    "nav_mirror": "Ayna"
+    "nav_mirror": "Ayna",
+    "how_title": "Kimlikler, PoW ve GhostKey birlikte nasıl çalışır",
+    "how_sub": "Merkezi sunucu olmadığı için hesap veya e-posta kaydı yoktur. Yerel bir Kimlik ile başlar, spam'ı önlemek için ücretsiz Proof-of-Work kullanır ve isterseniz PoW beklemesini atlamak için GhostKey bağlarsınız.",
+    "how_1_title": "Kimlik (yerel anahtarınız)",
+    "how_1_desc": "Cihazınızda saklanan şifreli anahtar çifti. Gizlilik için birden fazla ayrı kimlik tutabilirsiniz; 24 kelimelik ifadeniz HD kimliklerinizi ve forumlarınızı yedekler.",
+    "how_2_title": "Proof-of-Work (ücretsiz spam koruması)",
+    "how_2_desc": "Herkese açık forumlar, botların ağı doldurmasını önlemek için katılırken veya paylaşım yaparken tarayıcınızdan birkaç saniyelik ücretsiz hesaplama isteyebilir.",
+    "how_3_title": "GhostKey (isteğe bağlı hızlı geçiş)",
+    "how_3_desc": "PoW beklemelerini atlamak, yalnızca GhostKey kabul eden forumlara katılmak ve Keşfet'te doğrulanabilir spam önleme rozeti göstermek için kimliğe bağlayabileceğiniz isteğe bağlı Freenet bağış sertifikası."
   },
   "ar": {
     "page_title": "Fora — منتديات لامركزية على Freenet",
@@ -607,7 +679,15 @@ window.FREEFORA_I18N = {
     "footer_security": "الأمان",
     "nav_chat": "الدردشة (River)",
     "cta_chat": "الدردشة الرسمية (River)",
-    "nav_mirror": "المرآة"
+    "nav_mirror": "المرآة",
+    "how_title": "كيف تعمل الهويات وPoW وGhostKey معاً",
+    "how_sub": "لا يوجد خادم مركزي، لذا لا توجد حسابات أو تسجيل بالبريد الإلكتروني. تبدأ بهوية محلية، وتستخدم إثبات العمل المجاني (PoW) لمنع السبام، ويمكنك اختيارياً ربط GhostKey لتخطي انتظار PoW.",
+    "how_1_title": "الهوية (مفتاحك المحلي)",
+    "how_1_desc": "زوج مفاتيح مشفّر محفوظ على جهازك. احتفظ بعدة هويات منفصلة للخصوصية؛ عبارتك المكونة من 24 كلمة تنسخ هويات HD ومنتدياتك احتياطياً.",
+    "how_2_title": "إثبات العمل (حماية مجانية من السبام)",
+    "how_2_desc": "يمكن للمنتديات العامة أن تطلب من متصفحك بضع ثوانٍ من الحساب المجاني عند الانضمام أو النشر لمنع البوتات من إغراق الشبكة.",
+    "how_3_title": "GhostKey (تصريح سريع اختياري)",
+    "how_3_desc": "شهادة تبرع اختيارية لـ Freenet يمكنك ربطها بهوية لتخطي انتظار PoW والانضمام إلى منتديات GhostKey فقط وإضافة شارة موثقة ضد السبام في الاستكشاف."
   },
   "fa": {
     "page_title": "Fora — انجمن‌های غیرمتمرکز روی Freenet",
@@ -668,7 +748,15 @@ window.FREEFORA_I18N = {
     "footer_security": "امنیت",
     "nav_chat": "گفتگو (River)",
     "cta_chat": "گفتگوی رسمی (River)",
-    "nav_mirror": "آینه"
+    "nav_mirror": "آینه",
+    "how_title": "هویت‌ها، PoW و GhostKey چگونه با هم کار می‌کنند",
+    "how_sub": "نبود سرور مرکزی یعنی نیازی به حساب کاربری یا ثبت‌نام با ایمیل نیست. با یک هویت محلی شروع می‌کنید، از Proof-of-Work رایگان برای جلوگیری از اسپم استفاده می‌کنید و به‌صورت اختیاری GhostKey وصل می‌کنید تا از انتظار PoW بگذرید.",
+    "how_1_title": "هویت (کلید محلی شما)",
+    "how_1_desc": "یک جفت کلید رمزنگاری روی دستگاه شما. برای حریم خصوصی می‌توانید چند هویت جداگانه داشته باشید؛ عبارت ۲۴ کلمه‌ای از هویت‌های HD و انجمن‌های شما پشتیبان می‌گیرد.",
+    "how_2_title": "اثبات کار / PoW (ضداسپم رایگان)",
+    "how_2_desc": "انجمن‌های عمومی می‌توانند هنگام عضویت یا ارسال پست چند ثانیه محاسبه رایگان از مرورگر شما بخواهند تا ربات‌ها شبکه را پر نکنند.",
+    "how_3_title": "GhostKey (مجوز سریع اختیاری)",
+    "how_3_desc": "گواهی کمک مالی اختیاری Freenet که می‌توانید به یک هویت متصل کنید تا از انتظار PoW بگذرید، به انجمن‌های فقط-GhostKey بپیوندید و در کاوش نشان ضداسپم قابل راستی‌آزمایی نشان دهید."
   },
   "ja": {
     "page_title": "Fora — Freenet上の分散型フォーラム",
@@ -729,7 +817,15 @@ window.FREEFORA_I18N = {
     "footer_security": "セキュリティ",
     "nav_chat": "チャット (River)",
     "cta_chat": "公式チャット (River)",
-    "nav_mirror": "ミラー"
+    "nav_mirror": "ミラー",
+    "how_title": "アイデンティティ・PoW・GhostKey の連携",
+    "how_sub": "中央サーバーがないためアカウントやメール登録は不要です。ローカルのアイデンティティから始め、無料の Proof-of-Work でスパムを防ぎ、任意で GhostKey を紐づけると PoW 待ちを省略できます。",
+    "how_1_title": "アイデンティティ（ローカル鍵）",
+    "how_1_desc": "端末に保存される暗号鍵ペアです。プライバシー保護のため複数の独立したアイデンティティを使い分けられ、24語のリカバリーフレーズで HD アイデンティティとフォーラムをバックアップします。",
+    "how_2_title": "Proof-of-Work（無料のスパム対策）",
+    "how_2_desc": "公開フォーラムは参加や投稿時にブラウザで数秒の無料計算を求めることで、ボットによる大量投稿を防ぎます。",
+    "how_3_title": "GhostKey（任意のファストパス）",
+    "how_3_desc": "アイデンティティに紐づけられる任意の Freenet 寄付証明書です。PoW 待ちを省略し、GhostKey 限定フォーラムへの参加や探索一覧での検証済みバッジ表示に使えます。"
   },
   "zh-CN": {
     "page_title": "Fora — 基于 Freenet 的去中心化论坛",
@@ -790,7 +886,15 @@ window.FREEFORA_I18N = {
     "footer_security": "安全",
     "nav_chat": "聊天 (River)",
     "cta_chat": "官方聊天 (River)",
-    "nav_mirror": "镜像"
+    "nav_mirror": "镜像",
+    "how_title": "身份、PoW 与 GhostKey 如何协同工作",
+    "how_sub": "没有中央服务器，也就没有账号或邮箱注册。你从本地身份出发，使用免费的工作量证明（PoW）防垃圾信息，还可选绑定 GhostKey 跳过 PoW 等待。",
+    "how_1_title": "身份（你的本地密钥）",
+    "how_1_desc": "存储在你设备上的加密密钥对。为保护隐私可创建多个独立身份；24 个助记词可备份你的 HD 身份与论坛。",
+    "how_2_title": "工作量证明（免费防垃圾）",
+    "how_2_desc": "公开论坛可在加入或发帖时要求浏览器进行几秒钟的免费计算，防止机器人刷屏淹没网络。",
+    "how_3_title": "GhostKey（可选快速通行证）",
+    "how_3_desc": "可绑定到身份的可选 Freenet 捐赠证书，用于跳过 PoW 等待、加入仅限 GhostKey 的论坛，并在探索页显示可验证的防垃圾徽章。"
   },
   "zh-TW": {
     "page_title": "Fora — 建構於 Freenet 的去中心化論壇",
@@ -851,6 +955,14 @@ window.FREEFORA_I18N = {
     "footer_security": "安全性",
     "nav_chat": "聊天 (River)",
     "cta_chat": "官方聊天 (River)",
-    "nav_mirror": "鏡像"
+    "nav_mirror": "鏡像",
+    "how_title": "身分、PoW 與 GhostKey 如何協同運作",
+    "how_sub": "沒有中央伺服器，也就沒有帳號或電子郵件註冊。你從本機身分出發，使用免費的工作量證明（PoW）防範垃圾訊息，也可選擇綁定 GhostKey 略過 PoW 等待。",
+    "how_1_title": "身分（你的本機金鑰）",
+    "how_1_desc": "儲存在你裝置上的加密金鑰對。為了隱私可保留多個獨立身分；24 個助記詞可備份你的 HD 身分與論壇。",
+    "how_2_title": "工作量證明（免費防垃圾）",
+    "how_2_desc": "公開論壇可在加入或發文時要求瀏覽器進行數秒免費運算，防止機器人洗版淹沒網路。",
+    "how_3_title": "GhostKey（可選快速通行證）",
+    "how_3_desc": "可綁定至身分的可選 Freenet 捐贈憑證，用來略過 PoW 等待、加入僅限 GhostKey 的論壇，並在探索頁顯示可驗證的防垃圾徽章。"
   }
 };

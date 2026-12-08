@@ -425,6 +425,14 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         }
                                     }
                                 }
+                                button {
+                                    r#type: "button",
+                                    class: "text-xs text-accent hover:underline flex-shrink-0",
+                                    onclick: move |_| {
+                                        crate::components::identity_guide_modal::open();
+                                    },
+                                    {t("How PoW & GhostKey work?")}
+                                }
                             }
                             if *identities_info_open.read() {
                                 div { class: "rounded-xl border border-border bg-panel p-3.5 text-xs text-text-muted space-y-2",

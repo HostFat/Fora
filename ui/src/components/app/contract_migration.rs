@@ -464,6 +464,7 @@ pub fn reset_on_disconnect() {
     if let Ok(mut done) = PREMIGRATED_BOARDS.lock() {
         done.clear();
     }
+    crate::components::app::profile_contract::notify_profile_fetch_state_changed();
 }
 
 /// Live legacy migration status for `owner` (used by `BoardSyncChip` and `TopicView`).
@@ -1038,6 +1039,16 @@ async fn start_probe_inner(
         probes.insert(legacy_id, probe);
         ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
     }
+    if kind == ContractKind::Profile {
+        crate::components::app::profile_contract::notify_profile_fetch_state_changed();
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(
+                (PROBE_TIMEOUT_MS as u64).saturating_add(250),
+            ))
+            .await;
+            crate::components::app::profile_contract::notify_profile_fetch_state_changed();
+        });
+    }
 
     if matches!(
         kind,
@@ -1089,6 +1100,9 @@ fn cleanup_probe(
         if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
             exhausted.insert(target);
         }
+    }
+    if target.0 == ContractKind::Profile {
+        crate::components::app::profile_contract::notify_profile_fetch_state_changed();
     }
 }
 
@@ -1261,6 +1275,16 @@ async fn advance_or_finish_probe(
         let mut probes = IN_FLIGHT_PROBES.lock().unwrap_or_else(|e| e.into_inner());
         probes.insert(legacy_id, probe);
         ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
+    }
+    if target.0 == ContractKind::Profile {
+        crate::components::app::profile_contract::notify_profile_fetch_state_changed();
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(
+                (PROBE_TIMEOUT_MS as u64).saturating_add(250),
+            ))
+            .await;
+            crate::components::app::profile_contract::notify_profile_fetch_state_changed();
+        });
     }
 
     if let Err(err) = send_legacy_get(legacy_id).await {

@@ -123,6 +123,27 @@ pub fn AboutModal() -> Element {
                         span { class: "text-text-muted text-lg", "›" }
                     }
 
+                    button {
+                        r#type: "button",
+                        class: "w-full flex items-center gap-3 rounded-xl border border-border bg-surface/60 p-3 text-left hover:border-accent/60 hover:bg-surface transition-colors",
+                        onclick: move |_| {
+                            *ABOUT_MODAL.write() = false;
+                            crate::components::identity_guide_modal::open();
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                            size: 18,
+                            class: "text-accent",
+                        }
+                        div { class: "flex flex-1 flex-col",
+                            span { class: "text-sm font-medium text-text", {t("How Identities, PoW & GhostKey work")} }
+                            span { class: "text-xs text-text-muted",
+                                {t("Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.")}
+                            }
+                        }
+                        span { class: "text-text-muted text-lg", "›" }
+                    }
+
                     details { class: "border-t border-border pt-3",
                         summary { class: "text-sm text-text cursor-pointer",
                             {t("Contract versions and rekey")}
