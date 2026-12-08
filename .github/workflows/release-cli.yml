@@ -38,13 +38,13 @@ jobs:
             bin: fora-cli
             cross: false
           - label: macOS Apple Silicon (ARM64)
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             bin: fora-cli
             cross: false
           - label: macOS Intel (x86_64)
-            os: macos-14
+            os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
             bin: fora-cli
