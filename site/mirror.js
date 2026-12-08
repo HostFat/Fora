@@ -71,7 +71,7 @@
       oc_badge_2: "This Device → Identities · Full Mirror",
       oc_c2_title: "Personal or Community Fora Mirror",
       oc_c2_desc: "Open This Device → Independent Fora mirror to publish a full standalone copy of Fora. Every underlying asset (UI WASM chunks, all 13 contract WASMs, web.contract.wasm, and the base shell) is served from immutable burn-key containers and verified via SHA-256 — so even if the official maintainer's computer or keys were ever compromised afterward, your mirror cannot be modified or shut down.",
-      oc_note: "Updatable vs. Immutable: an updatable mirror is ideal for your own personal use or a small community that trusts you with its signing key. When sharing a mirror link publicly with strangers, choose Immutable forever (burn-key) so nobody — not even you — can ever alter that URL.",
+      oc_note: "Updatable vs. Immutable: an updatable mirror is ideal for your own personal use or a small community that trusts you with its signing key. To upgrade an updatable mirror to a newer Fora release, open the newer release (or a verified immutable snapshot / local build) with the same 24-word recovery phrase and click \"Update my site\". When sharing a mirror link publicly with strangers, choose Immutable forever (burn-key) so nobody — not even you — can ever alter that URL.",
       footer_security: "Security"
     },
     it: {
@@ -142,7 +142,7 @@
       oc_badge_2: "Questo dispositivo → Identità · Mirror completo",
       oc_c2_title: "Mirror personale o di community",
       oc_c2_desc: "Apri Questo dispositivo → Mirror indipendente di Fora per pubblicare una copia completa di Fora. Tutte le dipendenze (chunk WASM UI, i 13 contratti WASM, web.contract.wasm e la shell base) vivono in container immutabili burn-key e sono verificate via SHA-256: anche se in futuro il PC o le chiavi del manutentore ufficiale venissero compromessi, il tuo mirror non potrà mai essere modificato o spento.",
-      oc_note: "Aggiornabile vs Immutabile: un mirror aggiornabile è perfetto per uso personale o per una piccola community che si fida della tua chiave di firma. Quando condividi un link pubblicamente con sconosciuti, scegli Immutabile per sempre (burn-key) così nessuno — nemmeno tu — potrà mai alterare quell'URL.",
+      oc_note: "Aggiornabile vs Immutabile: un mirror aggiornabile è perfetto per uso personale o per una piccola community che si fida della tua chiave di firma. Per aggiornare un mirror esistente a una nuova versione di Fora, apri la nuova release (o uno snapshot immutabile verificato / build locale) con le stesse 24 parole e clicca \"Aggiorna il mio sito\". Quando condividi un link pubblicamente con sconosciuti, scegli Immutabile per sempre (burn-key) così nessuno — nemmeno tu — potrà mai alterare quell'URL.",
       footer_security: "Sicurezza"
     },
     de: {
@@ -213,7 +213,7 @@
       oc_badge_2: "Dieses Gerät → Identitäten · Vollständiger Mirror",
       oc_c2_title: "Persönlicher oder Community-Fora-Mirror",
       oc_c2_desc: "Öffne Dieses Gerät → Unabhängiger Fora-Mirror für eine vollständige eigenständige Fora-Kopie. Alle Abhängigkeiten (UI-WASM-Chunks, alle 13 Vertrags-WASMs, web.contract.wasm und die Basis-Shell) liegen in unveränderlichen Burn-Key-Containern mit SHA-256-Prüfung – selbst eine spätere Kompromittierung der offiziellen Entwicklerschlüssel kann deinen Mirror niemals verändern.",
-      oc_note: "Aktualisierbar vs. Unveränderlich: Ein aktualisierbarer Mirror eignet sich für dich selbst oder eine Community, die deinem Schlüssel vertraut. Beim öffentlichen Teilen mit Fremden wähle Für immer unveränderlich (Burn-Key), damit niemand – nicht einmal du – diese URL je ändern kann.",
+      oc_note: "Aktualisierbar vs. Unveränderlich: Ein aktualisierbarer Mirror eignet sich für dich selbst oder eine Community, die deinem Schlüssel vertraut. Um ihn auf eine neuere Fora-Version zu aktualisieren, öffne die neue Version (oder einen verifizierten unveränderlichen Snapshot / lokalen Build) mit denselben 24 Wörtern und klicke auf „Meine Website aktualisieren“. Beim öffentlichen Teilen mit Fremden wähle Für immer unveränderlich (Burn-Key), damit niemand – nicht einmal du – diese URL je ändern kann.",
       footer_security: "Sicherheit"
     },
     es: {
@@ -284,7 +284,7 @@
       oc_badge_2: "Este dispositivo → Identidades · Mirror completo",
       oc_c2_title: "Mirror personal o comunitario de Fora",
       oc_c2_desc: "Abre Este dispositivo → Mirror independiente de Fora para publicar una copia completa de Fora. Todos los componentes (chunks WASM UI, los 13 contratos WASM, web.contract.wasm y la base) residen en contenedores inmutables burn-key verificados por SHA-256: aunque las claves o el equipo del mantenedor oficial fuesen comprometidos después, tu mirror nunca podrá ser alterado.",
-      oc_note: "Actualizable vs. Inmutable: un mirror actualizable es ideal para uso personal o una comunidad que confía en tu clave de firma. Al compartir un enlace públicamente con desconocidos, elige Inmutable para siempre (burn-key) para que nadie — ni siquiera tú — pueda modificar esa URL.",
+      oc_note: "Actualizable vs. Inmutable: un mirror actualizable es ideal para uso personal o una comunidad que confía en tu clave de firma. Para actualizarlo a una nueva versión de Fora, abre la nueva versión (o una instantánea inmutable verificada / compilación local) con las mismas 24 palabras y haz clic en «Actualizar mi sitio». Al compartir un enlace públicamente con desconocidos, elige Inmutable para siempre (burn-key) para que nadie — ni siquiera tú — pueda modificar esa URL.",
       footer_security: "Seguridad"
     },
     fr: {
@@ -355,7 +355,7 @@
       oc_badge_2: "Cet appareil → Identités · Miroir complet",
       oc_c2_title: "Miroir Fora personnel ou communautaire",
       oc_c2_desc: "Ouvrez Cet appareil → Miroir indépendant de Fora pour publier une copie complète. Tous les éléments sous-jacents (chunks WASM UI, les 13 contrats WASM, web.contract.wasm et la base) vivent dans des conteneurs immuables burn-key vérifiés par SHA-256 : même si les clés du mainteneur officiel étaient compromises ensuite, votre miroir reste intouchable.",
-      oc_note: "Modifiable vs Immuable : un miroir modifiable convient à un usage personnel ou une communauté qui fait confiance à votre clé. Pour un partage public avec des inconnus, choisissez Immuable à jamais (burn-key) afin que personne — pas même vous — ne puisse modifier cette URL.",
+      oc_note: "Modifiable vs Immuable : un miroir modifiable convient à un usage personnel ou une communauté qui fait confiance à votre clé. Pour mettre à niveau votre miroir vers une nouvelle version de Fora, ouvrez cette nouvelle version (ou un instantané immuable vérifié / build local) avec les mêmes 24 mots et cliquez sur « Mettre à jour mon site ». Pour un partage public avec des inconnus, choisissez Immuable à jamais (burn-key) afin que personne — pas même vous — ne puisse modifier cette URL.",
       footer_security: "Sécurité"
     },
     "pt-BR": {
@@ -426,7 +426,7 @@
       oc_badge_2: "Este dispositivo → Identidades · Mirror completo",
       oc_c2_title: "Mirror pessoal ou comunitário do Fora",
       oc_c2_desc: "Abra Este dispositivo → Mirror independente do Fora para publicar uma cópia completa. Todos os componentes (chunks WASM UI, todos os 13 contratos WASM, web.contract.wasm e o shell base) ficam em contêineres imutáveis burn-key verificados por SHA-256 — mesmo que o PC ou as chaves do mantenedor oficial sejam comprometidos depois, seu mirror não pode ser alterado.",
-      oc_note: "Atualizável vs. Imutável: um mirror atualizável é ideal para uso pessoal ou uma comunidade que confia na sua chave de assinatura. Ao compartilhar um link publicamente com desconhecidos, escolha Imutável para sempre (burn-key) para que ninguém — nem mesmo você — possa alterar essa URL.",
+      oc_note: "Atualizável vs. Imutável: um mirror atualizável é ideal para uso pessoal ou uma comunidade que confia na sua chave de assinatura. Para atualizar seu mirror para uma nova versão do Fora, abra a nova versão (ou um snapshot imutável verificado / build local) com as mesmas 24 palavras e clique em \"Atualizar meu site\". Ao compartilhar um link publicamente com desconhecidos, escolha Imutável para sempre (burn-key) para que ninguém — nem mesmo você — possa alterar essa URL.",
       footer_security: "Segurança"
     },
     ru: {
@@ -497,7 +497,7 @@
       oc_badge_2: "Это устройство → Профили · Полное зеркало",
       oc_c2_title: "Личное или общественное зеркало Fora",
       oc_c2_desc: "Откройте Это устройство → Независимое зеркало Fora для публикации полной автономной копии. Все зависимости (чанки UI WASM, все 13 контрактов WASM, web.contract.wasm и базовая оболочка) размещены в неизменяемых burn-key контейнерах с проверкой SHA-256 — даже компрометация ключей официального разработчика не сможет изменить или отключить ваше зеркало.",
-      oc_note: "Обновляемое vs Неизменяемое: обновляемое зеркало удобно для личного использования или сообщества, которое доверяет вашему ключу подписи. Для публичного распространения среди незнакомцев выбирайте «Навсегда неизменяемый» (burn-key), чтобы никто — даже вы — не смог изменить этот URL.",
+      oc_note: "Обновляемое vs Неизменяемое: обновляемое зеркало удобно для личного использования или сообщества, которое доверяет вашему ключу подписи. Чтобы обновить его до новой версии Fora, откройте новый релиз (или проверенный неизменяемый снапшот / локальную сборку) с теми же 24 словами и нажмите «Обновить мой сайт». Для публичного распространения среди незнакомцев выбирайте «Навсегда неизменяемый» (burn-key), чтобы никто — даже вы — не смог изменить этот URL.",
       footer_security: "Безопасность"
     },
     uk: {
@@ -568,7 +568,7 @@
       oc_badge_2: "Цей пристрій → Профілі · Повне дзеркало",
       oc_c2_title: "Особисте або спільнотне дзеркало Fora",
       oc_c2_desc: "Відкрийте Цей пристрій → Незалежне дзеркало Fora для публікації повної автономної копії. Усі залежності (чанки UI WASM, усі 13 контрактів WASM, web.contract.wasm і базова оболонка) розміщені в незмінних burn-key контейнерах із перевіркою SHA-256 — навіть компрометація ключів офіційного розробника не зможе змінити ваше дзеркало.",
-      oc_note: "Оновлюване проти Незмінного: оновлюване дзеркало ідеальне для особистого використання або спільноти, яка довіряє вашому ключу. Для публічного поширення серед незнайомців обирайте «Назавжди незмінний» (burn-key), щоб ніхто — навіть ви — не міг змінити цю URL-адресу.",
+      oc_note: "Оновлюване проти Незмінного: оновлюване дзеркало ідеальне для особистого використання або спільноти, яка довіряє вашому ключу. Щоб оновити його до нової версії Fora, відкрийте новий реліз (або перевірений незмінний знімок / локальну збірку) з тими самими 24 словами й натисніть «Оновити мій сайт». Для публічного поширення серед незнайомців обирайте «Назавжди незмінний» (burn-key), щоб ніхто — навіть ви — не міг змінити цю URL-адресу.",
       footer_security: "Безпека"
     },
     tr: {
@@ -639,7 +639,7 @@
       oc_badge_2: "Bu Cihaz → Kimlikler · Tam Yansı",
       oc_c2_title: "Kişisel veya Topluluk Fora Yansısı",
       oc_c2_desc: "Tam bağımsız bir Fora kopyası yayınlamak için Bu Cihaz → Bağımsız Fora yansısı bölümünü açın. Alttaki tüm bileşenler (UI WASM parçaları, 13 sözleşme WASM'ı, web.contract.wasm ve temel kabuk) değişmez burn-key konteynerlerinden SHA-256 doğrulamasıyla sunulur — resmi geliştiricinin anahtarları sonradan ele geçirilse bile yansınız değiştirilemez.",
-      oc_note: "Güncellenebilir vs. Değişmez: güncellenebilir yansı kişisel kullanımınız veya imza anahtarınıza güvenen küçük bir topluluk için idealdir. Yabancılarla herkese açık link paylaşırken kimsenin — sizin bile — değiştiremeyeceği Sonsuza dek değişmez (burn-key) modunu seçin.",
+      oc_note: "Güncellenebilir vs. Değişmez: güncellenebilir yansı kişisel kullanımınız veya imza anahtarınıza güvenen küçük bir topluluk için idealdir. Mevcut bir yansıyı yeni bir Fora sürümüne yükseltmek için yeni sürümü (veya doğrulanmış değişmez anlık görüntüyü / yerel derlemeyi) aynı 24 kelimeyle açıp \"Sitemi güncelle\"ye tıklayın. Yabancılarla herkese açık link paylaşırken kimsenin — sizin bile — değiştiremeyeceği Sonsuza dek değişmez (burn-key) modunu seçin.",
       footer_security: "Güvenlik"
     },
     ar: {
@@ -710,7 +710,7 @@
       oc_badge_2: "هذا الجهاز ← الهويات · مرآة كاملة",
       oc_c2_title: "مرآة Fora شخصية أو مجتمعية",
       oc_c2_desc: "افتح هذا الجهاز ← مرآة Fora مستقلة لنشر نسخة كاملة ومستقلة من Fora. جميع الأصول الأساسية (أجزاء UI WASM وعقود WASM الـ 13 و web.contract.wasm والحزمة الأساسية) تُقدَّم من حاويات غير قابلة للتغيير ومُتحقَّق منها بـ SHA-256 — حتى لو اختُرق جهاز أو مفاتيح المطوّر الرسمي لاحقًا، لا يمكن تعديل مرآتك أو إيقافها.",
-      oc_note: "قابل للتحديث مقابل غير قابل للتغيير: المرآة القابلة للتحديث مثالية لاستخدامك الشخصي أو لمجتمع يثق بمفتاح توقيعك. عند مشاركة رابط علنًا مع غرباء، اختر غير قابل للتغيير للأبد (مفتاح مؤقت) حتى لا يتمكن أحد — ولا حتى أنت — من تعديل هذا الرابط أبدًا.",
+      oc_note: "قابل للتحديث مقابل غير قابل للتغيير: المرآة القابلة للتحديث مثالية لاستخدامك الشخصي أو لمجتمع يثق بمفتاح توقيعك. لترقية مرآتك إلى إصدار أحدث من Fora، افتح الإصدار الأحدث (أو لقطة غير قابلة للتغيير مُتحقق منها / بناء محلي) بنفس عبارة الـ 24 كلمة وانقر على «تحديث موقعي». عند مشاركة رابط علنًا مع غرباء، اختر غير قابل للتغيير للأبد (مفتاح مؤقت) حتى لا يتمكن أحد — ولا حتى أنت — من تعديل هذا الرابط أبدًا.",
       footer_security: "الأمان"
     },
     fa: {
@@ -781,7 +781,7 @@
       oc_badge_2: "این دستگاه ← هویت‌ها · آینه کامل",
       oc_c2_title: "آینه شخصی یا جامعه‌ای Fora",
       oc_c2_desc: "به این دستگاه ← آینه مستقل Fora بروید تا نسخه کامل مستقلی از Fora منتشر کنید. تمام فایل‌های زیربنایی (تکه‌های UI WASM، هر ۱۳ قرارداد WASM، web.contract.wasm و پوسته پایه) از کانتینرهای تغییرناپذیر burn-key با بررسی SHA-256 دریافت می‌شوند؛ بنابراین حتی اگر کلیدهای نگهدارنده رسمی بعداً لو بروند، آینه شما هرگز قابل دستکاری نیست.",
-      oc_note: "قابل به‌روزرسانی در برابر تغییرناپذیر: آینه قابل به‌روزرسانی برای استفاده شخصی یا جامعه‌ای که به کلید امضای شما اعتماد دارد عالی است. هنگام اشتراک‌گذاری عمومی با ناشناس‌ها، حالت تغییرناپذیر برای همیشه (burn-key) را انتخاب کنید تا هیچ‌کس — حتی خودتان — نتواند آن نشانی را تغییر دهد.",
+      oc_note: "قابل به‌روزرسانی در برابر تغییرناپذیر: آینه قابل به‌روزرسانی برای استفاده شخصی یا جامعه‌ای که به کلید امضای شما اعتماد دارد عالی است. برای ارتقای آن به نسخه جدیدتر Fora، نسخه جدید (یا نسخه تغییرناپذیر تأییدشده / بیلد محلی) را با همان ۲۴ کلمه باز کنید و روی «به‌روزرسانی سایت من» کلیک کنید. هنگام اشتراک‌گذاری عمومی با ناشناس‌ها، حالت تغییرناپذیر برای همیشه (burn-key) را انتخاب کنید تا هیچ‌کس — حتی خودتان — نتواند آن نشانی را تغییر دهد.",
       footer_security: "امنیت"
     },
     ja: {
@@ -852,7 +852,7 @@
       oc_badge_2: "このデバイス → アイデンティティ · 完全ミラー",
       oc_c2_title: "個人・コミュニティ用Foraミラー",
       oc_c2_desc: "「このデバイス → 独立したForaミラー」からFora全体の独立コピーを公開できます。UI WASMチャンク、全13コントラクトWASM、web.contract.wasm、ベースシェルはすべて不変のBurn-KeyコンテナからSHA-256検証付きで配信されるため、将来公式開発者の鍵やPCが侵害されても、あなたのミラーは改ざんも停止もされません。",
-      oc_note: "更新可能 vs 永久に不変：更新可能なミラーは個人利用やあなたの署名鍵を信頼する小規模コミュニティに最適です。不特定多数に公開リンクを共有する場合は、誰も（あなた自身でさえ）二度と変更できない「永久に不変（Burn-Key）」を選んでください。",
+      oc_note: "更新可能 vs 永久に不変：更新可能なミラーは個人利用やあなたの署名鍵を信頼する小規模コミュニティに最適です。ミラーを新しいForaリリースへ更新するには、新しいリリース（または検証済みの不変スナップショット／ローカルビルド）を同じ24語で開き「サイトを更新」をクリックしてください。不特定多数に公開リンクを共有する場合は、誰も（あなた自身でさえ）二度と変更できない「永久に不変（Burn-Key）」を選んでください。",
       footer_security: "セキュリティ"
     },
     "zh-CN": {
@@ -923,7 +923,7 @@
       oc_badge_2: "此设备 → 身份 · 完整镜像",
       oc_c2_title: "个人或社区 Fora 镜像",
       oc_c2_desc: "打开「此设备 → 独立 Fora 镜像」发布完整的独立 Fora 副本。所有底层依赖（UI WASM 分片、全部 13 个合约 WASM、web.contract.wasm 与基础外壳）均托管在不可变销毁密钥容器中并通过 SHA-256 校验——即使官方维护者的电脑或密钥日后遭到入侵，您的镜像也绝对无法被篡改或关停。",
-      oc_note: "可更新 vs 永久不可变：可更新镜像适合个人使用或信任您签名密钥的小型社区。向陌生人公开分享镜像链接时，请选择「永久不可变（销毁密钥）」，确保任何人都无法（包括您自己）再次修改该网址。",
+      oc_note: "可更新 vs 永久不可变：可更新镜像适合个人使用或信任您签名密钥的小型社区。要将镜像升级到新版 Fora，请使用相同的 24 词助记词打开新版本（或经过验证的不可变快照 / 本地构建）并点击“更新我的站点”。向陌生人公开分享镜像链接时，请选择“永久不可变（销毁密钥）”，确保任何人都无法（包括您自己）再次修改该网址。",
       footer_security: "安全"
     },
     "zh-TW": {
@@ -994,7 +994,7 @@
       oc_badge_2: "此裝置 → 身分 · 完整鏡像",
       oc_c2_title: "個人或社群 Fora 鏡像",
       oc_c2_desc: "開啟「此裝置 → 獨立 Fora 鏡像」發布完整的獨立 Fora 副本。所有底層依賴（UI WASM 分片、全部 13 個合約 WASM、web.contract.wasm 與基礎外殼）皆託管於不可變銷毀金鑰容器中並經 SHA-256 驗證——即使官方維護者的電腦或金鑰日後遭入侵，您的鏡像也絕無法被竄改或關停。",
-      oc_note: "可更新 vs 永久不可變：可更新鏡像適合個人使用或信任您簽章金鑰的小型社群。向陌生人公開分享鏡像連結時，請選擇「永久不可變（銷毀金鑰）」，確保任何人都無法（包含您自己）再次修改該網址。",
+      oc_note: "可更新 vs 永久不可變：可更新鏡像適合個人使用或信任您簽章金鑰的小型社群。若要將鏡像升級至新版 Fora，請使用相同的 24 詞助記詞開啟新版本（或經驗證的不可變快照 / 本機建置）並點擊「更新我的站點」。向陌生人公開分享鏡像連結時，請選擇「永久不可變（銷毀金鑰）」，確保任何人都無法（包含您自己）再次修改該網址。",
       footer_security: "安全"
     }
   };

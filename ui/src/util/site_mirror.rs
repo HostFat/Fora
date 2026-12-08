@@ -606,13 +606,15 @@ pub async fn fetch_current_site_config() -> Option<SiteConfig> {
 
 /// Probe a previously published site's live `site-config.json` to discover its
 /// latest `container_version` (helpful when updating from a second device after
-/// restoring the 24-word Master Seed).
+/// restoring the 24-word Master Seed, including on a cold node that has not
+/// unpacked the container yet).
 #[cfg(target_arch = "wasm32")]
 async fn probe_remote_container_version(contract_id: &str) -> Option<u32> {
-    let prefix = web_container_url_prefix();
     let ts = crate::util::get_current_time() as u64;
-    let url = format!("{prefix}{contract_id}/site-config.json?t={ts}");
-    let bytes = fetch_bytes(&url).await.ok()?;
+    let rel = format!("site-config.json?t={ts}");
+    let bytes = fetch_from_container_with_warmup(contract_id, &rel)
+        .await
+        .ok()?;
     let cfg: SiteConfig = serde_json::from_slice(&bytes).ok()?;
     if cfg.container_version > 0 {
         Some(cfg.container_version)

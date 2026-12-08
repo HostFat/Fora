@@ -327,6 +327,8 @@ jobs:
     - name: Build example-data UI bundle
       id: build-e2e
       run: |
+        cp ui/assets/styles.css ui/public/styles.css
+        cp ui/assets/fora_logo.svg ui/public/fora_logo.svg
         nix develop --command dx build --package fora-ui --features example-data,no-sync --debug-symbols false
         PUBLIC_DIR="$(find target/dx/fora-ui/debug -type d -name public -exec test -f '{}/index.html' ';' -print 2>/dev/null | head -n 1 || true)"
         if [ -z "$PUBLIC_DIR" ]; then
