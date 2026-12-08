@@ -18,7 +18,10 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
 - **Long text & flex overflow safety:**
   - Always pair truncated/clamped text containers inside flex rows with `min-w-0`.
   - Use `line-clamp-2 break-words` (typically on an inner `<span>` inside clickable buttons) plus a `title` attribute containing the full untruncated text so long user-generated titles/descriptions cannot break card layouts.
-- **Tailwind CSS v4:** After introducing new Tailwind utility classes in `ui/src/`, run `npm run build:css` inside `ui/` so `ui/assets/styles.css` includes them.
+- **Tailwind CSS v4:** After introducing new Tailwind utility classes in `ui/src/`, run `npm run build:css` inside `ui/` so `ui/assets/styles.css` (and `ui/public/styles.css` + `ui/public/fora_logo.svg`) stays in sync.
+- **Container-relative static assets (mirror independence):** Never use Dioxus `asset!()` for `styles.css` or `fora_logo.svg` — `dx build --base-path` bakes the official container ID into `fora-ui_bg.wasm` and breaks independent mirrors. Resolve static assets via `crate::util::site_asset_url(...)` and keep `ui/public/styles.css` + `ui/public/fora_logo.svg` synced (handled by `npm --prefix ui run build:css`, `ui/tests/serve-example.mjs`, and `.github/workflows/rust.yml`).
+- **Cross-container cold-node warmup:** Whenever fetching a subpath from another Freenet web-container (contracts, mirror-base, remote `site-config.json`), fall back to warming up its container root (`/v1/contract/web/<id>/`) before retrying so cold nodes unpack the archive first.
+- **14-language i18n parity:** Every new `t(...)` / `tf(...)` string in `ui/src/` must be added to **both** `ui/i18n/en.json` and all 13 `ui/public/i18n/*.json` catalogs (`ar`, `de`, `es`, `fa`, `fr`, `it`, `ja`, `pt-BR`, `ru`, `tr`, `uk`, `zh-CN`, `zh-TW`), verified via `cargo test --locked -p fora-ui --bin fora-ui`.
 
 ## 3. Local User Preferences Pattern
 
@@ -28,7 +31,12 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
   - Keep composer options (`+ Additional Options...`) synchronized with the effective per-board preference.
 - Local hiding/blacklists are client-side filters persisted in `ui_prefs_v1`; always provide an easy way to inspect, add by board ID or board URL, and unhide entries.
 
-## 4. Project Skills
+## 4. Public Website (`site/` — `freefora.org`)
+
+- **Strict CSP:** Never add inline `<script>` blocks or inline `style="..."` attributes to `site/*.html`.
+- **14-language parity & syntax check:** Keep all 14 locales in `site/*.js` synchronized with every `data-*-i18n` key in HTML and run `node --check` on modified JS files before deploying.
+
+## 5. Project Skills
 
 Use the workspace skills in `.agents/skills/` when performing these workflows:
 - `fora-ui-deploy`: Check, test, rebuild CSS, deploy UI-only updates without touching WASM contracts, and verify live version.
