@@ -1848,5 +1848,7 @@
   "free {min_pow}-bit anti-spam PoW or GhostKey ≥ ${usd}": "PoW ضداسپم رایگان {min_pow} بیتی یا GhostKey ≥ ${usd}",
   "free {min_pow}-bit anti-spam PoW": "PoW ضداسپم رایگان {min_pow} بیتی",
   "How it works?": "چگونه کار می‌کند؟",
-  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "راهنمای سریع کلیدهای محلی، Proof-of-Work ضداسپم رایگان و GhostKeyهای اختیاری."
+  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "راهنمای سریع کلیدهای محلی، Proof-of-Work ضداسپم رایگان و GhostKeyهای اختیاری.",
+  "Member": "عضو",
+  "View member profile": "مشاهده نمایه عضو"
 }

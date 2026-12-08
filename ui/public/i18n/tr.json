@@ -1848,5 +1848,7 @@
   "free {min_pow}-bit anti-spam PoW or GhostKey ≥ ${usd}": "ücretsiz {min_pow}-bit spam önleme PoW veya GhostKey ≥ ${usd}",
   "free {min_pow}-bit anti-spam PoW": "ücretsiz {min_pow}-bit spam önleme PoW",
   "How it works?": "Nasıl çalışır?",
-  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Yerel anahtarlar, ücretsiz spam önleme Proof-of-Work ve isteğe bağlı GhostKey'ler için hızlı rehber."
+  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Yerel anahtarlar, ücretsiz spam önleme Proof-of-Work ve isteğe bağlı GhostKey'ler için hızlı rehber.",
+  "Member": "Üye",
+  "View member profile": "Üye profilini görüntüle"
 }

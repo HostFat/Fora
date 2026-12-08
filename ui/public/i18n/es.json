@@ -1848,5 +1848,7 @@
   "free {min_pow}-bit anti-spam PoW or GhostKey ≥ ${usd}": "PoW antispam gratuito de {min_pow} bits o GhostKey ≥ ${usd}",
   "free {min_pow}-bit anti-spam PoW": "PoW antispam gratuito de {min_pow} bits",
   "How it works?": "¿Cómo funciona?",
-  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Guía rápida sobre claves locales, Proof-of-Work antispam gratuito y GhostKeys opcionales."
+  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "Guía rápida sobre claves locales, Proof-of-Work antispam gratuito y GhostKeys opcionales.",
+  "Member": "Miembro",
+  "View member profile": "Ver perfil del miembro"
 }

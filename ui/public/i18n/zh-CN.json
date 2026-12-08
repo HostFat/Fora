@@ -1848,5 +1848,7 @@
   "free {min_pow}-bit anti-spam PoW or GhostKey ≥ ${usd}": "免费 {min_pow} 位防垃圾 PoW 或 GhostKey ≥ ${usd}",
   "free {min_pow}-bit anti-spam PoW": "免费 {min_pow} 位防垃圾 PoW",
   "How it works?": "如何运作？",
-  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "本地密钥、免费防垃圾工作量证明与可选 GhostKey 快速指南。"
+  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "本地密钥、免费防垃圾工作量证明与可选 GhostKey 快速指南。",
+  "Member": "成员",
+  "View member profile": "查看成员资料"
 }

@@ -5,7 +5,10 @@ pub(crate) mod helpers;
 mod reply_composer;
 mod widgets;
 
-use helpers::{format_full_time, format_time, reactor_names_map, short_id, short_topic};
+use helpers::{
+    author_role_badge, format_full_time, format_time, reactor_names_map, short_id, short_topic,
+    AuthorRoleBadges,
+};
 use reply_composer::ReplyComposerView;
 use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
 
@@ -867,6 +870,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         String::new()
     };
     let author = op_nickname.unwrap_or_else(|| short_id(header.header.author));
+    let op_role = author_role_badge(&board_data, header.header.author);
     let closed = head.is_closed();
     let deleted = head.is_deleted(header.header.id());
     let pinned = head.is_pinned();
@@ -1630,14 +1634,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     // Mobile compact author strip
                     div { class: "flex md:hidden items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-surface/30 text-xs",
                         div { class: "flex items-center gap-2 min-w-0",
-                            img {
-                                src: "{header_avatar}",
-                                alt: "",
-                                class: "w-6 h-6 rounded-full flex-shrink-0",
-                            }
                             button {
                                 r#type: "button",
-                                class: "font-semibold text-accent hover:underline truncate",
+                                class: "cursor-pointer rounded-full flex-shrink-0 focus:outline-none focus:ring-2 focus:ring-accent/50",
+                                title: t("View member profile"),
+                                aria_label: t("View member profile"),
                                 onclick: {
                                     let nav = navigator;
                                     let bid = board_id.clone();
@@ -1649,19 +1650,44 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         });
                                     }
                                 },
-                                title: "{op_author_title}",
-                                span {
-                                    class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                    "{author}"
-                                    if op_nick_loading {
-                                        span {
-                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
-                                            aria_hidden: "true",
-                                        }
-                                    }
+                                img {
+                                    src: "{header_avatar}",
+                                    alt: "",
+                                    class: "w-7 h-7 rounded-full object-cover",
                                 }
                             }
-                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
+                            div { class: "flex flex-col min-w-0 gap-0.5",
+                                div { class: "flex items-center gap-1.5 min-w-0",
+                                    button {
+                                        r#type: "button",
+                                        class: "group cursor-pointer font-semibold text-accent text-left truncate",
+                                        onclick: {
+                                            let nav = navigator;
+                                            let bid = board_id.clone();
+                                            let mk = op_author_id.to_string();
+                                            move |_| {
+                                                nav.push(Route::Profile {
+                                                    board_id: bid.clone(),
+                                                    member_key: mk.clone(),
+                                                });
+                                            }
+                                        },
+                                        title: "{op_author_title}",
+                                        span {
+                                            class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
+                                            span { class: "group-hover:underline underline-offset-2", "{author}" }
+                                            if op_nick_loading {
+                                                span {
+                                                    class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                                    aria_hidden: "true",
+                                                }
+                                            }
+                                        }
+                                    }
+                                    span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium flex-shrink-0", {t("OP")} }
+                                }
+                                AuthorRoleBadges { role: op_role.clone(), compact: true }
+                            }
                         }
                         div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
                             if header.header.created_at > 0 {
@@ -1682,7 +1708,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         div { class: "flex items-center gap-1.5 flex-wrap",
                             button {
                                 r#type: "button",
-                                class: "text-sm font-semibold text-accent hover:underline text-left break-words",
+                                class: "group cursor-pointer text-sm font-semibold text-accent text-left break-words",
                                 onclick: {
                                     let nav = navigator;
                                     let bid = board_id.clone();
@@ -1697,7 +1723,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 title: "{op_author_title}",
                                 span {
                                     class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                    "{author}"
+                                    span { class: "group-hover:underline underline-offset-2", "{author}" }
                                     if op_nick_loading {
                                         span {
                                             class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
@@ -1708,14 +1734,27 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                             span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                         }
-                        img {
-                            src: "{header_avatar}",
-                            alt: "",
-                            class: "w-12 h-12 rounded-full my-1",
-                        }
-                        if let Some(section) = effective_section.as_ref() {
-                            if let Some(name) = topic_contract::section_name(&board_data, &section.section) {
-                                span { class: "text-[10px] text-text-muted truncate", "{name}" }
+                        AuthorRoleBadges { role: op_role.clone(), compact: false }
+                        button {
+                            r#type: "button",
+                            class: "cursor-pointer rounded-full my-1 w-fit focus:outline-none focus:ring-2 focus:ring-accent/50",
+                            title: t("View member profile"),
+                            aria_label: t("View member profile"),
+                            onclick: {
+                                let nav = navigator;
+                                let bid = board_id.clone();
+                                let mk = op_author_id.to_string();
+                                move |_| {
+                                    nav.push(Route::Profile {
+                                        board_id: bid.clone(),
+                                        member_key: mk.clone(),
+                                    });
+                                }
+                            },
+                            img {
+                                src: "{header_avatar}",
+                                alt: "",
+                                class: "w-12 h-12 rounded-full object-cover",
                             }
                         }
                     }
@@ -2324,6 +2363,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             };
                             let author =
                                 post_nickname.unwrap_or_else(|| short_id(post_value.author));
+                            let post_role = author_role_badge(&board_for_reply, post_value.author);
                             let sealed_content = topic_contract::effective_post_content(
                                 &board_for_reply,
                                 &state,
@@ -2382,10 +2422,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let navigator_split_m = split_navigator;
                             let navigator_prof = split_navigator;
                             let navigator_prof_m = split_navigator;
+                            let navigator_prof_av = split_navigator;
+                            let navigator_prof_av_m = split_navigator;
                             let split_board = board_id.clone();
                             let split_board_m = board_id.clone();
                             let prof_board = board_id.clone();
                             let prof_board_m = board_id.clone();
+                            let prof_board_av = board_id.clone();
+                            let prof_board_av_m = board_id.clone();
                             let post_reactions = topic_contract::reactions_for(&board_for_reply, &state, id);
                             let post_reactor_names = reactor_names_map(&board_for_reply, &post_reactions);
                             let post_avatar = get_avatar(&post_value.author);
@@ -2417,40 +2461,57 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     // Mobile compact top author strip
                                     div { class: "flex md:hidden items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-surface/30 text-xs",
                                         div { class: "flex items-center gap-2 min-w-0",
-                                            img {
-                                                src: "{post_avatar}",
-                                                alt: "",
-                                                class: "w-6 h-6 rounded-full flex-shrink-0",
-                                            }
                                             button {
                                                 r#type: "button",
-                                                class: "font-semibold text-accent hover:underline truncate",
+                                                class: "cursor-pointer rounded-full flex-shrink-0 focus:outline-none focus:ring-2 focus:ring-accent/50",
+                                                title: t("View member profile"),
+                                                aria_label: t("View member profile"),
                                                 onclick: move |_| {
-                                                    navigator_prof_m.push(Route::Profile {
-                                                        board_id: prof_board_m.clone(),
+                                                    navigator_prof_av_m.push(Route::Profile {
+                                                        board_id: prof_board_av_m.clone(),
                                                         member_key: post_author_id.to_string(),
                                                     });
                                                 },
-                                                title: "{post_author_title}",
-                                                span {
-                                                    class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                                    "{author}"
-                                                    if post_nick_loading {
-                                                        span {
-                                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
-                                                            aria_hidden: "true",
-                                                        }
-                                                    }
+                                                img {
+                                                    src: "{post_avatar}",
+                                                    alt: "",
+                                                    class: "w-7 h-7 rounded-full object-cover",
                                                 }
                                             }
-                                            if is_op_author {
-                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
-                                            }
-                                            if pending {
-                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Pending")} }
-                                            }
-                                            if author_banned {
-                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Banned")} }
+                                            div { class: "flex flex-col min-w-0 gap-0.5",
+                                                div { class: "flex items-center gap-1.5 min-w-0 flex-wrap",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "group cursor-pointer font-semibold text-accent text-left truncate",
+                                                        onclick: move |_| {
+                                                            navigator_prof_m.push(Route::Profile {
+                                                                board_id: prof_board_m.clone(),
+                                                                member_key: post_author_id.to_string(),
+                                                            });
+                                                        },
+                                                        title: "{post_author_title}",
+                                                        span {
+                                                            class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
+                                                            span { class: "group-hover:underline underline-offset-2", "{author}" }
+                                                            if post_nick_loading {
+                                                                span {
+                                                                    class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                                                    aria_hidden: "true",
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if is_op_author {
+                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
+                                                    }
+                                                    if pending {
+                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Pending")} }
+                                                    }
+                                                    if author_banned {
+                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Banned")} }
+                                                    }
+                                                }
+                                                AuthorRoleBadges { role: post_role.clone(), compact: true }
                                             }
                                         }
                                         div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
@@ -2467,7 +2528,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         div { class: "flex items-center gap-1.5 flex-wrap",
                                             button {
                                                 r#type: "button",
-                                                class: "text-sm font-semibold text-accent hover:underline text-left break-words",
+                                                class: "group cursor-pointer text-sm font-semibold text-accent text-left break-words",
                                                 onclick: move |_| {
                                                     navigator_prof.push(Route::Profile {
                                                         board_id: prof_board.clone(),
@@ -2477,7 +2538,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 title: "{post_author_title}",
                                                 span {
                                                     class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                                    "{author}"
+                                                    span { class: "group-hover:underline underline-offset-2", "{author}" }
                                                     if post_nick_loading {
                                                         span {
                                                             class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
@@ -2490,10 +2551,23 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                                             }
                                         }
-                                        img {
-                                            src: "{post_avatar}",
-                                            alt: "",
-                                            class: "w-11 h-11 rounded-full my-1",
+                                        AuthorRoleBadges { role: post_role.clone(), compact: false }
+                                        button {
+                                            r#type: "button",
+                                            class: "cursor-pointer rounded-full my-1 w-fit focus:outline-none focus:ring-2 focus:ring-accent/50",
+                                            title: t("View member profile"),
+                                            aria_label: t("View member profile"),
+                                            onclick: move |_| {
+                                                navigator_prof_av.push(Route::Profile {
+                                                    board_id: prof_board_av.clone(),
+                                                    member_key: post_author_id.to_string(),
+                                                });
+                                            },
+                                            img {
+                                                src: "{post_avatar}",
+                                                alt: "",
+                                                class: "w-11 h-11 rounded-full object-cover",
+                                            }
                                         }
                                         if author_banned {
                                             span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 w-fit", {t("Banned")} }

@@ -1848,5 +1848,7 @@
   "free {min_pow}-bit anti-spam PoW or GhostKey ≥ ${usd}": "無料の {min_pow} ビット スパム対策 PoW または GhostKey ≥ ${usd}",
   "free {min_pow}-bit anti-spam PoW": "無料の {min_pow} ビット スパム対策 PoW",
   "How it works?": "仕組みを見る",
-  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "ローカル鍵・無料のスパム対策 Proof-of-Work・任意の GhostKey の簡単ガイド。"
+  "Quick guide to local keys, free anti-spam Proof-of-Work, and optional GhostKeys.": "ローカル鍵・無料のスパム対策 Proof-of-Work・任意の GhostKey の簡単ガイド。",
+  "Member": "メンバー",
+  "View member profile": "メンバープロフィールを表示"
 }

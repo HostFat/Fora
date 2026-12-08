@@ -54,3 +54,110 @@ pub(crate) fn format_full_time(ms: i64) -> String {
     }
     crate::util::format_utc_as_full_datetime(ms)
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum AuthorRoleBadge {
+    Owner,
+    Admin,
+    Custom(Vec<(String, String)>),
+    Member,
+}
+
+pub(super) fn author_role_badge(
+    board: &crate::board_data::BoardData,
+    member_id: MemberId,
+) -> AuthorRoleBadge {
+    let self_id = MemberId::from(&board.self_sk.verifying_key());
+    let is_owner = member_id == board.current_owner_id()
+        || (!board.spectator && member_id == self_id && board.is_active_owner());
+    if is_owner {
+        return AuthorRoleBadge::Owner;
+    }
+    if fora_core::board_state::roles::is_board_admin(&board.board_state, &member_id) {
+        return AuthorRoleBadge::Admin;
+    }
+    let mut custom: Vec<(String, String)> = board
+        .board_state
+        .roles
+        .active_roles_of(&member_id)
+        .into_iter()
+        .filter_map(|role| {
+            let name = role.name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let tooltip = if role.scope.is_empty() {
+                name.to_string()
+            } else {
+                let scopes: Vec<String> = role
+                    .scope
+                    .iter()
+                    .filter_map(|sid| topic_contract::section_name(board, sid))
+                    .collect();
+                if scopes.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name} ({})", scopes.join(", "))
+                }
+            };
+            Some((name.to_string(), tooltip))
+        })
+        .collect();
+    if !custom.is_empty() {
+        custom.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        return AuthorRoleBadge::Custom(custom);
+    }
+    AuthorRoleBadge::Member
+}
+
+#[component]
+pub(super) fn AuthorRoleBadges(role: AuthorRoleBadge, compact: bool) -> Element {
+    match role {
+        AuthorRoleBadge::Owner => rsx! {
+            span {
+                class: "text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-icon-warn font-medium w-fit leading-tight",
+                {t("Owner")}
+            }
+        },
+        AuthorRoleBadge::Admin => rsx! {
+            span {
+                class: "text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-accent font-medium w-fit leading-tight",
+                {t("Admin")}
+            }
+        },
+        AuthorRoleBadge::Custom(roles) => {
+            let max_visible = if compact { 1 } else { 2 };
+            let visible: Vec<(String, String)> = roles.iter().take(max_visible).cloned().collect();
+            let hidden_count = roles.len().saturating_sub(max_visible);
+            let all_tooltip = roles
+                .iter()
+                .map(|(_, tip)| tip.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            rsx! {
+                div { class: "flex items-center gap-1 flex-wrap min-w-0",
+                    for (name, tip) in visible {
+                        span {
+                            class: "text-[10px] px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted font-medium max-w-full truncate leading-tight",
+                            title: "{tip}",
+                            "{name}"
+                        }
+                    }
+                    if hidden_count > 0 {
+                        span {
+                            class: "text-[10px] px-1 py-0.5 rounded bg-surface border border-border text-text-muted leading-tight",
+                            title: "{all_tooltip}",
+                            "+{hidden_count}"
+                        }
+                    }
+                }
+            }
+        }
+        AuthorRoleBadge::Member => rsx! {
+            span {
+                class: "text-[10px] text-text-muted leading-tight w-fit",
+                {t("Member")}
+            }
+        },
+    }
+}
