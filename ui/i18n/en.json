@@ -1861,5 +1861,7 @@
   "Avatar removed.": "Avatar removed.",
   "Member avatar removed.": "Member avatar removed.",
   "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.",
-  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown."
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.",
+  "Show Owner badge on my profile": "Show Owner badge on my profile",
+  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions."
 }

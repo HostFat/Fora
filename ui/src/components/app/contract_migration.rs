@@ -1260,6 +1260,21 @@ async fn advance_or_finish_probe(
                     crate::components::app::directory_contract::handle_directory_not_found();
                 });
             }
+            ContractKind::Member => {
+                crate::components::app::member_contract::on_legacy_probe_exhausted(
+                    &probe.params_bytes,
+                );
+            }
+            ContractKind::Profile => {
+                crate::components::app::profile_contract::on_legacy_probe_exhausted(
+                    &probe.params_bytes,
+                );
+            }
+            ContractKind::Secret => {
+                crate::components::app::secret_contract::on_legacy_probe_exhausted(
+                    &probe.params_bytes,
+                );
+            }
             _ => {}
         }
         return None;

@@ -418,6 +418,7 @@ impl Default for Configuration {
             website_url: None,
             edit_history_policy: EditHistoryPolicy::Visible,
             avatars_enabled: false,
+            owner_display_badge: OwnerDisplayBadge::Unset,
         }
     }
 }
@@ -452,6 +453,28 @@ pub enum EditHistoryPolicy {
 impl EditHistoryPolicy {
     pub fn is_default(&self) -> bool {
         matches!(self, Self::Visible)
+    }
+}
+
+/// Controls which member profile publicly displays the `Owner` badge on split-owner
+/// forums. Omitted when `Unset` so older signed configurations verify byte for byte.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OwnerDisplayBadge {
+    /// Not yet configured (legacy/pre-V5 forums or after an ownership transfer
+    /// before the new owner publishes a fresh configuration).
+    #[default]
+    Unset,
+    /// Publicly display the `Owner` badge on this `MemberId` (e.g. the owner's
+    /// posting identity on a split-owner forum).
+    Member(MemberId),
+    /// Explicitly hidden by the owner: their split posting profile displays as
+    /// `Admin` (or its normal roles) instead of `Owner`.
+    Hidden,
+}
+
+impl OwnerDisplayBadge {
+    pub fn is_unset(&self) -> bool {
+        matches!(self, Self::Unset)
     }
 }
 
@@ -623,6 +646,12 @@ pub struct Configuration {
     /// so older signed configurations keep verifying byte for byte.
     #[serde(default, skip_serializing_if = "is_false")]
     pub avatars_enabled: bool,
+
+    /// Which member profile publicly displays the `Owner` badge on split-owner
+    /// forums. Skipped when `Unset` so older signed configurations keep verifying
+    /// byte for byte.
+    #[serde(default, skip_serializing_if = "OwnerDisplayBadge::is_unset")]
+    pub owner_display_badge: OwnerDisplayBadge,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).
@@ -1411,5 +1440,38 @@ mod tests {
         assert!(private_chat.validate().is_err());
         private_chat.website_url = Some(SealedBytes::private(vec![5; 24], [6; 12], 0, 20));
         assert!(private_chat.validate().is_ok());
+    }
+
+    #[test]
+    fn owner_display_badge_roundtrip_and_skip_unset() {
+        let unset_cfg = Configuration::default();
+        assert_eq!(unset_cfg.owner_display_badge, OwnerDisplayBadge::Unset);
+        let mut unset_bytes = Vec::new();
+        ciborium::into_writer(&unset_cfg, &mut unset_bytes).unwrap();
+        assert!(!String::from_utf8_lossy(&unset_bytes).contains("owner_display_badge"));
+        let decoded: Configuration =
+            crate::cbor_de::decode_slice(&unset_bytes).expect("decode unset config");
+        assert_eq!(decoded.owner_display_badge, OwnerDisplayBadge::Unset);
+
+        let member_id = MemberId::from(&random_key().verifying_key());
+        let mut shown = unset_cfg.clone();
+        shown.owner_display_badge = OwnerDisplayBadge::Member(member_id);
+        let mut shown_bytes = Vec::new();
+        ciborium::into_writer(&shown, &mut shown_bytes).unwrap();
+        let shown_decoded: Configuration =
+            crate::cbor_de::decode_slice(&shown_bytes).expect("decode shown config");
+        assert_eq!(
+            shown_decoded.owner_display_badge,
+            OwnerDisplayBadge::Member(member_id)
+        );
+        assert!(shown_bytes.len() > unset_bytes.len());
+
+        let mut hidden = unset_cfg;
+        hidden.owner_display_badge = OwnerDisplayBadge::Hidden;
+        let mut hidden_bytes = Vec::new();
+        ciborium::into_writer(&hidden, &mut hidden_bytes).unwrap();
+        let hidden_decoded: Configuration =
+            crate::cbor_de::decode_slice(&hidden_bytes).expect("decode hidden config");
+        assert_eq!(hidden_decoded.owner_display_badge, OwnerDisplayBadge::Hidden);
     }
 }

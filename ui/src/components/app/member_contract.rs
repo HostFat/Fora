@@ -51,6 +51,131 @@ static PENDING_MEMBER_SHARDS: LazyLock<
     Mutex<HashMap<ContractInstanceId, PendingMemberShardFetch>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[derive(Default, Clone, Copy)]
+struct MemberSelfHealState {
+    in_flight: bool,
+    last_attempt_ms: i64,
+    attempts: u32,
+}
+
+static SELF_HEALED_MEMBERS: LazyLock<Mutex<HashMap<(KeySetId, MemberId), MemberSelfHealState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn self_heal_cooldown_ms(attempts: u32) -> i64 {
+    let shift = attempts.saturating_sub(1).min(3);
+    (5_000_i64 << shift).min(60_000)
+}
+
+/// If the current user has a local `AuthorizedMember` for `owner` whose bucket is
+/// `bucket`, but the synced (or `NotFound`) member shard on Freenet does not
+/// contain an entry for them yet (e.g. after a transient network drop on create
+/// or join), re-broadcast it automatically with exponential backoff on failure.
+pub fn maybe_self_heal_own_membership(owner: KeySetId, bucket: u16) {
+    let candidate = {
+        let boards = crate::components::app::BOARDS.peek();
+        boards.map.get(&owner).and_then(|board| {
+            if board.spectator || board.is_placeholder_state() {
+                return None;
+            }
+            let self_vk = board.self_sk.verifying_key();
+            let self_id = MemberId::from(&self_vk);
+            let current_owner_id = board.current_owner_id();
+            if self_id == current_owner_id || self_id == owner.to_member_id() {
+                return None;
+            }
+            if member_shard_bucket(&self_id) != bucket {
+                return None;
+            }
+            let auth_member = board
+                .self_authorized_member
+                .as_ref()
+                .filter(|m| m.member.id() == self_id)
+                .cloned()
+                .or_else(|| {
+                    board
+                        .board_state
+                        .members
+                        .members
+                        .iter()
+                        .find(|m| m.member.id() == self_id)
+                        .cloned()
+                })?;
+            let entry = build_member_shard_entry(board, auth_member);
+            Some((self_id, entry))
+        })
+    };
+    let Some((self_id, entry)) = candidate else {
+        return;
+    };
+    let key = member_shard_key(owner, bucket);
+    let already_in_shard = MEMBER_SHARDS
+        .peek()
+        .get(key.id())
+        .is_some_and(|shard| {
+            shard
+                .state
+                .entries
+                .iter()
+                .any(|e| e.member_id() == self_id)
+        });
+    if already_in_shard {
+        if let Ok(mut map) = SELF_HEALED_MEMBERS.lock() {
+            map.remove(&(owner, self_id));
+        }
+        return;
+    }
+    let now = now_ms();
+    let should_heal = SELF_HEALED_MEMBERS
+        .lock()
+        .map(|mut map| {
+            let st = map.entry((owner, self_id)).or_default();
+            if st.in_flight {
+                return false;
+            }
+            if st.attempts > 0 && now.saturating_sub(st.last_attempt_ms) < self_heal_cooldown_ms(st.attempts) {
+                return false;
+            }
+            st.in_flight = true;
+            st.last_attempt_ms = now;
+            st.attempts = st.attempts.saturating_add(1);
+            true
+        })
+        .unwrap_or(false);
+    if !should_heal {
+        return;
+    }
+    crate::util::safe_spawn_local(async move {
+        let res = record_member(owner, entry).await;
+        if let Ok(mut map) = SELF_HEALED_MEMBERS.lock() {
+            if let Some(st) = map.get_mut(&(owner, self_id)) {
+                st.in_flight = false;
+            }
+        }
+        match res {
+            Ok(()) => {
+                dioxus::logger::tracing::info!(
+                    "Self-healed missing own membership in member shard for {owner}"
+                );
+            }
+            Err(err) => {
+                dioxus::logger::tracing::debug!(
+                    "Member self-heal publish skipped/failed for {owner}: {err}"
+                );
+            }
+        }
+    });
+}
+
+/// Called when a legacy migration backward probe for a member shard finishes
+/// without finding any older generation on Freenet.
+pub fn on_legacy_probe_exhausted(params_bytes: &[u8]) {
+    if let Ok(params) = fora_core::cbor_de::decode_slice::<MemberShardParametersV1>(params_bytes) {
+        if params.page == 0 {
+            maybe_self_heal_own_membership(params.owner, params.bucket);
+        }
+    }
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
@@ -102,6 +227,9 @@ pub static MEMBER_SHARDS: GlobalSignal<HashMap<ContractInstanceId, MemberShardBo
 pub fn reset_sync_state_on_disconnect() {
     if let Ok(mut pending) = PENDING_MEMBER_SHARDS.lock() {
         pending.clear();
+    }
+    if let Ok(mut healed) = SELF_HEALED_MEMBERS.lock() {
+        healed.clear();
     }
     MEMBER_SHARDS.with_mut(|shards| {
         for board in shards.values_mut() {
@@ -325,6 +453,9 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             });
             evict_member_shards(*key.id());
             maybe_upgrade_self_from_shard(params.owner, *key.id());
+            if params.page == 0 {
+                maybe_self_heal_own_membership(params.owner, params.bucket);
+            }
         }
         ContractResponse::NotFound { instance_id } => {
             let now = now_ms();
@@ -355,6 +486,14 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     to_cbor_vec(&params),
                 )
                 .await;
+                if params.page == 0
+                    && !crate::components::app::contract_migration::is_probe_active(
+                        crate::components::app::contract_migration::ContractKind::Member,
+                        instance_id,
+                    )
+                {
+                    maybe_self_heal_own_membership(params.owner, params.bucket);
+                }
             }
         }
         ContractResponse::PutResponse { key } => {

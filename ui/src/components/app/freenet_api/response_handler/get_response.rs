@@ -221,6 +221,7 @@ pub async fn handle_get_response(
                         self_authorized_member: None,
                         invite_chain: vec![],
                         self_member_info: None,
+                        self_avatar: None,
                         spectator: false,
                         owner_hd_index: None,
                         standalone: false,
@@ -803,6 +804,55 @@ pub async fn handle_get_response(
                                     }
                                     if pq_changed {
                                         distributed_secrets = true;
+                                    }
+
+                                    // Auto-populate `owner_display_badge` once for legacy
+                                    // split-owner forums (or after an ownership transfer) so
+                                    // other nodes see the `Owner` badge instead of `Admin`.
+                                    // Never overrides an explicit `Hidden` preference.
+                                    if !board_data.spectator && board_data.is_active_owner() {
+                                        let self_id = MemberId::from(&board_data.self_sk.verifying_key());
+                                        if self_id != board_data.current_owner_id()
+                                            && board_data.board_state.effective_owner_display_badge()
+                                                == fora_core::board_state::configuration::OwnerDisplayBadge::Unset
+                                        {
+                                            let state_before = board_data.board_state.clone();
+                                            let mut next_cfg = state_before
+                                                .configuration
+                                                .configuration
+                                                .clone();
+                                            next_cfg.owner_display_badge =
+                                                fora_core::board_state::configuration::OwnerDisplayBadge::Member(
+                                                    self_id,
+                                                );
+                                            next_cfg.configuration_version =
+                                                next_cfg.configuration_version.saturating_add(1);
+                                            next_cfg.updated_at =
+                                                crate::util::get_current_system_time();
+                                            let authorized =
+                                                fora_core::board_state::configuration::AuthorizedConfigurationV1::new(
+                                                    next_cfg,
+                                                    board_data.owner_key(),
+                                                );
+                                            if board_data
+                                                .board_state
+                                                .apply_delta(
+                                                    &state_before,
+                                                    &params,
+                                                    &Some(ChatBoardStateV1Delta {
+                                                        configuration: Some(authorized),
+                                                        ..Default::default()
+                                                    }),
+                                                )
+                                                .is_ok()
+                                            {
+                                                distributed_secrets = true;
+                                                info!(
+                                                    "Auto-populated owner_display_badge for split-owner board {:?}",
+                                                    MemberId::from(owner_vk)
+                                                );
+                                            }
+                                        }
                                     }
 
                                     let meta_after = (

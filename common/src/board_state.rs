@@ -428,6 +428,40 @@ impl ChatBoardStateV1 {
         Ok(governance_required_algs(&self.required_sig_algs()?))
     }
 
+    /// Effective `OwnerDisplayBadge` for the current ownership epoch.
+    /// Returns `OwnerDisplayBadge::Unset` if ownership was transferred after the
+    /// latest `Configuration` was signed so a previous owner's public badge
+    /// automatically clears upon transfer.
+    pub fn effective_owner_display_badge(&self) -> configuration::OwnerDisplayBadge {
+        let cfg = &self.configuration.configuration;
+        if self.ownership.epoch_at(cfg.updated_at) != self.ownership.current_epoch() {
+            configuration::OwnerDisplayBadge::Unset
+        } else {
+            cfg.owner_display_badge
+        }
+    }
+
+    /// Member profile publicly authorized by the current owner to display the
+    /// `Owner` badge (in addition to `ownership.current_owner(parameters)`).
+    pub fn public_owner_display_member(&self) -> Option<MemberId> {
+        match self.effective_owner_display_badge() {
+            configuration::OwnerDisplayBadge::Member(id) => Some(id),
+            configuration::OwnerDisplayBadge::Unset | configuration::OwnerDisplayBadge::Hidden => {
+                None
+            }
+        }
+    }
+
+    /// True if `member_id` should publicly display the `Owner` badge on this board.
+    pub fn is_public_owner_member(
+        &self,
+        parameters: &ChatBoardParametersV1,
+        member_id: MemberId,
+    ) -> bool {
+        member_id == self.ownership.current_owner(parameters)
+            || self.public_owner_display_member() == Some(member_id)
+    }
+
     /// Strip all sharded/externalized fields so only lightweight root board
     /// governance (`configuration`, `admin`, `ownership`, `bans`, `ban_revocations`,
     /// `roles`, `invites`, `sections`, `upgrade`, `version`, `mode`, `authority_root`)

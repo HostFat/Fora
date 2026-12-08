@@ -988,6 +988,7 @@ fn restore_gap_discovered_owned_board_nonblocking(
                 self_authorized_member: None,
                 invite_chain: Vec::new(),
                 self_member_info: None,
+                self_avatar: None,
                 spectator: false,
                 owner_hd_index: Some(hd_idx),
                 standalone: false,

@@ -1861,5 +1861,7 @@
   "Avatar removed.": "アバターを削除しました。",
   "Member avatar removed.": "メンバーのアバターを削除しました。",
   "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "このフォーラム用に 128×128 WebP（最大 32 KiB）へ自動トリミングされます。変更または削除すると古い画像は Freenet から自動的に削除されます。",
-  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "カスタムアバターはフォーラムオーナーにより無効化されています。ID から生成されたデフォルトのアイデンティコンが表示されます。"
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "カスタムアバターはフォーラムオーナーにより無効化されています。ID から生成されたデフォルトのアイデンティコンが表示されます。",
+  "Show Owner badge on my profile": "自分のプロフィールにオーナーバッジを表示",
+  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "デフォルトで有効です。トピックやメンバー一覧でニックネームの下にオーナーバッジを表示します。オフにすると、オーナー権限をすべて維持したまま他のユーザーには管理者としてのみ表示されます。"
 }

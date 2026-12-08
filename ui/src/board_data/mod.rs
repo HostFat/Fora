@@ -291,6 +291,10 @@ pub struct BoardData {
     /// being pruned for inactivity and re-added.
     #[serde(default)]
     pub self_member_info: Option<AuthorizedMemberInfo>,
+    /// The user's own signed custom avatar entry for this board, stored locally
+    /// so it can be self-healed to `profile-contract` after transient network drops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_avatar: Option<fora_core::board_state::profiles::ProfileAvatarEntryV1>,
     /// A public board opened in read-only mode: this client holds a local
     /// identity that is never published, so the contract grows by nothing.
     #[serde(default)]
@@ -429,6 +433,31 @@ impl BoardData {
         self.board_state
             .ownership
             .current_owner(&self.board_parameters())
+    }
+
+    /// True if `member_id` should publicly display the `Owner` badge on this
+    /// board (either the current root owner key or the split-owner profile
+    /// explicitly designated in `Configuration::owner_display_badge`).
+    ///
+    /// When `owner_display_badge` is `Unset` on a legacy board, the owner's own
+    /// device still recognizes its active profile as Owner until the auto-sync
+    /// publishes `Member(self_id)` to Freenet. When explicitly set to `Hidden`,
+    /// even the owner's own view respects `Hidden` in posts and member lists.
+    pub fn is_public_owner_member(&self, member_id: MemberId) -> bool {
+        let params = self.board_parameters();
+        if self.board_state.is_public_owner_member(&params, member_id) {
+            return true;
+        }
+        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        if !self.spectator
+            && member_id == self_id
+            && self.is_active_owner()
+            && self.board_state.effective_owner_display_badge()
+                == fora_core::board_state::configuration::OwnerDisplayBadge::Unset
+        {
+            return true;
+        }
+        false
     }
 
     pub fn current_owner_key(&self) -> KeySetId {

@@ -1861,5 +1861,7 @@
   "Avatar removed.": "Аватар удалён.",
   "Member avatar removed.": "Аватар участника удалён.",
   "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Автоматически обрезается до 128×128 WebP (макс. 32 КиБ) для этого форума. При замене или удалении старое изображение автоматически удаляется из Freenet.",
-  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Пользовательские аватары отключены владельцем форума. Показываются стандартные идентиконы на основе вашего ID."
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Пользовательские аватары отключены владельцем форума. Показываются стандартные идентиконы на основе вашего ID.",
+  "Show Owner badge on my profile": "Показывать значок Владельца в моём профиле",
+  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "Включено по умолчанию. Показывает значок Владельца под вашим псевдонимом в темах и списке участников. Отключите, чтобы отображаться для других только как Админ, сохраняя все права владельца."
 }

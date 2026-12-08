@@ -224,10 +224,30 @@ pub fn BoardFeatureSwitchesField(
     let avatars_enabled = config.avatars_enabled;
     let edit_history_policy = config.edit_history_policy;
 
+    let split_owner_info = BOARDS.read().map.get(&board_vk).and_then(|board| {
+        if board.spectator || !board.is_active_owner() {
+            return None;
+        }
+        let self_id = fora_core::board_state::member::MemberId::from(&board.self_sk.verifying_key());
+        let is_split = self_id != board.current_owner_id();
+        let effective = board.board_state.effective_owner_display_badge();
+        if !is_split
+            && effective == fora_core::board_state::configuration::OwnerDisplayBadge::Unset
+        {
+            return None;
+        }
+        let shown = !matches!(
+            effective,
+            fora_core::board_state::configuration::OwnerDisplayBadge::Hidden
+        );
+        Some((self_id, shown))
+    });
+
     let cfg_reactions = config.clone();
     let cfg_auto = config.clone();
     let cfg_invites = config.clone();
     let cfg_avatars = config.clone();
+    let cfg_owner_badge = config.clone();
     let cfg_edit_visible = config.clone();
     let cfg_edit_hidden = config.clone();
     let cfg_edit_purged = config;
@@ -315,6 +335,37 @@ pub fn BoardFeatureSwitchesField(
                     span { class: "block text-sm font-medium text-text", {t("Custom user avatars")} }
                     span { class: "block text-xs text-text-muted",
                         {t("Off by default. Lets members upload a small per-forum avatar (auto-cropped to 128×128 WebP, max 32 KiB) stored on Freenet. Turning this off immediately falls back to identicons for everyone.")}
+                    }
+                }
+            }
+            if let Some((owner_self_id, owner_badge_shown)) = split_owner_info {
+                label { class: "flex items-start gap-3 cursor-pointer",
+                    input {
+                        id: "{id_prefix}board-feature-owner-badge",
+                        name: "owner_display_badge",
+                        r#type: "checkbox",
+                        checked: owner_badge_shown,
+                        disabled: !is_owner,
+                        class: "mt-1",
+                        onchange: move |_| {
+                            apply_config_change(board_vk, cfg_owner_badge.clone(), is_owner, |c| {
+                                c.owner_display_badge = if owner_badge_shown {
+                                    fora_core::board_state::configuration::OwnerDisplayBadge::Hidden
+                                } else {
+                                    fora_core::board_state::configuration::OwnerDisplayBadge::Member(
+                                        owner_self_id,
+                                    )
+                                };
+                            });
+                        },
+                    }
+                    div {
+                        span { class: "block text-sm font-medium text-text",
+                            {t("Show Owner badge on my profile")}
+                        }
+                        span { class: "block text-xs text-text-muted",
+                            {t("On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.")}
+                        }
                     }
                 }
             }

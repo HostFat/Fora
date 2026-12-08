@@ -24,6 +24,7 @@ use fora_core::board_state::secret_shards::{
 use fora_core::board_state::ChatBoardStateV1;
 use fora_core::crypto::KeySetId;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{LazyLock, Mutex};
 
 use crate::components::app::{send_client_request, BOARDS};
 #[cfg(not(feature = "no-sync"))]
@@ -75,9 +76,155 @@ pub struct SecretShardBoard {
 pub static SECRET_SHARDS: GlobalSignal<HashMap<ContractInstanceId, SecretShardBoard>> =
     Global::new(HashMap::new);
 
+#[derive(Default, Clone, Copy)]
+struct SecretSelfHealState {
+    in_flight: bool,
+    last_attempt_ms: i64,
+    attempts: u32,
+}
+
+static SELF_HEALED_PQ_KEYS: LazyLock<Mutex<HashMap<(KeySetId, MemberId), SecretSelfHealState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn self_heal_cooldown_ms(attempts: u32) -> i64 {
+    let shift = attempts.saturating_sub(1).min(3);
+    (5_000_i64 << shift).min(60_000)
+}
+
+/// If the current user is a member of a private board (or a board with
+/// restricted categories) whose `secret-contract` bucket `bucket` does not yet
+/// carry their ML-KEM-768 public key, re-broadcast it automatically with
+/// exponential backoff on transient failures.
+pub fn maybe_self_heal_own_pq_key(owner: KeySetId, bucket: u16) {
+    let candidate = {
+        let boards = BOARDS.peek();
+        boards.map.get(&owner).and_then(|board| {
+            if board.spectator || board.is_placeholder_state() {
+                return None;
+            }
+            let has_restricted = board
+                .board_state
+                .sections
+                .sections
+                .iter()
+                .any(|s| !s.section.deleted && !s.section.allowed_roles.is_empty());
+            if !board.is_private() && !has_restricted {
+                return None;
+            }
+            let self_vk = board.self_sk.verifying_key();
+            let self_id = MemberId::from(&self_vk);
+            if secret_shard_bucket(&self_id) != bucket {
+                return None;
+            }
+            let expected_ek = crate::util::pq::kem_public_key(&board.self_sk);
+            let local_entry = board
+                .board_state
+                .pq_secrets
+                .keys
+                .iter()
+                .filter(|k| k.key.member_id == self_id && k.key.ek == expected_ek)
+                .max_by_key(|k| k.key.version)
+                .cloned()
+                .unwrap_or_else(|| {
+                    fora_core::board_state::pq_secrets::AuthorizedPqMemberKey::new(
+                        fora_core::board_state::pq_secrets::PqMemberKey {
+                            member_id: self_id,
+                            ek: expected_ek.clone(),
+                            version: 1,
+                        },
+                        &board.self_sk,
+                    )
+                });
+            let proof =
+                crate::components::app::member_contract::build_member_proof(owner, &self_vk);
+            let transfers = board.board_state.ownership.transfers.clone();
+            Some((self_id, expected_ek, local_entry, proof, transfers))
+        })
+    };
+    let Some((self_id, expected_ek, local_entry, proof, transfers)) = candidate else {
+        return;
+    };
+    let key = secret_shard_key(owner, bucket);
+    let already_in_shard = SECRET_SHARDS.peek().get(key.id()).is_some_and(|shard| {
+        shard
+            .state
+            .pq_member_keys
+            .iter()
+            .any(|k| k.entry.key.member_id == self_id && k.entry.key.ek == expected_ek)
+    });
+    if already_in_shard {
+        if let Ok(mut map) = SELF_HEALED_PQ_KEYS.lock() {
+            map.remove(&(owner, self_id));
+        }
+        return;
+    }
+    let now = now_ms();
+    let should_heal = SELF_HEALED_PQ_KEYS
+        .lock()
+        .map(|mut map| {
+            let st = map.entry((owner, self_id)).or_default();
+            if st.in_flight {
+                return false;
+            }
+            if st.attempts > 0
+                && now.saturating_sub(st.last_attempt_ms) < self_heal_cooldown_ms(st.attempts)
+            {
+                return false;
+            }
+            st.in_flight = true;
+            st.last_attempt_ms = now;
+            st.attempts = st.attempts.saturating_add(1);
+            true
+        })
+        .unwrap_or(false);
+    if !should_heal {
+        return;
+    }
+    let delta = SecretShardDeltaV1 {
+        owner_keys: crate::components::app::member_contract::owner_verifying_keys_for(owner),
+        ownership_transfers: transfers,
+        pq_member_keys: vec![SecretShardPqKeyEntryV1 {
+            entry: local_entry,
+            proof: proof.map(Box::new),
+        }],
+        ..Default::default()
+    };
+    crate::util::safe_spawn_local(async move {
+        let res = publish_secret_shard_delta(owner, bucket, delta).await;
+        if let Ok(mut map) = SELF_HEALED_PQ_KEYS.lock() {
+            if let Some(st) = map.get_mut(&(owner, self_id)) {
+                st.in_flight = false;
+            }
+        }
+        match res {
+            Ok(()) => {
+                dioxus::logger::tracing::info!(
+                    "Self-healed missing own PQ key in secret shard for {owner}"
+                );
+            }
+            Err(err) => {
+                dioxus::logger::tracing::debug!(
+                    "Secret PQ key self-heal skipped/failed for {owner}: {err}"
+                );
+            }
+        }
+    });
+}
+
+/// Called when a legacy migration backward probe for a secret shard finishes
+/// without finding any older generation on Freenet.
+pub fn on_legacy_probe_exhausted(params_bytes: &[u8]) {
+    if let Ok(params) = fora_core::cbor_de::decode_slice::<SecretShardParametersV1>(params_bytes) {
+        maybe_self_heal_own_pq_key(params.owner, params.bucket);
+    }
+}
+
 /// Reset cached sync/subscription flags after a WebSocket disconnect so the
 /// next load/view re-subscribes without discarding cached UI state.
 pub fn reset_sync_state_on_disconnect() {
+    if let Ok(mut healed) = SELF_HEALED_PQ_KEYS.lock() {
+        healed.clear();
+    }
     SECRET_SHARDS.with_mut(|shards| {
         for board in shards.values_mut() {
             board.synced = false;
@@ -235,6 +382,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if let Some((owner, shard_state)) = hydrated {
                 hydrate_board_from_shard(owner, &shard_state);
             }
+            maybe_self_heal_own_pq_key(params.owner, params.bucket);
         }
         ContractResponse::PutResponse { key } => {
             SECRET_SHARDS.with_mut(|shards| {
@@ -366,6 +514,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     to_cbor_vec(&params),
                 )
                 .await;
+                if !crate::components::app::contract_migration::is_probe_active(
+                    crate::components::app::contract_migration::ContractKind::Secret,
+                    instance_id,
+                ) {
+                    maybe_self_heal_own_pq_key(params.owner, params.bucket);
+                }
             }
         }
         _ => {}

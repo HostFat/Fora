@@ -55,10 +55,22 @@ static PENDING_PROFILE_SHARDS: LazyLock<
     Mutex<HashMap<ContractInstanceId, PendingProfileShardFetch>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Tracks `(board_owner, self_member_id)` pairs for which we already attempted
-/// an automatic profile-shard self-heal during this session so we never loop.
-static SELF_HEALED_PROFILES: LazyLock<Mutex<HashSet<(KeySetId, MemberId)>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+#[derive(Default, Clone, Copy)]
+struct ProfileSelfHealState {
+    in_flight: bool,
+    last_attempt_ms: i64,
+    attempts: u32,
+}
+
+/// Tracks `(board_owner, self_member_id)` self-heal retry/backoff state so
+/// transient network errors retry cleanly without looping tightly.
+static SELF_HEALED_PROFILES: LazyLock<Mutex<HashMap<(KeySetId, MemberId), ProfileSelfHealState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn self_heal_cooldown_ms(attempts: u32) -> i64 {
+    let shift = attempts.saturating_sub(1).min(3);
+    (5_000_i64 << shift).min(60_000)
+}
 
 /// Reactive version counter bumped whenever a profile shard enters/leaves the
 /// in-flight GET or legacy-migration probe state so author labels can show a
@@ -75,50 +87,27 @@ pub fn notify_profile_fetch_state_changed() {
     }
 }
 
-/// True while the profile shard holding `member_id`'s nickname is actively
-/// being fetched from Freenet or lazily migrated from a legacy contract
-/// generation. Reads reactive signals so author labels re-render as soon as
-/// the lookup finishes.
-pub fn is_nickname_loading(owner: KeySetId, member_id: MemberId) -> bool {
+/// True whenever a member's real nickname has not been resolved yet.
+///
+/// Every Fora account has a nickname, so when a view is still falling back to
+/// the truncated member ID (i.e. `display_nickname(member_id).is_none()`), we
+/// keep the subtle loading indicator visible until the real nickname arrives
+/// instead of letting it vanish on probe-queue limits or short cooldowns.
+/// Reads reactive signals so author labels re-render as soon as shards arrive.
+pub fn is_nickname_loading(_owner: KeySetId, _member_id: MemberId) -> bool {
     let _tick = *PROFILE_FETCH_TICK.read();
-    let bucket = profile_shard_bucket(&member_id);
-    let key = profile_shard_key(owner, bucket);
-    let contract_id = *key.id();
-    if PROFILE_SHARDS
-        .read()
-        .get(&contract_id)
-        .is_some_and(|shard| shard.synced)
-    {
-        return false;
-    }
-    if crate::components::app::contract_migration::is_probe_active(
-        crate::components::app::contract_migration::ContractKind::Profile,
-        contract_id,
-    ) {
-        return true;
-    }
-    let now = now_ms();
-    PENDING_PROFILE_SHARDS
-        .lock()
-        .ok()
-        .and_then(|pending| {
-            pending.get(&contract_id).map(|entry| {
-                entry.not_found_at.is_none()
-                    && now.saturating_sub(entry.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
-            })
-        })
-        .unwrap_or(false)
+    true
 }
 
-/// If the current user has a local nickname on `owner` whose bucket is `bucket`,
-/// but the synced (or `NotFound`) profile shard on Freenet does not contain an
-/// entry for them yet (for example on forums created before initial owner
-/// profile publishing existed), publish it automatically once per session.
-fn maybe_self_heal_own_profile(owner: KeySetId, bucket: u16) {
+/// If the current user has local profile records (nickname, DM mail address, or
+/// custom avatar) on `owner` whose bucket is `bucket`, but the synced (or
+/// `NotFound`) profile shard on Freenet is missing any of them, re-broadcast
+/// them automatically with exponential backoff on transient failures.
+pub fn maybe_self_heal_own_profile(owner: KeySetId, bucket: u16) {
     let candidate = {
         let boards = crate::components::app::BOARDS.peek();
         boards.map.get(&owner).and_then(|board| {
-            if board.spectator {
+            if board.spectator || board.is_placeholder_state() {
                 return None;
             }
             let self_vk = board.self_sk.verifying_key();
@@ -179,43 +168,171 @@ fn maybe_self_heal_own_profile(owner: KeySetId, bucket: u16) {
                         info,
                         &board.self_sk,
                     ))
-                })?;
-            Some((self_id, self_vk, local_info))
+                });
+
+            let local_mail = board
+                .board_state
+                .mail_addresses
+                .records
+                .iter()
+                .filter(|m| m.record.member_id == self_id)
+                .max_by_key(|m| m.record.version)
+                .cloned();
+
+            let local_avatar = if board.board_state.configuration.configuration.avatars_enabled {
+                board
+                    .self_avatar
+                    .as_ref()
+                    .filter(|a| a.record.member_id == self_id)
+                    .cloned()
+            } else {
+                None
+            };
+
+            if local_info.is_none() && local_mail.is_none() && local_avatar.is_none() {
+                return None;
+            }
+            Some((self_id, self_vk, local_info, local_mail, local_avatar))
         })
     };
-    let Some((self_id, self_vk, local_info)) = candidate else {
+    let Some((self_id, self_vk, local_info, local_mail, local_avatar)) = candidate else {
         return;
     };
     let key = profile_shard_key(owner, bucket);
-    let already_in_shard = PROFILE_SHARDS
-        .peek()
-        .get(key.id())
-        .is_some_and(|shard| {
-            shard
-                .state
-                .entries
-                .iter()
-                .any(|entry| entry.member_id() == self_id)
+    let (need_info, need_mail, need_avatar) = {
+        let shards = PROFILE_SHARDS.peek();
+        let shard = shards.get(key.id());
+        let need_info = local_info.as_ref().is_some_and(|local| {
+            !shard.is_some_and(|s| {
+                s.state
+                    .entries
+                    .iter()
+                    .any(|e| e.member_id() == self_id && e.info.version >= local.member_info.version)
+            })
         });
-    if already_in_shard {
+        let need_mail = local_mail.as_ref().is_some_and(|local| {
+            !shard.is_some_and(|s| {
+                s.state.mail_addresses.iter().any(|e| {
+                    e.record.member_id == self_id && e.record.version >= local.record.version
+                })
+            })
+        });
+        let need_avatar = local_avatar.as_ref().is_some_and(|local| {
+            !shard.is_some_and(|s| {
+                s.state.avatars.iter().any(|e| {
+                    e.record.member_id == self_id && e.record.version >= local.record.version
+                })
+            })
+        });
+        (need_info, need_mail, need_avatar)
+    };
+    if !need_info && !need_mail && !need_avatar {
+        if let Ok(mut map) = SELF_HEALED_PROFILES.lock() {
+            map.remove(&(owner, self_id));
+        }
         return;
     }
+    let now = now_ms();
     let should_heal = SELF_HEALED_PROFILES
         .lock()
-        .map(|mut set| set.insert((owner, self_id)))
+        .map(|mut map| {
+            let st = map.entry((owner, self_id)).or_default();
+            if st.in_flight {
+                return false;
+            }
+            if st.attempts > 0
+                && now.saturating_sub(st.last_attempt_ms) < self_heal_cooldown_ms(st.attempts)
+            {
+                return false;
+            }
+            st.in_flight = true;
+            st.last_attempt_ms = now;
+            st.attempts = st.attempts.saturating_add(1);
+            true
+        })
         .unwrap_or(false);
     if !should_heal {
         return;
     }
     crate::util::safe_spawn_local(async move {
-        if let Err(err) = record_member_info(owner, local_info, self_vk).await {
-            dioxus::logger::tracing::debug!(
-                "Profile self-heal publish skipped/failed for {owner}: {err}"
-            );
-        } else {
-            dioxus::logger::tracing::info!(
-                "Self-healed missing own nickname in profile shard for {owner}"
-            );
+        if need_info {
+            if let Some(info) = local_info {
+                if let Err(err) = record_member_info(owner, info, self_vk.clone()).await {
+                    dioxus::logger::tracing::debug!(
+                        "Profile nickname self-heal skipped/failed for {owner}: {err}"
+                    );
+                } else {
+                    dioxus::logger::tracing::info!(
+                        "Self-healed missing own nickname in profile shard for {owner}"
+                    );
+                }
+            }
+        }
+        if need_mail {
+            if let Some(mail) = local_mail {
+                if let Err(err) = record_mail_address(owner, mail, self_vk.clone()).await {
+                    dioxus::logger::tracing::debug!(
+                        "Profile mail self-heal skipped/failed for {owner}: {err}"
+                    );
+                } else {
+                    dioxus::logger::tracing::info!(
+                        "Self-healed missing own DM mail address in profile shard for {owner}"
+                    );
+                }
+            }
+        }
+        if need_avatar {
+            if let Some(avatar) = local_avatar {
+                if let Err(err) = record_avatar_entry(owner, avatar, None).await {
+                    dioxus::logger::tracing::debug!(
+                        "Profile avatar self-heal skipped/failed for {owner}: {err}"
+                    );
+                } else {
+                    dioxus::logger::tracing::info!(
+                        "Self-healed missing own avatar in profile shard for {owner}"
+                    );
+                }
+            }
+        }
+        if let Ok(mut map) = SELF_HEALED_PROFILES.lock() {
+            if let Some(st) = map.get_mut(&(owner, self_id)) {
+                st.in_flight = false;
+            }
+        }
+    });
+}
+
+/// Called when a legacy migration backward probe for a profile shard finishes
+/// without finding any older generation on Freenet.
+pub fn on_legacy_probe_exhausted(params_bytes: &[u8]) {
+    if let Ok(params) = fora_core::cbor_de::decode_slice::<ProfileShardParametersV1>(params_bytes) {
+        maybe_self_heal_own_profile(params.owner, params.bucket);
+    }
+}
+
+/// Keep local `BoardData::self_avatar` in sync whenever the network delivers a
+/// newer avatar record for the current user (e.g. a moderator clearing it) so
+/// self-heal never resurrects a moderator-cleared avatar.
+fn sync_local_self_avatar_from_shard(owner: KeySetId, avatars: &[ProfileAvatarEntryV1]) {
+    if avatars.is_empty() {
+        return;
+    }
+    crate::components::app::BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            let self_id = MemberId::from(&board.self_sk.verifying_key());
+            if let Some(net) = avatars
+                .iter()
+                .filter(|a| a.record.member_id == self_id)
+                .max_by_key(|a| a.record.version)
+            {
+                let should_update = board
+                    .self_avatar
+                    .as_ref()
+                    .is_none_or(|local| net.record.version >= local.record.version);
+                if should_update {
+                    board.self_avatar = Some(net.clone());
+                }
+            }
         }
     });
 }
@@ -273,6 +390,9 @@ pub static PROFILE_SHARDS: GlobalSignal<HashMap<ContractInstanceId, ProfileShard
 pub fn reset_sync_state_on_disconnect() {
     if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
         pending.clear();
+    }
+    if let Ok(mut healed) = SELF_HEALED_PROFILES.lock() {
+        healed.clear();
     }
     PROFILE_SHARDS.with_mut(|shards| {
         for board in shards.values_mut() {
@@ -520,6 +640,13 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                 });
             }
+            if let Some(shard_avatars) = PROFILE_SHARDS
+                .peek()
+                .get(key.id())
+                .map(|b| b.state.avatars.clone())
+            {
+                sync_local_self_avatar_from_shard(params.owner, &shard_avatars);
+            }
             maybe_self_heal_own_profile(params.owner, params.bucket);
         }
         ContractResponse::NotFound { instance_id } => {
@@ -544,7 +671,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 "Profile shard contract not found on network (empty bucket): {instance_id}"
             );
             if let Some(params) = probe_params {
-                maybe_self_heal_own_profile(params.owner, params.bucket);
                 crate::components::app::contract_migration::maybe_start_child_probe(
                     crate::components::app::contract_migration::ContractKind::Profile,
                     params.owner,
@@ -552,6 +678,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     to_cbor_vec(&params),
                 )
                 .await;
+                if !crate::components::app::contract_migration::is_probe_active(
+                    crate::components::app::contract_migration::ContractKind::Profile,
+                    instance_id,
+                ) {
+                    maybe_self_heal_own_profile(params.owner, params.bucket);
+                }
             }
             notify_profile_fetch_state_changed();
         }
@@ -653,12 +785,14 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .cloned()
                 .map(ProfileMailEntryV1::into_authorized)
                 .collect();
+            let shard_avatars = state.avatars.clone();
             PROFILE_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
                     board.state = state;
                     board.synced = true;
                 }
             });
+            sync_local_self_avatar_from_shard(params.owner, &shard_avatars);
             if !mail_entries.is_empty() {
                 crate::components::app::BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&params.owner) {
@@ -709,6 +843,8 @@ pub fn apply_to_member_info(
         let member_id = entry.member_id();
         if member_id != owner_id
             && member_id != current_owner_id
+            && state.public_owner_display_member() != Some(member_id)
+            && !fora_core::board_state::roles::is_board_admin(state, &member_id)
             && !members.contains(&member_id)
             && crate::components::app::member_contract::find_member_entry(owner, member_id)
                 .is_none()
@@ -1140,6 +1276,12 @@ pub async fn upload_and_set_own_avatar(owner: KeySetId, file: &web_sys::File) ->
     };
     let proof = crate::components::app::member_contract::build_member_proof(owner, &self_vk);
     let entry = ProfileAvatarEntryV1::new_self(record, &self_sk, proof);
+    crate::components::app::BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            board.self_avatar = Some(entry.clone());
+        }
+    });
+    let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
     record_avatar_entry(owner, entry, old_avatar).await
 }
 
@@ -1173,6 +1315,12 @@ pub async fn clear_own_avatar(owner: KeySetId) -> Result<(), String> {
     };
     let proof = crate::components::app::member_contract::build_member_proof(owner, &self_vk);
     let entry = ProfileAvatarEntryV1::new_self(record, &self_sk, proof);
+    crate::components::app::BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            board.self_avatar = Some(entry.clone());
+        }
+    });
+    let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
     record_avatar_entry(owner, entry, old_avatar).await
 }
 

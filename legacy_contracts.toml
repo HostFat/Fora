@@ -190,3 +190,59 @@ version = "V4"
 description = "Add custom per-forum avatars and avatars_enabled flag"
 date = "2026-12-08"
 code_hash = "953d7217cdd49f4f35f949c4b852c1c03ad8a4190c0ef1d5593730d9f4bae906"
+
+[[entry]]
+kind = "board"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "9c563d73153e1cd83f9c06f4c6c5b759a8ff9e97f976c8e84a089d349aa5dcb7"
+
+[[entry]]
+kind = "section"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "44a8434a968423183d838c479a6c6d5dbe59cf20e057bba7e16aa1bb937976ac"
+
+[[entry]]
+kind = "topic"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "97331ec6a916326db274c64f4c3b0b53f3fbad5cea4da79a9f316fe1ddd308c6"
+
+[[entry]]
+kind = "member"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "732180bfb0ceca6df8673868d0117a017a0c1bd38f68efd8a1d5c44fe9d9bcc2"
+
+[[entry]]
+kind = "profile"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "4e1117c0b11b94c3e0085f586a4bf6939907e570e0d371087b58b1c7c02aec2b"
+
+[[entry]]
+kind = "secret"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "dfc1491f471fd6223f0ea26e42db2b9cc7173cc03abce08c4d07148bba820e84"
+
+[[entry]]
+kind = "moderation"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "fcafda025d97089acf7a40c93706308f785730e976ee1e901a6221259840f241"
+
+[[entry]]
+kind = "activity"
+version = "V5"
+description = "Add owner_display_badge to Configuration"
+date = "2026-12-08"
+code_hash = "b45a3b51a60b7b6871969745a69e73778b99c8ca43b55338164cc3ad659cdc17"

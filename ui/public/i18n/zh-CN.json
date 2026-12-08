@@ -1861,5 +1861,7 @@
   "Avatar removed.": "头像已移除。",
   "Member avatar removed.": "已移除成员头像。",
   "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "将自动为本论坛裁剪为 128×128 WebP（最大 32 KiB）。更换或移除时会自动从 Freenet 删除旧图片。",
-  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "论坛所有者已关闭自定义头像。将显示由你的 ID 生成的默认几何头像。"
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "论坛所有者已关闭自定义头像。将显示由你的 ID 生成的默认几何头像。",
+  "Show Owner badge on my profile": "在我的个人资料上显示所有者徽章",
+  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "默认开启。在主题和成员列表中您的昵称下方显示所有者徽章。关闭后，对其他用户仅显示为管理员，同时仍保留完整的所有者权限。"
 }

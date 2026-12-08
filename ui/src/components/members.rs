@@ -375,7 +375,7 @@ pub fn MembersView() -> Element {
 
         let params = ChatBoardParametersV1 { owner: board_owner };
 
-        let ordered_ids = invite_tree_order(owner_id, members);
+        let mut ordered_ids = invite_tree_order(owner_id, members);
 
         // Build sets/maps once (O(N)) instead of rescanning the member list per row.
         let admin_ids: HashSet<MemberId> = board_state
@@ -384,6 +384,29 @@ pub fn MembersView() -> Element {
             .iter()
             .map(|a| a.admin.id())
             .collect();
+
+        // Ensure active admins and any publicly designated split-owner profile
+        // always appear in the Members list even if their `member-contract`
+        // shard has not synced yet.
+        {
+            let mut seen: HashSet<MemberId> = ordered_ids.iter().copied().collect();
+            if let Some(owner_profile) = board_state.public_owner_display_member() {
+                if seen.insert(owner_profile) {
+                    ordered_ids.push(owner_profile);
+                }
+            }
+            let mut missing_admins: Vec<MemberId> = admin_ids
+                .iter()
+                .copied()
+                .filter(|id| !seen.contains(id))
+                .collect();
+            missing_admins.sort();
+            for admin_id in missing_admins {
+                if seen.insert(admin_id) {
+                    ordered_ids.push(admin_id);
+                }
+            }
+        }
         let member_info_ids: HashSet<MemberId> = member_info
             .member_info
             .iter()
@@ -478,8 +501,7 @@ pub fn MembersView() -> Element {
                 .display_nickname(member_id)
                 .unwrap_or_else(|| t("Unknown"));
 
-            let effective_is_owner =
-                is_owner || (member_id == self_member_id && board_data.is_active_owner());
+            let effective_is_owner = board_data.is_public_owner_member(member_id);
 
             let member_display = MemberDisplay {
                 nickname,
@@ -2229,6 +2251,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     self_authorized_member: Some(export.authorized_member),
                     invite_chain: export.invite_chain,
                     self_member_info: export.member_info,
+                    self_avatar: None,
                     spectator: false,
                     owner_hd_index: None,
                     standalone: false,

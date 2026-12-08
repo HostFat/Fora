@@ -1861,5 +1861,7 @@
   "Avatar removed.": "Avatar supprimé.",
   "Member avatar removed.": "Avatar du membre supprimé.",
   "Auto-cropped to 128×128 WebP (max 32 KiB) for this forum. Replacing or removing automatically deletes the old image from Freenet.": "Recadré automatiquement en 128×128 WebP (max 32 Kio) pour ce forum. Le remplacement ou la suppression retire automatiquement l'ancienne image de Freenet.",
-  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Les avatars personnalisés sont désactivés par le propriétaire du forum. Les identicônes par défaut dérivés de votre identifiant sont affichés."
+  "Custom avatars are disabled by the forum owner. Default identicons derived from your ID are shown.": "Les avatars personnalisés sont désactivés par le propriétaire du forum. Les identicônes par défaut dérivés de votre identifiant sont affichés.",
+  "Show Owner badge on my profile": "Afficher le badge Propriétaire sur mon profil",
+  "On by default. Displays the Owner badge under your nickname in topics and the Members list. Turn off to appear only as an Admin to other users while keeping full owner permissions.": "Activé par défaut. Affiche le badge Propriétaire sous votre pseudo dans les sujets et la liste des membres. Désactivez-le pour apparaître uniquement comme Admin aux autres utilisateurs tout en conservant tous les droits de propriétaire."
 }

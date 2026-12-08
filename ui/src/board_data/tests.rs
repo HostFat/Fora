@@ -1672,6 +1672,7 @@ fn test_can_send_message_after_self_sk_update() {
         self_authorized_member: None,
         invite_chain: vec![],
         self_member_info: None,
+        self_avatar: None,
         spectator: false,
         owner_hd_index: None,
         standalone: false,
@@ -1759,6 +1760,7 @@ fn test_capture_self_membership_data_preserves_nickname() {
         self_authorized_member: None,
         invite_chain: vec![],
         self_member_info: None,
+        self_avatar: None,
         spectator: false,
         owner_hd_index: None,
         standalone: false,
@@ -1836,6 +1838,7 @@ fn test_is_awaiting_initial_sync() {
             self_authorized_member: None,
             invite_chain: vec![],
             self_member_info: None,
+            self_avatar: None,
             spectator: false,
             owner_hd_index: None,
             standalone: false,
@@ -2251,4 +2254,53 @@ fn legacy_pre_pq_boards_data_rescues_profiles_on_decode() {
     assert_eq!(decoded.profiles.len(), 1);
     assert_eq!(decoded.profiles[0].name, "Legacy Alice");
     assert_eq!(decoded.profiles[0].signing_key.to_bytes(), seed);
+}
+
+#[test]
+fn test_owner_display_badge_visibility_and_hide() {
+    use fora_core::board_state::configuration::OwnerDisplayBadge;
+
+    let mut boards = empty_boards();
+    let profile_sk = gen_key();
+    let profile = IdentityProfile::new("Ivvor".to_string(), profile_sk.clone());
+    let owner_vk = boards.create_new_board_with_identity(
+        gen_key(),
+        profile,
+        BoardIdentityMode::Same,
+        "Test Forum".to_string(),
+        "Ivvor".to_string(),
+        false,
+    );
+    let board = boards.map.get(&owner_vk).expect("board created").clone();
+    let profile_id = profile_sk.member_id();
+    assert_ne!(profile_id, board.current_owner_id());
+
+    // Default on creation: split-owner profile displays Owner badge publicly.
+    assert_eq!(
+        board.board_state.configuration.configuration.owner_display_badge,
+        OwnerDisplayBadge::Member(profile_id)
+    );
+    assert!(board.is_public_owner_member(profile_id));
+
+    // Another node (spectator/member view without owner_sk) also sees Owner badge!
+    let mut remote_view = board.clone();
+    remote_view.owner_sk = None;
+    remote_view.self_sk = gen_key();
+    remote_view.spectator = true;
+    assert!(remote_view.is_public_owner_member(profile_id));
+
+    // When owner hides the badge, both owner view and remote view hide Owner badge
+    // so the split-owner profile displays as Admin.
+    let mut hidden_board = board.clone();
+    let mut cfg = hidden_board.board_state.configuration.configuration.clone();
+    cfg.owner_display_badge = OwnerDisplayBadge::Hidden;
+    cfg.configuration_version += 1;
+    hidden_board.board_state.configuration =
+        AuthorizedConfigurationV1::new(cfg, hidden_board.owner_key());
+    assert!(!hidden_board.is_public_owner_member(profile_id));
+
+    let mut remote_hidden = hidden_board.clone();
+    remote_hidden.owner_sk = None;
+    remote_hidden.self_sk = gen_key();
+    assert!(!remote_hidden.is_public_owner_member(profile_id));
 }

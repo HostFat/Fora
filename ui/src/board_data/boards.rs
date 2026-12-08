@@ -1224,6 +1224,13 @@ impl Boards {
             open_join_enabled: !is_private,
             min_identity_pow_bits: if !is_private { 16 } else { 0 },
             ghostkey_bypass_min_usd: if !is_private { Some(1) } else { None },
+            owner_display_badge: if has_separate_profile {
+                fora_core::board_state::configuration::OwnerDisplayBadge::Member(
+                    profile_key_id.into(),
+                )
+            } else {
+                fora_core::board_state::configuration::OwnerDisplayBadge::Unset
+            },
             ..Configuration::default()
         };
         board_state.configuration = AuthorizedConfigurationV1::new(config, &owner_sk);
@@ -1322,6 +1329,7 @@ impl Boards {
             self_authorized_member,
             invite_chain: vec![],
             self_member_info: Some(authorized_profile_info),
+            self_avatar: None,
             spectator: false,
             owner_hd_index: None,
             standalone: false,

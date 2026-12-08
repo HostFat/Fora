@@ -134,14 +134,8 @@ pub fn MemberInfoModal() -> Element {
         // Try to find the AuthorizedMember for the given member_id
         let member = members_list.iter().find(|m| m.member.id() == member_id);
 
-        // Determine if the member is the board owner
-        let is_owner = owner_key_signal.as_ref().is_some_and(|k| {
-            board_state
-                .board_state
-                .ownership
-                .current_owner(&ChatBoardParametersV1 { owner: *k })
-                == member_id
-        });
+        // Determine if the member is the board owner (root key or designated split-owner profile)
+        let is_owner = board_state.is_public_owner_member(member_id);
 
         // Determine if the member is an admin
         let is_admin = board_state
@@ -151,8 +145,8 @@ pub fn MemberInfoModal() -> Element {
             .iter()
             .any(|a| a.admin.id() == member_id);
 
-        // Only show error if member isn't found AND isn't the owner
-        if member.is_none() && !is_owner {
+        // Only show error if member isn't found AND isn't the owner or an active admin
+        if member.is_none() && !is_owner && !is_admin {
             error!("Member {member_id} not found in members list and is not owner");
             return rsx! {
                 div {

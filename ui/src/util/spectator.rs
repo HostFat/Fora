@@ -239,6 +239,7 @@ pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
         self_authorized_member: None,
         invite_chain: Vec::new(),
         self_member_info: None,
+        self_avatar: None,
         spectator: true,
         owner_hd_index: None,
         standalone: false,

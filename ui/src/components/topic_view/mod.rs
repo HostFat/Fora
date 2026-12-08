@@ -734,13 +734,61 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         if ids.is_empty() {
             return;
         }
+        let mut unique_ids: Vec<MemberId> = Vec::new();
+        for id in ids {
+            if !unique_ids.contains(&id) {
+                unique_ids.push(id);
+            }
+        }
         crate::util::safe_spawn_local(async move {
             crate::components::app::member_contract::load_member_shards_for(
                 owner,
-                ids.iter().copied(),
+                unique_ids.iter().copied(),
             )
             .await;
-            crate::components::app::profile_contract::load_profile_shards_for(owner, ids).await;
+            crate::components::app::profile_contract::load_profile_shards_for(
+                owner,
+                unique_ids.iter().copied(),
+            )
+            .await;
+
+            // Gentle background retry for any authors whose nickname is still
+            // unresolved (e.g. during V4->V5 migration probe queueing or brief
+            // network delays) while this board remains open.
+            for delay_ms in [6_000_u64, 15_000, 30_000] {
+                crate::util::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let still_on_board = CURRENT_BOARD.peek().owner_key == Some(owner);
+                if !still_on_board {
+                    break;
+                }
+                let missing: Vec<MemberId> = {
+                    let boards = BOARDS.peek();
+                    match boards.map.get(&owner) {
+                        Some(b) => {
+                            let merged = b.clone().with_merged_topics();
+                            unique_ids
+                                .iter()
+                                .copied()
+                                .filter(|id| merged.display_nickname(*id).is_none())
+                                .collect()
+                        }
+                        None => Vec::new(),
+                    }
+                };
+                if missing.is_empty() {
+                    break;
+                }
+                crate::components::app::member_contract::load_member_shards_for(
+                    owner,
+                    missing.iter().copied(),
+                )
+                .await;
+                crate::components::app::profile_contract::load_profile_shards_for(
+                    owner,
+                    missing,
+                )
+                .await;
+            }
         });
     });
 

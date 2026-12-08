@@ -67,10 +67,7 @@ pub(super) fn author_role_badge(
     board: &crate::board_data::BoardData,
     member_id: MemberId,
 ) -> AuthorRoleBadge {
-    let self_id = MemberId::from(&board.self_sk.verifying_key());
-    let is_owner = member_id == board.current_owner_id()
-        || (!board.spectator && member_id == self_id && board.is_active_owner());
-    if is_owner {
+    if board.is_public_owner_member(member_id) {
         return AuthorRoleBadge::Owner;
     }
     if fora_core::board_state::roles::is_board_admin(&board.board_state, &member_id) {
