@@ -140,9 +140,14 @@ pwsh ./deploy-fast.ps1 -SkipContractBuild -PublishContractsContainer
 
 # Full release profile + publish to a second node through an SSH tunnel
 pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ExtraApiPorts 7511
+
+# Frozen immutable snapshot (ephemeral burn-key destroyed immediately after publish; leaves rolling keys untouched)
+pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ImmutableRelease
 ```
 
-Options: `-Version N`, `-SkipCss`, `-SkipContractBuild`, `-PublishContractsContainer`, `-Production`, `-DevBuild`, `-RebuildDelegates`, `-AcceptBlobRekey`, `-UiWasmChunkCount N`, `-ExtraApiPorts <ports>`.
+Options: `-Version N`, `-SkipCss`, `-SkipContractBuild`, `-PublishContractsContainer`, `-Production`, `-DevBuild`, `-RebuildDelegates`, `-AcceptBlobRekey`, `-UiWasmChunkCount N`, `-ExtraApiPorts <ports>`, `-ImmutableRelease`, `-WebContractWasm <path>`.
+
+See **[freefora.org/mirror](https://freefora.org/mirror)** for running a local build from source, hosting a community mirror, or publishing immutable burn-key snapshots.
 
 ### Publish only
 

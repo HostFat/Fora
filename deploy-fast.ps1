@@ -58,6 +58,14 @@ param(
     [int]$UiWasmChunkCount = 3,
     # Force republishing UI WASM chunks even when the compiled UI WASM hash matches cache.
     [switch]$PublishUiChunks,
+    # Publish a frozen, truly immutable snapshot under a brand-new throwaway
+    # Ed25519 key (and ephemeral contracts container unless -InlineAllContracts),
+    # then permanently destroy all ephemeral private keys. Leaves the rolling
+    # web-container keys, version counter, and StateDir completely untouched.
+    [switch]$ImmutableRelease,
+    # Optional explicit path to web.contract.wasm (useful with -ImmutableRelease
+    # on a machine without an existing rolling $StateDir).
+    [string]$WebContractWasm = '',
     [string]$StateDir = $(
         $cfgRoot = if ($env:APPDATA) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
         Join-Path $cfgRoot 'fora'
@@ -202,17 +210,17 @@ $fdev = Ensure-Exe -Path $fdev -Name 'fdev'
 $webContainerTool = Ensure-Exe -Path $webContainerTool -Name 'web-container-tool'
 
 # The signed bundle is published at a path derived from the live contract id.
-$contractWasm = Join-Path $StateDir 'web.contract.wasm'
+$contractWasm = if ($WebContractWasm) { $WebContractWasm } else { Join-Path $StateDir 'web.contract.wasm' }
+$immutableWorkDir = $null
+$immutableKeyFile = $null
 $parameters = Join-Path $StateDir 'webapp.parameters'
 $metadata = Join-Path $StateDir 'webapp.metadata'
 $archive = Join-Path $StateDir 'webapp.bootstrap.tar.xz'
 $state = Join-Path $StateDir 'webapp.state'
 $versionFile = Join-Path $StateDir 'version'
 
-foreach ($file in @($contractWasm, $parameters)) {
-    if (-not (Test-Path $file)) {
-        throw "Missing $file. Run deploy-tool initial-web-deploy first."
-    }
+if (-not (Test-Path $contractWasm)) {
+    throw "Missing $contractWasm. Run deploy-tool initial-web-deploy once or pass -WebContractWasm."
 }
 
 $projectId = 'fora'
@@ -223,27 +231,66 @@ if (Test-Path $deployToml) {
     if ($match) { $projectId = $match.Matches[0].Groups[1].Value }
 }
 
-$savedVersion = 0
-if (Test-Path $versionFile) {
-    $savedVersion = [int]((Get-Content $versionFile -Raw).Trim())
-}
-$chosenVersion = [Math]::Max($savedVersion, $Version)
-if ($chosenVersion -le 0) {
-    throw "Version file is missing or invalid. Pass -Version."
-}
-
 $buildProfile = if ($Production) { "release" } elseif ($DevBuild) { "wasm-dev" } else { "release-fast" }
+$savedVersion = 0
 
-$contractId = (& $fdev get-contract-id --code $contractWasm --parameters $parameters).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $contractId) {
-    throw "fdev get-contract-id failed (exit $LASTEXITCODE) or returned an empty contract id."
+if ($ImmutableRelease) {
+    $chosenVersion = if ($Version -gt 0) { $Version } else { 1 }
+    $immutableWorkDir = Join-Path $tempDir ("fora-immutable-" + [Guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force $immutableWorkDir | Out-Null
+        $immutableKeyFile = Join-Path $immutableWorkDir 'web-container-keys.toml'
+        $parameters = Join-Path $immutableWorkDir 'webapp.parameters'
+        $metadata = Join-Path $immutableWorkDir 'webapp.metadata'
+        $archive = Join-Path $immutableWorkDir 'webapp.bootstrap.tar.xz'
+        $state = Join-Path $immutableWorkDir 'webapp.state'
+        Copy-Item $contractWasm (Join-Path $immutableWorkDir 'web.contract.wasm') -Force
+
+        # Generate a single-use Ed25519 keypair and derive its contract ID BEFORE
+        # `dx build` so `--base-path /v1/contract/web/<ID>/` matches the final ID.
+        & $webContainerTool generate --output $immutableKeyFile
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for immutable release." }
+        $probeDir = Join-Path $immutableWorkDir 'probe'
+        $probeArchive = Join-Path $immutableWorkDir 'probe.tar.xz'
+        $probeMeta = Join-Path $immutableWorkDir 'probe.metadata'
+        New-Item -ItemType Directory -Force $probeDir | Out-Null
+        Set-Content -Path (Join-Path $probeDir 'index.html') -Value '<!doctype html>' -NoNewline -Encoding utf8
+        New-TarXzArchive -SourceDir $probeDir -ArchivePath $probeArchive -CompressionLevel 1
+        & $webContainerTool sign --key-file $immutableKeyFile --input $probeArchive --output $probeMeta --parameters $parameters --version $chosenVersion
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign (parameter derivation) failed for immutable release." }
+        Remove-Item $probeDir, $probeArchive, $probeMeta -Recurse -Force -ErrorAction SilentlyContinue
+
+        $contractId = (& $fdev get-contract-id --code $contractWasm --parameters $parameters).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $contractId) {
+            throw "fdev get-contract-id failed for immutable release (exit $LASTEXITCODE)."
+        }
+        Write-Host "Publishing IMMUTABLE release (version $chosenVersion, ephemeral burn-key) to $contractId"
+        Write-Host "  target dir: $TargetDir"
+    } catch {
+        Remove-Item $immutableWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+} else {
+    if (-not (Test-Path $parameters)) {
+        throw "Missing $parameters. Run deploy-tool initial-web-deploy first."
+    }
+    if (Test-Path $versionFile) {
+        $savedVersion = [int]((Get-Content $versionFile -Raw).Trim())
+    }
+    $chosenVersion = [Math]::Max($savedVersion, $Version)
+    if ($chosenVersion -le 0) {
+        throw "Version file is missing or invalid. Pass -Version."
+    }
+    $contractId = (& $fdev get-contract-id --code $contractWasm --parameters $parameters).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $contractId) {
+        throw "fdev get-contract-id failed (exit $LASTEXITCODE) or returned an empty contract id."
+    }
+    Write-Host "Deploying version $chosenVersion to $contractId"
+    Write-Host "  target dir: $TargetDir"
 }
-
-Write-Host "Deploying version $chosenVersion to $contractId"
-Write-Host "  target dir: $TargetDir"
 
 # Skip the whole build and publish when nothing changed since the last bundle for the requested profile.
-if ($SkipIfUnchanged -and ($Version -le 0 -or $Version -le $savedVersion)) {
+if (-not $ImmutableRelease -and $SkipIfUnchanged -and ($Version -le 0 -or $Version -le $savedVersion)) {
     $bundleIndex = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
         Where-Object {
             $_.FullName -match "[\\/]$buildProfile[\\/]web[\\/]public$" -and
@@ -388,7 +435,9 @@ if (-not $SkipContractBuild) {
 $delegateWasmNames = @('fora_delegate.wasm', 'fora_dm_delegate.wasm')
 $contractsContractId = ''
 if (-not $InlineAllContracts) {
-    if (-not $ContractsStateDir) {
+    if ($ImmutableRelease) {
+        $ContractsStateDir = Join-Path $immutableWorkDir 'contracts-container'
+    } elseif (-not $ContractsStateDir) {
         $ContractsStateDir = Join-Path $StateDir 'contracts-container'
     }
     New-Item -ItemType Directory -Force $ContractsStateDir | Out-Null
@@ -428,7 +477,8 @@ if (-not $InlineAllContracts) {
         ''
     }
 
-    $needsContractsPublish = $PublishContractsContainer -or
+    $needsContractsPublish = $ImmutableRelease -or
+        $PublishContractsContainer -or
         (-not (Test-Path $contractsParams)) -or
         (-not (Test-Path $contractsState)) -or
         ($contractsFingerprint.Trim() -ne $savedFingerprint)
@@ -592,6 +642,10 @@ Set-Content -Path (Join-Path $publicDir.FullName 'version.txt') -Value "$chosenV
 # intact for incremental checks or switching between chunked and inline modes.
 $uiArchiveSourceDir = $publicDir.FullName
 $uiStageDir = $null
+$uiWasmSha256 = ''
+if ($currentWasm -and (Test-Path (Join-Path $assetsDir $currentWasm))) {
+    $uiWasmSha256 = (Get-FileHash -Path (Join-Path $assetsDir $currentWasm) -Algorithm SHA256).Hash.ToLowerInvariant()
+}
 if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $currentWasm) {
     $currentWasmPath = Join-Path $assetsDir $currentWasm
     if (-not (Test-Path $currentWasmPath)) {
@@ -600,13 +654,13 @@ if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $curren
 
     $wasmBytes = [IO.File]::ReadAllBytes($currentWasmPath)
     $wasmTotalBytes = $wasmBytes.Length
-    $wasmSha256 = (Get-FileHash -Path $currentWasmPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $chunksCacheDir = Join-Path $StateDir 'ui-wasm-chunks'
+    $wasmSha256 = $uiWasmSha256
+    $chunksCacheDir = if ($ImmutableRelease) { Join-Path $immutableWorkDir 'ui-wasm-chunks' } else { Join-Path $StateDir 'ui-wasm-chunks' }
     $chunksManifestPath = Join-Path $chunksCacheDir 'manifest.json'
     New-Item -ItemType Directory -Force $chunksCacheDir | Out-Null
 
     $chunkMetaList = $null
-    if (-not $PublishUiChunks -and (Test-Path $chunksManifestPath)) {
+    if (-not $ImmutableRelease -and -not $PublishUiChunks -and (Test-Path $chunksManifestPath)) {
         try {
             $cached = Get-Content $chunksManifestPath -Raw | ConvertFrom-Json
             if ($cached.wasm_sha256 -eq $wasmSha256 -and
@@ -727,26 +781,61 @@ $mainArchiveSize = (Get-Item $archive).Length
 Write-Host ("Main UI archive: {0:n2} MiB (xz -{1})" -f ($mainArchiveSize / 1MB), $compressionLevel)
 
 Write-Host "Signing web container..."
-$env:PROJECT_ID = $projectId
-& $webContainerTool sign --input $archive --output $metadata --parameters $parameters --version $chosenVersion
-if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed." }
+if ($ImmutableRelease) {
+    & $webContainerTool sign --key-file $immutableKeyFile --input $archive --output $metadata --parameters $parameters --version $chosenVersion
+    if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for immutable release." }
+    $verifiedId = (& $fdev get-contract-id --code $contractWasm --parameters $parameters).Trim()
+    if ($verifiedId -ne $contractId) {
+        throw "Immutable contract ID mismatch: expected $contractId, got $verifiedId."
+    }
+} else {
+    $env:PROJECT_ID = $projectId
+    & $webContainerTool sign --input $archive --output $metadata --parameters $parameters --version $chosenVersion
+    if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed." }
+}
 
 Write-WebContainerState -MetadataPath $metadata -ArchivePath $archive -StatePath $state
 
-# Match deploy-tool: reserve the version even if the publish below fails.
-Set-Content -Path $versionFile -Value ($chosenVersion + 1)
+$publishDir = if ($ImmutableRelease) { $immutableWorkDir } else { $StateDir }
+if (-not $ImmutableRelease) {
+    # Match deploy-tool: reserve the version even if the publish below fails.
+    Set-Content -Path $versionFile -Value ($chosenVersion + 1)
+}
 
 Write-Host "Publishing..."
-& (Join-Path $repoRoot 'publish-only.ps1') -StateDir $StateDir -Fdev $fdev
+& (Join-Path $repoRoot 'publish-only.ps1') -StateDir $publishDir -Fdev $fdev
 
 foreach ($apiPort in $ExtraApiPorts) {
     if ($apiPort -le 0) { continue }
     Write-Host "Publishing to API port $apiPort..."
-    & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $StateDir -Fdev $fdev -ApiPort $apiPort
+    & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $publishDir -Fdev $fdev -ApiPort $apiPort
 }
 
-Write-Host "Deployed version $chosenVersion."
+if ($ImmutableRelease) {
+    Write-Host ""
+    Write-Host "=== IMMUTABLE RELEASE PUBLISHED (EPHEMERAL PRIVATE KEYS WILL NOW BE DESTROYED) ==="
+    Write-Host "  Contract ID:    $contractId"
+    Write-Host "  Open URL:       https://freenet.org/open/#$contractId/"
+    Write-Host "  Local Node URL: http://127.0.0.1:7509/v1/contract/web/$contractId/"
+    Write-Host "  Gateway URL:    https://web.freenet.org/v1/contract/web/$contractId/"
+    if ($contractsContractId) {
+        Write-Host "  Contracts ID:   $contractsContractId (immutable burn-key)"
+    } else {
+        Write-Host "  Contracts ID:   inline (all 15 WASMs bundled)"
+    }
+    if ($uiWasmSha256) {
+        Write-Host "  UI WASM SHA256: $uiWasmSha256"
+    }
+    Write-Host "  Version:        $chosenVersion (rolling StateDir untouched)"
+    Write-Host "================================================================================="
+} else {
+    Write-Host "Deployed version $chosenVersion."
+}
 } finally {
+    if ($immutableWorkDir -and (Test-Path $immutableWorkDir)) {
+        Remove-Item $immutableWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "Destroyed ephemeral immutable release keys & staging directory."
+    }
     if ($null -eq $prevCargoTargetDir) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevCargoTargetDir }
     if ($null -eq $prevWebContainerVersion) { Remove-Item Env:WEB_CONTAINER_VERSION -ErrorAction SilentlyContinue } else { $env:WEB_CONTAINER_VERSION = $prevWebContainerVersion }
     if ($null -eq $prevContractsWebContainerId) { Remove-Item Env:CONTRACTS_WEB_CONTAINER_ID -ErrorAction SilentlyContinue } else { $env:CONTRACTS_WEB_CONTAINER_ID = $prevContractsWebContainerId }
