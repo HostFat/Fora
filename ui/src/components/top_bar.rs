@@ -291,24 +291,26 @@ pub fn TopBar() -> Element {
                             },
                             Ld { icon: LdHome, size: 16, class: tab_icon_class(board_active) }
                         }
-                        // Direct messages
-                        button {
-                            r#type: "button",
-                            title: t("Messages"),
-                            aria_label: t("Messages"),
-                            class: tab_class(messages_active),
-                            onclick: move |ev: MouseEvent| {
-                                ev.prevent_default();
-                                if let Some(win) = web_sys::window() {
-                                    let _ = win.location().set_hash(&nav_messages);
-                                }
-                            },
-                            span { class: "relative inline-flex items-center",
-                                Ld { icon: LdMessageSquare, size: 16, class: tab_icon_class(messages_active) }
-                                if unread_dms > 0 {
-                                    span {
-                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
-                                        "{unread_dms}"
+                        // Direct messages (hidden in read-only spectator mode)
+                        if !board_data.spectator {
+                            button {
+                                r#type: "button",
+                                title: t("Messages"),
+                                aria_label: t("Messages"),
+                                class: tab_class(messages_active),
+                                onclick: move |ev: MouseEvent| {
+                                    ev.prevent_default();
+                                    if let Some(win) = web_sys::window() {
+                                        let _ = win.location().set_hash(&nav_messages);
+                                    }
+                                },
+                                span { class: "relative inline-flex items-center",
+                                    Ld { icon: LdMessageSquare, size: 16, class: tab_icon_class(messages_active) }
+                                    if unread_dms > 0 {
+                                        span {
+                                            class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
+                                            "{unread_dms}"
+                                        }
                                     }
                                 }
                             }

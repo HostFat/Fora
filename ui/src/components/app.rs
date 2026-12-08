@@ -169,44 +169,109 @@ pub enum Route {
 /// Preferred reading width for board pages and topic threads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadingWidth {
-    /// Classic forum full-bleed width (~96-98% of viewport, like SMF/Bitcointalk).
-    Full,
-    /// Wide centered container (max 1440px).
-    Wide,
-    /// Compact centered column (max 896px).
+    /// Automatic responsive width: fluid 100% up to 1800px (default).
+    Auto,
+    /// Compact centered column (max 960px).
     Compact,
+    /// Medium centered container (max 1280px).
+    Medium,
+    /// Wide centered container (max 1536px).
+    Wide,
+    /// Full viewport width (100%, no max-width cap).
+    Full,
+    /// User-defined custom width in pixels (clamped to 640..=2400).
+    Custom(u16),
 }
 
 impl ReadingWidth {
-    #[allow(dead_code)]
-    pub fn next(self) -> Self {
+    pub const MIN_CUSTOM_PX: u16 = 640;
+    pub const MAX_CUSTOM_PX: u16 = 2400;
+
+    pub const PRESETS: [Self; 5] = [
+        Self::Auto,
+        Self::Compact,
+        Self::Medium,
+        Self::Wide,
+        Self::Full,
+    ];
+
+    pub fn custom(px: u16) -> Self {
+        Self::Custom(px.clamp(Self::MIN_CUSTOM_PX, Self::MAX_CUSTOM_PX))
+    }
+
+    pub fn parse_custom_px(input: &str) -> Option<u16> {
+        let trimmed = input.trim().trim_end_matches("px").trim();
+        let px = trimmed.parse::<u16>().ok()?;
+        Some(px.clamp(Self::MIN_CUSTOM_PX, Self::MAX_CUSTOM_PX))
+    }
+
+    /// CSS value assigned to `--fora-container-max-w`.
+    pub fn css_max_width(self) -> String {
         match self {
-            Self::Full => Self::Wide,
-            Self::Wide => Self::Compact,
-            Self::Compact => Self::Full,
+            Self::Auto => "1800px".to_string(),
+            Self::Compact => "960px".to_string(),
+            Self::Medium => "1280px".to_string(),
+            Self::Wide => "1536px".to_string(),
+            Self::Full => "100%".to_string(),
+            Self::Custom(px) => format!("{}px", px.clamp(Self::MIN_CUSTOM_PX, Self::MAX_CUSTOM_PX)),
         }
     }
 
-    /// Automatic responsive container width: fluid 100% on mobile/tablet/laptop
-    /// and centered up to 1800px on large/ultrawide monitors.
-    pub fn container_class(self) -> &'static str {
-        let _ = self;
-        "w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6"
+    /// Compact label for buttons/pills.
+    pub fn short_label(self) -> String {
+        match self {
+            Self::Auto => t("Auto"),
+            Self::Compact => "960px".to_string(),
+            Self::Medium => "1280px".to_string(),
+            Self::Wide => "1536px".to_string(),
+            Self::Full => "100%".to_string(),
+            Self::Custom(px) => format!("{}px", px.clamp(Self::MIN_CUSTOM_PX, Self::MAX_CUSTOM_PX)),
+        }
     }
 
-    fn storage_value(self) -> &'static str {
+    /// Descriptive label shown inside preset menus.
+    pub fn preset_label(self) -> String {
         match self {
-            Self::Full => "full",
-            Self::Wide => "wide",
-            Self::Compact => "compact",
+            Self::Auto => t("Auto (up to 1800px)"),
+            Self::Compact => t("Compact (960px)"),
+            Self::Medium => t("Medium (1280px)"),
+            Self::Wide => t("Wide (1536px)"),
+            Self::Full => t("Full (100%)"),
+            Self::Custom(px) => format!("{}px", px.clamp(Self::MIN_CUSTOM_PX, Self::MAX_CUSTOM_PX)),
+        }
+    }
+
+    /// Responsive container width driven by `--fora-container-max-w`.
+    pub fn container_class(self) -> &'static str {
+        let _ = self;
+        "w-full fora-container mx-auto px-2 sm:px-4 lg:px-6"
+    }
+
+    pub fn storage_value(self) -> String {
+        match self {
+            Self::Auto => "auto".to_string(),
+            Self::Compact => "compact".to_string(),
+            Self::Medium => "medium".to_string(),
+            Self::Wide => "wide".to_string(),
+            Self::Full => "100%".to_string(),
+            Self::Custom(px) => format!("px:{}", px.clamp(Self::MIN_CUSTOM_PX, Self::MAX_CUSTOM_PX)),
         }
     }
 
     pub fn from_storage_value(val: &str) -> Self {
-        match val {
-            "wide" => Self::Wide,
+        let trimmed = val.trim();
+        if let Some(rest) = trimmed.strip_prefix("px:") {
+            if let Ok(px) = rest.parse::<u16>() {
+                return Self::custom(px);
+            }
+        }
+        match trimmed {
             "compact" => Self::Compact,
-            _ => Self::Full,
+            "medium" => Self::Medium,
+            "wide" => Self::Wide,
+            "100%" | "full-bleed" => Self::Full,
+            // Legacy `"full"` was the untouched default before custom widths existed.
+            "auto" | "full" | _ => Self::Auto,
         }
     }
 }
@@ -221,14 +286,14 @@ fn load_reading_width() -> ReadingWidth {
             return ReadingWidth::from_storage_value(&val);
         }
     }
-    ReadingWidth::Full
+    ReadingWidth::Auto
 }
 
 fn save_reading_width_to_local_storage(width: ReadingWidth) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item("fora-reading-width", width.storage_value());
+            let _ = storage.set_item("fora-reading-width", &width.storage_value());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -237,7 +302,6 @@ fn save_reading_width_to_local_storage(width: ReadingWidth) {
     }
 }
 
-#[allow(dead_code)]
 pub fn set_reading_width(width: ReadingWidth) {
     *READING_WIDTH.write() = width;
     save_reading_width_to_local_storage(width);
@@ -1025,7 +1089,7 @@ impl UiPrefsSnapshot {
     #[cfg_attr(feature = "no-sync", allow(dead_code))]
     fn is_all_default(&self) -> bool {
         self.theme == AppTheme::D1
-            && self.reading_width == ReadingWidth::Full
+            && self.reading_width == ReadingWidth::Auto
             && self.topics_per_page == 20
             && self.replies_per_page == 20
             && self.share_directory_activity
@@ -1044,7 +1108,7 @@ impl UiPrefsSnapshot {
     fn to_persisted(&self) -> PersistedUiPrefs {
         PersistedUiPrefs {
             theme: Some(self.theme.code().to_string()),
-            reading_width: Some(self.reading_width.storage_value().to_string()),
+            reading_width: Some(self.reading_width.storage_value()),
             topics_per_page: Some(self.topics_per_page),
             replies_per_page: Some(self.replies_per_page),
             share_directory_activity: Some(self.share_directory_activity),
@@ -2278,7 +2342,16 @@ pub fn App() -> Element {
     });
 
     let active_theme = *APP_THEME.read();
+    let active_width = *READING_WIDTH.read();
+    let active_width_css = active_width.css_max_width();
     let is_sidebar_mode = *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
+    let viewing_spectator_board = CURRENT_BOARD.read().owner_key.is_some_and(|key| {
+        BOARDS
+            .read()
+            .map
+            .get(&key)
+            .is_some_and(|board| board.spectator)
+    });
 
     rsx! {
         // Favicon
@@ -2290,6 +2363,7 @@ pub fn App() -> Element {
         div {
             class: "flex flex-row bg-bg overflow-hidden app-root",
             "data-theme": "{active_theme.code()}",
+            style: "--fora-container-max-w: {active_width_css};",
             if is_sidebar_mode {
                 crate::components::board_list::BoardSidebar {}
             }
@@ -2300,11 +2374,11 @@ pub fn App() -> Element {
                 TopBar {}
                 crate::components::system_notifications::SystemNotificationsBridge {}
                 if *TEST_VIEW_MEMBER.read() {
-                    div { class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-3 bg-sky-500/10 border-y border-sky-500/30 px-4 py-1 text-center text-xs text-sky-200",
+                    div { class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-3 bg-sky-500/15 border-y border-sky-500/40 px-4 py-1 text-center text-xs text-info-fg",
                         span { {t("Member preview: owner and admin controls are hidden in this tab.")} }
                         button {
                             r#type: "button",
-                            class: "underline hover:text-white",
+                            class: "underline font-medium hover:opacity-80",
                             onclick: move |_| *TEST_VIEW_MEMBER.write() = false,
                             {t("Exit preview")}
                         }
@@ -2314,14 +2388,14 @@ pub fn App() -> Element {
                 // local delegate secrets are read-only until KEK is restored/reset.
                 if KEK_DEGRADED_NOTICE.read().is_some() && !*KEK_DEGRADED_DISMISSED.read() {
                     div {
-                        class: "flex-shrink-0 flex items-center justify-center gap-2 bg-red-500/15 border-y border-red-500/40 px-3 py-1.5 text-center text-xs text-red-200",
+                        class: "flex-shrink-0 flex items-center justify-center gap-2 bg-error-bg border-y border-red-500/45 px-3 py-1.5 text-center text-xs text-danger-fg",
                         role: "alert",
                         span {
                             {t("Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).")}
                         }
                         button {
                             r#type: "button",
-                            class: "px-1.5 text-red-200/80 hover:text-red-100 rounded flex-shrink-0",
+                            class: "px-1.5 text-danger-fg/80 hover:text-danger-fg rounded flex-shrink-0",
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
                             onclick: move |_| *KEK_DEGRADED_DISMISSED.write() = true,
@@ -2335,14 +2409,14 @@ pub fn App() -> Element {
                     && !*GATEWAY_BANNER_DISMISSED.read()
                 {
                     div {
-                        class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-2 bg-sky-500/10 border-y border-sky-500/35 px-3 py-1 text-center text-[11px] text-sky-200",
+                        class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-2 bg-sky-500/15 border-y border-sky-500/40 px-3 py-1 text-center text-[11px] text-info-fg",
                         role: "status",
                         span {
                             {t("Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.")}
                         }
                         button {
                             r#type: "button",
-                            class: "px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-100 font-medium transition-colors flex-shrink-0",
+                            class: "px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/50 text-info-fg font-medium transition-colors flex-shrink-0",
                             onclick: move |_| {
                                 crate::components::device_drawer::open(
                                     crate::components::device_drawer::DeviceTab::Identities,
@@ -2352,7 +2426,7 @@ pub fn App() -> Element {
                         }
                         button {
                             r#type: "button",
-                            class: "px-1.5 text-sky-200/80 hover:text-sky-100 rounded flex-shrink-0",
+                            class: "px-1.5 text-info-fg/80 hover:text-info-fg rounded flex-shrink-0",
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
                             onclick: move |_| *GATEWAY_BANNER_DISMISSED.write() = true,
@@ -2361,16 +2435,18 @@ pub fn App() -> Element {
                     }
                 }
                 // 24-word recovery phrase reminder: shown only once the user has
-                // created an identity on this device, and permanently hidden once dismissed.
+                // created an identity on this device, hidden while browsing in
+                // read-only spectator preview, and permanently hidden once dismissed.
                 if !*WIP_BANNER_DISMISSED.read()
+                    && !viewing_spectator_board
                     && (crate::util::hd_wallet::HD_STORE.read().is_some()
                         || BOARDS.read().map.values().any(|b| !b.spectator))
                 {
-                    div { class: "flex-shrink-0 flex items-center justify-center gap-2 flex-wrap bg-amber-500/10 border-y border-amber-500/30 px-3 py-1 text-center text-[11px] text-amber-200",
+                    div { class: "flex-shrink-0 flex items-center justify-center gap-2 flex-wrap bg-warning-bg border-y border-amber-500/45 px-2.5 sm:px-3 py-1 text-center text-[11px] text-warn-fg",
                         span { {t("Save your 24-word recovery phrase so you never lose access to your identities.")} }
                         button {
                             r#type: "button",
-                            class: "px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 font-medium transition-colors",
+                            class: "px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-warn-fg font-medium transition-colors",
                             onclick: move |_| {
                                 crate::components::device_drawer::open(
                                     crate::components::device_drawer::DeviceTab::Identities,
@@ -2380,7 +2456,7 @@ pub fn App() -> Element {
                         }
                         button {
                             r#type: "button",
-                            class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
+                            class: "px-1.5 text-warn-fg/80 hover:text-warn-fg rounded",
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
                             onclick: move |_| dismiss_backup_banner(),
@@ -2418,7 +2494,13 @@ pub fn App() -> Element {
 pub fn AppFooter() -> Element {
     let mut open = use_signal(|| false);
     let mut lang_open = use_signal(|| false);
+    let mut width_open = use_signal(|| false);
+    let mut custom_width_input = use_signal(|| match *READING_WIDTH.peek() {
+        ReadingWidth::Custom(px) => px.to_string(),
+        _ => "1200".to_string(),
+    });
     let current = *APP_THEME.read();
+    let current_width = *READING_WIDTH.read();
     let is_dark = current.is_dark();
     let current_lang_pref = *crate::i18n::LANGUAGE_PREF.read();
     let resolved_locale = current_lang_pref.resolve();
@@ -2653,6 +2735,7 @@ pub fn AppFooter() -> Element {
                                     open.set(next);
                                     if next {
                                         lang_open.set(false);
+                                        width_open.set(false);
                                     }
                                 },
                                 // Mobile: show only the two theme color swatches (bg + accent).
@@ -2751,6 +2834,7 @@ pub fn AppFooter() -> Element {
                             lang_open.set(next);
                             if next {
                                 open.set(false);
+                                width_open.set(false);
                             }
                         },
                         crate::components::icons::Ld {
@@ -2759,6 +2843,124 @@ pub fn AppFooter() -> Element {
                             class: "text-accent",
                         }
                         span { "{resolved_locale.code()}" }
+                    }
+                }
+                // Desktop-only reading width selector (hidden on mobile; also available in This Device drawer).
+                span { class: "hidden md:inline text-border", "–" }
+                div { class: "hidden md:inline-block relative",
+                    if *width_open.read() {
+                        div {
+                            class: "fixed inset-0 z-40",
+                            onclick: move |_| width_open.set(false),
+                        }
+                        div {
+                            class: "fixed left-1/2 -translate-x-1/2 bottom-12 z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-panel shadow-2xl p-2.5 space-y-2 text-xs text-start",
+                            onclick: move |evt| evt.stop_propagation(),
+                            div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
+                                {t("Reading width")}
+                            }
+                            div { class: "space-y-1",
+                                for preset in ReadingWidth::PRESETS {
+                                    {
+                                        let selected = preset == current_width;
+                                        rsx! {
+                                            button {
+                                                key: "{preset.storage_value()}",
+                                                r#type: "button",
+                                                class: if selected {
+                                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-start"
+                                                } else {
+                                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-start transition-colors"
+                                                },
+                                                onclick: move |_| {
+                                                    set_reading_width(preset);
+                                                    width_open.set(false);
+                                                },
+                                                span { class: "truncate", "{preset.preset_label()}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "border-t border-border pt-2 space-y-1.5",
+                                label {
+                                    class: "block px-1 text-[11px] font-medium text-text-muted",
+                                    r#for: "footer-custom-width-input",
+                                    {t("Custom width (px)")}
+                                }
+                                div { class: "flex items-center gap-1.5",
+                                    input {
+                                        id: "footer-custom-width-input",
+                                        name: "custom-width-px",
+                                        r#type: "number",
+                                        min: "{ReadingWidth::MIN_CUSTOM_PX}",
+                                        max: "{ReadingWidth::MAX_CUSTOM_PX}",
+                                        step: "20",
+                                        class: "flex-1 min-w-0 px-2 py-1 rounded-lg bg-surface border border-border text-xs text-text focus:outline-none focus:border-accent",
+                                        placeholder: "1200",
+                                        value: "{custom_width_input}",
+                                        oninput: move |evt| custom_width_input.set(evt.value()),
+                                        onkeydown: move |evt| {
+                                            if evt.key() == Key::Enter {
+                                                let raw = custom_width_input.peek().clone();
+                                                if let Some(px) = ReadingWidth::parse_custom_px(&raw) {
+                                                    custom_width_input.set(px.to_string());
+                                                    set_reading_width(ReadingWidth::custom(px));
+                                                    width_open.set(false);
+                                                }
+                                            }
+                                        },
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors flex-shrink-0",
+                                        onclick: move |_| {
+                                            let raw = custom_width_input.peek().clone();
+                                            if let Some(px) = ReadingWidth::parse_custom_px(&raw) {
+                                                custom_width_input.set(px.to_string());
+                                                set_reading_width(ReadingWidth::custom(px));
+                                                width_open.set(false);
+                                            }
+                                        },
+                                        {t("Apply")}
+                                    }
+                                }
+                                p { class: "px-1 text-[10px] text-text-muted",
+                                    {tf("Range: {min}–{max} px", &[
+                                        ("min", &ReadingWidth::MIN_CUSTOM_PX.to_string()),
+                                        ("max", &ReadingWidth::MAX_CUSTOM_PX.to_string()),
+                                    ])}
+                                }
+                            }
+                        }
+                    }
+                    {
+                        let width_title = format!("{} ({})", t("Reading width"), current_width.short_label());
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                                title: "{width_title}",
+                                aria_label: "{width_title}",
+                                onclick: move |_| {
+                                    let next = !*width_open.peek();
+                                    if next {
+                                        if let ReadingWidth::Custom(px) = *READING_WIDTH.peek() {
+                                            custom_width_input.set(px.to_string());
+                                        }
+                                        open.set(false);
+                                        lang_open.set(false);
+                                    }
+                                    width_open.set(next);
+                                },
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdColumns2,
+                                    size: 13,
+                                    class: "text-accent",
+                                }
+                                span { "{current_width.short_label()}" }
+                            }
+                        }
                     }
                 }
             }
@@ -3728,7 +3930,7 @@ mod ui_prefs_tests {
     fn defaults() -> UiPrefsSnapshot {
         UiPrefsSnapshot {
             theme: AppTheme::D1,
-            reading_width: ReadingWidth::Full,
+            reading_width: ReadingWidth::Auto,
             topics_per_page: 20,
             replies_per_page: 20,
             share_directory_activity: true,
@@ -3820,7 +4022,7 @@ mod ui_prefs_tests {
     fn merge_ui_prefs_preserves_pre_load_user_changes_and_requests_persist() {
         let current = UiPrefsSnapshot {
             theme: AppTheme::L1,
-            reading_width: ReadingWidth::Full,
+            reading_width: ReadingWidth::Auto,
             topics_per_page: 20,
             replies_per_page: 20,
             share_directory_activity: true,
@@ -3918,6 +4120,35 @@ mod ui_prefs_tests {
         let (unchanged, should_persist) = merge_ui_prefs(defaults(), None, 0);
         assert_eq!(unchanged, defaults());
         assert!(!should_persist);
+    }
+
+    #[test]
+    fn reading_width_storage_roundtrip_and_clamping() {
+        assert_eq!(ReadingWidth::from_storage_value("auto"), ReadingWidth::Auto);
+        assert_eq!(ReadingWidth::from_storage_value("full"), ReadingWidth::Auto);
+        assert_eq!(ReadingWidth::from_storage_value("100%"), ReadingWidth::Full);
+        assert_eq!(ReadingWidth::from_storage_value("compact"), ReadingWidth::Compact);
+        assert_eq!(ReadingWidth::from_storage_value("medium"), ReadingWidth::Medium);
+        assert_eq!(ReadingWidth::from_storage_value("wide"), ReadingWidth::Wide);
+        assert_eq!(ReadingWidth::from_storage_value("px:1120"), ReadingWidth::Custom(1120));
+        assert_eq!(
+            ReadingWidth::from_storage_value("px:200"),
+            ReadingWidth::Custom(ReadingWidth::MIN_CUSTOM_PX)
+        );
+        assert_eq!(
+            ReadingWidth::from_storage_value("px:9999"),
+            ReadingWidth::Custom(ReadingWidth::MAX_CUSTOM_PX)
+        );
+        for w in [
+            ReadingWidth::Auto,
+            ReadingWidth::Compact,
+            ReadingWidth::Medium,
+            ReadingWidth::Wide,
+            ReadingWidth::Full,
+            ReadingWidth::custom(1120),
+        ] {
+            assert_eq!(ReadingWidth::from_storage_value(&w.storage_value()), w);
+        }
     }
 
     #[test]

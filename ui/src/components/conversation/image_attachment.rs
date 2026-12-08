@@ -89,21 +89,10 @@ pub fn ImageAttachment(
     });
     // The device denylist wins over any cached or fetched copy.
     let blocked = use_memo(move || crate::util::images::is_hash_blocked(&expected));
+    let thumb_instance = image.thumb.as_ref().map(|t| t.instance);
     // The contract kill switch belongs to the uploader and the board owners.
-    let is_board_owner = use_memo(move || {
-        if crate::components::app::view_as_member() {
-            return false;
-        }
-        let Some(key) = CURRENT_BOARD.read().owner_key else {
-            return false;
-        };
-        BOARDS
-            .read()
-            .map
-            .get(&key)
-            .is_some_and(|board| {
-                !board.spectator && (board.is_active_owner() || board.founding_owner_key().is_some())
-            })
+    let can_retire_blob = use_memo(move || {
+        crate::util::images::can_retire_blob_for_current_board(instance, expected)
     });
     let retire_contract = move |_| {
         crate::components::confirm_modal::ask_confirm(
@@ -114,6 +103,15 @@ pub fn ImageAttachment(
                 crate::util::safe_spawn_local(async move {
                     match crate::util::images::retire_in_contract(instance).await {
                         Ok(()) => {
+                            if let Some(thumb_id) = thumb_instance {
+                                if let Err(err) =
+                                    crate::util::images::retire_in_contract(thumb_id).await
+                                {
+                                    dioxus::logger::tracing::warn!(
+                                        "Could not retire image thumbnail contract: {err}"
+                                    );
+                                }
+                            }
                             // Do not offer a retired blob again under "Your images".
                             crate::util::owned_images::forget(instance);
                             crate::components::app::toasts::show(
@@ -270,7 +268,7 @@ pub fn ImageAttachment(
                                     {t("Retire")}
                                 }
                             }
-                            if is_board_owner() {
+                            if can_retire_blob() {
                                 button {
                                     r#type: "button",
                                     class: "px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
@@ -333,7 +331,7 @@ pub fn ImageAttachment(
                                 {t("Retire")}
                             }
                         }
-                        if is_board_owner() {
+                        if can_retire_blob() {
                             button {
                                 r#type: "button",
                                 class: "px-2 py-1.5 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",

@@ -361,6 +361,7 @@ pub fn MemberInfoModal() -> Element {
             .map(|k| bs58::encode(k.as_bytes()).into_string())
             .unwrap_or_default();
         let dm_nickname = target_nickname.clone();
+        let viewer_is_spectator = board_state.spectator;
 
         rsx! {
             // Modal backdrop
@@ -442,7 +443,7 @@ pub fn MemberInfoModal() -> Element {
                             }
                         }
 
-                        if member_id != viewer_id {
+                        if member_id != viewer_id && !viewer_is_spectator {
                             div { class: "mb-4 flex flex-wrap gap-2",
                                 button {
                                     r#type: "button",
@@ -470,6 +471,9 @@ pub fn MemberInfoModal() -> Element {
                         }
 
                         if member_id == viewer_id {
+                            p { class: "mb-4 text-xs text-text-muted",
+                                {t("Avatars are automatically generated identicons derived from each identity's public ID.")}
+                            }
                             div { class: "mb-4",
                                 label { class: "flex items-start gap-3 text-sm text-text cursor-pointer",
                                     input {

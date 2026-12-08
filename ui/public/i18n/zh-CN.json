@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 位",
   "≥ 26 bits": "≥ 26 位",
   "≥ 3 matching pings": "≥ 3 条符合条件的活动信号",
-  "≥ 5 matching pings": "≥ 5 条符合条件的活动信号"
+  "≥ 5 matching pings": "≥ 5 条符合条件的活动信号",
+  "Auto": "自动",
+  "Auto (up to 1800px)": "自动 (最大 1800px)",
+  "Compact (960px)": "紧凑 (960px)",
+  "Medium (1280px)": "适中 (1280px)",
+  "Wide (1536px)": "宽屏 (1536px)",
+  "Full (100%)": "全宽 (100%)",
+  "Reading width": "阅读宽度",
+  "Custom width (px)": "自定义宽度 (px)",
+  "Range: {min}–{max} px": "范围：{min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "头像是根据每个身份的公开 ID 自动生成的几何识别图。",
+  "Join this forum before sending private messages.": "发送私信前请先加入此论坛。",
+  "Private messages require membership": "私信需要成为论坛成员",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "您正在以只读预览模式浏览此论坛。加入论坛后即可查看和发送私信。",
+  "{count} forum(s) hidden by active filters": "已有 {count} 个论坛被当前筛选条件隐藏",
+  "Write": "编辑"
 }

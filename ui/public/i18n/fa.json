@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ ۲۴ بیت",
   "≥ 26 bits": "≥ ۲۶ بیت",
   "≥ 3 matching pings": "≥ ۳ پینگ منطبق",
-  "≥ 5 matching pings": "≥ ۵ پینگ منطبق"
+  "≥ 5 matching pings": "≥ ۵ پینگ منطبق",
+  "Auto": "خودکار",
+  "Auto (up to 1800px)": "خودکار (تا 1800px)",
+  "Compact (960px)": "فشرده (960px)",
+  "Medium (1280px)": "متوسط (1280px)",
+  "Wide (1536px)": "عریض (1536px)",
+  "Full (100%)": "کامل (100%)",
+  "Reading width": "عرض مطالعه",
+  "Custom width (px)": "عرض دلخواه (px)",
+  "Range: {min}–{max} px": "بازه: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "آواتارها به‌طور خودکار از شناسه عمومی هر هویت ساخته می‌شوند.",
+  "Join this forum before sending private messages.": "پیش از ارسال پیام خصوصی به این انجمن بپیوندید.",
+  "Private messages require membership": "پیام‌های خصوصی نیازمند عضویت هستند",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "شما در حالت پیش‌نمایش فقط‌خواندنی هستید. برای مشاهده و ارسال پیام‌های خصوصی به انجمن بپیوندید.",
+  "{count} forum(s) hidden by active filters": "{count} انجمن توسط فیلترهای فعال پنهان شده است",
+  "Write": "نوشتن"
 }

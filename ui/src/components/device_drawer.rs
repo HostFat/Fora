@@ -321,6 +321,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut import_single_name = use_signal(String::new);
     let mut import_single_words = use_signal(String::new);
     let mut import_single_error = use_signal(|| None::<String>);
+    let mut custom_width_input = use_signal(|| match *crate::components::app::READING_WIDTH.peek() {
+        crate::components::app::ReadingWidth::Custom(px) => px.to_string(),
+        _ => "1200".to_string(),
+    });
 
     use_drop(move || {
         if let Ok(flag) = pow_cancel.try_peek() {
@@ -431,6 +435,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         {t("Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two forums can still link you even when keys differ. On a private forum a derived key keeps the key link hidden.")}
                                     }
                                 }
+                            }
+                            p { class: "text-xs text-text-muted",
+                                {t("Avatars are automatically generated identicons derived from each identity's public ID.")}
                             }
 
                             for profile in BOARDS.read().profiles.clone() {
@@ -1522,10 +1529,91 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                             }
 
-                            // Global display preferences (pagination across all forums on this device)
+                            // Global display preferences (reading width & pagination across all forums on this device)
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
                                 h3 { class: "text-sm font-semibold text-text", {t("Display preferences")} }
-                                div { class: "grid grid-cols-2 gap-3",
+                                {
+                                    let current_width = *crate::components::app::READING_WIDTH.read();
+                                    rsx! {
+                                        div { class: "space-y-2",
+                                            div { class: "flex items-center justify-between gap-2",
+                                                span { class: "text-xs font-medium text-text-muted",
+                                                    {t("Reading width")}
+                                                }
+                                                span { class: "text-[11px] font-mono text-text-muted",
+                                                    "{current_width.short_label()}"
+                                                }
+                                            }
+                                            div { class: "flex flex-wrap gap-1.5",
+                                                for preset in crate::components::app::ReadingWidth::PRESETS {
+                                                    {
+                                                        let selected = preset == current_width;
+                                                        rsx! {
+                                                            button {
+                                                                key: "{preset.storage_value()}",
+                                                                r#type: "button",
+                                                                class: if selected {
+                                                                    "px-2.5 py-1 rounded-lg bg-accent-soft border border-accent text-text text-xs font-semibold transition-colors"
+                                                                } else {
+                                                                    "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs transition-colors"
+                                                                },
+                                                                onclick: move |_| {
+                                                                    crate::components::app::set_reading_width(preset);
+                                                                },
+                                                                "{preset.short_label()}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "flex items-center gap-2",
+                                                label {
+                                                    class: "text-xs text-text-muted flex-shrink-0",
+                                                    r#for: "device-custom-width-px",
+                                                    {t("Custom width (px)")}
+                                                }
+                                                input {
+                                                    id: "device-custom-width-px",
+                                                    name: "device-custom-width-px",
+                                                    r#type: "number",
+                                                    min: "{crate::components::app::ReadingWidth::MIN_CUSTOM_PX}",
+                                                    max: "{crate::components::app::ReadingWidth::MAX_CUSTOM_PX}",
+                                                    step: "20",
+                                                    class: "w-24 px-2 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                                    placeholder: "1200",
+                                                    value: "{custom_width_input}",
+                                                    oninput: move |evt| custom_width_input.set(evt.value()),
+                                                    onkeydown: move |evt| {
+                                                        if evt.key() == Key::Enter {
+                                                            let raw = custom_width_input.peek().clone();
+                                                            if let Some(px) = crate::components::app::ReadingWidth::parse_custom_px(&raw) {
+                                                                custom_width_input.set(px.to_string());
+                                                                crate::components::app::set_reading_width(
+                                                                    crate::components::app::ReadingWidth::custom(px),
+                                                                );
+                                                            }
+                                                        }
+                                                    },
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors flex-shrink-0",
+                                                    onclick: move |_| {
+                                                        let raw = custom_width_input.peek().clone();
+                                                        if let Some(px) = crate::components::app::ReadingWidth::parse_custom_px(&raw) {
+                                                            custom_width_input.set(px.to_string());
+                                                            crate::components::app::set_reading_width(
+                                                                crate::components::app::ReadingWidth::custom(px),
+                                                            );
+                                                        }
+                                                    },
+                                                    {t("Apply")}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "grid grid-cols-2 gap-3 pt-1 border-t border-border/60",
                                     div {
                                         label {
                                             class: "block text-xs font-medium text-text-muted mb-1",

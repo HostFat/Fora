@@ -162,6 +162,52 @@ pub fn CreateBoardModal() -> Element {
         info!("🔵 Marking board for synchronization...");
         crate::components::app::contract_migration::mark_board_fresh(new_board_key);
         mark_needs_sync(new_board_key);
+        // Publish the creator's initial nickname (and split-profile member entry,
+        // if any) into the sharded profile/member contracts so other users see
+        // the owner's nickname right away instead of a raw member ID.
+        let initial_profile_publish = BOARDS.peek().map.get(&new_board_key).and_then(|bd| {
+            let self_vk = bd.self_sk.verifying_key();
+            let self_id = fora_core::board_state::member::MemberId::from(&self_vk);
+            let info = bd
+                .board_state
+                .member_info
+                .member_info
+                .iter()
+                .find(|mi| mi.member_info.member_id == self_id)
+                .cloned()?;
+            let split_member = bd
+                .board_state
+                .members
+                .members
+                .iter()
+                .find(|m| m.member.id() == self_id)
+                .cloned()
+                .map(|m| {
+                    crate::components::app::member_contract::build_member_shard_entry(bd, m)
+                });
+            Some((info, self_vk, split_member))
+        });
+        if let Some((info, self_vk, split_member)) = initial_profile_publish {
+            crate::util::safe_spawn_local(async move {
+                if let Some(member) = split_member {
+                    if let Err(err) =
+                        crate::components::app::member_contract::record_member(new_board_key, member)
+                            .await
+                    {
+                        warn!("Initial split-owner member shard publish failed: {err}");
+                    }
+                }
+                if let Err(err) = crate::components::app::profile_contract::record_member_info(
+                    new_board_key,
+                    info,
+                    self_vk,
+                )
+                .await
+                {
+                    warn!("Initial owner profile shard publish failed: {err}");
+                }
+            });
+        }
         info!("🔵 Board marked for sync");
         crate::components::app::toasts::show(t("Forum created. Publishing it now…"));
 

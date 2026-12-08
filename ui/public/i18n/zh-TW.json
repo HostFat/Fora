@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 位元",
   "≥ 26 bits": "≥ 26 位元",
   "≥ 3 matching pings": "≥ 3 則符合條件的活動訊號",
-  "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號"
+  "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號",
+  "Auto": "自動",
+  "Auto (up to 1800px)": "自動 (最大 1800px)",
+  "Compact (960px)": "緊湊 (960px)",
+  "Medium (1280px)": "適中 (1280px)",
+  "Wide (1536px)": "寬螢幕 (1536px)",
+  "Full (100%)": "全寬 (100%)",
+  "Reading width": "閱讀寬度",
+  "Custom width (px)": "自訂寬度 (px)",
+  "Range: {min}–{max} px": "範圍：{min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "頭像是根據每個身分的公開 ID 自動產生的幾何識別圖。",
+  "Join this forum before sending private messages.": "傳送私訊前請先加入此論壇。",
+  "Private messages require membership": "私訊需要成為論壇成員",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "您目前正以唯讀預覽模式瀏覽此論壇。加入論壇後即可檢視與傳送私訊。",
+  "{count} forum(s) hidden by active filters": "已有 {count} 個論壇被目前的篩選條件隱藏",
+  "Write": "編輯"
 }

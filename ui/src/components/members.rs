@@ -570,7 +570,13 @@ pub fn MembersView() -> Element {
     }
 
     let viewing_as_member = crate::components::app::view_as_member();
-    let (viewer_can_assign_roles, viewer_is_owner, personal_invites_enabled, board_roles) = {
+    let (
+        viewer_can_assign_roles,
+        viewer_is_owner,
+        personal_invites_enabled,
+        board_roles,
+        viewer_is_spectator,
+    ) = {
         CURRENT_BOARD
             .read()
             .owner_key
@@ -599,10 +605,10 @@ pub fn MembersView() -> Element {
                         .filter(|r| !r.role.deleted)
                         .map(|r| (r.role.id, r.role.name.clone()))
                         .collect();
-                    (can_assign, is_owner, personal_invites, roles)
+                    (can_assign, is_owner, personal_invites, roles, board_data.spectator)
                 })
             })
-            .unwrap_or((false, false, false, Vec::new()))
+            .unwrap_or((false, false, false, Vec::new(), false))
     };
 
     let back_board_id = CURRENT_BOARD
@@ -1059,27 +1065,29 @@ pub fn MembersView() -> Element {
                                             }
                                         }
                                     }
-                                    // DM
-                                    {
-                                        let dm_targets = dm_selected_list.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
-                                                onclick: move |_| {
-                                                    top_menu_open.set(false);
-                                                    if dm_targets.len() == 1 {
-                                                        let (mid, nick) = dm_targets[0].clone();
-                                                        crate::util::safe_spawn_local(async move {
-                                                            crate::components::app::dm_inbox_contract::open_dm_with_member(mid, nick).await;
-                                                        });
-                                                    } else {
-                                                        dm_draft.set(String::new());
-                                                        dm_modal_targets.set(dm_targets.clone());
-                                                    }
-                                                },
-                                                Ld { icon: LdMessageSquare, size: 15, class: "text-accent" }
-                                                span { {t("DM")} }
+                                    // DM (hidden in read-only spectator mode)
+                                    if !viewer_is_spectator {
+                                        {
+                                            let dm_targets = dm_selected_list.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                    onclick: move |_| {
+                                                        top_menu_open.set(false);
+                                                        if dm_targets.len() == 1 {
+                                                            let (mid, nick) = dm_targets[0].clone();
+                                                            crate::util::safe_spawn_local(async move {
+                                                                crate::components::app::dm_inbox_contract::open_dm_with_member(mid, nick).await;
+                                                            });
+                                                        } else {
+                                                            dm_draft.set(String::new());
+                                                            dm_modal_targets.set(dm_targets.clone());
+                                                        }
+                                                    },
+                                                    Ld { icon: LdMessageSquare, size: 15, class: "text-accent" }
+                                                    span { {t("DM")} }
+                                                }
                                             }
                                         }
                                     }
@@ -1403,7 +1411,7 @@ pub fn MembersView() -> Element {
                                                         Ld { icon: LdInfo, size: 15, class: "text-accent" }
                                                         span { {t("Info")} }
                                                     }
-                                                    if !is_self {
+                                                    if !is_self && !viewer_is_spectator {
                                                         button {
                                                             r#type: "button",
                                                             class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",

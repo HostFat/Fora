@@ -603,41 +603,6 @@ pub fn ComposeTopicModal(
                 }
             }
 
-            // Live full-width Preview above the composer (matches real reading width)
-            if *show_preview.read() {
-                div { class: "border border-border rounded-lg overflow-hidden bg-panel",
-                    div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between gap-2 text-xs",
-                        span { class: "font-semibold text-text truncate min-w-0",
-                            {if title.read().trim().is_empty() {
-                                t("Preview — (Untitled topic)")
-                            } else {
-                                tf("Preview — {title}", &[("title", &title.read())])
-                            }}
-                        }
-                        button {
-                            r#type: "button",
-                            class: "text-text-muted hover:text-text flex-shrink-0",
-                            onclick: move |_| show_preview.set(false),
-                            {t("Hide preview")}
-                        }
-                    }
-                    div { class: "px-3 sm:px-4 py-3.5 min-h-[72px]",
-                        if !title.read().trim().is_empty() {
-                            h1 { class: "text-lg font-semibold text-text mb-2", "{title}" }
-                        }
-                        if preview_html.is_empty() && preview_images.is_empty() {
-                            p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
-                        } else {
-                            RichMessageBody {
-                                html: preview_html,
-                                images: preview_images,
-                                auto_load: true,
-                            }
-                        }
-                    }
-                }
-            }
-
             // Main full-width composer container
             div { class: "border border-border rounded-none sm:rounded-lg overflow-hidden bg-panel flex flex-col",
                 div { class: "px-3 sm:px-4 py-2 bg-surface/70 border-b border-border flex items-center justify-between gap-2",
@@ -807,39 +772,73 @@ pub fn ComposeTopicModal(
                                 }
                             }
                         }
-                        button {
-                            r#type: "button",
-                            class: if *show_preview.read() {
-                                "ml-auto px-2.5 py-1 text-xs rounded bg-accent/20 text-accent border border-accent/50 flex-shrink-0"
-                            } else {
-                                "ml-auto px-2.5 py-1 text-xs rounded bg-surface hover:bg-surface-hover text-accent flex-shrink-0"
-                            },
-                            onclick: move |_| {
-                                let next = !*show_preview.peek();
-                                show_preview.set(next);
-                            },
-                            {if *show_preview.read() { t("Hide Preview") } else { t("Preview") }}
+                        div {
+                            class: "ml-auto inline-flex items-center rounded-lg border border-border bg-surface p-0.5 flex-shrink-0",
+                            role: "tablist",
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                aria_selected: if !*show_preview.read() { "true" } else { "false" },
+                                class: if !*show_preview.read() {
+                                    "px-2.5 py-0.5 text-xs font-medium rounded-md bg-accent text-white transition-colors"
+                                } else {
+                                    "px-2.5 py-0.5 text-xs font-medium rounded-md text-text-muted hover:text-text transition-colors"
+                                },
+                                onclick: move |_| show_preview.set(false),
+                                {t("Write")}
+                            }
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                aria_selected: if *show_preview.read() { "true" } else { "false" },
+                                class: if *show_preview.read() {
+                                    "px-2.5 py-0.5 text-xs font-medium rounded-md bg-accent text-white transition-colors"
+                                } else {
+                                    "px-2.5 py-0.5 text-xs font-medium rounded-md text-text-muted hover:text-text transition-colors"
+                                },
+                                onclick: move |_| {
+                                    show_emoji.set(false);
+                                    show_preview.set(true);
+                                },
+                                {t("Preview")}
+                            }
                         }
                     }
 
-                    // Emoji popover + large resizable full-width textarea
+                    // Emoji popover + large resizable full-width textarea (or inline Preview tab)
                     div { class: "relative",
-                        if *show_emoji.read() {
-                            div {
-                                class: "fixed inset-0 z-40",
-                                onclick: move |_| show_emoji.set(false),
-                            }
-                            div { class: "absolute left-0 top-0 z-50",
-                                EmojiPicker {
-                                    close_on_select: false,
-                                    on_select: move |emoji: String| {
-                                        body.with_mut(|text| text.push_str(&emoji));
-                                    },
-                                    on_close: move |_| show_emoji.set(false),
+                        if *show_preview.read() {
+                            div { class: "w-full px-3 sm:px-4 py-3 bg-surface/60 border border-border rounded-lg min-h-[240px] sm:min-h-[340px]",
+                                if !title.read().trim().is_empty() {
+                                    h1 { class: "text-lg font-semibold text-text mb-2.5 pb-2 border-b border-border/60", "{title}" }
+                                }
+                                if preview_html.is_empty() && preview_images.is_empty() {
+                                    p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
+                                } else {
+                                    RichMessageBody {
+                                        html: preview_html,
+                                        images: preview_images,
+                                        auto_load: true,
+                                    }
                                 }
                             }
-                        }
-                        textarea {
+                        } else {
+                            if *show_emoji.read() {
+                                div {
+                                    class: "fixed inset-0 z-40",
+                                    onclick: move |_| show_emoji.set(false),
+                                }
+                                div { class: "absolute left-0 top-0 z-50",
+                                    EmojiPicker {
+                                        close_on_select: false,
+                                        on_select: move |emoji: String| {
+                                            body.with_mut(|text| text.push_str(&emoji));
+                                        },
+                                        on_close: move |_| show_emoji.set(false),
+                                    }
+                                }
+                            }
+                            textarea {
                             id: "{COMPOSE_BODY_ID}",
                             name: "topic_body",
                             aria_label: t("Type your message..."),
@@ -955,6 +954,7 @@ pub fn ComposeTopicModal(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 

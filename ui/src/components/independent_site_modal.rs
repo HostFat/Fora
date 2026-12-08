@@ -183,8 +183,8 @@ pub fn IndependentSiteModal() -> Element {
                 // Body
                 div { class: "p-5 space-y-4 text-xs",
                     // 2-line clear warning on personal/community mirrors vs sharing updatable mirrors with strangers
-                    div { class: "rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 flex items-start gap-2.5 text-amber-200/95 leading-relaxed",
-                        span { class: "mt-0.5 flex-shrink-0 text-amber-300",
+                    div { class: "rounded-lg border border-amber-500/45 bg-warning-bg p-3 flex items-start gap-2.5 text-warn-fg leading-relaxed",
+                        span { class: "mt-0.5 flex-shrink-0 text-icon-warn",
                             Ld { icon: LdShieldAlert, size: 16 }
                         }
                         p {
@@ -273,7 +273,7 @@ pub fn IndependentSiteModal() -> Element {
 
                     // Error banner
                     if let Some(err) = error_msg.read().as_ref() {
-                        div { class: "rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 break-words",
+                        div { class: "rounded-lg border border-red-500/45 bg-error-bg px-3 py-2 text-xs text-danger-fg break-words",
                             "{err}"
                         }
                     }

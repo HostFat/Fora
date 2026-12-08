@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 bits",
   "≥ 26 bits": "≥ 26 bits",
   "≥ 3 matching pings": "≥ 3 pings válidos",
-  "≥ 5 matching pings": "≥ 5 pings válidos"
+  "≥ 5 matching pings": "≥ 5 pings válidos",
+  "Auto": "Auto",
+  "Auto (up to 1800px)": "Auto (hasta 1800px)",
+  "Compact (960px)": "Compacto (960px)",
+  "Medium (1280px)": "Medio (1280px)",
+  "Wide (1536px)": "Ancho (1536px)",
+  "Full (100%)": "Completo (100%)",
+  "Reading width": "Ancho de lectura",
+  "Custom width (px)": "Ancho personalizado (px)",
+  "Range: {min}–{max} px": "Rango: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "Los avatares son identicons generados automáticamente a partir del ID público de cada identidad.",
+  "Join this forum before sending private messages.": "Únete a este foro antes de enviar mensajes privados.",
+  "Private messages require membership": "Los mensajes privados requieren membresía",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "Estás viendo este foro en modo de vista previa de solo lectura. Únete al foro para ver y enviar mensajes privados.",
+  "{count} forum(s) hidden by active filters": "{count} foro(s) oculto(s) por filtros activos",
+  "Write": "Escribir"
 }

@@ -1281,6 +1281,49 @@ fn resolve_retirement_signer_from_candidates(
     Err("Only the uploader or a forum owner can retire the contract itself".to_string())
 }
 
+/// Whether the active identity on the current board may retire the blob contract
+/// for `(instance, sha256)` — true for the board owner (current or founding) or
+/// the image's own uploader (either tracked in `owned_images` or matching the
+/// deterministic `BlobParametersV1` contract key for the active signing key).
+pub fn can_retire_blob_for_current_board(instance: [u8; 32], sha256: [u8; 32]) -> bool {
+    if crate::components::app::view_as_member() {
+        return false;
+    }
+    let Some(key) = CURRENT_BOARD.read().owner_key else {
+        return false;
+    };
+    let boards = BOARDS.read();
+    let Some(board) = boards.map.get(&key) else {
+        return false;
+    };
+    if board.spectator {
+        return false;
+    }
+    if board.is_active_owner() || board.founding_owner_key().is_some() {
+        return true;
+    }
+    if boards.owned_images.iter().any(|entry| {
+        entry.image.instance == instance
+            || entry
+                .image
+                .thumb
+                .as_ref()
+                .is_some_and(|thumb| thumb.instance == instance)
+    }) {
+        return true;
+    }
+    let uploader = board.self_sk.key_set_id().to_bytes();
+    let owner_founding = board.owner_vk.to_bytes();
+    let owner_current = board.current_owner_key().to_bytes();
+    let candidates = [
+        BlobParametersV1::new(sha256, uploader, owner_founding, owner_current),
+        BlobParametersV1::new(sha256, uploader, owner_founding, owner_founding),
+    ];
+    candidates
+        .iter()
+        .any(|params| blob_contract_key(params).id().as_bytes() == instance.as_slice())
+}
+
 /// Find a local signing key and verified `BlobParametersV1` authorized to retire
 /// `instance`. Verifies every candidate `(owner_founding, owner_current)` pair
 /// (including historical owners from ownership transfers) against `instance` via

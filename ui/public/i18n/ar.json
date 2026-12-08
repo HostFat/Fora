@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 بت",
   "≥ 26 bits": "≥ 26 بت",
   "≥ 3 matching pings": "≥ 3 إشارات مطابقة",
-  "≥ 5 matching pings": "≥ 5 إشارات مطابقة"
+  "≥ 5 matching pings": "≥ 5 إشارات مطابقة",
+  "Auto": "تلقائي",
+  "Auto (up to 1800px)": "تلقائي (حتى 1800px)",
+  "Compact (960px)": "مضغوط (960px)",
+  "Medium (1280px)": "متوسط (1280px)",
+  "Wide (1536px)": "عريض (1536px)",
+  "Full (100%)": "كامل (100%)",
+  "Reading width": "عرض القراءة",
+  "Custom width (px)": "عرض مخصص (px)",
+  "Range: {min}–{max} px": "النطاق: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "الصور الرمزية هي أيقونات تعريفية تُنشأ تلقائياً من المعرّف العام لكل هوية.",
+  "Join this forum before sending private messages.": "انضم إلى هذا المنتدى قبل إرسال رسائل خاصة.",
+  "Private messages require membership": "الرسائل الخاصة تتطلب العضوية",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "أنت تتصفح هذا المنتدى في وضع المعاينة للقراءة فقط. انضم إلى المنتدى لعرض وإرسال الرسائل الخاصة.",
+  "{count} forum(s) hidden by active filters": "تم إخفاء {count} منتدى بواسطة الفلاتر النشطة",
+  "Write": "كتابة"
 }

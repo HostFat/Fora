@@ -199,7 +199,13 @@ pub async fn set_up_dm_delegate() -> Result<(), String> {
                 crate::util::sleep(std::time::Duration::from_millis(400)).await;
             }
             match ensure_identity_and_device().await {
-                Ok(()) => return,
+                Ok(()) => {
+                    if active_identity_for_ops().is_some() {
+                        let _ = crate::components::app::dm_contract::load_conversations().await;
+                        crate::components::app::dm_inbox_contract::ensure_own_inbox_loaded().await;
+                    }
+                    return;
+                }
                 Err(error) => warn!("DM delegate not ready (attempt {attempt}): {error}"),
             }
         }

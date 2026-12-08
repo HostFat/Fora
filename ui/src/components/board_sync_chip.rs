@@ -67,7 +67,7 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
             };
             rsx! {
                 div {
-                    class: "flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200",
+                    class: "flex items-center gap-2 rounded-lg border border-amber-500/45 bg-warning-bg px-2.5 py-1 text-xs text-warn-fg",
                     title: "{detail_title}",
                     span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-amber-300 border-t-transparent" }
                     span { "{label}" }

@@ -2503,6 +2503,19 @@ pub async fn send_or_recover_dm_with_reply(
 
 /// Open the integrated Messages page directly on the 1:1 DM chat with `target_member_id`.
 pub async fn open_dm_with_member(target_member_id: MemberId, target_nickname: String) {
+    let is_spectator = CURRENT_BOARD.peek().owner_key.is_some_and(|key| {
+        BOARDS
+            .peek()
+            .map
+            .get(&key)
+            .is_some_and(|board| board.spectator)
+    });
+    if is_spectator {
+        crate::components::app::toasts::show_error(crate::i18n::t(
+            "Join this forum before sending private messages.",
+        ));
+        return;
+    }
     match ensure_dm_with_member(target_member_id, target_nickname).await {
         Ok(contract_id) => {
             if is_conversation_archived_peek(contract_id) {

@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 Bit",
   "≥ 26 bits": "≥ 26 Bit",
   "≥ 3 matching pings": "≥ 3 passende Pings",
-  "≥ 5 matching pings": "≥ 5 passende Pings"
+  "≥ 5 matching pings": "≥ 5 passende Pings",
+  "Auto": "Auto",
+  "Auto (up to 1800px)": "Auto (bis 1800px)",
+  "Compact (960px)": "Kompakt (960px)",
+  "Medium (1280px)": "Mittel (1280px)",
+  "Wide (1536px)": "Breit (1536px)",
+  "Full (100%)": "Voll (100%)",
+  "Reading width": "Lesebreite",
+  "Custom width (px)": "Benutzerdefinierte Breite (px)",
+  "Range: {min}–{max} px": "Bereich: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "Avatare sind automatisch generierte Identicons, die aus der öffentlichen ID jeder Identität abgeleitet werden.",
+  "Join this forum before sending private messages.": "Tritt diesem Forum bei, bevor du private Nachrichten sendest.",
+  "Private messages require membership": "Private Nachrichten erfordern eine Mitgliedschaft",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "Du siehst dieses Forum im schreibgeschützten Vorschaumodus. Tritt dem Forum bei, um private Nachrichten anzuzeigen und zu senden.",
+  "{count} forum(s) hidden by active filters": "{count} Forum/Foren durch aktive Filter ausgeblendet",
+  "Write": "Schreiben"
 }

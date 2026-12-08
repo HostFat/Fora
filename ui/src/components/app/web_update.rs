@@ -340,7 +340,7 @@ pub fn WebUpdateModal() -> Element {
             div { class: "fixed bottom-4 right-4 z-[90]",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-200 shadow-lg backdrop-blur-sm text-xs font-semibold transition-colors",
+                    class: "inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-warning-bg hover:bg-amber-500/25 border border-amber-500/55 text-warn-fg shadow-lg backdrop-blur-sm text-xs font-semibold transition-colors",
                     title: t("A newer version of Fora is available. Click to expand."),
                     onclick: move |_| {
                         WEB_UPDATE_AVAILABLE.write().minimized = false;

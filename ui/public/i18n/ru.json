@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 бит",
   "≥ 26 bits": "≥ 26 бит",
   "≥ 3 matching pings": "≥ 3 подходящих пинга",
-  "≥ 5 matching pings": "≥ 5 подходящих пингов"
+  "≥ 5 matching pings": "≥ 5 подходящих пингов",
+  "Auto": "Авто",
+  "Auto (up to 1800px)": "Авто (до 1800px)",
+  "Compact (960px)": "Компактная (960px)",
+  "Medium (1280px)": "Средняя (1280px)",
+  "Wide (1536px)": "Широкая (1536px)",
+  "Full (100%)": "Полная (100%)",
+  "Reading width": "Ширина чтения",
+  "Custom width (px)": "Своя ширина (px)",
+  "Range: {min}–{max} px": "Диапазон: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "Аватары — это автоматически созданные идентиконы на основе публичного ID каждой личности.",
+  "Join this forum before sending private messages.": "Вступите в этот форум, чтобы отправлять личные сообщения.",
+  "Private messages require membership": "Личные сообщения доступны только участникам",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "Вы просматриваете этот форум в режиме только для чтения. Вступите в форум, чтобы просматривать и отправлять личные сообщения.",
+  "{count} forum(s) hidden by active filters": "{count} форум(ов) скрыто активными фильтрами",
+  "Write": "Написать"
 }

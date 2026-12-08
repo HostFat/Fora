@@ -12,7 +12,7 @@ use crate::util::avatar::get_avatar;
 use crate::util::{format_dm_list_time, format_dm_message_time, format_short_member_id};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical,
+    LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical, LdLock,
     LdMegaphoneOff, LdMessageSquare, LdReply, LdShield, LdShieldCheck, LdSmile, LdSmilePlus,
     LdTrash2, LdX,
 };
@@ -389,17 +389,30 @@ pub fn MessagesView() -> Element {
     let mut open_conv_menu = use_signal(|| None::<ContractInstanceId>);
     let mut updating_policy = use_signal(|| false);
 
-    // Ensure our personal DM inbox is checked, member/profile shards are loaded,
-    // and clear selection if switching to a board where the selected DM does not belong.
+    // Ensure our DM identity + persisted conversations + personal DM inbox are
+    // loaded, member/profile shards are loaded, and clear selection if switching
+    // to a board where the selected DM does not belong.
     use_effect(move || {
         let owner = CURRENT_BOARD.read().owner_key;
+        let is_spectator = owner.is_some_and(|key| {
+            BOARDS
+                .peek()
+                .map
+                .get(&key)
+                .is_some_and(|board| board.spectator)
+        });
         let selected = *DM_SELECTED.peek();
         if let Some(sel) = selected {
-            if !dm_inbox_contract::conversation_belongs_to_current_board(sel) {
+            if is_spectator || !dm_inbox_contract::conversation_belongs_to_current_board(sel) {
                 *DM_SELECTED.write() = None;
             }
         }
+        if is_spectator {
+            return;
+        }
         crate::util::safe_spawn_local(async move {
+            let _ = dm_delegate::ensure_identity_and_device().await;
+            let _ = dm_contract::load_conversations().await;
             dm_inbox_contract::ensure_own_inbox_loaded().await;
             if let Some(owner) = owner {
                 crate::components::app::member_contract::load_all_member_shards(owner).await;
@@ -443,6 +456,17 @@ pub fn MessagesView() -> Element {
                 });
                 let delay_secs = if active_unsynced { 10 } else { 45 };
                 crate::util::sleep(std::time::Duration::from_secs(delay_secs)).await;
+                let is_spectator = CURRENT_BOARD.peek().owner_key.is_some_and(|key| {
+                    BOARDS
+                        .peek()
+                        .map
+                        .get(&key)
+                        .is_some_and(|board| board.spectator)
+                });
+                if is_spectator {
+                    continue;
+                }
+                let _ = dm_contract::load_conversations().await;
                 dm_inbox_contract::refresh_own_inbox().await;
                 let active_id = *DM_SELECTED.peek();
                 if let Some(active_id) = active_id {
@@ -518,6 +542,72 @@ pub fn MessagesView() -> Element {
         .owner_key
         .map(|key| bs58::encode(key.as_bytes()).into_string())
         .unwrap_or_default();
+
+    let (is_spectator_board, spectator_owner_key, spectator_can_open_join) = CURRENT_BOARD
+        .read()
+        .owner_key
+        .and_then(|key| {
+            BOARDS.read().map.get(&key).map(|board| {
+                let cfg = &board.board_state.configuration.configuration;
+                let open_join = board.spectator
+                    && cfg.privacy_mode == fora_core::board_state::privacy::PrivacyMode::Public
+                    && cfg.open_join_enabled
+                    && !board.is_awaiting_initial_sync();
+                (board.spectator, Some(key), open_join)
+            })
+        })
+        .unwrap_or((false, None, false));
+
+    if is_spectator_board {
+        let back_hash = if back_board_id.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/forum/{back_board_id}")
+        };
+        return rsx! {
+            div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
+                div { class: "flex-1 overflow-y-auto flex items-center justify-center p-4 sm:p-6",
+                    div { class: "w-full max-w-md rounded-xl border border-border bg-panel p-6 text-center space-y-4 shadow-sm",
+                        div { class: "mx-auto w-11 h-11 rounded-full bg-surface border border-border flex items-center justify-center",
+                            Ld { icon: LdLock, size: 20, class: "text-accent" }
+                        }
+                        div { class: "space-y-1.5",
+                            h2 { class: "text-base font-semibold text-text",
+                                {t("Private messages require membership")}
+                            }
+                            p { class: "text-xs sm:text-sm text-text-muted leading-relaxed",
+                                {t("You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.")}
+                            }
+                        }
+                        div { class: "flex flex-wrap items-center justify-center gap-2 pt-1",
+                            if spectator_can_open_join {
+                                if let Some(owner_vk) = spectator_owner_key {
+                                    button {
+                                        r#type: "button",
+                                        class: "px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium transition-colors",
+                                        onclick: move |_| {
+                                            crate::components::open_join_modal::open(owner_vk);
+                                        },
+                                        {t("Join Forum")}
+                                    }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-4 py-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-sm font-medium transition-colors",
+                                onclick: move |_| {
+                                    if let Some(win) = web_sys::window() {
+                                        let _ = win.location().set_hash(&back_hash);
+                                    }
+                                },
+                                {t("← Back to forum")}
+                            }
+                        }
+                    }
+                }
+            }
+        };
+    }
 
     let selected = *DM_SELECTED.read();
     let in_archive_mode = *show_archived.read();

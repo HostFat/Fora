@@ -587,6 +587,8 @@ pub fn ExploreView() -> Element {
         recent_new_count,
     ) = *snapshot_guard;
     let total_listed = evaluated_entries.len();
+    let filtered_out_count = total_non_blacklisted.saturating_sub(total_listed);
+    let width_class = crate::components::app::READING_WIDTH.read().container_class();
 
     let cur_tag = selected_tag.read().clone();
 
@@ -718,7 +720,7 @@ pub fn ExploreView() -> Element {
 
             // Main scrollable body
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
-                div { class: "w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6 py-4 space-y-4 flex-1",
+                div { class: "{width_class} py-4 space-y-4 flex-1",
                     // Search + New filter + Tag chips
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",
@@ -862,8 +864,17 @@ pub fn ExploreView() -> Element {
                             }
                         }
 
-                        if !active_filter_pills.is_empty() {
+                        if !active_filter_pills.is_empty() || filtered_out_count > 0 {
                             div { class: "flex items-center gap-1.5 flex-wrap pt-0.5",
+                                if filtered_out_count > 0 {
+                                    span {
+                                        class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warning-bg border border-amber-500/45 text-warn-fg text-[11px] font-medium",
+                                        {tf(
+                                            "{count} forum(s) hidden by active filters",
+                                            &[("count", &filtered_out_count.to_string())],
+                                        )}
+                                    }
+                                }
                                 for pill in active_filter_pills.iter() {
                                     span {
                                         key: "pill-{pill}",
@@ -871,15 +882,17 @@ pub fn ExploreView() -> Element {
                                         "{pill}"
                                     }
                                 }
-                                button {
-                                    r#type: "button",
-                                    class: "px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors",
-                                    onclick: move |_| {
-                                        let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
-                                        next.reset_view_filters();
-                                        set_directory_filter_prefs(next);
-                                    },
-                                    {t("Reset filters")}
+                                if !active_filter_pills.is_empty() || has_active_filters {
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors",
+                                        onclick: move |_| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.reset_view_filters();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                        {t("Reset filters")}
+                                    }
                                 }
                             }
                         }

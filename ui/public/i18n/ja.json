@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24ビット",
   "≥ 26 bits": "≥ 26ビット",
   "≥ 3 matching pings": "≥ 3 件の一致 Ping",
-  "≥ 5 matching pings": "≥ 5 件の一致 Ping"
+  "≥ 5 matching pings": "≥ 5 件の一致 Ping",
+  "Auto": "自動",
+  "Auto (up to 1800px)": "自動 (最大1800px)",
+  "Compact (960px)": "コンパクト (960px)",
+  "Medium (1280px)": "標準 (1280px)",
+  "Wide (1536px)": "ワイド (1536px)",
+  "Full (100%)": "全幅 (100%)",
+  "Reading width": "表示幅",
+  "Custom width (px)": "カスタム幅 (px)",
+  "Range: {min}–{max} px": "範囲: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "アバターは各IDの公開IDから自動生成されるアイデンティコンです。",
+  "Join this forum before sending private messages.": "プライベートメッセージを送信する前にこのフォーラムに参加してください。",
+  "Private messages require membership": "プライベートメッセージにはメンバー登録が必要です",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "現在このフォーラムを読み取り専用プレビューモードで閲覧しています。プライベートメッセージを表示・送信するにはフォーラムに参加してください。",
+  "{count} forum(s) hidden by active filters": "有効なフィルターにより {count} 件のフォーラムが非表示になっています",
+  "Write": "作成"
 }

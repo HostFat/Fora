@@ -53,6 +53,76 @@ static PENDING_PROFILE_SHARDS: LazyLock<
     Mutex<HashMap<ContractInstanceId, PendingProfileShardFetch>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Tracks `(board_owner, self_member_id)` pairs for which we already attempted
+/// an automatic profile-shard self-heal during this session so we never loop.
+static SELF_HEALED_PROFILES: LazyLock<Mutex<HashSet<(KeySetId, MemberId)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// If the current user has a local nickname on `owner` whose bucket is `bucket`,
+/// but the synced (or `NotFound`) profile shard on Freenet does not contain an
+/// entry for them yet (for example on forums created before initial owner
+/// profile publishing existed), publish it automatically once per session.
+fn maybe_self_heal_own_profile(owner: KeySetId, bucket: u16) {
+    let candidate = crate::components::app::BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .and_then(|board| {
+            if board.spectator {
+                return None;
+            }
+            let self_vk = board.self_sk.verifying_key();
+            let self_id = MemberId::from(&self_vk);
+            if profile_shard_bucket(&self_id) != bucket {
+                return None;
+            }
+            let local_info = board
+                .board_state
+                .member_info
+                .member_info
+                .iter()
+                .filter(|mi| mi.member_info.member_id == self_id)
+                .max_by_key(|mi| mi.member_info.version)
+                .cloned()?;
+            Some((self_id, self_vk, local_info))
+        });
+    let Some((self_id, self_vk, local_info)) = candidate else {
+        return;
+    };
+    let key = profile_shard_key(owner, bucket);
+    let already_in_shard = PROFILE_SHARDS
+        .peek()
+        .get(key.id())
+        .is_some_and(|shard| {
+            shard
+                .state
+                .entries
+                .iter()
+                .any(|entry| entry.member_id() == self_id)
+        });
+    if already_in_shard {
+        return;
+    }
+    let should_heal = SELF_HEALED_PROFILES
+        .lock()
+        .map(|mut set| set.insert((owner, self_id)))
+        .unwrap_or(false);
+    if !should_heal {
+        return;
+    }
+    crate::util::safe_spawn_local(async move {
+        if let Err(err) = record_member_info(owner, local_info, self_vk).await {
+            dioxus::logger::tracing::debug!(
+                "Profile self-heal publish skipped/failed for {owner}: {err}"
+            );
+        } else {
+            dioxus::logger::tracing::info!(
+                "Self-healed missing own nickname in profile shard for {owner}"
+            );
+        }
+    });
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
@@ -337,6 +407,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                 });
             }
+            maybe_self_heal_own_profile(params.owner, params.bucket);
         }
         ContractResponse::NotFound { instance_id } => {
             let now = now_ms();
@@ -360,6 +431,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 "Profile shard contract not found on network (empty bucket): {instance_id}"
             );
             if let Some(params) = probe_params {
+                maybe_self_heal_own_profile(params.owner, params.bucket);
                 crate::components::app::contract_migration::maybe_start_child_probe(
                     crate::components::app::contract_migration::ContractKind::Profile,
                     params.owner,

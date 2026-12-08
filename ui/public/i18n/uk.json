@@ -1784,5 +1784,20 @@
   "≥ 24 bits": "≥ 24 біти",
   "≥ 26 bits": "≥ 26 біт",
   "≥ 3 matching pings": "≥ 3 відповідні пінги",
-  "≥ 5 matching pings": "≥ 5 відповідних пінгів"
+  "≥ 5 matching pings": "≥ 5 відповідних пінгів",
+  "Auto": "Авто",
+  "Auto (up to 1800px)": "Авто (до 1800px)",
+  "Compact (960px)": "Компактна (960px)",
+  "Medium (1280px)": "Середня (1280px)",
+  "Wide (1536px)": "Широка (1536px)",
+  "Full (100%)": "Повна (100%)",
+  "Reading width": "Ширина читання",
+  "Custom width (px)": "Власна ширина (px)",
+  "Range: {min}–{max} px": "Діапазон: {min}–{max} px",
+  "Avatars are automatically generated identicons derived from each identity's public ID.": "Аватари — це автоматично згенеровані ідентикони на основі публічного ID кожної особистості.",
+  "Join this forum before sending private messages.": "Приєднайтеся до цього форуму, перш ніж надсилати приватні повідомлення.",
+  "Private messages require membership": "Приватні повідомлення доступні лише учасникам",
+  "You are browsing this forum in read-only preview mode. Join the forum to view and send private messages.": "Ви переглядаєте цей форум у режимі попереднього перегляду лише для читання. Приєднайтеся до форуму, щоб переглядати та надсилати приватні повідомлення.",
+  "{count} forum(s) hidden by active filters": "{count} форум(ів) приховано активними фільтрами",
+  "Write": "Написати"
 }

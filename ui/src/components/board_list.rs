@@ -781,6 +781,7 @@ pub fn BoardList() -> Element {
             can_open_manage,
             unread_count,
             chat_href,
+            board.spectator,
         ))
     });
 
@@ -799,7 +800,7 @@ pub fn BoardList() -> Element {
             div { class: "w-full px-2 sm:px-4 lg:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
                 // Left desktop slot: user avatar + nickname (inside a forum) or empty spacer (Home/Explore)
                 if on_forum_view {
-                    if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _)) = active_identity {
+                    if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
                         button {
                             r#type: "button",
                             class: "hidden md:inline-flex items-center gap-2 -ml-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full justify-self-start",
@@ -943,6 +944,7 @@ pub fn BoardList() -> Element {
                     active_can_manage,
                     active_unread,
                     active_chat_href,
+                    active_is_spectator,
                 )) = active_identity
                 {
                     {
@@ -1006,24 +1008,26 @@ pub fn BoardList() -> Element {
                                             },
                                             Ld { icon: LdHome, size: 16, class: tab_icon_class(board_active) }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: tab_class(messages_active),
-                                            title: t("Messages"),
-                                            aria_label: t("Messages"),
-                                            onclick: move |ev: MouseEvent| {
-                                                ev.prevent_default();
-                                                is_open.set(false);
-                                                if let Some(win) = window() {
-                                                    let _ = win.location().set_hash(&nav_messages_d);
-                                                }
-                                            },
-                                            span { class: "relative inline-flex items-center",
-                                                Ld { icon: LdMessageSquare, size: 16, class: tab_icon_class(messages_active) }
-                                                if unread_dms > 0 {
-                                                    span {
-                                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
-                                                        "{unread_dms}"
+                                        if !active_is_spectator {
+                                            button {
+                                                r#type: "button",
+                                                class: tab_class(messages_active),
+                                                title: t("Messages"),
+                                                aria_label: t("Messages"),
+                                                onclick: move |ev: MouseEvent| {
+                                                    ev.prevent_default();
+                                                    is_open.set(false);
+                                                    if let Some(win) = window() {
+                                                        let _ = win.location().set_hash(&nav_messages_d);
+                                                    }
+                                                },
+                                                span { class: "relative inline-flex items-center",
+                                                    Ld { icon: LdMessageSquare, size: 16, class: tab_icon_class(messages_active) }
+                                                    if unread_dms > 0 {
+                                                        span {
+                                                            class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
+                                                            "{unread_dms}"
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1185,22 +1189,24 @@ pub fn BoardList() -> Element {
                                             Ld { icon: LdHome, size: 16, class: "text-accent" }
                                             span { {t("Forum")} }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
-                                            onclick: move |_| {
-                                                user_menu_open.set(false);
-                                                crate::components::device_drawer::close();
-                                                if let Some(win) = window() {
-                                                    let _ = win.location().set_hash(&nav_messages);
-                                                }
-                                            },
-                                            Ld { icon: LdMessageSquare, size: 16, class: "text-accent" }
-                                            span { {t("Messages")} }
-                                            if unread_dms > 0 {
-                                                span {
-                                                    class: "ms-auto min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
-                                                    "{unread_dms}"
+                                        if !active_is_spectator {
+                                            button {
+                                                r#type: "button",
+                                                class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
+                                                onclick: move |_| {
+                                                    user_menu_open.set(false);
+                                                    crate::components::device_drawer::close();
+                                                    if let Some(win) = window() {
+                                                        let _ = win.location().set_hash(&nav_messages);
+                                                    }
+                                                },
+                                                Ld { icon: LdMessageSquare, size: 16, class: "text-accent" }
+                                                span { {t("Messages")} }
+                                                if unread_dms > 0 {
+                                                    span {
+                                                        class: "ms-auto min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
+                                                        "{unread_dms}"
+                                                    }
                                                 }
                                             }
                                         }
