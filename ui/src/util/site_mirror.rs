@@ -97,6 +97,14 @@ impl MirrorScope {
         }
     }
 
+    pub fn prefs_key_for_mode(&self, mode: PublishMode) -> String {
+        let base = self.prefs_key();
+        match mode {
+            PublishMode::Updatable => base,
+            PublishMode::Immutable => format!("{base}:immutable"),
+        }
+    }
+
     pub fn derivation_tag(&self) -> String {
         match self {
             Self::Generic => "generic:0".to_string(),

@@ -6,7 +6,8 @@
 //! 2. Device Drawer (`device_drawer.rs`) — generic personal/community Fora mirror.
 
 use crate::components::app::{
-    published_site_for_scope, save_published_site_record, toasts, INDEPENDENT_SITE_MODAL,
+    published_sites_for_scope, remove_published_site_record, save_published_site_record, toasts,
+    INDEPENDENT_SITE_MODAL,
 };
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
@@ -16,7 +17,8 @@ use crate::util::site_mirror::{
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdCheck, LdCopy, LdDownload, LdExternalLink, LdGlobe, LdLock, LdRefreshCw, LdShieldAlert, LdX,
+    LdCheck, LdCopy, LdDownload, LdExternalLink, LdGlobe, LdLock, LdRefreshCw, LdShieldAlert,
+    LdTrash2, LdX,
 };
 
 #[component]
@@ -38,18 +40,18 @@ pub fn IndependentSiteModal() -> Element {
         if let Some(ctx) = INDEPENDENT_SITE_MODAL.read().clone() {
             let key = ctx.scope.prefs_key();
             if *last_scope_key.peek() != key {
-                last_scope_key.set(key.clone());
-                let existing = published_site_for_scope(&key);
-                let title = existing
-                    .as_ref()
+                last_scope_key.set(key);
+                let (saved_up, saved_imm) = published_sites_for_scope(&ctx.scope);
+                let preferred = saved_up.as_ref().or(saved_imm.as_ref());
+                let title = preferred
                     .filter(|r| !r.site_title.trim().is_empty())
                     .map(|r| r.site_title.clone())
                     .unwrap_or_else(|| ctx.initial_title.clone());
                 site_title.set(title);
-                mode.set(if existing.as_ref().is_some_and(|r| r.immutable) {
-                    PublishMode::Immutable
-                } else {
+                mode.set(if saved_up.is_some() || saved_imm.is_none() {
                     PublishMode::Updatable
+                } else {
+                    PublishMode::Immutable
                 });
                 error_msg.set(None);
                 progress_msg.set(String::new());
@@ -64,9 +66,8 @@ pub fn IndependentSiteModal() -> Element {
         return rsx! {};
     };
 
-    let scope_key = ctx.scope.prefs_key();
     let is_forum_scope = matches!(ctx.scope, MirrorScope::Forum { .. });
-    let existing_record = published_site_for_scope(&scope_key);
+    let (saved_updatable, saved_immutable) = published_sites_for_scope(&ctx.scope);
     let current_ui_ver = env!("WEB_CONTAINER_VERSION");
     let current_ui_label = if current_ui_ver.is_empty() {
         format!("v{}", env!("CARGO_PKG_VERSION"))
@@ -77,10 +78,12 @@ pub fn IndependentSiteModal() -> Element {
 
     let active_mode = *mode.read();
     let is_busy = *publishing.read();
-    let existing_updatable = existing_record
-        .as_ref()
-        .filter(|r| !r.immutable && active_mode == PublishMode::Updatable);
-    let can_update_existing = existing_updatable.is_some();
+    let existing_for_mode = match active_mode {
+        PublishMode::Updatable => saved_updatable.clone(),
+        PublishMode::Immutable => saved_immutable.clone(),
+    };
+    let can_update_existing =
+        active_mode == PublishMode::Updatable && saved_updatable.is_some();
 
     let action_label = if is_busy {
         t("Publishing…")
@@ -92,15 +95,24 @@ pub fn IndependentSiteModal() -> Element {
         t("Publish independent site")
     };
 
-    let displayed_record = last_result
-        .read()
+    // Only overlay `last_result` when it matches the currently selected mode.
+    let matching_last_result = last_result.read().as_ref().and_then(|r| {
+        let matches = match active_mode {
+            PublishMode::Updatable => !r.record.immutable,
+            PublishMode::Immutable => r.record.immutable,
+        };
+        if matches {
+            Some(r.clone())
+        } else {
+            None
+        }
+    });
+
+    let displayed_record = matching_last_result
         .as_ref()
         .map(|r| r.record.clone())
-        .or_else(|| existing_record.clone());
-    let displayed_keys_toml = last_result
-        .read()
-        .as_ref()
-        .and_then(|r| r.keys_toml.clone());
+        .or(existing_for_mode);
+    let displayed_keys_toml = matching_last_result.and_then(|r| r.keys_toml);
 
     let close_modal = move || {
         if !*publishing.peek() {
@@ -109,8 +121,8 @@ pub fn IndependentSiteModal() -> Element {
     };
 
     let scope_for_publish = ctx.scope.clone();
-    let scope_key_for_publish = scope_key.clone();
-    let prev_ver_for_publish = existing_updatable.map(|r| r.container_version);
+    let scope_for_remove = ctx.scope.clone();
+    let prev_ver_for_publish = saved_updatable.as_ref().map(|r| r.container_version);
 
     rsx! {
         div {
@@ -283,13 +295,18 @@ pub fn IndependentSiteModal() -> Element {
                                 if *publishing.peek() {
                                     return;
                                 }
+                                let selected_mode = *mode.peek();
+                                let skey = scope_for_publish.prefs_key_for_mode(selected_mode);
                                 let req = PublishRequest {
                                     scope: scope_for_publish.clone(),
-                                    mode: *mode.peek(),
+                                    mode: selected_mode,
                                     site_title: site_title.peek().clone(),
-                                    previous_version: prev_ver_for_publish,
+                                    previous_version: if selected_mode == PublishMode::Updatable {
+                                        prev_ver_for_publish
+                                    } else {
+                                        None
+                                    },
                                 };
-                                let skey = scope_key_for_publish.clone();
                                 publishing.set(true);
                                 error_msg.set(None);
                                 progress_msg.set(t("Preparing…"));
@@ -318,7 +335,7 @@ pub fn IndependentSiteModal() -> Element {
                         }
                     }
 
-                    // Published site details (newly published or previously saved)
+                    // Published site details (for the active mode: Updatable or Immutable)
                     if let Some(rec) = displayed_record {
                         {
                             let open_url = format!("https://freenet.org/open/#{}/", rec.contract_id);
@@ -329,11 +346,14 @@ pub fn IndependentSiteModal() -> Element {
                             let ver_badge = if rec.immutable {
                                 t("Immutable forever")
                             } else {
-                                tf(
-                                    "Updatable · rev {rev}",
-                                    &[("rev", &rec.container_version.to_string())],
-                                )
+                                tf("Updatable · rev {rev}", &[("rev", &rec.container_version.to_string())])
                             };
+                            let remove_mode = if rec.immutable {
+                                PublishMode::Immutable
+                            } else {
+                                PublishMode::Updatable
+                            };
+                            let remove_scope = scope_for_remove.clone();
                             rsx! {
                                 div { class: "pt-3 border-t border-border/60 space-y-2.5",
                                     div { class: "flex items-center justify-between gap-2 flex-wrap",
@@ -402,6 +422,29 @@ pub fn IndependentSiteModal() -> Element {
                                                 Ld { icon: LdDownload, size: 13 }
                                                 span { {t("Download keys TOML")} }
                                             }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-red-500/10 border border-border hover:border-red-500/40 text-text-muted hover:text-red-400 transition-colors",
+                                            title: t("Remove from list"),
+                                            aria_label: t("Remove from list"),
+                                            onclick: move |_| {
+                                                let k = remove_scope.prefs_key_for_mode(remove_mode);
+                                                remove_published_site_record(&k);
+                                                // Also clean up any legacy unsuffixed immutable record
+                                                if remove_mode == PublishMode::Immutable {
+                                                    let base_k = remove_scope.prefs_key();
+                                                    if crate::components::app::published_site_for_scope(&base_k)
+                                                        .is_some_and(|r| r.immutable)
+                                                    {
+                                                        remove_published_site_record(&base_k);
+                                                    }
+                                                }
+                                                last_result.set(None);
+                                                toasts::show(t("Removed from saved list."));
+                                            },
+                                            Ld { icon: LdTrash2, size: 13 }
+                                            span { class: "hidden sm:inline", {t("Remove from list")} }
                                         }
                                     }
                                     p { class: "text-[11px] text-text-muted leading-relaxed",

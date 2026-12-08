@@ -1503,6 +1503,37 @@ pub fn published_site_for_scope(
     PUBLISHED_SITES.read().get(scope_key).cloned()
 }
 
+/// Remove a saved independent site entry from device preferences (local UI list
+/// only; never affects the published Freenet web-container).
+pub fn remove_published_site_record(scope_key: &str) {
+    let mut map = PUBLISHED_SITES.peek().clone();
+    if map.remove(scope_key).is_some() {
+        save_published_sites_to_local_storage(&map);
+        *PUBLISHED_SITES.write() = map;
+        mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_PUBLISHED_SITES);
+    }
+}
+
+/// Return `(updatable_site, last_immutable_site)` for a given `MirrorScope`,
+/// staying backward-compatible with older records stored under the unsuffixed key.
+pub fn published_sites_for_scope(
+    scope: &crate::util::site_mirror::MirrorScope,
+) -> (
+    Option<crate::util::site_mirror::PublishedSiteRecord>,
+    Option<crate::util::site_mirror::PublishedSiteRecord>,
+) {
+    let map = PUBLISHED_SITES.read();
+    let up_key = scope.prefs_key_for_mode(crate::util::site_mirror::PublishMode::Updatable);
+    let imm_key = scope.prefs_key_for_mode(crate::util::site_mirror::PublishMode::Immutable);
+    let base_rec = map.get(&up_key).cloned();
+    let imm_rec = map.get(&imm_key).cloned();
+    match (base_rec, imm_rec) {
+        (Some(b), Some(i)) if b.immutable => (None, Some(i)),
+        (Some(b), None) if b.immutable => (None, Some(b)),
+        (up, imm) => (up, imm),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndependentSiteModalContext {
     pub scope: crate::util::site_mirror::MirrorScope,

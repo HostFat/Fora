@@ -976,6 +976,75 @@ pub fn BoardSettingsContent(
                 }
             }
 
+            // 4b. Independent Forum Site (1-click Freenet web-container mirror — top-level, not in Danger Zone)
+            {
+                let board_id_b58 = bs58::encode(board_vk.as_bytes()).into_string();
+                let scope = crate::util::site_mirror::MirrorScope::Forum {
+                    owner_vk_b58: board_id_b58.clone(),
+                };
+                let (saved_up, saved_imm) = crate::components::app::published_sites_for_scope(&scope);
+                let has_any_site = saved_up.is_some() || saved_imm.is_some();
+                let forum_title_for_site = display_name.clone();
+                let board_id_for_btn = board_id_b58.clone();
+                rsx! {
+                    div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5",
+                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                            span { class: "text-sm font-semibold text-text",
+                                {t("Independent forum site (Freenet mirror)")}
+                            }
+                            span { class: "text-[11px] text-accent",
+                                {t("1-click · No CLI")}
+                            }
+                        }
+                        p { class: "text-xs text-text-muted leading-relaxed",
+                            {t("Publish a standalone Freenet URL that opens directly on this forum and is controlled only by your key (or frozen immutable forever), completely independent of the official Fora URL.")}
+                        }
+                        if let Some(ref site) = saved_up {
+                            div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
+                                span { class: "font-mono text-text truncate min-w-0 flex-1",
+                                    "https://freenet.org/open/#{site.contract_id}/"
+                                }
+                                span { class: "text-accent flex-shrink-0",
+                                    {tf("Updatable · rev {rev}", &[("rev", &site.container_version.to_string())])}
+                                }
+                            }
+                        }
+                        if let Some(ref site) = saved_imm {
+                            div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
+                                span { class: "font-mono text-text truncate min-w-0 flex-1",
+                                    "https://freenet.org/open/#{site.contract_id}/"
+                                }
+                                span { class: "text-emerald-400 flex-shrink-0",
+                                    {t("Immutable")}
+                                }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text rounded-lg transition-colors text-xs font-medium inline-flex items-center gap-1.5",
+                            onclick: move |_| {
+                                if is_modal {
+                                    EDIT_BOARD_MODAL.write().board = None;
+                                }
+                                *crate::components::app::INDEPENDENT_SITE_MODAL.write() = Some(
+                                    crate::components::app::IndependentSiteModalContext {
+                                        scope: crate::util::site_mirror::MirrorScope::Forum {
+                                            owner_vk_b58: board_id_for_btn.clone(),
+                                        },
+                                        initial_title: forum_title_for_site.clone(),
+                                    },
+                                );
+                            },
+                            {if has_any_site {
+                                t("Manage / update independent site…")
+                            } else {
+                                t("Publish independent forum site…")
+                            }}
+                        }
+                    }
+                }
+            }
+
             // 5. Danger Zone & Technical details (collapsed by default)
             details { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                 summary { class: "text-sm font-semibold text-text-muted cursor-pointer hover:text-text select-none",
@@ -1551,66 +1620,6 @@ pub fn BoardSettingsContent(
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    // Independent Forum Site (1-click Freenet web-container mirror)
-                    {
-                        let board_id_b58 = bs58::encode(board_vk.as_bytes()).into_string();
-                        let scope_key = format!("board:{board_id_b58}");
-                        let saved_site = crate::components::app::published_site_for_scope(&scope_key);
-                        let forum_title_for_site = display_name.clone();
-                        let board_id_for_btn = board_id_b58.clone();
-                        rsx! {
-                            div { class: "pt-3 border-t border-border/60 space-y-2",
-                                div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                    span { class: "text-xs font-medium text-text",
-                                        {t("Independent forum site (Freenet mirror)")}
-                                    }
-                                    span { class: "text-[11px] text-accent",
-                                        {t("1-click · No CLI")}
-                                    }
-                                }
-                                p { class: "text-[11px] text-text-muted leading-relaxed",
-                                    {t("Publish a standalone Freenet URL that opens directly on this forum and is controlled only by your key (or frozen immutable forever), completely independent of the official Fora URL.")}
-                                }
-                                if let Some(ref site) = saved_site {
-                                    div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
-                                        span { class: "font-mono text-text truncate min-w-0 flex-1",
-                                            "https://freenet.org/open/#{site.contract_id}/"
-                                        }
-                                        span { class: "text-text-muted flex-shrink-0",
-                                            {if site.immutable {
-                                                t("Immutable")
-                                            } else {
-                                                tf("rev {rev}", &[("rev", &site.container_version.to_string())])
-                                            }}
-                                        }
-                                    }
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text rounded-lg transition-colors text-xs font-medium inline-flex items-center gap-1.5",
-                                    onclick: move |_| {
-                                        if is_modal {
-                                            EDIT_BOARD_MODAL.write().board = None;
-                                        }
-                                        *crate::components::app::INDEPENDENT_SITE_MODAL.write() = Some(
-                                            crate::components::app::IndependentSiteModalContext {
-                                                scope: crate::util::site_mirror::MirrorScope::Forum {
-                                                    owner_vk_b58: board_id_for_btn.clone(),
-                                                },
-                                                initial_title: forum_title_for_site.clone(),
-                                            },
-                                        );
-                                    },
-                                    {if saved_site.is_some() {
-                                        t("Manage / update independent site…")
-                                    } else {
-                                        t("Publish independent forum site…")
-                                    }}
                                 }
                             }
                         }

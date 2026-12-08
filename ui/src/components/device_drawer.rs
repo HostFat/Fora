@@ -1639,8 +1639,11 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
 
                             // Independent Fora mirror (1-click generic personal/community mirror)
                             {
-                                let saved_mirror =
-                                    crate::components::app::published_site_for_scope("generic");
+                                let (saved_up, saved_imm) =
+                                    crate::components::app::published_sites_for_scope(
+                                        &crate::util::site_mirror::MirrorScope::Generic,
+                                    );
+                                let has_any_mirror = saved_up.is_some() || saved_imm.is_some();
                                 rsx! {
                                     div { class: "rounded-xl border border-border bg-panel p-4 space-y-2.5",
                                         div { class: "flex items-center justify-between gap-2 flex-wrap",
@@ -1654,17 +1657,23 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         p { class: "text-xs text-text-muted leading-relaxed",
                                             {t("Publish your own Freenet copy of Fora controlled only by your key (updatable) or frozen immutable forever — independent of the official Fora URL and maintainer keys.")}
                                         }
-                                        if let Some(ref site) = saved_mirror {
+                                        if let Some(ref site) = saved_up {
                                             div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
                                                 span { class: "font-mono text-text truncate min-w-0 flex-1",
                                                     "https://freenet.org/open/#{site.contract_id}/"
                                                 }
-                                                span { class: "text-text-muted flex-shrink-0",
-                                                    {if site.immutable {
-                                                        t("Immutable")
-                                                    } else {
-                                                        tf("rev {rev}", &[("rev", &site.container_version.to_string())])
-                                                    }}
+                                                span { class: "text-accent flex-shrink-0",
+                                                    {tf("Updatable · rev {rev}", &[("rev", &site.container_version.to_string())])}
+                                                }
+                                            }
+                                        }
+                                        if let Some(ref site) = saved_imm {
+                                            div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
+                                                span { class: "font-mono text-text truncate min-w-0 flex-1",
+                                                    "https://freenet.org/open/#{site.contract_id}/"
+                                                }
+                                                span { class: "text-emerald-400 flex-shrink-0",
+                                                    {t("Immutable")}
                                                 }
                                             }
                                         }
@@ -1680,7 +1689,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     },
                                                 );
                                             },
-                                            {if saved_mirror.is_some() {
+                                            {if has_any_mirror {
                                                 t("Manage / update mirror…")
                                             } else {
                                                 t("Publish personal mirror…")
