@@ -4,6 +4,7 @@
 use fora_core::sort::CompactSort;
 use crate::components::app::{
     dismiss_board_notice, is_board_notice_dismissed, topic_contract, BOARDS, CURRENT_BOARD,
+    CURRENT_HASH,
 };
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
@@ -19,6 +20,11 @@ use fora_core::crypto::KeySetId;
 #[component]
 pub fn BoardNewsBar() -> Element {
     let active_notice = use_memo(move || {
+        let active_hash = CURRENT_HASH.read();
+        let path = active_hash.trim_start_matches('#');
+        if !path.starts_with("/forum/") && !path.starts_with("/view/") {
+            return None;
+        }
         let board_vk = CURRENT_BOARD.read().owner_key?;
         let boards = BOARDS.read();
         let board = boards.map.get(&board_vk)?;

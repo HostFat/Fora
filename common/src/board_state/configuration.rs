@@ -414,6 +414,8 @@ impl Default for Configuration {
             open_join_epoch: 0,
             open_join_epoch_nonce: None,
             open_join_grandfathered_roots: std::collections::BTreeMap::new(),
+            chat_url: None,
+            website_url: None,
         }
     }
 }
@@ -574,12 +576,26 @@ pub struct Configuration {
     /// closing open join, or selective cleanup after a PoW attack).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub open_join_grandfathered_roots: std::collections::BTreeMap<u16, [u8; 32]>,
+
+    /// Optional official Freenet chat URL (normalized to `freenet:<contract_id>/...`,
+    /// e.g. a River room). Owner-signed; sealed by the client on private boards.
+    /// Skipped when unset so older signed configurations keep verifying byte for byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_url: Option<SealedBytes>,
+
+    /// Optional official website URL (`https://...` or `freenet:<contract_id>/...`).
+    /// Owner-signed; sealed by the client on private boards. Skipped when unset
+    /// so older signed configurations keep verifying byte for byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<SealedBytes>,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).
 impl Configuration {
     pub const MAX_ALLOWED_USER_BANS: usize = 10_000;
     pub const MAX_CONTACT_MAIL_LEN: usize = 512;
+    pub const MAX_CHAT_URL_LEN: usize = 512;
+    pub const MAX_WEBSITE_URL_LEN: usize = 512;
 
     /// Effective required signature algorithms for ordinary operations.
     pub fn required_sig_algs(&self) -> Result<Vec<AlgId>, String> {
@@ -635,6 +651,26 @@ impl Configuration {
             }
         }
 
+        if let Some(chat) = &self.chat_url {
+            if chat.declared_len() > Self::MAX_CHAT_URL_LEN {
+                return Err(format!(
+                    "Board chat_url declared length {} exceeds max {}",
+                    chat.declared_len(),
+                    Self::MAX_CHAT_URL_LEN
+                ));
+            }
+        }
+
+        if let Some(site) = &self.website_url {
+            if site.declared_len() > Self::MAX_WEBSITE_URL_LEN {
+                return Err(format!(
+                    "Board website_url declared length {} exceeds max {}",
+                    site.declared_len(),
+                    Self::MAX_WEBSITE_URL_LEN
+                ));
+            }
+        }
+
         if self.privacy_mode == PrivacyMode::Private {
             if self.open_join_enabled {
                 return Err("Private boards cannot enable open public join".to_string());
@@ -655,6 +691,12 @@ impl Configuration {
             }
             if self.contact_mail.as_ref().is_some_and(|m| m.is_public()) {
                 return Err("Private board must have encrypted contact mail".to_string());
+            }
+            if self.chat_url.as_ref().is_some_and(|c| c.is_public()) {
+                return Err("Private board must have encrypted chat URL".to_string());
+            }
+            if self.website_url.as_ref().is_some_and(|w| w.is_public()) {
+                return Err("Private board must have encrypted website URL".to_string());
             }
         }
 
@@ -1293,5 +1335,46 @@ mod tests {
             .apply_delta(&transferred_state, &params, &Some(pre_transfer))
             .expect("stale pre-transfer config delta is an idempotent no-op");
         assert_eq!(current, post_transfer);
+    }
+
+    #[test]
+    fn chat_and_website_url_validation_and_private_enforcement() {
+        let mut cfg = Configuration::default();
+        cfg.chat_url = Some(SealedBytes::public(
+            b"freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE"
+                .to_vec(),
+        ));
+        cfg.website_url = Some(SealedBytes::public(b"https://freefora.org".to_vec()));
+        assert!(cfg.validate().is_ok());
+
+        // Exceeding MAX_CHAT_URL_LEN / MAX_WEBSITE_URL_LEN fails validation.
+        let mut too_long = cfg.clone();
+        too_long.chat_url = Some(SealedBytes::public(vec![b'a'; Configuration::MAX_CHAT_URL_LEN + 1]));
+        assert!(too_long.validate().is_err());
+
+        let mut too_long_site = cfg.clone();
+        too_long_site.website_url = Some(SealedBytes::public(
+            vec![b'b'; Configuration::MAX_WEBSITE_URL_LEN + 1],
+        ));
+        assert!(too_long_site.validate().is_err());
+
+        // Private boards must encrypt both chat_url and website_url.
+        let mut private_chat = Configuration {
+            privacy_mode: PrivacyMode::Private,
+            display: BoardDisplayMetadata {
+                name: SealedBytes::private(vec![1; 16], [2; 12], 0, 5),
+                description: None,
+            },
+            chat_url: Some(SealedBytes::public(b"freenet:abc".to_vec())),
+            ..Default::default()
+        };
+        assert!(private_chat.validate().is_err());
+        private_chat.chat_url = Some(SealedBytes::private(vec![3; 24], [4; 12], 0, 12));
+        assert!(private_chat.validate().is_ok());
+
+        private_chat.website_url = Some(SealedBytes::public(b"https://freefora.org".to_vec()));
+        assert!(private_chat.validate().is_err());
+        private_chat.website_url = Some(SealedBytes::private(vec![5; 24], [6; 12], 0, 20));
+        assert!(private_chat.validate().is_ok());
     }
 }

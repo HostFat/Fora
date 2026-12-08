@@ -17,8 +17,9 @@ use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowUpDown, LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome,
-    LdLink, LdLock, LdMegaphone, LdMessageSquarePlus, LdPin, LdQuote, LdShieldCheck, LdSquarePen,
+    LdArrowUpDown, LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdGlobe,
+    LdHome, LdLink, LdLock, LdMegaphone, LdMessageSquarePlus, LdPin, LdQuote, LdShieldCheck,
+    LdSquarePen,
 };
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::reports::ReportReason;
@@ -837,10 +838,28 @@ pub fn TopicIndexView(
                         let can_reorder = can_manage_sections && sections.len() > 1;
                         let current_drag = *drag_item.read();
                         let current_drag_over = *drag_over.read();
+                        let website_pill = board_data.board_website_url().and_then(|stored| {
+                            let href = crate::util::links::resolve_board_link_href(&stored)?;
+                            let label = crate::util::links::format_website_label(&stored);
+                            Some((href, label, stored))
+                        });
                         rsx! {
                             div { class: "space-y-4",
                                 div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                    h2 { class: "text-lg font-semibold text-text-muted", {t("Sections")} }
+                                    div { class: "flex items-center gap-2.5 flex-wrap min-w-0",
+                                        h2 { class: "text-lg font-semibold text-text-muted", {t("Sections")} }
+                                        if let Some((ref site_href, ref site_label, ref site_raw)) = website_pill {
+                                            a {
+                                                href: "{site_href}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                title: "{site_raw}",
+                                                class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border/80 text-xs text-text-muted hover:text-accent transition-colors max-w-full min-w-0",
+                                                Ld { icon: LdGlobe, size: 13, class: "text-accent flex-shrink-0" }
+                                                span { class: "truncate", "{site_label}" }
+                                            }
+                                        }
+                                    }
                                     div { class: "flex items-center gap-2 flex-wrap",
                                         if in_reorder {
                                             button {

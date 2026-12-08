@@ -12,8 +12,8 @@ use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdQuote, LdSearch,
-    LdSlidersHorizontal, LdUsers,
+    LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdMessagesSquare, LdQuote,
+    LdSearch, LdSlidersHorizontal, LdUsers,
 };
 use fora_core::board_state::member::MemberId;
 
@@ -304,6 +304,20 @@ pub fn TopBar() -> Element {
                                         "{unread_dms}"
                                     }
                                 }
+                            }
+                        }
+                        if let Some(chat_href) = board_data
+                            .board_chat_url()
+                            .and_then(|url| crate::util::links::resolve_board_link_href(&url))
+                        {
+                            a {
+                                href: "{chat_href}",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                title: t("Official Chat"),
+                                aria_label: t("Official Chat"),
+                                class: tab_class(false),
+                                Ld { icon: LdMessagesSquare, size: 16, class: tab_icon_class(false) }
                             }
                         }
                         // Notifications button

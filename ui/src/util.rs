@@ -13,6 +13,7 @@ pub mod image_retire;
 pub mod backup;
 pub mod forum_archive;
 pub mod images;
+pub mod links;
 pub mod mail;
 pub mod markdown;
 pub mod mentions;

@@ -842,6 +842,34 @@ impl BoardData {
             .filter(|value| !value.trim().is_empty())
     }
 
+    /// The board's official Freenet chat link (canonical `freenet:<id>/...`), if set.
+    pub fn board_chat_url(&self) -> Option<String> {
+        let chat = self
+            .board_state
+            .configuration
+            .configuration
+            .chat_url
+            .as_ref()?;
+        crate::util::ecies::unseal_bytes_with_secrets(chat, &self.secrets)
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    /// The board's official website link (`https://...` or `freenet:<id>/...`), if set.
+    pub fn board_website_url(&self) -> Option<String> {
+        let site = self
+            .board_state
+            .configuration
+            .configuration
+            .website_url
+            .as_ref()?;
+        crate::util::ecies::unseal_bytes_with_secrets(site, &self.secrets)
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            .filter(|value| !value.trim().is_empty())
+    }
+
     /// The newest nickname request for a member, whatever its status.
     pub fn latest_nickname_request(&self, member_id: MemberId) -> Option<&NicknameRequest> {
         self.nickname_requests

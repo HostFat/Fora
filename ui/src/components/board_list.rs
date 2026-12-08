@@ -1,5 +1,6 @@
 use fora_core::sort::CompactSort;
 pub(crate) mod board_features_field;
+pub(crate) mod board_links_field;
 pub(crate) mod board_name_field;
 pub(crate) mod board_sidebar;
 pub(crate) mod contact_mail_field;
@@ -32,7 +33,8 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdBell, LdCheck, LdChevronDown, LdCrown, LdDownload,
     LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdKeyRound, LdMessageSquare,
-    LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdSlidersHorizontal, LdTrash2, LdUsers, LdX,
+    LdMessagesSquare, LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdSlidersHorizontal,
+    LdTrash2, LdUsers, LdX,
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::crypto::KeySetId;
@@ -766,6 +768,9 @@ pub fn BoardList() -> Element {
         let avatar = get_avatar(&self_member_id);
         let unread_count = current_unread;
         let board_id = bs58::encode(owner_vk.as_bytes()).into_string();
+        let chat_href = board
+            .board_chat_url()
+            .and_then(|url| crate::util::links::resolve_board_link_href(&url));
         Some((
             owner_vk,
             board_id,
@@ -775,6 +780,7 @@ pub fn BoardList() -> Element {
             is_admin,
             can_open_manage,
             unread_count,
+            chat_href,
         ))
     });
 
@@ -793,7 +799,7 @@ pub fn BoardList() -> Element {
             div { class: "w-full px-2 sm:px-4 lg:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
                 // Left desktop slot: user avatar + nickname (inside a forum) or empty spacer (Home/Explore)
                 if on_forum_view {
-                    if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _)) = active_identity {
+                    if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _)) = active_identity {
                         button {
                             r#type: "button",
                             class: "hidden md:inline-flex items-center gap-2 -ml-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full justify-self-start",
@@ -936,6 +942,7 @@ pub fn BoardList() -> Element {
                     active_is_admin,
                     active_can_manage,
                     active_unread,
+                    active_chat_href,
                 )) = active_identity
                 {
                     {
@@ -1019,6 +1026,18 @@ pub fn BoardList() -> Element {
                                                         "{unread_dms}"
                                                     }
                                                 }
+                                            }
+                                        }
+                                        if let Some(ref chat_href_d) = active_chat_href {
+                                            a {
+                                                href: "{chat_href_d}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                class: tab_class(false),
+                                                title: t("Official Chat"),
+                                                aria_label: t("Official Chat"),
+                                                onclick: move |_| is_open.set(false),
+                                                Ld { icon: LdMessagesSquare, size: 16, class: tab_icon_class(false) }
                                             }
                                         }
                                         button {
@@ -1183,6 +1202,20 @@ pub fn BoardList() -> Element {
                                                     class: "ms-auto min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
                                                     "{unread_dms}"
                                                 }
+                                            }
+                                        }
+                                        if let Some(ref chat_href_m) = active_chat_href {
+                                            a {
+                                                href: "{chat_href_m}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
+                                                onclick: move |_| {
+                                                    user_menu_open.set(false);
+                                                    crate::components::device_drawer::close();
+                                                },
+                                                Ld { icon: LdMessagesSquare, size: 16, class: "text-accent" }
+                                                span { {t("Official Chat")} }
                                             }
                                         }
                                         button {

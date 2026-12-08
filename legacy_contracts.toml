@@ -22,3 +22,59 @@
 #
 # Reset to clean v1.0 launch baseline on 2026-12-07 (ML-KEM-1024, strict PQ-only,
 # freenet-stdlib 0.12.3, release opt-level=3 for PQ crypto crates).
+
+[[entry]]
+kind = "board"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "328a5fc8bb6c3ece5306eb5edc35ad0e9525ef440f55281b2ff633c741463ca6"
+
+[[entry]]
+kind = "section"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "ca05bc22bd6ebbc9cb08567cfecf46f26c8e7620501f3ebd0a34e2ed739fbef9"
+
+[[entry]]
+kind = "topic"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "a1824af2a8b9a540bf8c615e91ae2bdaeee16769e3f5793f56ba4ab23d1f547e"
+
+[[entry]]
+kind = "member"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "98f867fef05f1ef72c41d7f22401775b7a94b4f2985164b0b5ccea4f68809c5d"
+
+[[entry]]
+kind = "profile"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "b85827f297e3965d3e4f734ce65b4aa6612b546b8ae9796065ced403b4f58b75"
+
+[[entry]]
+kind = "secret"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "cbe9858dcd1ce02c19c60c6a9c5b0f251769b06c0670c920f1de899201dc9092"
+
+[[entry]]
+kind = "moderation"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "fa6c11a480ded30ee486d3f2ea9ea83d1094cf5d99ace481ed324c8672430596"
+
+[[entry]]
+kind = "activity"
+version = "V2"
+description = "Add chat_url and website_url to Configuration"
+date = "2026-12-08"
+code_hash = "7767760178219295eab698cb0cfeb58c6722e2b338cde4bab52fda9d10d747bc"

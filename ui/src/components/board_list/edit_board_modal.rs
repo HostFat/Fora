@@ -334,7 +334,7 @@ pub fn BoardSettingsContent(
     let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
     let is_public_board = config.privacy_mode == PrivacyMode::Public;
 
-    let (display_name, contact_mail_text) = editing_board
+    let (display_name, contact_mail_text, chat_url_opt, website_url_opt) = editing_board
         .read()
         .as_ref()
         .map(|board_data| {
@@ -352,9 +352,11 @@ pub fn BoardSettingsContent(
                         .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
                 })
                 .unwrap_or_default();
-            (name, mail)
+            let chat = board_data.board_chat_url();
+            let site = board_data.board_website_url();
+            (name, mail, chat, site)
         })
-        .unwrap_or_else(|| (t("Forum"), String::new()));
+        .unwrap_or_else(|| (t("Forum"), String::new(), None, None));
 
     rsx! {
         div { class: "{wrapper_class} space-y-3",
@@ -368,6 +370,16 @@ pub fn BoardSettingsContent(
                     }
                     div { class: "mt-3",
                         BoardNameField {
+                            board_vk,
+                            config: config.clone(),
+                            is_owner: true,
+                            is_modal,
+                        }
+                        super::board_links_field::ForumPublicKeyField {
+                            board_vk,
+                            is_modal,
+                        }
+                        super::board_links_field::BoardLinksField {
                             board_vk,
                             config: config.clone(),
                             is_owner: true,
@@ -872,8 +884,11 @@ pub fn BoardSettingsContent(
                         }
                     }
                 }
-                // Non-owner compact read-only summary (3 rows: privacy, entry policy, contact mail)
-                div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5 text-xs sm:text-sm",
+                // Non-owner General read-only summary (Forum, Public Key, Privacy, Entry policy, Links, Contact mail)
+                section { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5 text-xs sm:text-sm",
+                    h3 { class: "text-sm font-semibold text-text",
+                        {t("General")}
+                    }
                     div { class: "flex items-center justify-between gap-2",
                         span { class: "text-text-muted", {t("Forum")} }
                         span { class: "font-medium text-text truncate", dir: "auto", "{display_name}" }
@@ -893,6 +908,42 @@ pub fn BoardSettingsContent(
                     div { class: "flex items-start justify-between gap-2",
                         span { class: "text-text-muted flex-shrink-0", {t("Entry policy")} }
                         span { class: "text-text text-right", "{entry_policy_summary(&config)}" }
+                    }
+                    if let Some(ref chat_stored) = chat_url_opt {
+                        if let Some(chat_href) = crate::util::links::resolve_board_link_href(chat_stored) {
+                            div { class: "flex items-center justify-between gap-2",
+                                span { class: "text-text-muted flex-shrink-0", {t("Official Chat")} }
+                                a {
+                                    href: "{chat_href}",
+                                    target: "_blank",
+                                    rel: "noopener noreferrer",
+                                    class: "text-accent hover:underline truncate font-mono text-xs",
+                                    title: "{chat_stored}",
+                                    "{chat_stored}"
+                                }
+                            }
+                        }
+                    }
+                    if let Some(ref site_stored) = website_url_opt {
+                        if let Some(site_href) = crate::util::links::resolve_board_link_href(site_stored) {
+                            div { class: "flex items-center justify-between gap-2",
+                                span { class: "text-text-muted flex-shrink-0", {t("Official Website")} }
+                                a {
+                                    href: "{site_href}",
+                                    target: "_blank",
+                                    rel: "noopener noreferrer",
+                                    class: "text-accent hover:underline truncate text-xs sm:text-sm",
+                                    title: "{site_stored}",
+                                    "{crate::util::links::format_website_label(site_stored)}"
+                                }
+                            }
+                        }
+                    }
+                    div { class: "pt-2 border-t border-border/50",
+                        super::board_links_field::ForumPublicKeyField {
+                            board_vk,
+                            is_modal,
+                        }
                     }
                     div { class: "pt-2 border-t border-border/50 space-y-1",
                         label {
@@ -943,24 +994,10 @@ pub fn BoardSettingsContent(
                     }
 
                     if let Some(board_data) = editing_board.read().as_ref() {
-                        div {
-                            label {
-                                r#for: "{id_prefix}-public-key",
-                                class: "block text-xs font-medium text-text-muted mb-1",
-                                title: t("Ed25519 public key (Curve25519 elliptic curve)"),
-                                {t("Forum Public Key")}
-                            }
-                            input {
-                                id: "{id_prefix}-public-key",
-                                name: "board-public-key",
-                                r#type: "text",
-                                readonly: true,
-                                class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",
-                                value: "{bs58::encode(board_data.owner_vk.as_bytes()).into_string()}"
-                            }
-                            if is_owner {
+                        if is_owner {
+                            div {
                                 if let Some(ref owner_sk) = board_data.owner_sk {
-                                    div { class: "mt-2 flex items-center justify-between gap-2 flex-wrap",
+                                    div { class: "flex items-center justify-between gap-2 flex-wrap",
                                         span { class: "text-[11px] text-text-muted",
                                             {if board_data.owner_hd_index.is_some() && !board_data.standalone {
                                                 t("Owner key is backed up by your 24-word HD Master Seed.")
