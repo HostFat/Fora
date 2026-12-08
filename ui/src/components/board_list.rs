@@ -1033,7 +1033,7 @@ pub fn BoardList() -> Element {
                                                 href: "{chat_href_d}",
                                                 target: "_blank",
                                                 rel: "noopener noreferrer",
-                                                class: tab_class(false),
+                                                class: format!("{} border border-border hover:border-border-hover", tab_class(false)),
                                                 title: t("Official Chat"),
                                                 aria_label: t("Official Chat"),
                                                 onclick: move |_| is_open.set(false),

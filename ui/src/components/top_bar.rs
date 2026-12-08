@@ -316,7 +316,7 @@ pub fn TopBar() -> Element {
                                 rel: "noopener noreferrer",
                                 title: t("Official Chat"),
                                 aria_label: t("Official Chat"),
-                                class: tab_class(false),
+                                class: format!("{} border border-border hover:border-border-hover", tab_class(false)),
                                 Ld { icon: LdMessagesSquare, size: 16, class: tab_icon_class(false) }
                             }
                         }

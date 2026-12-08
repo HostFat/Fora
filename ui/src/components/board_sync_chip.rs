@@ -34,6 +34,14 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
                 }
             }
         },
+        _ if syncing => rsx! {
+            div {
+                class: "flex items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-text-muted",
+                title: t("Waiting for the node to confirm the last change"),
+                span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-text-muted border-t-transparent" }
+                span { {t("Syncing…")} }
+            }
+        },
         _ if migration.is_some() => {
             let label = match migration {
                 Some(BoardMigrationStatus::Premigrating { done, total }) => tf(
@@ -51,14 +59,6 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
                 }
             }
         }
-        _ if syncing => rsx! {
-            div {
-                class: "flex items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-text-muted",
-                title: t("Waiting for the node to confirm the last change"),
-                span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-text-muted border-t-transparent" }
-                span { {t("Syncing…")} }
-            }
-        },
         _ => rsx! {},
     }
 }

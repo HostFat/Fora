@@ -413,8 +413,17 @@ fn sweep_expired_probes(now: i64) {
     }
     if !expired_targets.is_empty() {
         if let Ok(mut active) = ACTIVE_TARGETS.lock() {
+            for target in &expired_targets {
+                active.remove(target);
+            }
+        }
+        // Negative-cache expired targets for the rest of the session so
+        // non-existent legacy shards/sections cannot re-trigger a 30s probe
+        // loop on every board update or settings save. Explicit Deep Migration
+        // clears `EXHAUSTED_PROBES` before running.
+        if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
             for target in expired_targets {
-                active.remove(&target);
+                exhausted.insert(target);
             }
         }
     }
@@ -457,7 +466,19 @@ pub fn board_migration_status(owner: KeySetId) -> Option<BoardMigrationStatus> {
     if ACTIVE_PROBE_COUNT.load(Ordering::Relaxed) > 0 {
         sweep_expired_probes(now_ms());
         if let Ok(probes) = IN_FLIGHT_PROBES.lock() {
-            let count = probes.values().filter(|p| p.owner == Some(owner)).count();
+            // Only surface user-facing content migrations (board/section/topic)
+            // in `BoardSyncChip`; speculative background probes for empty shards
+            // (moderation, secret, member, profile, activity) stay silent.
+            let count = probes
+                .values()
+                .filter(|p| {
+                    p.owner == Some(owner)
+                        && matches!(
+                            p.kind,
+                            ContractKind::Board | ContractKind::Section | ContractKind::Topic
+                        )
+                })
+                .count();
             if count > 0 {
                 return Some(BoardMigrationStatus::ActiveProbes(count));
             }
@@ -517,32 +538,40 @@ pub fn maybe_schedule_recent_topics_premigration(
         }
 
         let total = queue.len();
-        if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
-            prog.insert(owner, (0, total));
-        }
-
         crate::util::safe_spawn_local(async move {
             use dioxus::prelude::ReadableExt;
             let mut completed_all = true;
+            let mut showed_progress = false;
             for (idx, tid) in queue.into_iter().enumerate() {
                 if crate::components::app::CURRENT_BOARD.peek().owner_key != Some(owner) {
                     completed_all = false;
                     break;
                 }
+                let mut needed_migration = false;
                 if !crate::components::app::topic_contract::is_topic_synced(owner, tid, 0) {
                     if let Ok(cid) =
                         crate::components::app::topic_contract::load_topic(owner, tid, 0).await
                     {
                         // Give the node a brief window to either serve the current contract
-                        // or finish a single-topic legacy carry-forward before moving on.
-                        for _ in 0..8 {
-                            crate::util::sleep(std::time::Duration::from_millis(350)).await;
-                            if crate::components::app::topic_contract::is_topic_synced(owner, tid, 0)
-                            {
+                        // (fast path: already on v6, zero UI indicator) or start a single-topic
+                        // legacy carry-forward probe.
+                        for poll in 0..10 {
+                            let delay_ms = if poll == 0 { 150 } else { 300 };
+                            crate::util::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            if crate::components::app::topic_contract::is_topic_synced(
+                                owner, tid, 0,
+                            ) {
                                 break;
                             }
-                            if !is_probe_active(ContractKind::Topic, cid)
-                                && idx > 0
+                            if is_probe_active(ContractKind::Topic, cid) {
+                                needed_migration = true;
+                                if !showed_progress {
+                                    showed_progress = true;
+                                    if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
+                                        prog.insert(owner, (idx, total));
+                                    }
+                                }
+                            } else if poll >= 2
                                 && crate::components::app::CURRENT_BOARD.peek().owner_key
                                     != Some(owner)
                             {
@@ -551,10 +580,16 @@ pub fn maybe_schedule_recent_topics_premigration(
                         }
                     }
                 }
-                if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
-                    prog.insert(owner, (idx + 1, total));
+                if showed_progress {
+                    if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
+                        prog.insert(owner, (idx + 1, total));
+                    }
                 }
-                crate::util::sleep(std::time::Duration::from_millis(450)).await;
+                if needed_migration {
+                    crate::util::sleep(std::time::Duration::from_millis(450)).await;
+                } else {
+                    crate::util::sleep(std::time::Duration::from_millis(40)).await;
+                }
             }
             if let Ok(mut prog) = PREMIGRATING_PROGRESS.lock() {
                 prog.remove(&owner);
@@ -1564,10 +1599,43 @@ mod tests {
         sweep_expired_probes(1_000 + PROBE_TIMEOUT_MS - 1);
         assert!(ACTIVE_TARGETS.lock().unwrap().contains(&target));
 
-        // At timeout: evicted from both maps.
+        // At timeout: evicted from active maps and negative-cached in
+        // `EXHAUSTED_PROBES` so stalled shards cannot loop forever.
         sweep_expired_probes(1_000 + PROBE_TIMEOUT_MS);
         assert!(!ACTIVE_TARGETS.lock().unwrap().contains(&target));
         assert!(!IN_FLIGHT_PROBES.lock().unwrap().contains_key(&legacy_id));
+        assert!(EXHAUSTED_PROBES.lock().unwrap().contains(&target));
+        clear_exhausted_for_target(target.0, target.1);
+    }
+
+    #[test]
+    fn board_migration_status_ignores_background_shard_probes() {
+        let sk = ForaSigningKey::from_bytes(&[88u8; 32]);
+        let owner = identity_key_set_id(&sk.verifying_key());
+        let current_key = contract_key_from_code_hash([21u8; 32], b"mod-curr");
+        let legacy_key = contract_key_from_code_hash([22u8; 32], b"mod-curr");
+        let legacy_id = *legacy_key.id();
+        let target = (ContractKind::Moderation, *current_key.id());
+
+        let probe = ActiveProbe {
+            kind: ContractKind::Moderation,
+            owner: Some(owner),
+            current_key,
+            params_bytes: b"mod-curr".to_vec(),
+            remaining: Vec::new(),
+            active_gen: LegacyContractGen {
+                version: "vtest",
+                code_hash: [22u8; 32],
+            },
+            started_at_ms: now_ms(),
+        };
+        {
+            let mut probes = IN_FLIGHT_PROBES.lock().unwrap();
+            probes.insert(legacy_id, probe);
+            ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
+        }
+        assert_eq!(board_migration_status(owner), None);
+        cleanup_probe(legacy_id, target, false);
     }
 
     #[test]
