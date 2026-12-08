@@ -1779,16 +1779,14 @@ pub fn TopicIndexView(
                                     .as_ref()
                                     .and_then(|h| h.header.as_ref())
                                     .is_some_and(|h| h.header.auto_moderated);
-                                let thumb_image = cached_head
-                                    .as_ref()
-                                    .and_then(|h| h.header.as_ref())
-                                    .and_then(|h| {
-                                        h.header
-                                            .images
-                                            .iter()
-                                            .find(|img| img.thumb.is_some())
-                                            .cloned()
-                                    });
+                                let thumb_image = cached_head.as_ref().and_then(|h| {
+                                    crate::components::app::topic_contract::effective_topic_images(
+                                        &board_data,
+                                        h,
+                                    )
+                                    .into_iter()
+                                    .find(|img| img.thumb.is_some())
+                                });
                                 let reply_count = topics_idx
                                     .activity_for(&tid_val)
                                     .map(|activity| activity.activity.reply_count)

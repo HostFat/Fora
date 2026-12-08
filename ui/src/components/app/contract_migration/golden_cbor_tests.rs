@@ -306,6 +306,7 @@ fn build_topic_head_fixture() -> (Vec<u8>, Vec<u8>) {
             generation: 1,
             created_at: 1_700_000_003_000,
             signer: owner.member_id(),
+            replaces_images: false,
         },
         &owner,
         None,

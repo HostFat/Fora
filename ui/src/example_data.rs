@@ -390,6 +390,7 @@ fn build_seeded_topic(
         ghostkey_bypass_min_usd: board_config.ghostkey_bypass_min_usd.unwrap_or(0),
         board_owner: Some(owner_sk.key_set_id()),
         topic_id: Some(topic_id),
+        edit_history_policy: board_config.edit_history_policy,
     };
     let authority = TopicAuthorityV1 {
         policy: Some(AuthorizedTopicPolicyV1::new(policy, owner_sk)),
@@ -444,6 +445,7 @@ fn build_seeded_topic(
             generation,
             created_at: react_at,
             signer,
+            replaces_images: false,
         };
         let signature = fora_topic_core::sign_topic_struct(&action, react_sk);
         actions.push(AuthorizedTopicActionV1 {

@@ -10,7 +10,7 @@ use crate::{
 use fora_core::board_state::admin::AdminsV1;
 use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
 use fora_core::board_state::configuration::{
-    AuthorizedConfigurationV1, Configuration, DEFAULT_MAX_ANIMATED_IMAGE_BYTES,
+    AuthorizedConfigurationV1, Configuration, EditHistoryPolicy, DEFAULT_MAX_ANIMATED_IMAGE_BYTES,
     DEFAULT_MAX_IMAGE_BYTES,
 };
 use fora_core::board_state::content::PollContentV1;
@@ -167,6 +167,15 @@ impl TopicHeaderV1 {
 pub struct AuthorizedTopicHeaderV1 {
     pub header: TopicHeaderV1,
     pub signature: SignatureSet,
+    /// True when `title`/`body` (and superseded `images`) were physically erased
+    /// under `EditHistoryPolicy::PurgedOnNetwork` because a verified `Edit`
+    /// action supersedes the original content.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edit_history_erased: bool,
+    /// Monotonic floor: any `TopicActionKind::Edit` targeting this header with
+    /// `generation < purged_edits_below_gen` was purged and must stay dropped.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub purged_edits_below_gen: u64,
 }
 
 impl AuthorizedTopicHeaderV1 {
@@ -174,6 +183,8 @@ impl AuthorizedTopicHeaderV1 {
         Self {
             signature: sign_topic_struct(&header, signing_key),
             header,
+            edit_history_erased: false,
+            purged_edits_below_gen: 0,
         }
     }
 
@@ -185,6 +196,8 @@ impl AuthorizedTopicHeaderV1 {
         Self {
             signature: sign_topic_struct_with_algs(&header, signing_key, algs),
             header,
+            edit_history_erased: false,
+            purged_edits_below_gen: 0,
         }
     }
 
@@ -229,6 +242,8 @@ impl AuthorizedTopicHeaderV1 {
                 nonce: [0u8; 16],
             },
             signature: empty_signature_set(),
+            edit_history_erased: false,
+            purged_edits_below_gen: 0,
         }
     }
 
@@ -242,6 +257,8 @@ impl AuthorizedTopicHeaderV1 {
             && self.header.created_at == 0
             && self.header.nonce == [0u8; 16]
             && self.signature == empty_signature_set()
+            && !self.edit_history_erased
+            && self.purged_edits_below_gen == 0
     }
 
     pub fn erase_content(&mut self) {
@@ -254,6 +271,18 @@ impl AuthorizedTopicHeaderV1 {
         self.header.created_at = 0;
         self.header.nonce = [0u8; 16];
         self.signature = empty_signature_set();
+        self.edit_history_erased = false;
+        self.purged_edits_below_gen = 0;
+    }
+
+    pub fn erase_edit_history(&mut self, erase_images: bool, min_gen: u64) {
+        self.header.title = SealedBytes::public(Vec::new());
+        self.header.body = SealedBytes::public(Vec::new());
+        if erase_images {
+            self.header.images.clear();
+        }
+        self.edit_history_erased = true;
+        self.purged_edits_below_gen = self.purged_edits_below_gen.max(min_gen);
     }
 
     pub fn hash(&self) -> [u8; 32] {
@@ -359,6 +388,9 @@ pub struct TopicPolicyV1 {
     /// When set, the contract rejects replaying this policy onto another topic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic_id: Option<MessageId>,
+    /// Controls edit history visibility and on-network purging.
+    #[serde(default, skip_serializing_if = "EditHistoryPolicy::is_default")]
+    pub edit_history_policy: EditHistoryPolicy,
 }
 
 impl Default for TopicPolicyV1 {
@@ -379,6 +411,7 @@ impl Default for TopicPolicyV1 {
             updated_at: 0,
             board_owner: None,
             topic_id: None,
+            edit_history_policy: EditHistoryPolicy::Visible,
         }
     }
 }
@@ -472,6 +505,11 @@ pub struct TopicAuthorityV1 {
     /// sign a topic policy themselves. The topic derives its policy from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_configuration: Option<AuthorizedConfigurationV1>,
+    /// Preserved owner-signed `PurgedOnNetwork` configuration witness kept only
+    /// if the owner later switches away from `PurgedOnNetwork`, so already-erased
+    /// records remain cryptographically verifiable without bricking the topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_purge_witness: Option<AuthorizedConfigurationV1>,
     /// Compact commitment to the board authority, signed by the owner. When
     /// present, the topic keeps only the proofs of the members it references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,6 +581,15 @@ impl TopicAuthorityV1 {
         merge_authority(self, other)
     }
 
+    /// Returns true when either the active policy or a preserved owner-signed
+    /// witness authorizes edit-history erasure on this topic.
+    pub fn has_edit_purge_authority(&self) -> bool {
+        self.effective_policy().edit_history_policy == EditHistoryPolicy::PurgedOnNetwork
+            || self.edit_purge_witness.as_ref().is_some_and(|cfg| {
+                cfg.configuration.edit_history_policy == EditHistoryPolicy::PurgedOnNetwork
+            })
+    }
+
     /// Returns true when no authority records, policies, configs, or proofs are present.
     pub fn is_empty(&self) -> bool {
         self.ownership.transfers.is_empty()
@@ -557,6 +604,7 @@ impl TopicAuthorityV1 {
             && self.suspensions.suspensions.is_empty()
             && self.policy.is_none()
             && self.source_configuration.is_none()
+            && self.edit_purge_witness.is_none()
             && self.root.is_none()
             && self.member_proofs.is_empty()
     }
@@ -579,6 +627,7 @@ pub(crate) fn policy_from_configuration(configuration: &Configuration) -> TopicP
         updated_at: system_time_ms(configuration.updated_at),
         board_owner: None,
         topic_id: None,
+        edit_history_policy: configuration.edit_history_policy,
     }
 }
 
@@ -684,11 +733,19 @@ impl AuthorizedTrustV1 {
 pub struct TopicEditV1 {
     pub title: SealedBytes,
     pub body: SealedBytes,
+    /// `None` preserves existing images (backward-compatible with older edits);
+    /// `Some(images)` replaces the topic's attached image list (may be empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ImageRef>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct PostEditV1 {
     pub content: SealedBytes,
+    /// `None` preserves existing images (backward-compatible with older edits);
+    /// `Some(images)` replaces the post's attached image list (may be empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ImageRef>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -725,6 +782,14 @@ pub struct AuthorizedTopicPostV1 {
     pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purged_id: Option<MessageId>,
+    /// Original `MessageId` preserved when `post.content` (and superseded
+    /// `post.images`) was erased under `EditHistoryPolicy::PurgedOnNetwork`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_erased_id: Option<MessageId>,
+    /// Monotonic floor: any `TopicActionKind::Edit` targeting this post with
+    /// `generation < purged_edits_below_gen` was purged and must stay dropped.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub purged_edits_below_gen: u64,
 }
 
 impl AuthorizedTopicPostV1 {
@@ -741,11 +806,15 @@ impl AuthorizedTopicPostV1 {
             signature: sign_topic_struct_with_algs(&post, signing_key, algs),
             post,
             purged_id: None,
+            edit_erased_id: None,
+            purged_edits_below_gen: 0,
         }
     }
 
     pub fn id(&self) -> MessageId {
-        self.purged_id.unwrap_or_else(|| self.post.id())
+        self.purged_id
+            .or(self.edit_erased_id)
+            .unwrap_or_else(|| self.post.id())
     }
 
     pub fn canonical_erased(original_id: MessageId) -> Self {
@@ -761,6 +830,8 @@ impl AuthorizedTopicPostV1 {
             },
             signature: empty_signature_set(),
             purged_id: Some(original_id),
+            edit_erased_id: None,
+            purged_edits_below_gen: 0,
         }
     }
 
@@ -775,11 +846,26 @@ impl AuthorizedTopicPostV1 {
             && self.post.post_pow_nonce.is_none()
     }
 
+    pub fn is_edit_history_erased(&self) -> bool {
+        self.edit_erased_id.is_some()
+    }
+
     pub fn erase_content(&mut self, original_id: MessageId) {
         self.purged_id = Some(original_id);
+        self.edit_erased_id = None;
+        self.purged_edits_below_gen = 0;
         self.post.content = SealedBytes::public(Vec::new());
         self.post.images.clear();
         self.post.post_pow_nonce = None;
+    }
+
+    pub fn erase_edit_history(&mut self, original_id: MessageId, erase_images: bool, min_gen: u64) {
+        self.edit_erased_id = Some(original_id);
+        self.post.content = SealedBytes::public(Vec::new());
+        if erase_images {
+            self.post.images.clear();
+        }
+        self.purged_edits_below_gen = self.purged_edits_below_gen.max(min_gen);
     }
 
     pub fn hash(&self) -> [u8; 32] {
@@ -828,6 +914,10 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -869,6 +959,12 @@ pub struct TopicActionV1 {
     pub generation: u64,
     pub created_at: i64,
     pub signer: MemberId,
+    /// True on `TopicActionKind::Edit` when the (possibly encrypted) edit payload
+    /// carries an explicit replacement `images: Some(...)` list. Allows the contract
+    /// to safely purge original `header.images`/`post.images` under
+    /// `EditHistoryPolicy::PurgedOnNetwork` even on private boards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replaces_images: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]

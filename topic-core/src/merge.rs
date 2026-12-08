@@ -10,7 +10,9 @@ use ed25519_dalek::VerifyingKey as Ed25519VerifyingKey;
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::admin::{AdminsV1, AuthorizedAdmin};
 use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
-use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::configuration::{
+    AuthorizedConfigurationV1, Configuration, EditHistoryPolicy,
+};
 use fora_core::board_state::invites::{join_message, AuthorizedInviteToken};
 use fora_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use fora_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsV1};
@@ -868,6 +870,18 @@ pub(crate) fn verify_authority_records(
             source,
         )?;
     }
+    if let Some(witness) = &authority.edit_purge_witness {
+        if witness.configuration.edit_history_policy != EditHistoryPolicy::PurgedOnNetwork {
+            return Err("edit_purge_witness must carry PurgedOnNetwork policy".to_string());
+        }
+        verify_board_config_snapshot(
+            authority,
+            view,
+            board_params,
+            board_params.owner_id(),
+            witness,
+        )?;
+    }
     if let Some(policy) = &authority.policy {
         if let Some(bound_owner) = policy.policy.board_owner {
             if bound_owner != params.board_owner {
@@ -1248,6 +1262,33 @@ pub(crate) fn verify_owner_or_admin(
     Err("signer is not the owner or an admin".to_string())
 }
 
+pub(crate) fn merge_edit_purge_witness(
+    ownership: &OwnershipV1,
+    winning_source: &Option<AuthorizedConfigurationV1>,
+    left: &TopicAuthorityV1,
+    right: &TopicAuthorityV1,
+) -> Option<AuthorizedConfigurationV1> {
+    if winning_source.as_ref().is_some_and(|cfg| {
+        cfg.configuration.edit_history_policy == EditHistoryPolicy::PurgedOnNetwork
+    }) {
+        return None;
+    }
+    let mut best: Option<AuthorizedConfigurationV1> = None;
+    for candidate in [
+        &left.edit_purge_witness,
+        &right.edit_purge_witness,
+        &left.source_configuration,
+        &right.source_configuration,
+    ] {
+        if let Some(cfg) = candidate {
+            if cfg.configuration.edit_history_policy == EditHistoryPolicy::PurgedOnNetwork {
+                best = merge_source_configuration(ownership, &best, &Some(cfg.clone()));
+            }
+        }
+    }
+    best
+}
+
 pub(crate) fn merge_authority(left: &TopicAuthorityV1, right: &TopicAuthorityV1) -> TopicAuthorityV1 {
     let ownership = merge_ownership(&left.ownership, &right.ownership);
     let policy = merge_policy(&ownership, &left.policy, &right.policy);
@@ -1256,6 +1297,8 @@ pub(crate) fn merge_authority(left: &TopicAuthorityV1, right: &TopicAuthorityV1)
         &left.source_configuration,
         &right.source_configuration,
     );
+    let edit_purge_witness =
+        merge_edit_purge_witness(&ownership, &source_configuration, left, right);
     let (root, member_proofs) = merge_authority_root(&ownership, left, right);
     let admins = merge_admins(&ownership, &left.admins, &right.admins);
     TopicAuthorityV1 {
@@ -1270,6 +1313,7 @@ pub(crate) fn merge_authority(left: &TopicAuthorityV1, right: &TopicAuthorityV1)
         suspensions: merge_suspensions(&left.suspensions, &right.suspensions),
         policy,
         source_configuration,
+        edit_purge_witness,
         root,
         member_proofs,
     }
@@ -2267,6 +2311,35 @@ pub(crate) fn merge_generation(
     chosen
 }
 
+pub(crate) fn headers_same_identity(
+    left: &AuthorizedTopicHeaderV1,
+    right: &AuthorizedTopicHeaderV1,
+) -> bool {
+    left.header.topic_id == right.header.topic_id
+        && left.header.author == right.header.author
+        && left.header.author_key == right.header.author_key
+        && left.header.section == right.header.section
+        && left.header.section_chain == right.header.section_chain
+        && left.header.auto_moderated == right.header.auto_moderated
+        && left.header.initial_post_pow_bits == right.header.initial_post_pow_bits
+        && left.header.post_pow_nonce == right.header.post_pow_nonce
+        && left.header.created_at == right.header.created_at
+        && left.header.nonce == right.header.nonce
+        && left.signature == right.signature
+}
+
+pub(crate) fn merge_edit_erased_header(
+    existing: &mut AuthorizedTopicHeaderV1,
+    incoming: &AuthorizedTopicHeaderV1,
+) {
+    let erase_images = (existing.edit_history_erased && existing.header.images.is_empty())
+        || (incoming.edit_history_erased && incoming.header.images.is_empty());
+    let floor = existing
+        .purged_edits_below_gen
+        .max(incoming.purged_edits_below_gen);
+    existing.erase_edit_history(erase_images, floor);
+}
+
 pub(crate) fn merge_post_entry(
     posts: &mut BTreeMap<MessageId, AuthorizedTopicPostV1>,
     post: &AuthorizedTopicPostV1,
@@ -2274,21 +2347,50 @@ pub(crate) fn merge_post_entry(
     let id = post.id();
     match posts.get_mut(&id) {
         Some(existing) => {
-            let replace = match (existing.is_erased(), post.is_erased()) {
-                (false, true) => true,
-                (true, false) => false,
-                (true, true) => {
-                    existing.purged_id == post.purged_id
-                        && (post.hash(), sig_tie_hash(&post.signature))
-                            < (existing.hash(), sig_tie_hash(&existing.signature))
-                }
-                (false, false) => {
-                    (post.hash(), sig_tie_hash(&post.signature))
-                        < (existing.hash(), sig_tie_hash(&existing.signature))
+            let state_rank = |entry: &AuthorizedTopicPostV1| -> u8 {
+                if entry.is_erased() {
+                    2
+                } else if entry.is_edit_history_erased() {
+                    1
+                } else {
+                    0
                 }
             };
-            if replace {
-                *existing = post.clone();
+            let lr = state_rank(existing);
+            let rr = state_rank(post);
+            match lr.cmp(&rr) {
+                std::cmp::Ordering::Less => {
+                    *existing = post.clone();
+                }
+                std::cmp::Ordering::Greater => {}
+                std::cmp::Ordering::Equal => {
+                    if lr == 1 {
+                        // Both edit-history-erased: merge monotonically (cleared images wins,
+                        // highest purged_edits_below_gen wins, deterministic tie-break).
+                        let erase_images =
+                            existing.post.images.is_empty() || post.post.images.is_empty();
+                        let floor = existing
+                            .purged_edits_below_gen
+                            .max(post.purged_edits_below_gen);
+                        if (post.hash(), sig_tie_hash(&post.signature))
+                            < (existing.hash(), sig_tie_hash(&existing.signature))
+                        {
+                            *existing = post.clone();
+                        }
+                        existing.erase_edit_history(id, erase_images, floor);
+                    } else if lr == 2 {
+                        if existing.purged_id == post.purged_id
+                            && (post.hash(), sig_tie_hash(&post.signature))
+                                < (existing.hash(), sig_tie_hash(&existing.signature))
+                        {
+                            *existing = post.clone();
+                        }
+                    } else if (post.hash(), sig_tie_hash(&post.signature))
+                        < (existing.hash(), sig_tie_hash(&existing.signature))
+                    {
+                        *existing = post.clone();
+                    }
+                }
             }
         }
         None => {

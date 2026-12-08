@@ -12,9 +12,10 @@ mod moderation;
 
 use actions::encode_content;
 pub use actions::{
-    approve_post, edit_poll, edit_post, edit_topic, effective_post_content, effective_topic_content,
-    is_post_edited, is_topic_edited, poll_votes, post_versions, reactions_for, read_post_content,
-    set_topic_post_pow, toggle_reaction, topic_versions, vote,
+    approve_post, edit_poll, edit_post, edit_topic, effective_post_content, effective_post_images,
+    effective_topic_content, effective_topic_images, is_post_edited, is_topic_edited, poll_votes,
+    post_versions, purge_topic_edit_history, reactions_for, read_post_content, set_topic_post_pow,
+    toggle_reaction, topic_has_unpurged_edit_history, topic_versions, vote,
 };
 use moderation::{authority_from_board};
 pub use moderation::{
@@ -1734,6 +1735,7 @@ pub async fn delete_post(
             .unwrap_or(1),
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let mut authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &signing_key, authority);
@@ -1801,6 +1803,7 @@ pub async fn set_flag(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     let delta = TopicDeltaV1 {
@@ -2738,11 +2741,20 @@ async fn publish_part_action(
     conversation: &TopicConversation,
     action: fora_topic_core::AuthorizedTopicActionV1,
 ) -> Result<(), String> {
+    publish_part_action_with_authority(conversation, action, None).await
+}
+
+async fn publish_part_action_with_authority(
+    conversation: &TopicConversation,
+    action: fora_topic_core::AuthorizedTopicActionV1,
+    authority: Option<TopicAuthorityV1>,
+) -> Result<(), String> {
     match &conversation.state {
         TopicPartState::Head(_) => {
             publish_topic_delta(
                 *conversation.key.id(),
                 TopicDeltaV1 {
+                    authority,
                     actions: vec![action],
                     ..Default::default()
                 },
@@ -2752,16 +2764,46 @@ async fn publish_part_action(
         TopicPartState::Page(page) => {
             let delta = if page.is_sealed() {
                 TopicPageDeltaV1 {
+                    authority,
                     post_seal_actions: vec![action],
                     ..Default::default()
                 }
             } else {
                 TopicPageDeltaV1 {
+                    authority,
                     actions: vec![action],
                     ..Default::default()
                 }
             };
             publish_topic_page_delta(*conversation.key.id(), delta).await
+        }
+    }
+}
+
+async fn publish_part_authority(
+    conversation: &TopicConversation,
+    authority: TopicAuthorityV1,
+) -> Result<(), String> {
+    match &conversation.state {
+        TopicPartState::Head(_) => {
+            publish_topic_delta(
+                *conversation.key.id(),
+                TopicDeltaV1 {
+                    authority: Some(authority),
+                    ..Default::default()
+                },
+            )
+            .await
+        }
+        TopicPartState::Page(_) => {
+            publish_topic_page_delta(
+                *conversation.key.id(),
+                TopicPageDeltaV1 {
+                    authority: Some(authority),
+                    ..Default::default()
+                },
+            )
+            .await
         }
     }
 }

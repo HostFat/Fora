@@ -4,7 +4,9 @@ use crate::util::pow_miner::{IDENTITY_POW_PRESETS, POST_POW_PRESETS};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
 use freenet_scaffold::ComposableState;
-use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::configuration::{
+    AuthorizedConfigurationV1, Configuration, EditHistoryPolicy,
+};
 use fora_core::board_state::identity_proof::{MAX_IDENTITY_POW_BITS, MAX_POST_POW_BITS};
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
@@ -219,10 +221,14 @@ pub fn BoardFeatureSwitchesField(
     let reactions_enabled = config.reactions_enabled;
     let auto_moderated_topics = config.auto_moderated_topics;
     let personal_invites_enabled = config.personal_invites_enabled;
+    let edit_history_policy = config.edit_history_policy;
 
     let cfg_reactions = config.clone();
     let cfg_auto = config.clone();
-    let cfg_invites = config;
+    let cfg_invites = config.clone();
+    let cfg_edit_visible = config.clone();
+    let cfg_edit_hidden = config.clone();
+    let cfg_edit_purged = config;
 
     rsx! {
         div { class: "space-y-3",
@@ -286,6 +292,99 @@ pub fn BoardFeatureSwitchesField(
                     span { class: "block text-sm font-medium text-text", {t("Personal 1-to-1 invites")} }
                     span { class: "block text-xs text-text-muted",
                         {t("Allow any member to generate personal 1-to-1 invite links from the Members page.")}
+                    }
+                }
+            }
+
+            // Owner-only Edit History policy (3 modes: Visible, Hidden in UI, Purged on Freenet)
+            div { class: "pt-2 border-t border-border/50 space-y-2",
+                div {
+                    span { class: "block text-sm font-medium text-text", {t("Edit history")} }
+                    span { class: "block text-xs text-text-muted",
+                        {t("Choose how previous versions of edited topics and replies are handled. Edited posts always keep the \"edited\" indicator.")}
+                    }
+                }
+                div { class: "space-y-1.5",
+                    button {
+                        r#type: "button",
+                        disabled: !is_owner,
+                        class: if edit_history_policy == EditHistoryPolicy::Visible {
+                            "w-full text-start rounded-lg border border-accent bg-accent-soft px-3 py-2 transition-colors disabled:opacity-60"
+                        } else {
+                            "w-full text-start rounded-lg border border-border bg-surface hover:bg-surface-hover px-3 py-2 transition-colors disabled:opacity-60"
+                        },
+                        onclick: move |_| {
+                            if edit_history_policy == EditHistoryPolicy::Visible {
+                                return;
+                            }
+                            apply_config_change(board_vk, cfg_edit_visible.clone(), is_owner, |c| {
+                                c.edit_history_policy = EditHistoryPolicy::Visible;
+                            });
+                        },
+                        span { class: "block text-xs font-semibold text-text",
+                            {t("Visible to everyone (default)")}
+                        }
+                        span { class: "block text-[11px] text-text-muted mt-0.5",
+                            {t("Previous edit versions remain stored on Freenet and anyone can inspect them.")}
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: !is_owner,
+                        class: if edit_history_policy == EditHistoryPolicy::HiddenInUi {
+                            "w-full text-start rounded-lg border border-accent bg-accent-soft px-3 py-2 transition-colors disabled:opacity-60"
+                        } else {
+                            "w-full text-start rounded-lg border border-border bg-surface hover:bg-surface-hover px-3 py-2 transition-colors disabled:opacity-60"
+                        },
+                        onclick: move |_| {
+                            if edit_history_policy == EditHistoryPolicy::HiddenInUi {
+                                return;
+                            }
+                            apply_config_change(board_vk, cfg_edit_hidden.clone(), is_owner, |c| {
+                                c.edit_history_policy = EditHistoryPolicy::HiddenInUi;
+                            });
+                        },
+                        span { class: "block text-xs font-semibold text-text",
+                            {t("Hidden in UI (reversible · visible to owner & admins)")}
+                        }
+                        span { class: "block text-[11px] text-text-muted mt-0.5",
+                            {t("Previous versions stay on Freenet and can be restored anytime. Regular members and spectators see only the \"edited\" badge; owner and admins can still inspect edit history.")}
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: !is_owner,
+                        class: if edit_history_policy == EditHistoryPolicy::PurgedOnNetwork {
+                            "w-full text-start rounded-lg border border-red-500/60 bg-error-bg px-3 py-2 transition-colors disabled:opacity-60"
+                        } else {
+                            "w-full text-start rounded-lg border border-border bg-surface hover:bg-surface-hover px-3 py-2 transition-colors disabled:opacity-60"
+                        },
+                        onclick: move |_| {
+                            if edit_history_policy == EditHistoryPolicy::PurgedOnNetwork {
+                                return;
+                            }
+                            let cfg_confirm = cfg_edit_purged.clone();
+                            crate::components::confirm_modal::ask_confirm(
+                                t("Permanently delete edit history from Freenet?"),
+                                t("Previous edit versions will be permanently and irreversibly deleted from Freenet state. Once deleted, they will no longer be visible to anyone — not even the forum owner or admins — and cannot be recovered even if you switch back to Visible later. Edited posts will still show the \"edited\" indicator. Older topics are purged progressively as they are edited or updated (or via the manual purge button on a topic)."),
+                                t("Delete edit history"),
+                                move || {
+                                    apply_config_change(board_vk, cfg_confirm.clone(), is_owner, |c| {
+                                        c.edit_history_policy = EditHistoryPolicy::PurgedOnNetwork;
+                                    });
+                                },
+                            );
+                        },
+                        span { class: if edit_history_policy == EditHistoryPolicy::PurgedOnNetwork {
+                            "block text-xs font-semibold text-danger-fg"
+                        } else {
+                            "block text-xs font-semibold text-text"
+                        },
+                            {t("Deleted from Freenet (irreversible)")}
+                        }
+                        span { class: "block text-[11px] text-text-muted mt-0.5",
+                            {t("Permanently removes superseded edit versions and overwritten text/images from Freenet for everyone, including owner and admins. The \"edited\" indicator always remains visible.")}
+                        }
                     }
                 }
             }

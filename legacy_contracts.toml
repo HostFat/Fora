@@ -78,3 +78,59 @@ version = "V2"
 description = "Add chat_url and website_url to Configuration"
 date = "2026-12-08"
 code_hash = "7767760178219295eab698cb0cfeb58c6722e2b338cde4bab52fda9d10d747bc"
+
+[[entry]]
+kind = "board"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "4ea66050caaf7bf2a1b92300b851cbb8635fc33a60e88225d1c0e37f10219dd1"
+
+[[entry]]
+kind = "section"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "c466c4e9de014c5cb2a48913f49d96347d9850cdf4773f0a09c09447a2274816"
+
+[[entry]]
+kind = "topic"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "772d8eb2af5a9fee9015e410ae1955eb837cd24fe4f02b1522187c21fc8cbcc5"
+
+[[entry]]
+kind = "member"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "2ab33ef1c732b489a19a8f5ba1f8007856e56a8dfe7cd946ed46228cbce63207"
+
+[[entry]]
+kind = "profile"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "a9f036dc694cf91edf786bf414ff8f0485eb4baa8552fc012bb174b999e6c6a3"
+
+[[entry]]
+kind = "secret"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "f4066623f6a7f0267888d6874cd68fff23c1f405b12a07b200a36cce45a96d9a"
+
+[[entry]]
+kind = "moderation"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "59f028ce67deeb7ead2db398570bb246bdfbfe1fa6d744aa12508b2281ac56a5"
+
+[[entry]]
+kind = "activity"
+version = "V3"
+description = "Add edit_history_policy and image editing to topics"
+date = "2026-12-08"
+code_hash = "3a94dafcf813a202c416d71bf828970b80f7a56e5b0123473810753eb4c2fcfd"

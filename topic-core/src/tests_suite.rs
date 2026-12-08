@@ -370,6 +370,7 @@ pub(crate) mod tests {
             generation,
             created_at: 10,
             signer: signer.member_id(),
+            replaces_images: false,
         };
         AuthorizedTopicActionV1::new(value, signer, None)
     }
@@ -1285,6 +1286,7 @@ mod move_merge_split_tests {
             generation: 1,
             created_at: 1,
             signer: signer.member_id(),
+            replaces_images: false,
         };
         AuthorizedTopicActionV1::new(value, signer, None)
     }
@@ -1485,6 +1487,7 @@ mod purge_tombstone_and_total_merge_tests {
             generation: 1,
             created_at: 110,
             signer: member_id(),
+            replaces_images: false,
         };
         let edit_action = AuthorizedTopicActionV1::new(edit_action_val, &member(), None);
         base.actions.push(edit_action);
@@ -1678,6 +1681,7 @@ mod pow_tests {
             generation,
             created_at,
             signer: sk.member_id(),
+            replaces_images: false,
         };
         AuthorizedTopicActionV1::new(action, sk, None)
     }
@@ -2567,6 +2571,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 400,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -2591,6 +2596,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 400,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -2682,6 +2688,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 110,
                 signer: member_id(),
+                replaces_images: false,
             },
             &member(),
             None,
@@ -2694,6 +2701,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 120,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -3618,6 +3626,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 900,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -3786,6 +3795,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 900,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -4048,6 +4058,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 50,
                 signer: member_id(),
+                replaces_images: false,
             },
             &member(),
             None,
@@ -4072,6 +4083,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 200,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -4084,6 +4096,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 200,
                 signer: owner_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -4101,6 +4114,7 @@ mod phase4c_security_tests {
                     generation: g,
                     created_at: i64::MAX,
                     signer: member_id(),
+                    replaces_images: false,
                 },
                 &member(),
                 None,
@@ -4235,6 +4249,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 200,
                 signer: member_id(),
+                replaces_images: false,
             },
             &member(),
             None,
@@ -4260,6 +4275,7 @@ mod phase4c_security_tests {
                 generation: 1,
                 created_at: 200,
                 signer: member_id(),
+                replaces_images: false,
             },
             &member(),
             None,
@@ -4370,5 +4386,378 @@ mod phase4c_security_tests {
         assert_eq!(view.roles.assignments.len(), 1);
         assert!(view.roles.assignments[0].assignment.revoked);
         assert_eq!(view.roles.assignments[0].assignment.generation, 2);
+    }
+}
+
+mod edit_history_and_image_edit_tests {
+    use super::tests::*;
+    use super::*;
+    use fora_core::board_state::configuration::{
+        AuthorizedConfigurationV1, Configuration, EditHistoryPolicy,
+    };
+    use fora_core::board_state::images::{ImageAlign, ImagePlacement, ImageRef};
+    use fora_core::board_state::rate_limit::system_time_from_ms;
+
+    fn sample_image(tag: u8) -> ImageRef {
+        ImageRef {
+            instance: [tag; 32],
+            sha256: [tag.wrapping_add(1); 32],
+            mime: "image/png".to_string(),
+            width: 320,
+            height: 240,
+            bytes: 12_345,
+            alt: format!("img-{tag}"),
+            display: 100,
+            sealed: false,
+            animated: false,
+            nsfw: false,
+            thumb: None,
+            placement: ImagePlacement::After,
+            align: ImageAlign::Center,
+        }
+    }
+
+    fn cfg_with_edit_policy(
+        version: u32,
+        updated_at_ms: i64,
+        policy: EditHistoryPolicy,
+    ) -> AuthorizedConfigurationV1 {
+        let cfg = Configuration {
+            owner_member_id: owner_id(),
+            configuration_version: version,
+            updated_at: system_time_from_ms(updated_at_ms),
+            edit_history_policy: policy,
+            ..Default::default()
+        };
+        AuthorizedConfigurationV1::new(cfg, &owner())
+    }
+
+    fn post_edit_action(
+        signer_sk: &ForaSigningKey,
+        target: MessageId,
+        text: &str,
+        images: Option<Vec<ImageRef>>,
+        generation: u64,
+        created_at: i64,
+    ) -> AuthorizedTopicActionV1 {
+        let replaces_images = images.is_some();
+        let edit = PostEditV1 {
+            content: SealedBytes::public(text.as_bytes().to_vec()),
+            images,
+        };
+        AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Edit,
+                target,
+                payload: SealedBytes::public(encode(&edit).unwrap()),
+                generation,
+                created_at,
+                signer: MemberId::from(&signer_sk.verifying_key()),
+                replaces_images,
+            },
+            signer_sk,
+            None,
+        )
+    }
+
+    fn header_edit_action(
+        signer_sk: &ForaSigningKey,
+        target: MessageId,
+        title: &str,
+        body: &str,
+        images: Option<Vec<ImageRef>>,
+        generation: u64,
+        created_at: i64,
+    ) -> AuthorizedTopicActionV1 {
+        let replaces_images = images.is_some();
+        let edit = TopicEditV1 {
+            title: SealedBytes::public(title.as_bytes().to_vec()),
+            body: SealedBytes::public(body.as_bytes().to_vec()),
+            images,
+        };
+        AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Edit,
+                target,
+                payload: SealedBytes::public(encode(&edit).unwrap()),
+                generation,
+                created_at,
+                signer: MemberId::from(&signer_sk.verifying_key()),
+                replaces_images,
+            },
+            signer_sk,
+            None,
+        )
+    }
+
+    #[test]
+    fn purged_on_network_erases_history_and_handles_images() {
+        let mut state = base_state();
+        state.authority.policy = None;
+        state.authority.source_configuration = Some(cfg_with_edit_policy(
+            1,
+            10,
+            EditHistoryPolicy::Visible,
+        ));
+        state.participants.push(participant(&member(), 5));
+
+        let img1 = sample_image(1);
+        let img2 = sample_image(2);
+        let mut p_raw = TopicPostV1 {
+            author: member_id(),
+            parent: None,
+            content: SealedBytes::public(b"secret original draft".to_vec()),
+            images: vec![img1.clone()],
+            post_pow_nonce: None,
+            created_at: 20,
+            nonce: [7u8; 16],
+        };
+        let p = AuthorizedTopicPostV1::new(p_raw.clone(), &member());
+        let p_id = p.id();
+        p_raw.nonce = [8u8; 16];
+        let p_text_only = AuthorizedTopicPostV1::new(p_raw, &member());
+        let p_text_only_id = p_text_only.id();
+
+        state.posts.insert(p_id, p);
+        state.posts.insert(p_text_only_id, p_text_only);
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        let header_id = state.header.as_ref().unwrap().header.id();
+
+        // Two edits on header, two edits on p (second replaces images with [img2]),
+        // and one text-only edit on p_text_only (keeps img1).
+        let h_e1 = header_edit_action(&owner(), header_id, "draft title", "draft body", None, 1, 30);
+        let h_e2 = header_edit_action(&owner(), header_id, "final title", "final body", None, 2, 40);
+        let p_e1 = post_edit_action(&member(), p_id, "intermediate draft", None, 1, 30);
+        let p_e2 = post_edit_action(
+            &member(),
+            p_id,
+            "final text",
+            Some(vec![img2.clone()]),
+            2,
+            40,
+        );
+        let p2_e1 = post_edit_action(&member(), p_text_only_id, "fixed typo", None, 1, 35);
+
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![h_e1.clone(), h_e2.clone(), p_e1.clone(), p_e2.clone(), p2_e1.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(state.actions.len(), 5);
+
+        // Now owner switches board to PurgedOnNetwork and propagates config.
+        let mut purge_auth = state.authority.clone();
+        purge_auth.source_configuration = Some(cfg_with_edit_policy(
+            2,
+            50,
+            EditHistoryPolicy::PurgedOnNetwork,
+        ));
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    authority: Some(purge_auth),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Original header/post bytes and superseded edits must be gone from state.
+        assert_eq!(
+            state.header.as_ref().unwrap().header.title,
+            SealedBytes::public(Vec::new())
+        );
+        assert_eq!(
+            state.header.as_ref().unwrap().header.body,
+            SealedBytes::public(Vec::new())
+        );
+        assert_eq!(
+            state.posts.get(&p_id).unwrap().post.content,
+            SealedBytes::public(Vec::new())
+        );
+        assert_eq!(
+            state.posts.get(&p_text_only_id).unwrap().post.content,
+            SealedBytes::public(Vec::new())
+        );
+        assert!(!state.actions.iter().any(|a| a.id() == h_e1.id()));
+        assert!(!state.actions.iter().any(|a| a.id() == p_e1.id()));
+        // Verify latest edit payloads decode to the final text.
+        let SealedBytes::Public { value: h_bytes } =
+            &state.latest_action(header_id, TopicActionKind::Edit).unwrap().action.payload
+        else {
+            panic!("expected public header edit");
+        };
+        let h_decoded: TopicEditV1 = fora_core::cbor_de::decode_slice(h_bytes).unwrap();
+        assert_eq!(h_decoded.title, SealedBytes::public(b"final title".to_vec()));
+        assert_eq!(h_decoded.body, SealedBytes::public(b"final body".to_vec()));
+        let SealedBytes::Public { value: p_bytes } =
+            &state.latest_action(p_id, TopicActionKind::Edit).unwrap().action.payload
+        else {
+            panic!("expected public post edit");
+        };
+        let p_decoded: PostEditV1 = fora_core::cbor_de::decode_slice(p_bytes).unwrap();
+        assert_eq!(p_decoded.content, SealedBytes::public(b"final text".to_vec()));
+        assert_eq!(p_decoded.images, Some(vec![img2]));
+
+        // Only the 3 latest Edit actions survive, keeping the "edited" indicator.
+        assert_eq!(state.actions.len(), 3);
+        assert_eq!(state.latest_action(header_id, TopicActionKind::Edit).unwrap().id(), h_e2.id());
+        assert_eq!(state.latest_action(p_id, TopicActionKind::Edit).unwrap().id(), p_e2.id());
+        assert_eq!(
+            state.latest_action(p_text_only_id, TopicActionKind::Edit).unwrap().id(),
+            p2_e1.id()
+        );
+
+        // Image-replacing edit cleared original img1 from post; text-only edit preserved img1!
+        assert!(state.posts.get(&p_id).unwrap().post.images.is_empty());
+        assert_eq!(state.posts.get(&p_text_only_id).unwrap().post.images, vec![img1]);
+        assert!(state.header.as_ref().unwrap().edit_history_erased);
+        assert_eq!(state.posts.get(&p_id).unwrap().edit_erased_id, Some(p_id));
+    }
+
+    #[test]
+    fn switching_back_to_visible_preserves_witness_blocks_resurrection_and_rejects_forged_erasure() {
+        let mut state = base_state();
+        state.authority.policy = None;
+        state.authority.source_configuration = Some(cfg_with_edit_policy(
+            1,
+            10,
+            EditHistoryPolicy::PurgedOnNetwork,
+        ));
+        state.participants.push(participant(&member(), 5));
+        let p = post(&member(), "initial secret", 20, 9);
+        let p_id = p.id();
+        state.posts.insert(p_id, p);
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        let e1 = post_edit_action(&member(), p_id, "v1 secret", None, 1, 30);
+        let e2 = post_edit_action(&member(), p_id, "v2 clean", None, 2, 40);
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![e1.clone(), e2.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(state.actions.len(), 1);
+        assert_eq!(state.posts.get(&p_id).unwrap().purged_edits_below_gen, 2);
+
+        // Owner later switches back to Visible.
+        let mut vis_auth = state.authority.clone();
+        vis_auth.source_configuration = Some(cfg_with_edit_policy(
+            2,
+            50,
+            EditHistoryPolicy::Visible,
+        ));
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    authority: Some(vis_auth),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(state.authority.edit_purge_witness.is_some());
+        state.verify(&params()).unwrap();
+
+        // A stale peer sending old e1 cannot resurrect it!
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![e1.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(state.actions.len(), 1);
+
+        // New edits after switching back to Visible ARE preserved!
+        let e3 = post_edit_action(&member(), p_id, "v3 visible", None, 3, 60);
+        let e4 = post_edit_action(&member(), p_id, "v4 visible", None, 4, 70);
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![e3, e4],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(state.actions.len(), 3); // e2 + e3 + e4
+
+        // Forging edit_erased_id on a board that NEVER enabled PurgedOnNetwork is rejected!
+        let mut forged = base_state();
+        forged.authority.policy = None;
+        forged.authority.source_configuration = Some(cfg_with_edit_policy(
+            1,
+            10,
+            EditHistoryPolicy::Visible,
+        ));
+        forged.participants.push(participant(&member(), 5));
+        let fp = post(&member(), "cannot forge", 20, 11);
+        let fp_id = fp.id();
+        forged.posts.insert(fp_id, fp);
+        forged.actions.push(post_edit_action(&member(), fp_id, "edited", None, 1, 30));
+        forged.normalize();
+        forged.verify(&params()).unwrap();
+        forged.posts.get_mut(&fp_id).unwrap().erase_edit_history(fp_id, false, 1);
+        assert!(forged.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn purged_on_network_merge_is_commutative() {
+        let mut base = base_state();
+        base.authority.policy = None;
+        base.authority.source_configuration = Some(cfg_with_edit_policy(
+            1,
+            10,
+            EditHistoryPolicy::Visible,
+        ));
+        base.participants.push(participant(&member(), 5));
+        let p = post(&member(), "original", 20, 12);
+        let p_id = p.id();
+        base.posts.insert(p_id, p);
+        let e1 = post_edit_action(&member(), p_id, "edit 1", None, 1, 30);
+        let e2 = post_edit_action(&member(), p_id, "edit 2", None, 2, 40);
+        base.actions.push(e1);
+        base.actions.push(e2);
+        base.normalize();
+        base.verify(&params()).unwrap();
+
+        let peer_visible = base.clone();
+        let mut peer_purged = base.clone();
+        let mut purge_auth = peer_purged.authority.clone();
+        purge_auth.source_configuration = Some(cfg_with_edit_policy(
+            2,
+            50,
+            EditHistoryPolicy::PurgedOnNetwork,
+        ));
+        peer_purged
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    authority: Some(purge_auth),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut ab = peer_visible.clone();
+        ab.merge(&params(), &peer_purged).unwrap();
+        let mut ba = peer_purged.clone();
+        ba.merge(&params(), &peer_visible).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab.actions.len(), 1);
     }
 }

@@ -416,6 +416,7 @@ impl Default for Configuration {
             open_join_grandfathered_roots: std::collections::BTreeMap::new(),
             chat_url: None,
             website_url: None,
+            edit_history_policy: EditHistoryPolicy::Visible,
         }
     }
 }
@@ -429,6 +430,27 @@ impl fmt::Debug for AuthorizedConfigurationV1 {
                 &format_args!("{}", truncated_base64(self.signature.to_bytes())),
             )
             .finish()
+    }
+}
+
+/// Controls how previous edit versions of topics and replies are handled.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EditHistoryPolicy {
+    /// Previous edit versions remain in Freenet state and are visible to everyone.
+    #[default]
+    Visible,
+    /// Previous edit versions remain in Freenet state, hidden in the UI for regular
+    /// members and spectators (still visible to the forum owner and admins).
+    HiddenInUi,
+    /// Irreversible: `topic-contract` physically removes superseded edits and
+    /// overwritten original texts/images from Freenet state while keeping the latest
+    /// version and the "edited" indicator. Hidden from everyone (including owner/admins).
+    PurgedOnNetwork,
+}
+
+impl EditHistoryPolicy {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Visible)
     }
 }
 
@@ -588,6 +610,12 @@ pub struct Configuration {
     /// so older signed configurations keep verifying byte for byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<SealedBytes>,
+
+    /// Controls edit history visibility and on-network purging for topics and replies.
+    /// Skipped when `Visible` (default) so older signed configurations keep verifying
+    /// byte for byte.
+    #[serde(default, skip_serializing_if = "EditHistoryPolicy::is_default")]
+    pub edit_history_policy: EditHistoryPolicy,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).

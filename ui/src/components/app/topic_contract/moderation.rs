@@ -64,6 +64,7 @@ pub async fn move_topic(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     publish_topic_delta(
@@ -181,6 +182,7 @@ pub async fn merge_topic(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     publish_topic_delta(
@@ -278,6 +280,7 @@ pub async fn split_reply(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let mut authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     if matches!(&conversation.state, TopicPartState::Page(_)) {
@@ -1018,6 +1021,11 @@ pub(super) fn authority_from_board(
             .unwrap_or(0),
         board_owner: Some(board.owner_vk),
         topic_id: None,
+        edit_history_policy: board
+            .board_state
+            .configuration
+            .configuration
+            .edit_history_policy,
     };
     let (policy, source_configuration) = if is_owner {
         (
@@ -1190,6 +1198,7 @@ pub(super) fn authority_from_board(
         suspensions,
         policy,
         source_configuration,
+        edit_purge_witness: None,
         root,
         member_proofs,
     })

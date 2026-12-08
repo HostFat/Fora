@@ -122,6 +122,7 @@ pub async fn toggle_reaction(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
@@ -269,6 +270,7 @@ pub async fn vote(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
@@ -377,16 +379,78 @@ pub fn is_post_edited(state: &TopicPartState, post_id: MessageId) -> bool {
         || state.latest_action(post_id, TopicActionKind::EditPoll).is_some()
 }
 
+/// Effective attached images for a topic header, honoring the latest `Edit`
+/// action that explicitly replaced `images: Some(...)`.
+pub fn effective_topic_images(
+    board: &BoardData,
+    state: &TopicStateV1,
+) -> Vec<fora_core::board_state::images::ImageRef> {
+    let Some(header) = state.header.as_ref() else {
+        return Vec::new();
+    };
+    let target = header.header.id();
+    let mut edits: Vec<_> = state
+        .actions
+        .iter()
+        .filter(|entry| entry.action.target == target && entry.action.kind == TopicActionKind::Edit)
+        .collect();
+    edits.compact_sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
+    for entry in edits.into_iter().rev() {
+        let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
+            continue;
+        };
+        if let Ok(edit) = fora_core::cbor_de::decode_slice::<TopicEditV1>(bytes.as_slice()) {
+            if let Some(images) = edit.images {
+                return images;
+            }
+        }
+    }
+    header.header.images.clone()
+}
+
+/// Effective attached images for a reply, honoring the latest `Edit` action
+/// that explicitly replaced `images: Some(...)`.
+pub fn effective_post_images(
+    board: &BoardData,
+    state: &TopicPartState,
+    post_id: MessageId,
+) -> Vec<fora_core::board_state::images::ImageRef> {
+    let Some(post) = state.posts().get(&post_id) else {
+        return Vec::new();
+    };
+    let mut edits: Vec<_> = state
+        .all_actions()
+        .into_iter()
+        .filter(|entry| entry.action.target == post_id && entry.action.kind == TopicActionKind::Edit)
+        .collect();
+    edits.compact_sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
+    for entry in edits.into_iter().rev() {
+        let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
+            continue;
+        };
+        if let Ok(edit) = fora_core::cbor_de::decode_slice::<PostEditV1>(bytes.as_slice()) {
+            if let Some(images) = edit.images {
+                return images;
+            }
+        }
+    }
+    post.post.images.clone()
+}
+
 /// Chronological versions of a topic header `(timestamp_ms, title, body)`,
-/// starting with the original header followed by each Edit action.
+/// starting with the original header (when not purged on-network) followed by
+/// each Edit action.
 pub fn topic_versions(board: &BoardData, state: &TopicStateV1) -> Vec<(i64, String, String)> {
     let Some(header) = state.header.as_ref() else {
         return Vec::new();
     };
     let target = header.header.id();
-    let orig_title = read_text(board, &header.header.title).unwrap_or_default();
-    let orig_body = read_text(board, &header.header.body).unwrap_or_default();
-    let mut versions = vec![(header.header.created_at, orig_title, orig_body)];
+    let mut versions = Vec::new();
+    if !header.edit_history_erased {
+        let orig_title = read_text(board, &header.header.title).unwrap_or_default();
+        let orig_body = read_text(board, &header.header.body).unwrap_or_default();
+        versions.push((header.header.created_at, orig_title, orig_body));
+    }
     let mut edits: Vec<_> = state
         .actions
         .iter()
@@ -408,7 +472,7 @@ pub fn topic_versions(board: &BoardData, state: &TopicStateV1) -> Vec<(i64, Stri
 }
 
 /// Chronological text versions of a reply `(timestamp_ms, body)`, starting
-/// with the original post followed by each Edit action.
+/// with the original post (when not purged on-network) followed by each Edit action.
 pub fn post_versions(
     board: &BoardData,
     state: &TopicPartState,
@@ -417,11 +481,14 @@ pub fn post_versions(
     let Some(post) = state.posts().get(&post_id) else {
         return Vec::new();
     };
-    let orig = match read_post_content(board, &post.post.content) {
-        Some(TopicPostContentV1::Text(text)) => text,
-        _ => return Vec::new(),
-    };
-    let mut versions = vec![(post.post.created_at, orig)];
+    let mut versions = Vec::new();
+    if !post.is_edit_history_erased() {
+        match read_post_content(board, &post.post.content) {
+            Some(TopicPostContentV1::Text(text)) => versions.push((post.post.created_at, text)),
+            Some(TopicPostContentV1::Poll(_)) => return Vec::new(),
+            None => {}
+        }
+    }
     let mut edits: Vec<_> = state
         .all_actions()
         .into_iter()
@@ -440,6 +507,125 @@ pub fn post_versions(
         }
     }
     versions
+}
+
+/// Returns true if any loaded part of `topic_id` on `owner` still holds
+/// unpurged edit history (overwritten original text or > 1 Edit action for any
+/// non-purged header/post).
+pub fn topic_has_unpurged_edit_history(owner: KeySetId, topic_id: MessageId) -> bool {
+    let tid = *topic_id.as_bytes();
+    let topics = TOPIC_CACHE.read();
+    for conv in topics
+        .values()
+        .filter(|c| c.params.board_owner == owner && c.params.topic_id == tid)
+    {
+        match &conv.state {
+            TopicPartState::Head(head) => {
+                if let Some(header) = &head.header {
+                    let hid = header.header.id();
+                    if !head.is_purged(hid) {
+                        let edit_count = head
+                            .actions
+                            .iter()
+                            .filter(|a| {
+                                a.action.target == hid && a.action.kind == TopicActionKind::Edit
+                            })
+                            .count();
+                        if edit_count > 1 || (edit_count == 1 && !header.edit_history_erased) {
+                            return true;
+                        }
+                    }
+                }
+                for (pid, post) in &head.posts {
+                    if head.is_purged(*pid) {
+                        continue;
+                    }
+                    let edit_count = head
+                        .actions
+                        .iter()
+                        .filter(|a| {
+                            a.action.target == *pid && a.action.kind == TopicActionKind::Edit
+                        })
+                        .count();
+                    if edit_count > 1 || (edit_count == 1 && !post.is_edit_history_erased()) {
+                        return true;
+                    }
+                }
+            }
+            TopicPartState::Page(page) => {
+                for (pid, post) in &page.posts {
+                    if page.is_purged(*pid) {
+                        continue;
+                    }
+                    let non_empty_edits = page
+                        .all_actions()
+                        .filter(|a| {
+                            a.action.target == *pid
+                                && a.action.kind == TopicActionKind::Edit
+                                && a.action.payload != SealedBytes::public(Vec::new())
+                        })
+                        .count();
+                    if non_empty_edits > 1
+                        || (non_empty_edits == 1 && !post.is_edit_history_erased())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn authority_carrying_board_config(board: &BoardData) -> Option<TopicAuthorityV1> {
+    if board.board_state.configuration.configuration.edit_history_policy
+        == fora_core::board_state::configuration::EditHistoryPolicy::PurgedOnNetwork
+    {
+        Some(TopicAuthorityV1 {
+            source_configuration: Some(board.board_state.configuration.clone()),
+            ..Default::default()
+        })
+    } else {
+        None
+    }
+}
+
+/// Propagate the board's `PurgedOnNetwork` configuration to every loaded part
+/// of `topic_id`, causing `topic-contract` to immediately purge superseded edit
+/// history on Freenet for older topics.
+pub async fn purge_topic_edit_history(owner: KeySetId, topic_id: MessageId) -> Result<(), String> {
+    let board = board_for_peek(owner)?;
+    if board.board_state.configuration.configuration.edit_history_policy
+        != fora_core::board_state::configuration::EditHistoryPolicy::PurgedOnNetwork
+    {
+        return Err("Edit history purging is not enabled for this forum".to_string());
+    }
+    let tid = *topic_id.as_bytes();
+    let parts: Vec<TopicConversation> = TOPIC_CACHE
+        .peek()
+        .values()
+        .filter(|c| c.params.board_owner == owner && c.params.topic_id == tid)
+        .cloned()
+        .collect();
+    if parts.is_empty() {
+        return Err("Topic is still loading".to_string());
+    }
+    let authority = TopicAuthorityV1 {
+        source_configuration: Some(board.board_state.configuration.clone()),
+        ..Default::default()
+    };
+    let mut updated = 0usize;
+    for conv in parts {
+        if !conv.state.is_loaded() {
+            continue;
+        }
+        publish_part_authority(&conv, authority.clone()).await?;
+        updated += 1;
+    }
+    if updated == 0 {
+        return Err("Topic is still loading".to_string());
+    }
+    Ok(())
 }
 
 pub fn effective_post_content(
@@ -476,14 +662,16 @@ pub fn effective_post_content(
     }
 }
 
-/// Edit the topic title and body. Topic-level edits always target `part == 0`
-/// (the topic head). Only the topic author updates the board index entry.
+/// Edit the topic title, body, and optionally attached images. Topic-level edits
+/// always target `part == 0` (the topic head). Only the topic author updates the
+/// board index entry.
 pub async fn edit_topic(
     owner: KeySetId,
     topic_id: MessageId,
     _part: u32,
     title: String,
     body: String,
+    images: Option<Vec<fora_core::board_state::images::ImageRef>>,
 ) -> Result<(), String> {
     let board = board_for_peek(owner)?;
     let conversation = conversation_for_peek(owner, topic_id, 0)?;
@@ -503,9 +691,11 @@ pub async fn edit_topic(
         return Err("the topic needs a title".to_string());
     }
     let now = system_time_ms(get_current_system_time()).max(header.header.created_at);
+    let replaces_images = images.is_some();
     let edit = TopicEditV1 {
         title: seal_text(&board, &title)?,
         body: seal_text(&board, &body)?,
+        images,
     };
     let payload = seal_action_payload(&board, &encode(&edit)?)?;
     let generation = head
@@ -519,12 +709,15 @@ pub async fn edit_topic(
         generation,
         created_at: now,
         signer: self_id,
+        replaces_images,
     };
     let authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
+    let authority = authority_carrying_board_config(&board);
     publish_topic_delta(
         *conversation.key.id(),
         TopicDeltaV1 {
+            authority,
             actions: vec![authorized],
             ..Default::default()
         },
@@ -554,13 +747,14 @@ pub async fn edit_topic(
     Ok(())
 }
 
-/// Edit one reply. The author or the board owner may edit it.
+/// Edit one reply (text and optionally attached images). The author or the board owner may edit it.
 pub async fn edit_post(
     owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     post_id: MessageId,
     text: String,
+    images: Option<Vec<fora_core::board_state::images::ImageRef>>,
 ) -> Result<(), String> {
     let board = board_for_peek(owner)?;
     let conversation = conversation_for_peek(owner, topic_id, part)?;
@@ -569,6 +763,13 @@ pub async fn edit_post(
         .posts()
         .get(&post_id)
         .ok_or("the reply is not in this topic")?;
+    let effective_imgs_after = images
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| effective_post_images(&board, &conversation.state, post_id));
+    if text.trim().is_empty() && effective_imgs_after.is_empty() {
+        return Err("a reply cannot be empty (keep text or at least one image)".to_string());
+    }
     let self_id = MemberId::from(&board.self_sk.verifying_key());
     let signer_sk = if post.post.author == self_id {
         board.self_sk.clone()
@@ -579,8 +780,10 @@ pub async fn edit_post(
     };
     let signer = MemberId::from(&signer_sk.verifying_key());
     let now = system_time_ms(get_current_system_time()).max(post.post.created_at);
+    let replaces_images = images.is_some();
     let edit = PostEditV1 {
         content: seal_text(&board, &text)?,
+        images,
     };
     let payload = seal_action_payload(&board, &encode(&edit)?)?;
     let generation = conversation
@@ -595,13 +798,15 @@ pub async fn edit_post(
         generation,
         created_at: now,
         signer,
+        replaces_images,
     };
     let mut authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &signer_sk, None);
     if matches!(&conversation.state, TopicPartState::Page(_)) {
         authorized = authorized.with_signer_key(signer_sk.verifying_key());
     }
-    publish_part_action(&conversation, authorized).await
+    let authority = authority_carrying_board_config(&board);
+    publish_part_action_with_authority(&conversation, authorized, authority).await
 }
 
 /// Edit one poll reply using `TopicActionKind::EditPoll`. The author or the
@@ -645,6 +850,7 @@ pub async fn edit_poll(
     let now = system_time_ms(get_current_system_time()).max(post.post.created_at);
     let edit = PostEditV1 {
         content: encode_content(&board, &TopicPostContentV1::Poll(poll))?,
+        images: None,
     };
     let payload = seal_action_payload(&board, &encode(&edit)?)?;
     let generation = conversation
@@ -659,6 +865,7 @@ pub async fn edit_poll(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let mut authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &signer_sk, None);
@@ -893,6 +1100,7 @@ pub async fn set_topic_post_pow(
         generation,
         created_at: now,
         signer,
+        replaces_images: false,
     };
     let authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &signer_sk, authority);

@@ -15,7 +15,8 @@ use crate::components::app::{
     SCROLL_TO_GROUP,
 };
 use crate::components::conversation::image_composer::{
-    restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, RichMessageBody,
+    restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, ImageComposerPanel,
+    RichMessageBody,
 };
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
@@ -26,6 +27,7 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdFlag, LdHome, LdImage, LdImageOff, LdInfo, LdLink, LdPencil, LdQuote, LdReply, LdTrash2,
 };
+use fora_core::board_state::configuration::EditHistoryPolicy;
 use fora_core::board_state::content::{PollContentV1, PollResultsVisibility};
 use fora_core::board_state::images::ImageRef;
 use fora_core::board_state::member::MemberId;
@@ -38,6 +40,160 @@ use std::collections::{BTreeMap, HashMap};
 const REACTIONS: [&str; 2] = ["👍", "❤️"];
 const TOPIC_REPLY_INPUT_ID: &str = "topic-reply-input";
 const TOPIC_IMAGE_INPUT_ID: &str = "topic-image-file-input";
+const EDIT_TOPIC_IMAGE_INPUT_ID: &str = "edit-topic-image-file-input";
+const EDIT_POST_IMAGE_INPUT_ID: &str = "edit-post-image-file-input";
+
+fn attachments_from_images(images: &[ImageRef]) -> Vec<ComposerAttachment> {
+    images
+        .iter()
+        .enumerate()
+        .map(|(idx, img)| ComposerAttachment {
+            id: format!(
+                "existing-{idx}-{}",
+                bs58::encode(&img.instance[..6]).into_string()
+            ),
+            name: if img.alt.trim().is_empty() {
+                format!("Image {}", idx + 1)
+            } else {
+                img.alt.clone()
+            },
+            alt: img.alt.clone(),
+            nsfw: img.nsfw,
+            source_bytes: None,
+            state: ComposerAttachmentState::Ready(img.clone()),
+        })
+        .collect()
+}
+
+fn ready_images_from_attachments(attachments: &[ComposerAttachment]) -> Vec<ImageRef> {
+    attachments
+        .iter()
+        .filter_map(ComposerAttachment::ready_image)
+        .collect()
+}
+
+fn retirable_removed_images(original: &[ImageRef], current: &[ImageRef]) -> Vec<ImageRef> {
+    original
+        .iter()
+        .filter(|old| !current.iter().any(|cur| cur.instance == old.instance))
+        .filter(|old| {
+            crate::util::images::can_retire_blob_for_current_board(old.instance, old.sha256)
+        })
+        .cloned()
+        .collect()
+}
+
+async fn retire_removed_image_blobs(removed: Vec<ImageRef>) {
+    if removed.is_empty() {
+        return;
+    }
+    let mut retired = 0usize;
+    let mut failed = 0usize;
+    for img in removed {
+        match crate::util::images::retire_in_contract(img.instance).await {
+            Ok(()) => {
+                if let Some(thumb) = img.thumb {
+                    let _ = crate::util::images::retire_in_contract(thumb.instance).await;
+                }
+                crate::util::owned_images::forget(img.instance);
+                retired += 1;
+            }
+            Err(_) => {
+                failed += 1;
+            }
+        }
+    }
+    if retired > 0 && failed == 0 {
+        crate::components::app::toasts::show(t(
+            "Removed image files retired from Freenet.",
+        ));
+    } else if failed > 0 {
+        crate::components::app::toasts::show_error(t(
+            "Edit saved, but one or more image files could not be retired from Freenet.",
+        ));
+    }
+}
+
+#[component]
+fn EditImagesSection(
+    input_id: String,
+    owner: fora_core::crypto::KeySetId,
+    section_id: Option<MessageId>,
+    images_allowed: bool,
+    mut attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+    image_mode: Signal<ImageMode>,
+    body_text: Signal<String>,
+    original_images: Vec<ImageRef>,
+    mut retire_blobs: Signal<bool>,
+) -> Element {
+    let current_ready = ready_images_from_attachments(&attachments.read());
+    let retirable_removed = retirable_removed_images(&original_images, &current_ready);
+    let show_read_only_removals = !images_allowed && !attachments.read().is_empty();
+
+    rsx! {
+        div { class: "space-y-2",
+            if images_allowed {
+                ImageComposerPanel {
+                    input_id,
+                    owner,
+                    section_id,
+                    attachments,
+                    next_id,
+                    image_mode,
+                    body_text,
+                }
+            } else if show_read_only_removals {
+                div { class: "rounded-lg border border-border bg-surface/60 p-2.5 space-y-1.5",
+                    p { class: "text-[11px] font-medium text-text-muted",
+                        {t("Attached images")}
+                    }
+                    div { class: "flex flex-wrap gap-1.5",
+                        for (idx, att) in attachments.read().iter().enumerate() {
+                            div {
+                                key: "{att.id}",
+                                class: "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-panel text-xs text-text",
+                                span { class: "truncate max-w-[180px]", "{att.name}" }
+                                button {
+                                    r#type: "button",
+                                    class: "text-text-muted hover:text-icon-danger font-bold",
+                                    title: t("Remove image"),
+                                    aria_label: t("Remove image"),
+                                    onclick: move |_| {
+                                        attachments.with_mut(|list| {
+                                            if idx < list.len() {
+                                                list.remove(idx);
+                                            }
+                                        });
+                                    },
+                                    "×"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !retirable_removed.is_empty() {
+                label { class: "flex items-start gap-2 rounded-lg border border-amber-500/40 bg-warning-bg px-3 py-2 cursor-pointer text-xs text-warn-fg",
+                    input {
+                        r#type: "checkbox",
+                        class: "mt-0.5 flex-shrink-0",
+                        checked: *retire_blobs.read(),
+                        onchange: move |evt| retire_blobs.set(evt.checked()),
+                    }
+                    div { class: "min-w-0",
+                        span { class: "block font-medium",
+                            {t("Also delete removed image files from Freenet (blob + thumbnail)")}
+                        }
+                        span { class: "block text-[11px] opacity-85",
+                            {t("Permanently retires the image contracts on Freenet (also removes them from any other post reusing the same image).")}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub fn TopicView(board_id: String, topic_id: String) -> Element {
@@ -107,8 +263,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut editing_topic = use_signal(|| false);
     let mut edit_title = use_signal(String::new);
     let mut edit_body = use_signal(String::new);
+    let mut edit_topic_attachments = use_signal(Vec::<ComposerAttachment>::new);
+    let mut edit_topic_orig_images = use_signal(Vec::<ImageRef>::new);
+    let mut edit_topic_retire_blobs = use_signal(|| false);
+    let edit_topic_next_id = use_signal(|| 0u64);
+    let edit_topic_image_mode = use_signal(|| ImageMode::StripMetadata);
     let editing_post = use_signal(|| None::<MessageId>);
     let edit_reply = use_signal(String::new);
+    let edit_post_attachments = use_signal(Vec::<ComposerAttachment>::new);
+    let edit_post_orig_images = use_signal(Vec::<ImageRef>::new);
+    let edit_post_retire_blobs = use_signal(|| false);
+    let edit_post_next_id = use_signal(|| 0u64);
+    let edit_post_image_mode = use_signal(|| ImageMode::StripMetadata);
     let poll_mode = use_signal(|| false);
     let poll_question = use_signal(String::new);
     let poll_options = use_signal(|| vec![String::new(), String::new()]);
@@ -697,6 +863,22 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let is_owner = !crate::components::app::view_as_member()
         && !board_data.spectator
         && board_data.is_active_owner();
+    let is_admin = !crate::components::app::view_as_member()
+        && !board_data.spectator
+        && board_data.is_active_admin();
+    let edit_history_policy = board_data
+        .board_state
+        .configuration
+        .configuration
+        .edit_history_policy;
+    let can_see_edit_history = match edit_history_policy {
+        EditHistoryPolicy::Visible => true,
+        EditHistoryPolicy::HiddenInUi => is_owner || is_admin,
+        EditHistoryPolicy::PurgedOnNetwork => false,
+    };
+    let can_purge_edit_history = is_owner
+        && edit_history_policy == EditHistoryPolicy::PurgedOnNetwork
+        && topic_contract::topic_has_unpurged_edit_history(board_data.owner_vk, topic_id_value);
     let now_ms = fora_core::board_state::rate_limit::system_time_ms(
         crate::util::get_current_system_time(),
     );
@@ -768,7 +950,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let auto_load = crate::util::images::auto_load_for(&topic_key);
     let topic_key_for_toggle = topic_key.clone();
     let header_avatar = get_avatar(&header.header.author);
-    let header_images = header.header.images.clone();
+    let header_images = topic_contract::effective_topic_images(&board_data, &head);
     let header_versions = topic_contract::topic_versions(&board_data, &head);
     let header_is_quoted = QUOTE_COLLECTION
         .read()
@@ -1370,6 +1552,36 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         },
                         {t("Continue")}
                     }
+                    if can_purge_edit_history {
+                        button {
+                            r#type: "button",
+                            class: "px-2 py-1 rounded border border-red-500/45 bg-error-bg hover:bg-red-500/20 text-xs text-danger-fg font-medium",
+                            onclick: move |_| {
+                                let owner = board_data.owner_vk;
+                                crate::components::confirm_modal::ask_confirm(
+                                    t("Purge edit history on this topic?"),
+                                    t("Permanently remove all previous edit versions from this topic on Freenet. The \"edited\" indicator will remain visible."),
+                                    t("Purge edit history"),
+                                    move || {
+                                        spawn(async move {
+                                            match topic_contract::purge_topic_edit_history(
+                                                owner,
+                                                topic_id_value,
+                                            )
+                                            .await
+                                            {
+                                                Ok(()) => crate::components::app::toasts::show(t(
+                                                    "Edit history purged on this topic.",
+                                                )),
+                                                Err(message) => error.set(Some(message)),
+                                            }
+                                        });
+                                    },
+                                );
+                            },
+                            {t("Purge edit history")}
+                        }
+                    }
                 }
             }
 
@@ -1529,9 +1741,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         onclick: {
                                             let orig_title = title.clone();
                                             let orig_body = body.clone();
+                                            let orig_imgs = header_images.clone();
                                             move |_| {
                                                 edit_title.set(orig_title.clone());
                                                 edit_body.set(orig_body.clone());
+                                                edit_topic_orig_images.set(orig_imgs.clone());
+                                                edit_topic_attachments.set(attachments_from_images(&orig_imgs));
+                                                edit_topic_retire_blobs.set(false);
                                                 editing_topic.set(true);
                                             }
                                         },
@@ -1652,11 +1868,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             if !body_html.is_empty() || !header_images.is_empty() {
                                 RichMessageBody {
                                     html: body_html,
-                                    images: header_images,
+                                    images: header_images.clone(),
                                     auto_load,
                                 }
                             }
-                            if header_versions.len() > 1 {
+                            if can_see_edit_history && header_versions.len() > 1 {
                                 details { class: "mt-3 text-xs text-text-muted",
                                     summary { class: "cursor-pointer hover:text-text select-none",
                                         {tf("View {count} versions", &[("count", &header_versions.len().to_string())])}
@@ -1693,6 +1909,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         value: "{edit_body}",
                                         oninput: move |event| edit_body.set(event.value()),
                                     }
+                                    EditImagesSection {
+                                        input_id: EDIT_TOPIC_IMAGE_INPUT_ID.to_string(),
+                                        owner,
+                                        section_id: effective_section_id,
+                                        images_allowed,
+                                        attachments: edit_topic_attachments,
+                                        next_id: edit_topic_next_id,
+                                        image_mode: edit_topic_image_mode,
+                                        body_text: edit_body,
+                                        original_images: edit_topic_orig_images.read().clone(),
+                                        retire_blobs: edit_topic_retire_blobs,
+                                    }
                                     div { class: "flex justify-end gap-2",
                                         button {
                                             r#type: "button",
@@ -1703,13 +1931,27 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm disabled:opacity-50",
-                                            disabled: *busy.read(),
+                                            disabled: *busy.read()
+                                                || edit_topic_attachments.read().iter().any(|a| matches!(a.state, ComposerAttachmentState::Uploading)),
                                             onclick: move |_| {
                                                 if *busy.peek() {
                                                     return;
                                                 }
                                                 let title = edit_title.read().clone();
                                                 let body = edit_body.read().clone();
+                                                let orig_imgs = edit_topic_orig_images.peek().clone();
+                                                let cur_imgs = ready_images_from_attachments(&edit_topic_attachments.peek());
+                                                let images_arg = if cur_imgs != orig_imgs {
+                                                    Some(cur_imgs.clone())
+                                                } else {
+                                                    None
+                                                };
+                                                let should_retire = *edit_topic_retire_blobs.peek();
+                                                let to_retire = if should_retire {
+                                                    retirable_removed_images(&orig_imgs, &cur_imgs)
+                                                } else {
+                                                    Vec::new()
+                                                };
                                                 let owner = owner;
                                                 busy.set(true);
                                                 error.set(None);
@@ -1720,10 +1962,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         part,
                                                         title,
                                                         body,
+                                                        images_arg,
                                                     )
                                                     .await
                                                     {
-                                                        Ok(()) => editing_topic.set(false),
+                                                        Ok(()) => {
+                                                            editing_topic.set(false);
+                                                            if !to_retire.is_empty() {
+                                                                retire_removed_image_blobs(to_retire).await;
+                                                            }
+                                                        }
                                                         Err(message) => error.set(Some(message)),
                                                     }
                                                     busy.set(false);
@@ -1841,9 +2089,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         onclick: {
                                             let orig_title = title.clone();
                                             let orig_body = body.clone();
+                                            let orig_imgs = header_images.clone();
                                             move |_| {
                                                 edit_title.set(orig_title.clone());
                                                 edit_body.set(orig_body.clone());
+                                                edit_topic_orig_images.set(orig_imgs.clone());
+                                                edit_topic_attachments.set(attachments_from_images(&orig_imgs));
+                                                edit_topic_retire_blobs.set(false);
                                                 editing_topic.set(true);
                                             }
                                         },
@@ -1960,7 +2212,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 }
                                                 _ => (String::new(), None),
                                             };
-                                            let post_images = post.post.images.clone();
+                                            let post_images = topic_contract::effective_post_images(&board_data, &previous_state, post.id());
                                             let prev_avatar = get_avatar(&post.post.author);
                                             rsx! {
                                                 div { class: "bg-panel border border-border rounded-lg px-3 py-2",
@@ -2050,7 +2302,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             };
                             let has_poll = poll.is_some();
                             let post_edited = topic_contract::is_post_edited(&state, id);
-                            let post_images = post_value.images.clone();
+                            let post_images = topic_contract::effective_post_images(&board_for_reply, &state, id);
+                            let post_images_for_edit = post_images.clone();
+                            let post_images_for_edit_m = post_images.clone();
+                            let post_images_for_edit_mod = post_images.clone();
+                            let mut edit_post_attachments = edit_post_attachments;
+                            let mut edit_post_orig_images = edit_post_orig_images;
+                            let mut edit_post_retire_blobs = edit_post_retire_blobs;
                             let can_delete = can_participate
                                 && (post_value.author == self_id
                                     || is_owner
@@ -2259,6 +2517,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text",
                                                         onclick: move |_| {
                                                             edit_reply.set(content_for_edit.clone());
+                                                            edit_post_orig_images.set(post_images_for_edit.clone());
+                                                            edit_post_attachments.set(attachments_from_images(&post_images_for_edit));
+                                                            edit_post_retire_blobs.set(false);
                                                             editing_post.set(Some(id));
                                                         },
                                                         {t("Edit")}
@@ -2351,7 +2612,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     auto_load,
                                                 }
                                             }
-                                            if post_versions.len() > 1 {
+                                            if can_see_edit_history && post_versions.len() > 1 {
                                                 details { class: "mt-2 text-xs text-text-muted",
                                                     summary { class: "cursor-pointer hover:text-text select-none",
                                                         {tf("View {count} versions", &[("count", &post_versions.len().to_string())])}
@@ -2390,6 +2651,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         value: "{edit_reply}",
                                                         oninput: move |event| edit_reply.set(event.value()),
                                                     }
+                                                    EditImagesSection {
+                                                        input_id: format!("{EDIT_POST_IMAGE_INPUT_ID}-{id}"),
+                                                        owner,
+                                                        section_id: effective_section_id,
+                                                        images_allowed,
+                                                        attachments: edit_post_attachments,
+                                                        next_id: edit_post_next_id,
+                                                        image_mode: edit_post_image_mode,
+                                                        body_text: edit_reply,
+                                                        original_images: edit_post_orig_images.read().clone(),
+                                                        retire_blobs: edit_post_retire_blobs,
+                                                    }
                                                     div { class: "flex justify-end gap-2",
                                                         button {
                                                             r#type: "button",
@@ -2400,20 +2673,44 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm disabled:opacity-50",
-                                                            disabled: *busy.read(),
+                                                            disabled: *busy.read()
+                                                                || edit_post_attachments.read().iter().any(|a| matches!(a.state, ComposerAttachmentState::Uploading)),
                                                             onclick: move |_| {
                                                                 if *busy.peek() {
                                                                     return;
                                                                 }
                                                                 let text = edit_reply.read().clone();
+                                                                let orig_imgs = edit_post_orig_images.peek().clone();
+                                                                let cur_imgs = ready_images_from_attachments(&edit_post_attachments.peek());
+                                                                let images_arg = if cur_imgs != orig_imgs {
+                                                                    Some(cur_imgs.clone())
+                                                                } else {
+                                                                    None
+                                                                };
+                                                                let should_retire = *edit_post_retire_blobs.peek();
+                                                                let to_retire = if should_retire {
+                                                                    retirable_removed_images(&orig_imgs, &cur_imgs)
+                                                                } else {
+                                                                    Vec::new()
+                                                                };
                                                                 let owner = owner;
                                                                 busy.set(true);
                                                                 error.set(None);
                                                                 spawn(async move {
                                                                     match topic_contract::edit_post(
-                                                                        owner, topic_id_value, part, id, text,
+                                                                        owner,
+                                                                        topic_id_value,
+                                                                        part,
+                                                                        id,
+                                                                        text,
+                                                                        images_arg,
                                                                     ).await {
-                                                                        Ok(()) => editing_post.set(None),
+                                                                        Ok(()) => {
+                                                                            editing_post.set(None);
+                                                                            if !to_retire.is_empty() {
+                                                                                retire_removed_image_blobs(to_retire).await;
+                                                                            }
+                                                                        }
                                                                         Err(message) => error.set(Some(message)),
                                                                     }
                                                                     busy.set(false);
@@ -2520,8 +2817,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             aria_label: t("Edit"),
                                                             onclick: {
                                                                 let content_inline = content_for_edit_m.clone();
+                                                                let imgs_inline = post_images_for_edit_m.clone();
                                                                 move |_| {
                                                                     edit_reply.set(content_inline.clone());
+                                                                    edit_post_orig_images.set(imgs_inline.clone());
+                                                                    edit_post_attachments.set(attachments_from_images(&imgs_inline));
+                                                                    edit_post_retire_blobs.set(false);
                                                                     editing_post.set(Some(id));
                                                                 }
                                                             },
@@ -2618,9 +2919,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                             class: "text-left px-2 py-1 rounded hover:bg-surface text-text",
                                                                             onclick: {
                                                                                 let content_mod = content_for_edit_m.clone();
+                                                                                let imgs_mod = post_images_for_edit_mod.clone();
                                                                                 move |_| {
                                                                                     mobile_post_menu.set(None);
                                                                                     edit_reply.set(content_mod.clone());
+                                                                                    edit_post_orig_images.set(imgs_mod.clone());
+                                                                                    edit_post_attachments.set(attachments_from_images(&imgs_mod));
+                                                                                    edit_post_retire_blobs.set(false);
                                                                                     editing_post.set(Some(id));
                                                                                 }
                                                                             },

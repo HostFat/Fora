@@ -26,8 +26,9 @@ use crate::{
     enforce_approvals_cap, enforce_participants_cap, enforce_posts_rate_limit_and_cap,
     has_moderation_power_at, hash_prefix_bytes, is_member_suspended,
     is_owner_or_admin_at, is_participant_or_ancestor_banned,
-    merge_action, merge_admins, merge_approval, merge_authority, merge_generation, merge_ownership,
-    merge_participant, merge_post_entry, merge_source_configuration, merge_trust,
+    merge_action, merge_admins, merge_approval, merge_authority, merge_edit_purge_witness,
+    merge_generation, merge_ownership, merge_participant, merge_post_entry,
+    merge_source_configuration, merge_trust,
     normalize_approvals, normalize_participants, normalize_trust,
     participant_has_valid_ghostkey_cached, policy_applies_at, post_cycle, resolve_author_key,
     role_active_at, sign_topic_struct_with_algs, summarize_approvals, summarize_participants,
@@ -37,14 +38,16 @@ use crate::{
     verify_participants_list, verify_posts_rate_limit_state, verify_topic_struct_with_algs,
     verify_trust_records, AuthorizedParticipantV1, AuthorizedSectionSnapshotV1,
     AuthorizedTopicActionV1, AuthorizedTopicApprovalV1, AuthorizedTopicHeaderV1,
-    AuthorizedTopicPostV1, AuthorizedTrustV1, MoveSnapshotPayload, SectionId, TopicActionKind,
-    TopicAuthorityV1, TopicGenerationV1, TopicParamsV1, TopicPowUpdateV1, MAX_ACTIONS,
+    AuthorizedTopicPostV1, AuthorizedTrustV1, MoveSnapshotPayload, PostEditV1, SectionId,
+    TopicActionKind, TopicAuthorityV1, TopicGenerationV1, TopicParamsV1, TopicPowUpdateV1,
+    MAX_ACTIONS,
     MAX_APPROVALS, MAX_IMAGES_PER_POST, MAX_JOIN_DEPTH, MAX_PARTS, MAX_POSTS,
     MAX_POST_BYTES, MAX_REACTION_PAYLOAD_BYTES, PROTOCOL_VERSION,
 };
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{
-    AuthorizedConfigurationV1, DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
+    AuthorizedConfigurationV1, EditHistoryPolicy, DEFAULT_MAX_ANIMATED_IMAGE_BYTES,
+    DEFAULT_MAX_IMAGE_BYTES,
 };
 use fora_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
 use fora_core::board_state::member::MemberId;
@@ -87,11 +90,12 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-fn has_non_default_required_sig_algs(cfg: &AuthorizedConfigurationV1) -> bool {
+fn has_sealed_retained_config(cfg: &AuthorizedConfigurationV1) -> bool {
     cfg.configuration
         .required_sig_algs()
         .map(|algs| algs.as_slice() != REQUIRED_DEFAULT)
         .unwrap_or(true)
+        || cfg.configuration.edit_history_policy == EditHistoryPolicy::PurgedOnNetwork
 }
 
 /// Small signed header that anchors an append-only topic page (`part > 0`) to
@@ -737,7 +741,7 @@ impl TopicPageStateV1 {
             .authority
             .source_configuration
             .as_ref()
-            .is_some_and(|cfg| !has_non_default_required_sig_algs(cfg))
+            .is_some_and(|cfg| !has_sealed_retained_config(cfg))
         {
             self.authority.source_configuration = None;
         }
@@ -984,7 +988,7 @@ impl TopicPageStateV1 {
             .authority
             .source_configuration
             .as_ref()
-            .is_some_and(|cfg| !has_non_default_required_sig_algs(cfg));
+            .is_some_and(|cfg| !has_sealed_retained_config(cfg));
         if self.head_proof.is_some()
             || !self.participants.is_empty()
             || !self.trust.is_empty()
@@ -1036,6 +1040,18 @@ impl TopicPageStateV1 {
                 source,
             )?;
         }
+        if let Some(witness) = &self.authority.edit_purge_witness {
+            if witness.configuration.edit_history_policy != EditHistoryPolicy::PurgedOnNetwork {
+                return Err("edit_purge_witness must carry PurgedOnNetwork policy".to_string());
+            }
+            verify_board_config_snapshot(
+                &self.authority,
+                &view,
+                board_params,
+                board_params.owner_id(),
+                witness,
+            )?;
+        }
         self.authority.admins.verify(&view, board_params)?;
         verify_page_seal_authority(seal, &view, board_params)?;
 
@@ -1047,7 +1063,39 @@ impl TopicPageStateV1 {
                 if !entry.is_erased() || entry.purged_id != Some(*id) {
                     return Err("purged sealed post content must be erased".to_string());
                 }
-            } else if entry.purged_id.is_some() || entry.post.id() != *id {
+            } else if entry.edit_erased_id == Some(*id) {
+                if !self.authority.has_edit_purge_authority() {
+                    return Err(
+                        "edit-history-erased sealed post requires PurgedOnNetwork authority"
+                            .to_string(),
+                    );
+                }
+                if entry.purged_id.is_some()
+                    || entry.post.content != SealedBytes::public(Vec::new())
+                {
+                    return Err("edit-history-erased sealed post content must be empty".to_string());
+                }
+                let Some(latest_edit) = self.latest_action(*id, TopicActionKind::Edit) else {
+                    return Err(
+                        "edit-history-erased sealed post must have a verified Edit action"
+                            .to_string(),
+                    );
+                };
+                if latest_edit.action.generation < entry.purged_edits_below_gen {
+                    return Err(
+                        "edit-history-erased sealed post floor exceeds latest edit".to_string(),
+                    );
+                }
+                if latest_edit.action.replaces_images && !entry.post.images.is_empty() {
+                    return Err(
+                        "edit-history-erased sealed post images must be cleared".to_string(),
+                    );
+                }
+            } else if entry.purged_id.is_some()
+                || entry.edit_erased_id.is_some()
+                || entry.purged_edits_below_gen > 0
+                || entry.post.id() != *id
+            {
                 return Err("sealed post id does not match its content".to_string());
             }
         }
@@ -1541,7 +1589,32 @@ impl TopicPageStateV1 {
             .unwrap_or(i64::MIN);
         let effective_policy_ts = post.created_at.max(header_ts).max(parent_ts);
         let policy_active = policy_applies_at(&policy, effective_policy_ts);
-        if entry.purged_id.is_some() || post.id() != *id {
+        let edit_erased = entry.edit_erased_id == Some(*id);
+        if edit_erased {
+            if !self.authority.has_edit_purge_authority() {
+                return Err(
+                    "edit-history-erased post requires PurgedOnNetwork authority".to_string(),
+                );
+            }
+            if entry.purged_id.is_some() || post.content != SealedBytes::public(Vec::new()) {
+                return Err("edit-history-erased post content must be empty".to_string());
+            }
+            let Some(latest_edit) = self.latest_action(*id, TopicActionKind::Edit) else {
+                return Err(
+                    "edit-history-erased post must have a verified Edit action".to_string(),
+                );
+            };
+            if latest_edit.action.generation < entry.purged_edits_below_gen {
+                return Err("edit-history-erased post floor exceeds latest edit".to_string());
+            }
+            if latest_edit.action.replaces_images && !post.images.is_empty() {
+                return Err("edit-history-erased post images must be cleared".to_string());
+            }
+        } else if entry.purged_id.is_some()
+            || entry.edit_erased_id.is_some()
+            || entry.purged_edits_below_gen > 0
+            || post.id() != *id
+        {
             return Err("post id does not match its content".to_string());
         }
         if post.created_at < 0 || post.created_at == i64::MAX {
@@ -1598,9 +1671,11 @@ impl TopicPageStateV1 {
 
         let author_key =
             self.author_key(post.author, view, board_params, post.created_at, params)?;
-        let required = view.required_sig_algs()?;
-        verify_topic_struct_with_algs(post, &entry.signature, &author_key, &required)
-            .map_err(|error| format!("invalid post signature: {error}"))?;
+        if !edit_erased {
+            let required = view.required_sig_algs()?;
+            verify_topic_struct_with_algs(post, &entry.signature, &author_key, &required)
+                .map_err(|error| format!("invalid post signature: {error}"))?;
+        }
 
         let post_at = system_time_from_ms(post.created_at);
         if view.ownership.is_deactivated_at(&post.author, post_at) {
@@ -1724,6 +1799,9 @@ impl TopicPageStateV1 {
         if !is_page_post_action_kind(action.kind) {
             return Err("topic-level actions belong on part 0".to_string());
         }
+        if action.replaces_images && action.kind != TopicActionKind::Edit {
+            return Err("replaces_images is only valid on Edit actions".to_string());
+        }
         let policy = self.authority.policy();
         let policy_active = policy_applies_at(&policy, action.created_at);
         let max_payload_bytes = match action.kind {
@@ -1733,7 +1811,7 @@ impl TopicPageStateV1 {
                 } else {
                     MAX_POST_BYTES
                 };
-                post_limit.saturating_add(1024)
+                post_limit.saturating_add(4096)
             }
             _ => MAX_REACTION_PAYLOAD_BYTES,
         };
@@ -1744,6 +1822,78 @@ impl TopicPageStateV1 {
             .posts
             .get(&action.target)
             .ok_or("action target does not exist on this page")?;
+        if action.kind == TopicActionKind::Edit {
+            if target_post.purged_edits_below_gen > 0
+                && action.generation < target_post.purged_edits_below_gen
+            {
+                return Err("edit action generation was already purged".to_string());
+            }
+            if let SealedBytes::Public { value } = &action.payload {
+                if !value.is_empty() {
+                    let decoded =
+                        fora_core::cbor_de::decode_slice::<PostEditV1>(value.as_slice()).ok();
+                    if action.replaces_images && decoded.is_none() {
+                        return Err(
+                            "Edit action with replaces_images must carry a valid CBOR edit payload"
+                                .to_string(),
+                        );
+                    }
+                    if let Some(decoded) = decoded {
+                        if action.replaces_images != decoded.images.is_some() {
+                            return Err(
+                                "Edit action replaces_images flag does not match payload"
+                                    .to_string(),
+                            );
+                        }
+                        if let Some(imgs) = decoded.images {
+                            if imgs.len() > MAX_IMAGES_PER_POST {
+                                return Err("too many images in edit".to_string());
+                            }
+                            let (max_img_bytes, max_anim_bytes) = if policy_active {
+                                self.authority
+                                    .source_configuration
+                                    .as_ref()
+                                    .map(|cfg| {
+                                        (
+                                            cfg.configuration.image_byte_limit(),
+                                            cfg.configuration.animated_image_byte_limit(),
+                                        )
+                                    })
+                                    .unwrap_or((
+                                        DEFAULT_MAX_IMAGE_BYTES,
+                                        DEFAULT_MAX_ANIMATED_IMAGE_BYTES,
+                                    ))
+                            } else {
+                                (DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_ANIMATED_IMAGE_BYTES)
+                            };
+                            let mut adds_new_image = false;
+                            for img in &imgs {
+                                img.validate(max_img_bytes, max_anim_bytes)?;
+                                if !target_post.is_edit_history_erased()
+                                    && !target_post
+                                        .post
+                                        .images
+                                        .iter()
+                                        .any(|old| old.instance == img.instance)
+                                {
+                                    adds_new_image = true;
+                                }
+                            }
+                            if adds_new_image {
+                                if policy_active && !policy.images_allowed {
+                                    return Err(
+                                        "images are disabled by the topic policy".to_string(),
+                                    );
+                                }
+                                if !self.section_images_allowed() {
+                                    return Err("images are disabled in this section".to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !self.is_purged(action.target) && action.created_at < target_post.post.created_at {
             return Err("action timestamp cannot predate its target".to_string());
         }
@@ -1864,8 +2014,11 @@ impl TopicPageStateV1 {
         {
             return Err("post-seal edit action targets a purged record".to_string());
         }
+        if action.replaces_images && action.kind != TopicActionKind::Edit {
+            return Err("replaces_images is only valid on Edit actions".to_string());
+        }
         let max_payload_bytes = match action.kind {
-            TopicActionKind::Edit | TopicActionKind::EditPoll => MAX_POST_BYTES.saturating_add(1024),
+            TopicActionKind::Edit | TopicActionKind::EditPoll => MAX_POST_BYTES.saturating_add(4096),
             _ => MAX_REACTION_PAYLOAD_BYTES,
         };
         if action.payload.declared_len() > max_payload_bytes {
@@ -1875,6 +2028,44 @@ impl TopicPageStateV1 {
             .posts
             .get(&action.target)
             .ok_or("post-seal action target does not exist on this page")?;
+        if action.kind == TopicActionKind::Edit {
+            if target_post.purged_edits_below_gen > 0
+                && action.generation < target_post.purged_edits_below_gen
+            {
+                return Err("post-seal edit action generation was already purged".to_string());
+            }
+            if let SealedBytes::Public { value } = &action.payload {
+                if !value.is_empty() {
+                    let decoded =
+                        fora_core::cbor_de::decode_slice::<PostEditV1>(value.as_slice()).ok();
+                    if action.replaces_images && decoded.is_none() {
+                        return Err(
+                            "Edit action with replaces_images must carry a valid CBOR edit payload"
+                                .to_string(),
+                        );
+                    }
+                    if let Some(decoded) = decoded {
+                        if action.replaces_images != decoded.images.is_some() {
+                            return Err(
+                                "Edit action replaces_images flag does not match payload"
+                                    .to_string(),
+                            );
+                        }
+                        if let Some(imgs) = decoded.images {
+                            if imgs.len() > MAX_IMAGES_PER_POST {
+                                return Err("too many images in edit".to_string());
+                            }
+                            for img in &imgs {
+                                img.validate(
+                                    DEFAULT_MAX_IMAGE_BYTES,
+                                    DEFAULT_MAX_ANIMATED_IMAGE_BYTES,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !self.is_purged(action.target) && action.created_at < target_post.post.created_at {
             return Err("post-seal action timestamp cannot predate its target".to_string());
         }
@@ -2091,8 +2282,15 @@ impl TopicPageStateV1 {
                     &self.authority.source_configuration,
                     &authority.source_configuration,
                 );
+                let merged_witness = merge_edit_purge_witness(
+                    &self.authority.ownership,
+                    &merged_cfg,
+                    &self.authority,
+                    authority,
+                );
                 self.authority.source_configuration =
-                    merged_cfg.filter(has_non_default_required_sig_algs);
+                    merged_cfg.filter(has_sealed_retained_config);
+                self.authority.edit_purge_witness = merged_witness;
             }
             let mut replaced_seal = false;
             let mut ignore_incoming_sealed_content = false;
@@ -2248,6 +2446,7 @@ impl TopicPageStateV1 {
                 }
             }
             self.apply_purges();
+            self.apply_edit_history_purges();
             self.enforce_caps();
             return Ok((replaced_seal, false));
         }
@@ -2440,6 +2639,7 @@ impl TopicPageStateV1 {
                 }
             }
             self.apply_purges();
+            self.apply_edit_history_purges();
             self.enforce_caps();
         }
 
@@ -2487,6 +2687,7 @@ impl TopicPageStateV1 {
                 }
             }
             self.apply_purges();
+            self.apply_edit_history_purges();
             self.enforce_caps();
         }
         Ok((just_sealed, participant_replaced))
@@ -2594,6 +2795,122 @@ impl TopicPageStateV1 {
                     entry.action.kind,
                     TopicActionKind::Edit | TopicActionKind::EditPoll | TopicActionKind::Delete
                 ) && purged.contains(&entry.action.target))
+            });
+        }
+    }
+
+    fn apply_edit_history_purges(&mut self) {
+        let sealed = self.seal.is_some();
+        // 1. Always enforce monotonic `purged_edits_below_gen` floors.
+        if sealed {
+            for entry in &mut self.actions {
+                if entry.action.kind == TopicActionKind::Edit {
+                    let floor = self
+                        .posts
+                        .get(&entry.action.target)
+                        .map(|p| p.purged_edits_below_gen)
+                        .unwrap_or(0);
+                    if floor > 0 && entry.action.generation < floor {
+                        entry.action.payload = SealedBytes::public(Vec::new());
+                    }
+                }
+            }
+            self.post_seal_actions.retain(|entry| {
+                if entry.action.kind != TopicActionKind::Edit {
+                    return true;
+                }
+                let floor = self
+                    .posts
+                    .get(&entry.action.target)
+                    .map(|p| p.purged_edits_below_gen)
+                    .unwrap_or(0);
+                floor == 0 || entry.action.generation >= floor
+            });
+        } else {
+            self.actions.retain(|entry| {
+                if entry.action.kind != TopicActionKind::Edit {
+                    return true;
+                }
+                let floor = self
+                    .posts
+                    .get(&entry.action.target)
+                    .map(|p| p.purged_edits_below_gen)
+                    .unwrap_or(0);
+                floor == 0 || entry.action.generation >= floor
+            });
+        }
+
+        // 2. When `PurgedOnNetwork` is active, erase overwritten original post
+        //    contents (and superseded images) plus all superseded Edit/EditPoll
+        //    payloads/actions.
+        if self.authority.effective_policy().edit_history_policy
+            != EditHistoryPolicy::PurgedOnNetwork
+        {
+            return;
+        }
+        let mut keep_edit_ids: HashMap<MessageId, [u8; 32]> = HashMap::new();
+        let mut keep_edit_meta: HashMap<MessageId, (u64, bool)> = HashMap::new();
+        let mut keep_edit_poll_ids: HashMap<MessageId, [u8; 32]> = HashMap::new();
+
+        let targets: Vec<MessageId> = self.posts.keys().copied().collect();
+        for target in targets {
+            if self.is_purged(target) {
+                continue;
+            }
+            if let Some(winning) = self.latest_action(target, TopicActionKind::Edit) {
+                keep_edit_ids.insert(target, winning.id());
+                keep_edit_meta.insert(
+                    target,
+                    (winning.action.generation, winning.action.replaces_images),
+                );
+            }
+            if let Some(winning_poll) = self.latest_action(target, TopicActionKind::EditPoll) {
+                keep_edit_poll_ids.insert(target, winning_poll.id());
+            }
+        }
+        for (id, post) in &mut self.posts {
+            if let Some(&(gen, replaces_images)) = keep_edit_meta.get(id) {
+                post.erase_edit_history(*id, replaces_images, gen);
+            }
+        }
+        if sealed {
+            for entry in &mut self.actions {
+                match entry.action.kind {
+                    TopicActionKind::Edit => {
+                        if let Some(win_id) = keep_edit_ids.get(&entry.action.target) {
+                            if *win_id != entry.id() {
+                                entry.action.payload = SealedBytes::public(Vec::new());
+                            }
+                        }
+                    }
+                    TopicActionKind::EditPoll => {
+                        if let Some(win_id) = keep_edit_poll_ids.get(&entry.action.target) {
+                            if *win_id != entry.id() {
+                                entry.action.payload = SealedBytes::public(Vec::new());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.post_seal_actions.retain(|entry| match entry.action.kind {
+                TopicActionKind::Edit => keep_edit_ids
+                    .get(&entry.action.target)
+                    .is_none_or(|win_id| *win_id == entry.id()),
+                TopicActionKind::EditPoll => keep_edit_poll_ids
+                    .get(&entry.action.target)
+                    .is_none_or(|win_id| *win_id == entry.id()),
+                _ => true,
+            });
+        } else {
+            self.actions.retain(|entry| match entry.action.kind {
+                TopicActionKind::Edit => keep_edit_ids
+                    .get(&entry.action.target)
+                    .is_none_or(|win_id| *win_id == entry.id()),
+                TopicActionKind::EditPoll => keep_edit_poll_ids
+                    .get(&entry.action.target)
+                    .is_none_or(|win_id| *win_id == entry.id()),
+                _ => true,
             });
         }
     }
@@ -2725,6 +3042,12 @@ impl TopicPageStateV1 {
                 &self.authority.source_configuration,
                 &other.authority.source_configuration,
             );
+            let merged_witness = merge_edit_purge_witness(
+                &merged_ownership,
+                &merged_source_cfg,
+                &self.authority,
+                &other.authority,
+            );
             let merged_gen = merge_generation(&self.generation, &other.generation);
 
             if take_other_sealed {
@@ -2734,10 +3057,12 @@ impl TopicPageStateV1 {
             self.authority.ownership = merged_ownership;
             self.authority.admins = merged_admins;
             self.authority.source_configuration = merged_source_cfg;
+            self.authority.edit_purge_witness = merged_witness;
             self.generation = merged_gen;
             merged_post_seal.retain(|action| self.posts.contains_key(&action.action.target));
             self.post_seal_actions = merged_post_seal;
             self.apply_purges();
+            self.apply_edit_history_purges();
             self.enforce_caps();
             self.compact_for_seal();
             self.normalize();
@@ -2772,6 +3097,7 @@ impl TopicPageStateV1 {
         }
         self.generation = merge_generation(&self.generation, &other.generation);
         self.apply_purges();
+        self.apply_edit_history_purges();
         self.enforce_caps();
         self.normalize();
         self.verify(params)
@@ -2779,6 +3105,7 @@ impl TopicPageStateV1 {
 
     pub fn normalize(&mut self) {
         self.apply_purges();
+        self.apply_edit_history_purges();
         normalize_participants(&mut self.participants);
         normalize_trust(&mut self.trust);
         let sort_actions = |actions: &mut Vec<AuthorizedTopicActionV1>, allow_same_id: bool| {
@@ -3470,6 +3797,7 @@ mod page_tests {
             generation: 1,
             created_at: 3_000,
             signer: MemberId::from(&owner().verifying_key()),
+            replaces_images: false,
         };
         let auth = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&action, &owner()),
@@ -3652,6 +3980,7 @@ mod page_tests {
         // Post author can still edit their own post on a sealed page without participants!
         let edit = PostEditV1 {
             content: SealedBytes::public(b"edited after seal".to_vec()),
+            images: None,
         };
         let edit_action = TopicActionV1 {
             kind: TopicActionKind::Edit,
@@ -3660,6 +3989,7 @@ mod page_tests {
             generation: 1,
             created_at: 90_000,
             signer: MemberId::from(&member().verifying_key()),
+            replaces_images: false,
         };
         let auth_edit = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&edit_action, &member()),
@@ -3686,6 +4016,7 @@ mod page_tests {
             generation: 1,
             created_at: 95_000,
             signer: MemberId::from(&member_b().verifying_key()),
+            replaces_images: false,
         };
         let bad_auth = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&bad_delete, &member_b()),
@@ -3712,6 +4043,7 @@ mod page_tests {
             generation: 1,
             created_at: 96_000,
             signer: MemberId::from(&owner().verifying_key()),
+            replaces_images: false,
         };
         let auth_del = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&owner_del, &owner()),
@@ -3907,6 +4239,7 @@ mod page_tests {
             generation: 1,
             created_at: 6_000,
             signer: MemberId::from(&owner().verifying_key()),
+            replaces_images: false,
         };
         let auth_pin = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&pin, &owner()),
@@ -4111,6 +4444,7 @@ mod page_tests {
             generation: 1,
             created_at: 2_100,
             signer: MemberId::from(&member().verifying_key()),
+            replaces_images: false,
         };
         let edit = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&edit_val, &member()),
@@ -4155,6 +4489,7 @@ mod page_tests {
             generation: 1,
             created_at: 6_000,
             signer: MemberId::from(&owner().verifying_key()),
+            replaces_images: false,
         };
         let purge = AuthorizedTopicActionV1 {
             signature: sign_topic_struct(&purge_val, &owner()),
@@ -4533,6 +4868,7 @@ mod page_tests {
                 generation: 1,
                 created_at: 3_000,
                 signer: owner().member_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -4583,6 +4919,7 @@ mod page_tests {
                 generation: 1,
                 created_at: 2_500,
                 signer: member().member_id(),
+                replaces_images: false,
             },
             &member(),
             None,
@@ -4712,6 +5049,7 @@ mod page_tests {
                 generation: 1,
                 created_at: 3_000,
                 signer: owner().member_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -4736,6 +5074,7 @@ mod page_tests {
             generation: 1,
             created_at: 2_500,
             signer: member().member_id(),
+            replaces_images: false,
         };
         let e2_val = TopicActionV1 {
             kind: TopicActionKind::Edit,
@@ -4744,6 +5083,7 @@ mod page_tests {
             generation: 1,
             created_at: 2_500,
             signer: member().member_id(),
+            replaces_images: false,
         };
         let e1 = AuthorizedTopicActionV1::new(e1_val, &member(), None)
             .with_signer_key(member().verifying_key());
@@ -4786,6 +5126,7 @@ mod page_tests {
                 generation: 1,
                 created_at: 5_000,
                 signer: owner().member_id(),
+                replaces_images: false,
             },
             &owner(),
             None,
@@ -5030,12 +5371,14 @@ mod page_tests {
                 payload: SealedBytes::public(
                     encode(&PostEditV1 {
                         content: SealedBytes::public(b"moderated".to_vec()),
+                        images: None,
                     })
                     .unwrap(),
                 ),
                 generation: 1,
                 created_at: 300,
                 signer: mod_id,
+                replaces_images: false,
             },
             &mod_sk,
             None,
