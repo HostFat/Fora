@@ -6,7 +6,7 @@ use crate::components::app::{BOARDS, PENDING_INVITES, WEB_API};
 use crate::constants::{load_contract_code, WasmAsset};
 use crate::invites::PendingBoardStatus;
 use crate::util::{owner_vk_to_contract_key, to_cbor_vec, try_from_cbor_slice};
-use dioxus::logger::tracing::{error, info, warn};
+use dioxus::logger::tracing::{debug, error, info, warn};
 use dioxus::prelude::ReadableExt;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
@@ -662,6 +662,7 @@ pub async fn handle_get_response(
 
             crate::util::defer(move || {
                 let mut merged_ok = false;
+                let mut board_changed = false;
                 let mut distributed_secrets = false;
                 BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner_vk) {
@@ -670,21 +671,41 @@ pub async fn handle_get_response(
 
                         // Clone current state to avoid borrow issues during merge
                         let current_state = board_data.board_state.clone();
+                        let meta_before = (
+                            board_data.secrets.len(),
+                            board_data.current_secret_version,
+                            board_data.category_secrets.len(),
+                            board_data.self_authorized_member.is_some(),
+                            board_data.self_member_info.is_some(),
+                        );
 
                         // A read-only visitor starts from a placeholder state that
                         // has no owner: merging would trip the owner check. Take the
                         // fetched state as it is, the visitor never writes.
                         if board_data.spectator {
-                            board_data.board_state = retrieved_state.clone();
+                            let state_changed = current_state != retrieved_state;
+                            if state_changed {
+                                board_data.board_state = retrieved_state.clone();
+                            }
                             crate::util::spectator::reset_spectator_fetch(&owner_vk);
-                            info!(
-                                "Loaded the state of read-only board {:?}",
-                                MemberId::from(owner_vk)
-                            );
+                            if state_changed {
+                                info!(
+                                    "Loaded the state of read-only board {:?}",
+                                    MemberId::from(owner_vk)
+                                );
+                            }
                             board_data.capture_self_membership_data(&params);
                             board_data.decrypt_board_secrets();
                             board_data.decrypt_pq_board_secrets();
                             board_data.decrypt_category_secrets();
+                            let meta_after = (
+                                board_data.secrets.len(),
+                                board_data.current_secret_version,
+                                board_data.category_secrets.len(),
+                                board_data.self_authorized_member.is_some(),
+                                board_data.self_member_info.is_some(),
+                            );
+                            board_changed = state_changed || meta_after != meta_before;
                             merged_ok = true;
                         } else {
                             // An HD-vault restored or backup-imported board starts from
@@ -719,15 +740,23 @@ pub async fn handle_get_response(
                             match apply_result {
                                 Ok(next_state) => {
                                     let was_placeholder = board_data.is_placeholder_state();
-                                    board_data.board_state = next_state;
+                                    let state_changed = was_placeholder || next_state != current_state;
+                                    if state_changed {
+                                        board_data.board_state = next_state;
+                                    }
                                     if was_placeholder {
                                         info!(
                                             "Replaced placeholder state with verified network state for board {:?}",
                                             MemberId::from(owner_vk)
                                         );
-                                    } else {
+                                    } else if state_changed {
                                         info!(
                                             "Successfully merged refreshed state for board {:?}",
+                                            MemberId::from(owner_vk)
+                                        );
+                                    } else {
+                                        debug!(
+                                            "Refresh GET for board {:?} matched local state (no changes)",
                                             MemberId::from(owner_vk)
                                         );
                                     }
@@ -776,6 +805,15 @@ pub async fn handle_get_response(
                                         distributed_secrets = true;
                                     }
 
+                                    let meta_after = (
+                                        board_data.secrets.len(),
+                                        board_data.current_secret_version,
+                                        board_data.category_secrets.len(),
+                                        board_data.self_authorized_member.is_some(),
+                                        board_data.self_member_info.is_some(),
+                                    );
+                                    board_changed =
+                                        state_changed || distributed_secrets || meta_after != meta_before;
                                     merged_ok = true;
                                 }
                                 Err(e) => {
@@ -804,7 +842,7 @@ pub async fn handle_get_response(
 
                 if distributed_secrets {
                     crate::components::app::mark_needs_sync(owner_vk);
-                } else if merged_ok {
+                } else if merged_ok && board_changed {
                     crate::util::safe_spawn_local(async {
                         if let Err(e) =
                             crate::components::app::chat_delegate::save_boards_to_delegate().await

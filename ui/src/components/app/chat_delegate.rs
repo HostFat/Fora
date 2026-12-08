@@ -993,6 +993,9 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         present.clear();
     }
     crate::board_data::Boards::clear_cached_key_vault();
+    if let Ok(mut guard) = LAST_SAVED_BOARDS_HASH.lock() {
+        *guard = None;
+    }
     clear_pending_scrubbed_boards();
     let keys_to_clear: [&[u8]; 11] = [
         BOARDS_STORAGE_KEY,
@@ -1389,6 +1392,12 @@ impl Drop for AtomicFlagGuard {
     }
 }
 
+/// BLAKE3 hash of the last `boards_data` payload written by this tab, used to
+/// skip redundant decode/PQ-rehydration in `merge_stored_boards()` and no-op
+/// 375 KB `StoreRequest` writes when no other tab modified `boards_data`.
+static LAST_SAVED_BOARDS_HASH: std::sync::LazyLock<std::sync::Mutex<Option<[u8; 32]>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
 pub async fn save_boards_to_delegate() -> Result<(), String> {
     loop {
         if SAVE_RUNNING.swap(true, Ordering::SeqCst) {
@@ -1495,6 +1504,17 @@ async fn save_boards_once() -> Result<(), String> {
     };
 
     // Create a store request for the boards data
+    let new_boards_hash = *blake3::hash(&boards_data).as_bytes();
+    if LAST_SAVED_BOARDS_HASH
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|prev| prev == new_boards_hash)
+    {
+        debug!("Skipping redundant boards_data delegate write (bytes unchanged)");
+        return Ok(());
+    }
+
     let request = ChatDelegateRequestMsg::StoreRequest {
         key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
         value: boards_data,
@@ -1502,7 +1522,14 @@ async fn save_boards_once() -> Result<(), String> {
 
     // Send the request to the delegate
     match send_delegate_request(request).await {
-        Ok(ChatDelegateResponseMsg::StoreResponse { result, .. }) => result,
+        Ok(ChatDelegateResponseMsg::StoreResponse { result, .. }) => {
+            if result.is_ok() {
+                if let Ok(mut guard) = LAST_SAVED_BOARDS_HASH.lock() {
+                    *guard = Some(new_boards_hash);
+                }
+            }
+            result
+        }
         Ok(other) => Err(format!("Unexpected response: {:?}", other)),
         Err(e) => Err(e),
     }
@@ -1519,19 +1546,33 @@ async fn merge_stored_boards() {
     }
 
     let merge_guard = AtomicCounterGuard::acquire(&BOARDS_READ_FOR_MERGE);
-    let stored = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+    let stored_bytes = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
         key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
     })
     .await
     {
         Ok(ChatDelegateResponseMsg::GetResponse {
             value: Some(bytes), ..
-        }) => crate::board_data::Boards::decode(bytes.as_slice()),
+        }) => Some(bytes),
         _ => None,
     };
     drop(merge_guard);
 
-    let Some(mut stored) = stored else {
+    let Some(stored_bytes) = stored_bytes else {
+        return;
+    };
+    let stored_hash = *blake3::hash(stored_bytes.as_slice()).as_bytes();
+    if LAST_SAVED_BOARDS_HASH
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|prev| prev == stored_hash)
+        && crate::board_data::Boards::cached_key_vault_loaded()
+    {
+        debug!("Skipping merge_stored_boards: delegate boards_data matches last write from this tab");
+        return;
+    }
+    let Some(mut stored) = crate::board_data::Boards::decode(stored_bytes.as_slice()) else {
         return;
     };
     // Hydrate any scrubbed boards written by another tab before merging them

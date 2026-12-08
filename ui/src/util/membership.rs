@@ -4,7 +4,7 @@ use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::util::message_actions::{
     apply_state_delta, apply_state_delta_unchecked, ActionContext,
 };
-use dioxus::logger::tracing::{info, warn};
+use dioxus::logger::tracing::{debug, info, warn};
 use dioxus::prelude::*;
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
 use fora_core::board_state::ChatBoardStateV1Delta;
@@ -15,16 +15,16 @@ use fora_core::board_state::ChatBoardStateV1Delta;
 /// A former owner has no stored record: after handing the board over it signs
 /// its own membership, so it can rejoin if the record was pruned or removed.
 pub fn restore_self_membership() -> bool {
-    info!("membership restore: called");
+    debug!("membership restore: called");
     let Some(board_key) = CURRENT_BOARD.read().owner_key else {
-        info!("membership restore skipped: no current board");
+        debug!("membership restore skipped: no current board");
         return false;
     };
 
     let board = {
         let boards = BOARDS.read();
         let Some(board) = boards.map.get(&board_key).cloned() else {
-            info!("membership restore skipped: current board is not in the board map");
+            debug!("membership restore skipped: current board is not in the board map");
             return false;
         };
         board
@@ -44,7 +44,7 @@ pub fn restore_self_membership() -> bool {
         .iter()
         .any(|member| member.member.id() == self_id)
     {
-        info!("membership restore skipped: already a member");
+        debug!("membership restore skipped: already a member");
         return false;
     }
     if board
