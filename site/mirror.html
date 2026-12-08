@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fora — Mirrors, Local Builds &amp; Immutable Releases</title>
-  <meta name="description" content="Run Fora locally from source, host a community mirror on Freenet, or publish frozen immutable releases whose signing keys are permanently destroyed.">
+  <meta name="description" content="Run Fora locally from source, host or verify a community mirror on Freenet, or publish frozen immutable releases whose signing keys are permanently destroyed.">
   <meta property="og:title" content="Fora — Mirrors, Local Builds &amp; Immutable Releases">
-  <meta property="og:description" content="Your Fora forums never depend on a single web container. Learn how to run a local build, publish a community mirror, or deploy an immutable burn-key snapshot on Freenet.">
+  <meta property="og:description" content="Your Fora forums never depend on a single web container. Learn how mirrors work, evaluate mirror trust, verify any live container against GitHub source, or publish an immutable snapshot.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://freefora.org/mirror">
   <link rel="icon" type="image/svg+xml" href="./fora_logo.svg">
@@ -23,14 +23,27 @@
       <nav class="header-actions" aria-label="Primary">
         <a class="nav-link" href="./index.html" data-m-i18n="nav_home">Home</a>
         <a class="nav-link" href="#how-it-works" data-m-i18n="nav_how">Architecture</a>
+        <a class="nav-link" href="#trust" data-m-i18n="nav_trust">Trust &amp; Risks</a>
+        <a class="nav-link" href="#verify" data-m-i18n="nav_verify">Verify</a>
         <a class="nav-link" href="#local-build" data-m-i18n="nav_local">Local Build</a>
-        <a class="nav-link" href="#mirror" data-m-i18n="nav_mirror">Mirror</a>
         <a class="nav-link" href="#immutable" data-m-i18n="nav_immutable">Immutable</a>
         <a class="nav-link" href="./cli.html">CLI</a>
         <a class="nav-link" href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
         <select id="mirror-lang-select" name="language" class="lang-select" aria-label="Choose language">
           <option value="en">English</option>
           <option value="it">Italiano</option>
+          <option value="de">Deutsch</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="pt-BR">Português (BR)</option>
+          <option value="ru">Русский</option>
+          <option value="uk">Українська</option>
+          <option value="tr">Türkçe</option>
+          <option value="ar">العربية</option>
+          <option value="fa">فارسی</option>
+          <option value="ja">日本語</option>
+          <option value="zh-CN">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
         </select>
       </nav>
     </div>
@@ -39,15 +52,15 @@
   <main id="top">
     <section class="hero">
       <div class="container">
-        <div class="hero-pill" data-m-i18n="hero_pill">Zero Single Point of Failure · Reproducible WASM · Burn-Key Snapshots</div>
-        <h1 data-m-i18n="hero_title">Run Fora independently — local builds, mirrors &amp; immutable releases.</h1>
+        <div class="hero-pill" data-m-i18n="hero_pill">Zero Single Point of Failure · Reproducible WASM · Source Verification</div>
+        <h1 data-m-i18n="hero_title">Run &amp; verify Fora independently — mirrors, local builds &amp; immutable releases.</h1>
         <p class="hero-sub" data-m-i18n="hero_sub">
-          Forums on Fora live in Freenet contracts, never inside a single web container. Even if the main UI container disappeared or its signing key were compromised, every forum, Explore listing, and Personal Vault remains accessible from any mirror, local build, or frozen immutable snapshot.
+          Forums on Fora live in Freenet contracts, never inside a single web container. Even if the original official site were lost, abandoned, or its signing key compromised, every forum, Explore listing, and Personal Vault remains alive and accessible from any trusted mirror, local build, or frozen immutable snapshot.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="#immutable" data-m-i18n="cta_immutable">Publish an Immutable Release</a>
-          <a class="btn btn-secondary" href="#local-build" data-m-i18n="cta_local">Run Locally from Source</a>
-          <a class="btn btn-ghost" href="./cli.html" data-m-i18n="cta_cli">Headless CLI (fora-cli)</a>
+          <a class="btn btn-primary" href="#verify" data-m-i18n="cta_verify">Verify Any Live Container</a>
+          <a class="btn btn-secondary" href="#immutable" data-m-i18n="cta_immutable">Publish an Immutable Release</a>
+          <a class="btn btn-ghost" href="#local-build" data-m-i18n="cta_local">Run Locally from Source</a>
         </div>
       </div>
     </section>
@@ -55,9 +68,9 @@
     <section id="how-it-works" class="section">
       <div class="container">
         <div class="section-head">
-          <h2 data-m-i18n="how_title">Why your forums survive any UI outage</h2>
+          <h2 data-m-i18n="how_title">Why mirrors matter &amp; why your forums survive any UI outage</h2>
           <p data-m-i18n="how_sub">
-            The UI web container is just a replaceable frontend. All forum data and identities live on deterministic Freenet contracts.
+            The UI web container is just a replaceable frontend. If the original official container were ever lost, mirrors and local builds keep every forum reachable with zero data loss.
           </p>
         </div>
 
@@ -73,23 +86,92 @@
             <div class="card-icon" aria-hidden="true">🛡️</div>
             <h3 data-m-i18n="c2_title">Delegate origin isolation</h3>
             <p data-m-i18n="c2_desc">
-              Freenet isolates delegate storage by WebApp origin. A new mirror starts with a clean slate and cannot read secrets stored under another UI container — protecting users against rogue third-party mirrors.
+              Freenet isolates delegate storage by WebApp origin. A new mirror starts clean and cannot read secrets stored under another UI container — protecting you until you explicitly choose to import keys into it.
             </p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">🔑</div>
             <h3 data-m-i18n="c3_title">24-word Personal Vault restore</h3>
             <p data-m-i18n="c3_desc">
-              Enter your 24-word HD Master Seed on any mirror or local build and your encrypted Personal Vault automatically syncs back your identities and forum memberships — with zero data loss.
+              If the original site is lost, enter your 24-word HD Master Seed on a trusted mirror, immutable release, or local build and your encrypted Personal Vault restores all identities and forums automatically.
             </p>
           </article>
         </div>
+      </div>
+    </section>
 
-        <div class="security-box section-subhead" role="note">
-          <h3 data-m-i18n="rule_title">Golden rule for mirrors: never rebuild contract WASMs</h3>
-          <p data-m-i18n="rule_desc">
-            Contract keys on Freenet are derived from BLAKE3(BLAKE3(wasm) || params). Always use the committed binaries in ui/public/contracts/ (passing -SkipContractBuild) so your mirror connects to the exact same live forums, Explore directory, and vaults as every other Fora user.
+    <section id="trust" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-m-i18n="trust_title">Mirror Trust &amp; Security Risks (Read Before Using a Mirror)</h2>
+          <p data-m-i18n="trust_sub">
+            Mirrors protect availability if the original official site is lost — but using an untrusted mirror carries serious key-custody risks.
           </p>
+        </div>
+
+        <div class="security-box" role="note">
+          <h3 data-m-i18n="risk_box_title">Warning: evaluate who operates a mirror before entering your 24 words</h3>
+          <p data-m-i18n="risk_box_desc">
+            An updatable mirror is controlled by whoever holds its web-container signing key. While delegate origin isolation prevents a mirror from reading keys from another site, the moment you enter your 24-word Master Seed or use an identity inside a malicious mirror, its JavaScript/WASM code runs with full access to that origin: it can steal or exfiltrate your Master Seed, private forum keys, and DMs, or silently sign destructive actions (bans, configuration edits, ownership transfers). Only use mirrors operated by someone you clearly trust, verify them against GitHub source below, or run a local build / frozen immutable release.
+          </p>
+        </div>
+
+        <div class="info-note" data-m-i18n="rule_desc">
+          Golden rule for mirror operators: contract keys on Freenet are derived from BLAKE3(BLAKE3(wasm) || params). Always use the committed binaries in ui/public/contracts/ (passing -SkipContractBuild) so your mirror connects to the exact same live forums, Explore directory, and vaults as every other Fora user.
+        </div>
+      </div>
+    </section>
+
+    <section id="verify" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-m-i18n="verify_title">Verify Any Live Container, Mirror, or Immutable Release Against GitHub Source</h2>
+          <p data-m-i18n="verify_sub">
+            You do not have to trust any operator blindly. Run one zero-dependency Python command to verify that a live Fora container (official, immutable snapshot, or third-party mirror) serves the exact contract &amp; delegate WASMs and UI WASM from GitHub.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card card-highlight">
+            <div class="tag-row">
+              <span class="tag tag-accent" data-m-i18n="ver_badge_1">1 Command · Works on Mirrors Too</span>
+            </div>
+            <h3 data-m-i18n="ver_c1_title">Verify a live container on your local Freenet node</h3>
+            <p data-m-i18n="ver_c1_desc">
+              Checks index.html for zero external scripts, reassembles &amp; hashes all UI WASM chunks, and verifies all 15/15 contract &amp; delegate WASMs byte-for-byte against the GitHub repository (or a GitHub Actions release manifest).
+            </p>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button type="button" class="copy-btn" data-copy-target="code-verify-1" data-m-i18n="copy_btn">Copy</button></div>
+              <pre id="code-verify-1"><code># Verify the official container or ANY mirror / immutable release ID
+python3 scripts/verify-fora-container.py &lt;CONTRACT_OR_MIRROR_ID&gt;
+
+# Verify against a clean GitHub Actions release manifest (checks UI WASM SHA-256 too!)
+python3 scripts/verify-fora-container.py &lt;CONTRACT_OR_MIRROR_ID&gt; \
+  --manifest https://github.com/HostFat/Fora/releases/latest/download/fora-release-manifest.json
+
+# Or verify via web.freenet.org without a local node
+python3 scripts/verify-fora-container.py &lt;CONTRACT_OR_MIRROR_ID&gt; \
+  --node https://web.freenet.org</code></pre>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="tag-row">
+              <span class="tag" data-m-i18n="ver_badge_2">Reproducible Source Check</span>
+            </div>
+            <h3 data-m-i18n="ver_c2_title">Rebuild &amp; verify all 15 contracts from Rust source</h3>
+            <p data-m-i18n="ver_c2_desc">
+              Verify that the committed .wasm files in ui/public/contracts/ reproduce cleanly from Rust source with pinned rustc 1.94.0 + wasm-opt 125 and leak zero local machine paths.
+            </p>
+            <div class="code-block">
+              <div class="code-head"><span>shell</span><button type="button" class="copy-btn" data-copy-target="code-verify-2" data-m-i18n="copy_btn">Copy</button></div>
+              <pre id="code-verify-2"><code># 1. Verify committed WASMs have valid headers &amp; zero leaked paths
+cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- verify-committed
+
+# 2. Rebuild reproducibly from source (dry-run or sync)
+cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- sync --dry-run</code></pre>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -129,7 +211,7 @@ dx serve --package fora-ui</code></pre>
         <div class="section-head">
           <h2 data-m-i18n="mirror_title">2. Host an updatable community mirror on Freenet</h2>
           <p data-m-i18n="mirror_sub">
-            Publish your own Freenet web container signed with your own keypair so your community always has an independent fallback URL.
+            Publish your own Freenet web container signed with your own keypair so your community always has an independent fallback URL if the original site is lost.
           </p>
         </div>
 
@@ -140,14 +222,13 @@ dx serve --package fora-ui</code></pre>
           <div class="code-block">
             <div class="code-head"><span>powershell</span><button type="button" class="copy-btn" data-copy-target="code-mirror" data-m-i18n="copy_btn">Copy</button></div>
             <pre id="code-mirror"><code># 1. Initialize your mirror's own signing keys &amp; parameters in a separate state dir
-#    (using Freenet's web-container-tool + web.contract.wasm)
 $mirrorDir = "$HOME/.config/fora-mirror"
 
 # 2. Build &amp; publish UI updates to your mirror without touching contract WASMs
-pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -StateDir $mirrorDir</code></pre>
+pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -Reproducible -StateDir $mirrorDir</code></pre>
           </div>
           <p class="support-note" data-m-i18n="mirror_note">
-            Users can open any existing forum directly on your mirror via https://freenet.org/open/#&lt;YOUR_MIRROR_ID&gt;/?route=/view/&lt;FORUM_ID&gt; and browse the exact same Explore directory.
+            Users can open any existing forum directly on your mirror via https://freenet.org/open/#&lt;YOUR_MIRROR_ID&gt;/?route=/view/&lt;FORUM_ID&gt; and verify your mirror with verify-fora-container.py.
           </p>
         </div>
       </div>
@@ -158,7 +239,7 @@ pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -StateDir $mirrorDir</code
         <div class="section-head">
           <h2 data-m-i18n="imm_title">3. Publish a frozen Immutable Release (burn-key snapshot)</h2>
           <p data-m-i18n="imm_sub">
-            Eliminate supply-chain update risk completely: deploy-fast.ps1 -ImmutableRelease generates single-use Ed25519 keys for the UI (and contracts container), publishes version 1, and permanently destroys all ephemeral private keys immediately after publishing.
+            Eliminate future supply-chain update risk on published snapshots: deploy-fast.ps1 -ImmutableRelease enables reproducible build flags, generates single-use Ed25519 keys, publishes version 1, and permanently destroys all ephemeral private keys immediately after publishing.
           </p>
         </div>
 
@@ -179,11 +260,11 @@ pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -StateDir $mirrorDir</code
 
           <article class="card">
             <div class="tag-row">
-              <span class="tag" data-m-i18n="imm_badge_2">Single Contracts Bundle</span>
+              <span class="tag" data-m-i18n="imm_badge_2">100% Globally Identical UI WASM</span>
             </div>
             <h3 data-m-i18n="imm_opt2_title">Self-Contained Inline Contracts</h3>
             <p data-m-i18n="imm_opt2_desc">
-              Bundles all 15 contract &amp; delegate WASMs directly inside the immutable UI container (slightly larger initial download, zero separate contracts container dependency).
+              Bundles all 15 contract &amp; delegate WASMs directly inside the immutable UI container so its fora-ui_bg.wasm SHA-256 matches GitHub Actions' clean release manifest byte-for-byte with zero external container IDs.
             </p>
             <div class="code-block">
               <div class="code-head"><span>powershell</span><button type="button" class="copy-btn" data-copy-target="code-imm-2" data-m-i18n="copy_btn">Copy</button></div>
@@ -192,8 +273,13 @@ pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -StateDir $mirrorDir</code
           </article>
         </div>
 
-        <div class="info-note" data-m-i18n="imm_note">
-          Once published, nobody — not even the original publisher — can ever push an update or backdoor to that Contract ID. For maximum operational security, forum owners can verify the printed UI WASM SHA-256 against a clean GitHub build and use the immutable URL (or fora-cli) for sensitive admin operations.
+        <div class="info-note" data-m-i18n="imm_announce">
+          Where immutable releases &amp; verification manifests are announced: cross-check official immutable Contract IDs and SHA-256 manifests across GitHub Releases (github.com/HostFat/Fora/releases), the Fora Official Forum on Freenet, and the official River Chat.
+        </div>
+        <div class="cta-row section-subhead">
+          <a class="btn btn-secondary" href="https://github.com/HostFat/Fora/releases" target="_blank" rel="noopener noreferrer" data-m-i18n="link_releases">GitHub Releases &amp; Manifests</a>
+          <a class="btn btn-ghost" href="https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U" target="_blank" rel="noopener noreferrer" data-m-i18n="link_forum">Fora Official Forum</a>
+          <a class="btn btn-ghost" href="https://freenet.org/open#raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-m-i18n="link_river">Official Chat (River)</a>
         </div>
       </div>
     </section>

@@ -4,10 +4,11 @@ Decentralized forums and end-to-end encrypted direct messages on **Freenet** —
 
 Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet/river) that replaces chat rooms with a full forum and private messaging stack on top of `freenet-stdlib 0.12`, Dioxus `0.7`, and Tailwind CSS `v4`.
 
-- **Website:** [freefora.org](https://freefora.org) ([`fora-cli` Guide](https://freefora.org/cli.html))
+- **Website:** [freefora.org](https://freefora.org) · [`fora-cli` Guide](https://freefora.org/cli) · [Mirrors & Verification](https://freefora.org/mirror)
 - **Live Freenet Web Container:** `BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`
   (`https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/`)
-- **Source, Releases & Issues:** [github.com/HostFat/Fora](https://github.com/HostFat/Fora) · [CLI Releases](https://github.com/HostFat/Fora/releases)
+- **Source, Releases & Issues:** [github.com/HostFat/Fora](https://github.com/HostFat/Fora) · [Releases & Attestations](https://github.com/HostFat/Fora/releases)
+- **Official Community:** [Fora Official Forum](https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U) · [River Chat](https://freenet.org/open/#racfArw26q5x46x353277525725517213355525555/?room=4gL974232255377525725517213355525555)
 - **Security Policy:** [SECURITY.md](SECURITY.md)
 
 > **v1.0 Launch Baseline:** Fora runs on a clean post-quantum baseline (`freenet-stdlib 0.12.3`, `freenet-crypto 0.1.1`, hybrid `Ed25519 + ML-DSA-65` signatures, `SLH-DSA-SHA2-128s` governance, and strict `X25519 + ML-KEM-1024` encryption). Keep your 24-word Master Seed and owner-signed `.fora-archive` forum backups safe.
@@ -141,13 +142,13 @@ pwsh ./deploy-fast.ps1 -SkipContractBuild -PublishContractsContainer
 # Full release profile + publish to a second node through an SSH tunnel
 pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ExtraApiPorts 7511
 
-# Frozen immutable snapshot (ephemeral burn-key destroyed immediately after publish; leaves rolling keys untouched)
-pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ImmutableRelease
+# Frozen immutable snapshot with reproducible UI WASM + inlined contracts (ephemeral burn-key destroyed immediately after publish)
+pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ImmutableRelease -InlineAllContracts
 ```
 
-Options: `-Version N`, `-SkipCss`, `-SkipContractBuild`, `-PublishContractsContainer`, `-Production`, `-DevBuild`, `-RebuildDelegates`, `-AcceptBlobRekey`, `-UiWasmChunkCount N`, `-ExtraApiPorts <ports>`, `-ImmutableRelease`, `-WebContractWasm <path>`.
+Options: `-Version N`, `-SkipCss`, `-SkipContractBuild`, `-PublishContractsContainer`, `-Production`, `-DevBuild`, `-RebuildDelegates`, `-AcceptBlobRekey`, `-UiWasmChunkCount N`, `-ExtraApiPorts <ports>`, `-ImmutableRelease`, `-Reproducible`, `-InlineAllContracts`, `-WebContractWasm <path>`.
 
-See **[freefora.org/mirror](https://freefora.org/mirror)** for running a local build from source, hosting a community mirror, or publishing immutable burn-key snapshots.
+See **[freefora.org/mirror](https://freefora.org/mirror)** for the full multilingual guide to local builds, community mirrors, immutable releases, and live container verification.
 
 ### Publish only
 
@@ -157,6 +158,80 @@ Re-publish an already signed bundle from `%APPDATA%\fora` without rebuilding:
 pwsh ./publish-only.ps1
 pwsh ./publish-only.ps1 -ApiPort 7511
 ```
+
+---
+
+## Mirrors, Immutable Releases & Source Verification
+
+### What a Mirror Is & Why It Matters
+
+Fora's web container (`BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`) only hosts the frontend UI. Every forum, topic, member list, direct message, Personal Vault, and the public **Explore** directory lives in independent Freenet contracts derived from the committed WASM hashes in `ui/public/contracts/`.
+
+Because of this architecture:
+- **Zero lock-in if the original site is lost:** If the official rolling container is ever lost, abandoned, or compromised, anyone can open a community mirror, a frozen immutable release, or a local build from source and immediately access the exact same forums, public Explore directory, invite links (`?route=/view/<FORUM_ID>`), and 24-word Personal Vault recovery.
+- **No central database to migrate:** Replacing `<CONTAINER_ID>` in any Fora link with a mirror's container ID resolves the exact same on-network forum contracts.
+- **Browser origin isolation:** Each container ID has its own browser origin and delegate storage, so switching to a mirror requires restoring your 24-word Master Seed (or importing a key) — which brings an important security requirement below.
+
+### ⚠️ Mirror Trust & Security Risks
+
+> **WARNING:** Never enter your 24-word Master Seed, import signing keys, or sign administrative actions on an unverified mirror.
+
+A web container controls all HTML, JavaScript, and WASM executed inside your browser tab. Always evaluate the trustworthiness of the mirror operator **and** cryptographically verify the live container before entering any secrets. A malicious or compromised mirror could:
+- Silently exfiltrate your **24-word Master Seed**, private signing keys, or decrypted direct messages as soon as you enter or unlock them.
+- Forge or silently sign destructive actions with your identity (e.g., deleting posts, banning members, changing forum settings, or transferring forum ownership).
+- Hide, censor, or inject fake posts, invites, or phishing links in the rendered UI.
+
+If you do not want to trust any third-party mirror operator, either **verify the mirror's live bytes** against GitHub source (below), use a **verified immutable burn-key release**, or **build and serve Fora locally** from source (`dx serve --package fora-ui`).
+
+### Immutable Burn-Key Releases
+
+Unlike the rolling official container (which receives regular UI updates), an **Immutable Release** is published with a freshly generated ephemeral signing key that is destroyed immediately after publishing:
+
+```powershell
+pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ImmutableRelease -InlineAllContracts
+```
+
+- Once the ephemeral key is discarded, **nobody — not even the original publisher — can ever overwrite or backdoor that container ID**.
+- Adding `-InlineAllContracts` bundles all 15 contracts inside the immutable container itself so it does not even depend on an external contracts container, and ensures its `fora-ui_bg.wasm` hash matches the GitHub Actions release attestation byte-for-byte.
+- Official immutable release IDs and manifests are announced on **[GitHub Releases](https://github.com/HostFat/Fora/releases)**, the **[Fora Official Forum](https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U)**, and the **[Official River Chat](https://freenet.org/open/#racfArw26q5x46x353277525725517213355525555/?room=4gL974232255377525725517213355525555)**.
+
+### Verify Any Live Container, Mirror, or Immutable Release Against GitHub Source
+
+Anyone with a local Freenet node and Python 3 (zero external dependencies) can verify that **any** live Fora container — the official site, an immutable release, or a third-party community mirror — serves unmodified code matching this repository:
+
+#### 1. Verify a live Freenet container (official, immutable release, or mirror)
+
+```sh
+# Clone the repo (or checkout a specific release tag, e.g. git checkout v1.0.0)
+git clone https://github.com/HostFat/Fora.git && cd Fora
+
+# Verify ANY live container or mirror served by your local Freenet node (http://127.0.0.1:7509)
+python3 scripts/verify-fora-container.py <CONTRACT_OR_MIRROR_ID>
+
+# Example — verify the official container:
+python3 scripts/verify-fora-container.py BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW
+
+# Optional — also cross-check fora-ui_bg.wasm & every file against a GitHub Release CI manifest:
+python3 scripts/verify-fora-container.py <CONTRACT_OR_MIRROR_ID> --manifest fora-release-manifest.json
+```
+
+`scripts/verify-fora-container.py` automatically fetches the live container directly from your local Freenet node (`?__sandbox=1`), checks `index.html` for unexpected external scripts, reassembles and hashes all `fora-ui_bg.wasm` chunks, detects whether the container serves contracts inline or via a hybrid contracts container, and verifies **all 15/15 contract & delegate WASMs byte-for-byte** against `ui/public/contracts/` (and against `fora-release-manifest.json` when supplied).
+
+#### 2. Verify that all 15 committed contract/delegate WASMs come from the public Rust source
+
+To confirm that the `.wasm` binaries in `ui/public/contracts/` themselves were compiled from the exact Rust source published on GitHub (not tampered with before commit):
+
+```sh
+# Rebuilds all 15 contract & delegate WASMs reproducibly from Rust source and compares byte-for-byte
+cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- verify-committed
+```
+
+#### 3. Independent GitHub Actions Release Attestation
+
+On every release tag (`v*`), [`.github/workflows/release-attestation.yml`](.github/workflows/release-attestation.yml) runs on a clean GitHub-hosted runner:
+1. Runs `wasm-tool verify-committed` to prove all 15 contracts/delegates compile byte-identically from the tagged Rust source.
+2. Builds `fora-ui_bg.wasm` reproducibly (`REPRODUCIBLE_BUILD=1`, `SOURCE_DATE_EPOCH`, path remapping, inline contracts).
+3. Publishes `fora-release-manifest.json` and `SHA256SUMS-release.txt` to the GitHub Release so anyone can verify any official container, immutable snapshot, or mirror against the clean CI build hashes.
 
 ---
 

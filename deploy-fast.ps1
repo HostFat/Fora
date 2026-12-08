@@ -63,6 +63,10 @@ param(
     # then permanently destroy all ephemeral private keys. Leaves the rolling
     # web-container keys, version counter, and StateDir completely untouched.
     [switch]$ImmutableRelease,
+    # Set deterministic SOURCE_DATE_EPOCH and CARGO_ENCODED_RUSTFLAGS path
+    # remapping so `fora-ui_bg.wasm` matches GitHub Actions reproducible builds
+    # (enabled automatically by -ImmutableRelease).
+    [switch]$Reproducible,
     # Optional explicit path to web.contract.wasm (useful with -ImmutableRelease
     # on a machine without an existing rolling $StateDir).
     [string]$WebContractWasm = '',
@@ -373,9 +377,30 @@ $prevWebContainerVersion = $env:WEB_CONTAINER_VERSION
 $prevContractsWebContainerId = $env:CONTRACTS_WEB_CONTAINER_ID
 $prevRustcWrapper = $env:RUSTC_WRAPPER
 $prevProjectId = $env:PROJECT_ID
+$prevSourceDateEpoch = $env:SOURCE_DATE_EPOCH
+$prevReproducibleBuild = $env:REPRODUCIBLE_BUILD
+$prevCargoEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
 $env:CARGO_TARGET_DIR = $TargetDir
 $env:WEB_CONTAINER_VERSION = "$chosenVersion"
+if ($ImmutableRelease -or $Reproducible) {
+    $gitEpoch = (& git -C $repoRoot log -1 --format=%ct 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $gitEpoch) {
+        $env:SOURCE_DATE_EPOCH = $gitEpoch.Trim()
+    }
+    $env:REPRODUCIBLE_BUILD = '1'
+    $cargoHomePath = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $homeDir '.cargo' }
+    $rustupHomePath = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $homeDir '.rustup' }
+    $remapPairs = @(
+        "--remap-path-prefix=$cargoHomePath=/cargo",
+        "--remap-path-prefix=$($cargoHomePath -replace '\\', '/')=/cargo",
+        "--remap-path-prefix=$rustupHomePath=/rustup",
+        "--remap-path-prefix=$($rustupHomePath -replace '\\', '/')=/rustup",
+        "--remap-path-prefix=$repoRoot=/build",
+        "--remap-path-prefix=$($repoRoot -replace '\\', '/')=/build"
+    )
+    $env:CARGO_ENCODED_RUSTFLAGS = ($remapPairs -join ([char]0x1f))
+}
 if (-not $env:RUSTC_WRAPPER -and (Get-Command 'sccache' -ErrorAction SilentlyContinue)) {
     $env:RUSTC_WRAPPER = 'sccache'
 }
@@ -841,4 +866,7 @@ if ($ImmutableRelease) {
     if ($null -eq $prevContractsWebContainerId) { Remove-Item Env:CONTRACTS_WEB_CONTAINER_ID -ErrorAction SilentlyContinue } else { $env:CONTRACTS_WEB_CONTAINER_ID = $prevContractsWebContainerId }
     if ($null -eq $prevRustcWrapper) { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue } else { $env:RUSTC_WRAPPER = $prevRustcWrapper }
     if ($null -eq $prevProjectId) { Remove-Item Env:PROJECT_ID -ErrorAction SilentlyContinue } else { $env:PROJECT_ID = $prevProjectId }
+    if ($null -eq $prevSourceDateEpoch) { Remove-Item Env:SOURCE_DATE_EPOCH -ErrorAction SilentlyContinue } else { $env:SOURCE_DATE_EPOCH = $prevSourceDateEpoch }
+    if ($null -eq $prevReproducibleBuild) { Remove-Item Env:REPRODUCIBLE_BUILD -ErrorAction SilentlyContinue } else { $env:REPRODUCIBLE_BUILD = $prevReproducibleBuild }
+    if ($null -eq $prevCargoEncodedRustflags) { Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue } else { $env:CARGO_ENCODED_RUSTFLAGS = $prevCargoEncodedRustflags }
 }

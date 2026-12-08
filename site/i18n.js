@@ -57,7 +57,8 @@ window.FREEFORA_I18N = {
     "local_step_1": "Go to freenet.org and download the Freenet node for your system.",
     "local_step_2": "Install and start the Freenet node on your computer.",
     "local_step_3": "Click “Open Fora on Freenet” below (it connects to your local node automatically, regardless of port) or open the Web Container ID on your node.",
-    "footer_security": "Security"
+    "footer_security": "Security",
+    "nav_mirror": "Mirror"
   },
   "it": {
     "page_title": "Fora — Forum decentralizzati su Freenet",
@@ -117,7 +118,8 @@ window.FREEFORA_I18N = {
     "local_step_1": "Vai su freenet.org e scarica il nodo Freenet per il tuo sistema.",
     "local_step_2": "Installa e avvia il nodo Freenet sul tuo computer.",
     "local_step_3": "Clicca «Apri Fora su Freenet» qui sotto (si collega automaticamente al tuo nodo locale, su qualunque porta sia in ascolto) oppure apri il Web Container ID dal tuo nodo.",
-    "footer_security": "Sicurezza"
+    "footer_security": "Sicurezza",
+    "nav_mirror": "Mirror"
   },
   "de": {
     "page_title": "Fora — Dezentrale Foren auf Freenet",
@@ -175,7 +177,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "Gehe auf freenet.org und lade den Freenet-Knoten für dein System herunter.",
     "local_step_2": "Installiere und starte den Freenet-Knoten auf deinem Computer.",
     "local_step_3": "Klicke unten auf „Fora auf Freenet öffnen“ (verbindet sich automatisch mit deinem lokalen Knoten, unabhängig vom Port) oder öffne die Web-Container-ID auf deinem Knoten.",
-    "footer_security": "Sicherheit"
+    "footer_security": "Sicherheit",
+    "nav_chat": "Chat (River)",
+    "cta_chat": "Offizieller Chat (River)",
+    "nav_mirror": "Mirror"
   },
   "es": {
     "page_title": "Fora — Foros descentralizados en Freenet",
@@ -233,7 +238,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "Ve a freenet.org y descarga el nodo de Freenet para tu sistema.",
     "local_step_2": "Instala e inicia el nodo de Freenet en tu ordenador.",
     "local_step_3": "Haz clic en «Abrir Fora en Freenet» abajo (se conecta automáticamente a tu nodo local, sin importar el puerto) o abre el Web Container ID en tu nodo.",
-    "footer_security": "Seguridad"
+    "footer_security": "Seguridad",
+    "nav_chat": "Chat (River)",
+    "cta_chat": "Chat oficial (River)",
+    "nav_mirror": "Mirror"
   },
   "fr": {
     "page_title": "Fora — Forums décentralisés sur Freenet",
@@ -291,7 +299,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "Allez sur freenet.org et téléchargez le nœud Freenet pour votre système.",
     "local_step_2": "Installez et lancez le nœud Freenet sur votre ordinateur.",
     "local_step_3": "Cliquez sur « Ouvrir Fora sur Freenet » ci-dessous (connexion automatique à votre nœud local, quel que soit le port) ou ouvrez le Web Container ID sur votre nœud.",
-    "footer_security": "Sécurité"
+    "footer_security": "Sécurité",
+    "nav_chat": "Chat (River)",
+    "cta_chat": "Chat officiel (River)",
+    "nav_mirror": "Miroir"
   },
   "pt-BR": {
     "page_title": "Fora — Fóruns descentralizados no Freenet",
@@ -349,7 +360,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "Acesse freenet.org e baixe o nó da Freenet para o seu sistema.",
     "local_step_2": "Instale e inicie o nó da Freenet no seu computador.",
     "local_step_3": "Clique em “Abrir o Fora na Freenet” abaixo (conecta-se automaticamente ao seu nó local, qualquer que seja a porta) ou abra o Web Container ID no seu nó.",
-    "footer_security": "Segurança"
+    "footer_security": "Segurança",
+    "nav_chat": "Chat (River)",
+    "cta_chat": "Chat oficial (River)",
+    "nav_mirror": "Espelho"
   },
   "ru": {
     "page_title": "Fora — Децентрализованные форумы на Freenet",
@@ -407,7 +421,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "Перейдите на freenet.org и скачайте узел Freenet для вашей системы.",
     "local_step_2": "Установите и запустите узел Freenet на вашем компьютере.",
     "local_step_3": "Нажмите «Открыть Fora во Freenet» ниже (автоматически подключится к вашему локальному узлу независимо от порта) или откройте Web Container ID на своём узле.",
-    "footer_security": "Безопасность"
+    "footer_security": "Безопасность",
+    "nav_chat": "Чат (River)",
+    "cta_chat": "Официальный чат (River)",
+    "nav_mirror": "Зеркало"
   },
   "uk": {
     "page_title": "Fora — Децентралізовані форуми у Freenet",
@@ -465,7 +482,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "Перейдіть на freenet.org і завантажте вузол Freenet для вашої системи.",
     "local_step_2": "Установіть і запустіть вузол Freenet на вашому комп'ютері.",
     "local_step_3": "Натисніть «Відкрити Fora у Freenet» нижче (автоматично підключиться до вашого локального вузла незалежно від порту) або відкрийте Web Container ID на своєму вузлі.",
-    "footer_security": "Безпека"
+    "footer_security": "Безпека",
+    "nav_chat": "Чат (River)",
+    "cta_chat": "Офіційний чат (River)",
+    "nav_mirror": "Дзеркало"
   },
   "tr": {
     "page_title": "Fora — Freenet Üzerinde Merkeziyetsiz Forumlar",
@@ -523,7 +543,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "freenet.org adresine gidin ve sisteminiz için Freenet düğümünü indirin.",
     "local_step_2": "Freenet düğümünü bilgisayarınıza kurun ve başlatın.",
     "local_step_3": "Aşağıdaki “Fora'yı Freenet'te aç” düğmesine tıklayın (hangi portu kullanırsa kullansın yerel düğümünüze otomatik bağlanır) veya düğümünüzde Web Container ID'yi açın.",
-    "footer_security": "Güvenlik"
+    "footer_security": "Güvenlik",
+    "nav_chat": "Sohbet (River)",
+    "cta_chat": "Resmi Sohbet (River)",
+    "nav_mirror": "Ayna"
   },
   "ar": {
     "page_title": "Fora — منتديات لامركزية على Freenet",
@@ -581,7 +604,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "انتقل إلى freenet.org وحمّل عقدة Freenet لنظامك.",
     "local_step_2": "ثبّت عقدة Freenet وشغّلها على حاسوبك.",
     "local_step_3": "انقر على «افتح Fora على Freenet» أدناه (يتصل تلقائياً بعقدتك المحلية بغض النظر عن المنفذ) أو افتح معرّف Web Container على عقدتك.",
-    "footer_security": "الأمان"
+    "footer_security": "الأمان",
+    "nav_chat": "الدردشة (River)",
+    "cta_chat": "الدردشة الرسمية (River)",
+    "nav_mirror": "المرآة"
   },
   "fa": {
     "page_title": "Fora — انجمن‌های غیرمتمرکز روی Freenet",
@@ -639,7 +665,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "به freenet.org بروید و گره Freenet متناسب با سیستم خود را دانلود کنید.",
     "local_step_2": "گره Freenet را روی رایانه خود نصب و اجرا کنید.",
     "local_step_3": "روی «باز کردن Fora در Freenet» در زیر کلیک کنید (به‌طور خودکار فارغ از پورت به گره محلی شما وصل می‌شود) یا شناسه Web Container را در گره خود باز کنید.",
-    "footer_security": "امنیت"
+    "footer_security": "امنیت",
+    "nav_chat": "گفتگو (River)",
+    "cta_chat": "گفتگوی رسمی (River)",
+    "nav_mirror": "آینه"
   },
   "ja": {
     "page_title": "Fora — Freenet上の分散型フォーラム",
@@ -697,7 +726,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "freenet.org にアクセスし、お使いの OS 向けの Freenet ノードをダウンロードします。",
     "local_step_2": "パソコンに Freenet ノードをインストールして起動します。",
     "local_step_3": "下の「Freenet で Fora を開く」をクリック（ポート番号に関係なくローカルノードへ自動接続します）するか、ノード上で Web Container ID を開きます。",
-    "footer_security": "セキュリティ"
+    "footer_security": "セキュリティ",
+    "nav_chat": "チャット (River)",
+    "cta_chat": "公式チャット (River)",
+    "nav_mirror": "ミラー"
   },
   "zh-CN": {
     "page_title": "Fora — 基于 Freenet 的去中心化论坛",
@@ -755,7 +787,10 @@ window.FREEFORA_I18N = {
     "local_step_1": "前往 freenet.org 下载适用于您系统的 Freenet 节点。",
     "local_step_2": "在您的电脑上安装并启动 Freenet 节点。",
     "local_step_3": "点击下方“在 Freenet 上打开 Fora”（无论使用哪个端口都会自动连接本地节点），或在节点中打开 Web Container ID。",
-    "footer_security": "安全"
+    "footer_security": "安全",
+    "nav_chat": "聊天 (River)",
+    "cta_chat": "官方聊天 (River)",
+    "nav_mirror": "镜像"
   },
   "zh-TW": {
     "page_title": "Fora — 建構於 Freenet 的去中心化論壇",
@@ -813,6 +848,9 @@ window.FREEFORA_I18N = {
     "local_step_1": "前往 freenet.org 下載適用於您系統的 Freenet 節點。",
     "local_step_2": "在您的電腦上安裝並啟動 Freenet 節點。",
     "local_step_3": "點擊下方「在 Freenet 上開啟 Fora」（不論使用哪個連接埠都會自動連線至本機節點），或在節點中開啟 Web Container ID。",
-    "footer_security": "安全性"
+    "footer_security": "安全性",
+    "nav_chat": "聊天 (River)",
+    "cta_chat": "官方聊天 (River)",
+    "nav_mirror": "鏡像"
   }
 };

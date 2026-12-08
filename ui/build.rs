@@ -1,14 +1,36 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    // Get the current UTC date and time
-    let now = Utc::now();
-    // Use ISO 8601 format (UTC) e.g., "2023-10-27T10:30:00Z"
-    // This is easily parseable by JavaScript's Date object.
-    let build_timestamp_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    // Deterministic timestamp when SOURCE_DATE_EPOCH or REPRODUCIBLE_BUILD=1 is
+    // set so `fora-ui_bg.wasm` can be reproduced byte-for-byte from git source.
+    let build_timestamp_iso = if let Ok(epoch_str) = std::env::var("SOURCE_DATE_EPOCH") {
+        if let Ok(secs) = epoch_str.trim().parse::<i64>() {
+            DateTime::<Utc>::from_timestamp(secs, 0)
+                .unwrap_or_else(Utc::now)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        } else {
+            Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        }
+    } else if std::env::var("REPRODUCIBLE_BUILD")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        Command::new("git")
+            .args(["log", "-1", "--format=%ct"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0))
+            .unwrap_or_else(Utc::now)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    } else {
+        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
 
     // Set the BUILD_TIMESTAMP_ISO environment variable for the main crate compilation
     println!(
@@ -91,6 +113,8 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=WEB_CONTAINER_VERSION");
     println!("cargo:rerun-if-env-changed=CONTRACTS_WEB_CONTAINER_ID");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    println!("cargo:rerun-if-env-changed=REPRODUCIBLE_BUILD");
 }
 
 /// Turn `legacy_delegates.toml` into the `LEGACY_DELEGATES` const the UI uses.

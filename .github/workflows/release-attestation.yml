@@ -1,0 +1,116 @@
+name: Release Verification Manifest
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional GitHub Release tag to attach the manifest to"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  attest:
+    name: Build Reproducible UI & Contract Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fora-ui-attest
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Verify committed contract & delegate WASMs
+        run: cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- verify-committed
+
+      - name: Install dioxus-cli (pinned)
+        run: cargo install dioxus-cli --version 0.7.3 --locked
+
+      - name: Build Tailwind CSS
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build:css
+
+      - name: Build reproducible fora-ui_bg.wasm
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REPRODUCIBLE_BUILD=1
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export WEB_CONTAINER_VERSION="1"
+          export CONTRACTS_WEB_CONTAINER_ID=""
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          REPO_ROOT="$(pwd)"
+          export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\x1f%s\x1f%s' \
+            "--remap-path-prefix=${CARGO_HOME_DIR}=/cargo" \
+            "--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup" \
+            "--remap-path-prefix=${REPO_ROOT}=/build")"
+          dx build --package fora-ui --release --debug-symbols false
+
+      - name: Generate fora-release-manifest.json & SHA256SUMS-release.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          UI_WASM="$(find target/dx/fora-ui/release/web/public/assets -maxdepth 1 -name 'fora-ui_bg-*.wasm' | head -n1)"
+          if [ -z "$UI_WASM" ]; then
+            echo "ERROR: fora-ui_bg-*.wasm not found" >&2
+            exit 1
+          fi
+          mkdir -p dist-manifest
+          python3 scripts/verify-fora-container.py \
+            --generate-manifest dist-manifest/fora-release-manifest.json \
+            --contracts-dir ui/public/contracts \
+            --ui-wasm "$UI_WASM" \
+            --git-commit "${GITHUB_SHA}" \
+            --git-ref "${GITHUB_REF_NAME}"
+          {
+            sha256sum "$UI_WASM" | sed 's|.*/||'
+            (cd ui/public/contracts && sha256sum *.wasm)
+          } > dist-manifest/SHA256SUMS-release.txt
+          cat dist-manifest/fora-release-manifest.json
+
+      - name: Upload manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fora-release-manifest
+          path: dist-manifest/*
+          if-no-files-found: error
+
+      - name: Attach manifest to GitHub Release (if tagged)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-manifest/* --clobber
+          else
+            gh release create "$TAG" dist-manifest/* \
+              --title "Fora ${TAG} — Verification Manifest" \
+              --notes "Clean GitHub Actions verification manifest (\`fora-release-manifest.json\` & \`SHA256SUMS-release.txt\`) for verifying live Freenet containers, immutable releases, and community mirrors against \`${GITHUB_SHA}\`."
+          fi
