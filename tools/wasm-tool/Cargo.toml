@@ -12,3 +12,5 @@ publish = false
 
 [dependencies]
 blake3 = "1.5.3"
+sha2 = "0.10.9"
+xz2 = { version = "0.1.7", features = ["static"] }

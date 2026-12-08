@@ -13,6 +13,8 @@
 //!
 //! Exits non-zero on any error so `cargo make` tasks and CI stop.
 
+mod mirror_base;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,6 +63,7 @@ fn main() {
         Some("check") => cmd_check(&args[1..]),
         Some("verify-committed") => cmd_verify_committed(&args[1..]),
         Some("sync") => cmd_sync(&args[1..]),
+        Some("build-mirror-base") => mirror_base::cmd_build_mirror_base(&args[1..]),
         _ => usage(),
     };
     if let Err(e) = code {
@@ -71,7 +74,7 @@ fn main() {
 
 fn usage() -> Result<(), String> {
     eprintln!(
-        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts [--only <kind>...] <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool verify-committed\n  wasm-tool sync [--changed] [--dry-run] [--only <package>...]"
+        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts [--only <kind>...] <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool verify-committed\n  wasm-tool sync [--changed] [--dry-run] [--only <package>...]\n  wasm-tool build-mirror-base --source-dir <dir> --out-block <file> --out-meta <file> [--level 1..9]"
     );
     Err("no subcommand".into())
 }

@@ -203,8 +203,6 @@ $dx = Find-Tool -Name 'dx' -Candidates $dxCandidates
 $fdev = Find-Tool -Name 'fdev' -Candidates $fdevCandidates
 $webContainerTool = Find-Tool -Name 'web-container-tool' -Candidates $webContainerCandidates
 $npm = Find-Tool -Name 'npm' -Candidates $npmCandidates
-$python = Find-Tool -Name 'python3' -Candidates @()
-if (-not $python) { $python = Find-Tool -Name 'python' -Candidates @() }
 
 if (-not $dx) { throw "dx not found. Install dioxus-cli." }
 if (-not $fdev) { throw "fdev not found. Install it or run deploy-tool deploy once." }
@@ -801,9 +799,10 @@ async function __foraLoadChunkedWasm(chunks,totalBytes,expectedSha256){const m=l
 }
 
 # Build immutable pre-compressed XZ Block 1 (`mirror-base`) + `mirror-manifest.json`
+# via `wasm-tool build-mirror-base` (pure Rust + static liblzma; zero Python dependency)
 # so any user can publish an independent forum site or mirror in 1 click directly
 # from the browser without needing a WASM LZMA encoder or maintainer keys.
-if ($contractsContractId -and $python) {
+if ($contractsContractId) {
     if (-not $uiStageDir) {
         $uiStageDir = Join-Path $tempDir ("fora-ui-stage-" + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force $uiStageDir | Out-Null
@@ -815,9 +814,9 @@ if ($contractsContractId -and $python) {
     try {
         $block1Path = Join-Path $mirrorBuildDir 'block1.bin'
         $metaJsonPath = Join-Path $mirrorBuildDir 'meta.json'
-        $mirrorScript = Join-Path $repoRoot 'scripts\build-mirror-base.py'
-        & $python $mirrorScript --source-dir $uiArchiveSourceDir --out-block $block1Path --out-meta $metaJsonPath --level 9
-        if ($LASTEXITCODE -ne 0) { throw "build-mirror-base.py failed." }
+        $wasmToolManifest = Join-Path $repoRoot 'tools\wasm-tool\Cargo.toml'
+        & cargo run --locked --release --manifest-path $wasmToolManifest -- build-mirror-base --source-dir $uiArchiveSourceDir --out-block $block1Path --out-meta $metaJsonPath --level 9
+        if ($LASTEXITCODE -ne 0) { throw "wasm-tool build-mirror-base failed." }
         $mirrorMeta = Get-Content $metaJsonPath -Raw | ConvertFrom-Json
 
         $mirrorCacheDir = if ($ImmutableRelease) { Join-Path $immutableWorkDir 'mirror-base-cache' } else { Join-Path $StateDir 'mirror-base-cache' }
