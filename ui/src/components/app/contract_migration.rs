@@ -273,8 +273,9 @@ static PREMIGRATING_PROGRESS: LazyLock<Mutex<BTreeMap<KeySetId, (usize, usize)>>
 /// User-facing migration status for a board, rendered in `BoardSyncChip`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardMigrationStatus {
-    /// One or more legacy backward probes are currently in flight for this board.
-    ActiveProbes(usize),
+    /// One or more legacy backward probes are currently in flight for this board,
+    /// carrying the primary contract kind being probed (for tooltip diagnostics).
+    ActiveProbes { count: usize, kind: ContractKind },
     /// Gentle background pre-migration of recent topics is in progress.
     Premigrating { done: usize, total: usize },
 }
@@ -423,6 +424,17 @@ fn sweep_expired_probes(now: i64) {
         // clears `EXHAUSTED_PROBES` before running.
         if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
             for target in expired_targets {
+                if matches!(
+                    target.0,
+                    ContractKind::Board | ContractKind::Section | ContractKind::Topic
+                ) {
+                    info!(
+                        "Legacy backward probe timed out after {}ms for {} ({}) — cached as exhausted",
+                        PROBE_TIMEOUT_MS,
+                        target.0.label(),
+                        target.1
+                    );
+                }
                 exhausted.insert(target);
             }
         }
@@ -469,18 +481,23 @@ pub fn board_migration_status(owner: KeySetId) -> Option<BoardMigrationStatus> {
             // Only surface user-facing content migrations (board/section/topic)
             // in `BoardSyncChip`; speculative background probes for empty shards
             // (moderation, secret, member, profile, activity) stay silent.
-            let count = probes
-                .values()
-                .filter(|p| {
-                    p.owner == Some(owner)
-                        && matches!(
-                            p.kind,
-                            ContractKind::Board | ContractKind::Section | ContractKind::Topic
-                        )
-                })
-                .count();
-            if count > 0 {
-                return Some(BoardMigrationStatus::ActiveProbes(count));
+            let mut count = 0usize;
+            let mut primary_kind = None;
+            for p in probes.values() {
+                if p.owner == Some(owner)
+                    && matches!(
+                        p.kind,
+                        ContractKind::Board | ContractKind::Section | ContractKind::Topic
+                    )
+                {
+                    count += 1;
+                    if primary_kind.is_none() {
+                        primary_kind = Some(p.kind);
+                    }
+                }
+            }
+            if let (true, Some(kind)) = (count > 0, primary_kind) {
+                return Some(BoardMigrationStatus::ActiveProbes { count, kind });
             }
         }
     }
@@ -1022,13 +1039,26 @@ async fn start_probe_inner(
         ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
     }
 
-    debug!(
-        "Starting legacy backward probe for {} ({}) at generation {} -> {}",
-        kind.label(),
-        current_id,
-        first_gen.version,
-        legacy_id
-    );
+    if matches!(
+        kind,
+        ContractKind::Board | ContractKind::Section | ContractKind::Topic
+    ) {
+        info!(
+            "Starting legacy backward probe for {} ({}) at generation {} -> {}",
+            kind.label(),
+            current_id,
+            first_gen.version,
+            legacy_id
+        );
+    } else {
+        debug!(
+            "Starting legacy backward probe for {} ({}) at generation {} -> {}",
+            kind.label(),
+            current_id,
+            first_gen.version,
+            legacy_id
+        );
+    }
 
     if let Err(err) = send_legacy_get(legacy_id).await {
         warn!(
@@ -1190,11 +1220,22 @@ async fn advance_or_finish_probe(
     target: (ContractKind, ContractInstanceId),
 ) -> Option<CarriedForwardState> {
     if probe.remaining.is_empty() {
-        debug!(
-            "Legacy backward probe exhausted for {} ({})",
-            probe.kind.label(),
-            probe.current_key.id()
-        );
+        if matches!(
+            probe.kind,
+            ContractKind::Board | ContractKind::Section | ContractKind::Topic
+        ) {
+            info!(
+                "Legacy backward probe exhausted (not found) for {} ({})",
+                probe.kind.label(),
+                probe.current_key.id()
+            );
+        } else {
+            debug!(
+                "Legacy backward probe exhausted for {} ({})",
+                probe.kind.label(),
+                probe.current_key.id()
+            );
+        }
         cleanup_probe(*probe.current_key.id(), target, true);
         match probe.kind {
             ContractKind::Vault => {

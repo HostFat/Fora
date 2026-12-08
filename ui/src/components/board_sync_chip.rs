@@ -43,17 +43,32 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
             }
         },
         _ if migration.is_some() => {
-            let label = match migration {
-                Some(BoardMigrationStatus::Premigrating { done, total }) => tf(
-                    "Migrating ({done}/{total})…",
-                    &[("done", &done.to_string()), ("total", &total.to_string())],
+            let (label, detail_title) = match migration {
+                Some(BoardMigrationStatus::Premigrating { done, total }) => (
+                    tf(
+                        "Migrating ({done}/{total})…",
+                        &[("done", &done.to_string()), ("total", &total.to_string())],
+                    ),
+                    t("Updating legacy forum contracts to the latest version in the background"),
                 ),
-                _ => t("Migrating…"),
+                Some(BoardMigrationStatus::ActiveProbes { count, kind }) => (
+                    t("Migrating…"),
+                    format!(
+                        "{} ({} ×{})",
+                        t("Updating legacy forum contracts to the latest version in the background"),
+                        kind.label(),
+                        count
+                    ),
+                ),
+                None => (
+                    t("Migrating…"),
+                    t("Updating legacy forum contracts to the latest version in the background"),
+                ),
             };
             rsx! {
                 div {
                     class: "flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200",
-                    title: t("Updating legacy forum contracts to the latest version in the background"),
+                    title: "{detail_title}",
                     span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-amber-300 border-t-transparent" }
                     span { "{label}" }
                 }

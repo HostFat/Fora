@@ -42,7 +42,10 @@ const ARCHIVED_DM_STORAGE_KEY: &str = "fora_dm_archived_v1";
 const BLOCKED_DM_STORAGE_KEY: &str = "fora_dm_blocked_v1";
 const PRIVATE_BOARDS_ONLY_STORAGE_KEY: &str = "fora_dm_inbox_private_only_v1";
 #[cfg(not(feature = "no-sync"))]
-const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 15_000;
+/// Minimum interval before retrying an unsynced personal DM inbox PUT
+/// (strictly greater than `put_guard::SAME_STATE_PUT_COOLDOWN_MS` = 30s so
+/// housekeeping ticks never emit duplicate in-flight PUT warnings).
+const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 45_000;
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()

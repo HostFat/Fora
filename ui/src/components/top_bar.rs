@@ -22,7 +22,14 @@ use fora_core::board_state::member::MemberId;
 pub fn TopBar() -> Element {
     // Housekeeping for bans: the owner lifts expired bans, and a member who is
     // no longer banned puts its stored membership back. Both are idempotent.
+    // Guard with a process-wide AtomicBool so remounting TopBar across routes
+    // never spawns duplicate immortal background loops.
     use_effect(move || {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static HOUSEKEEPING_STARTED: AtomicBool = AtomicBool::new(false);
+        if HOUSEKEEPING_STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
         // Dioxus `spawn` has been unreliable for long-running loops in this
         // wasm app; use the browser task scheduler instead.
         wasm_bindgen_futures::spawn_local(async move {

@@ -972,13 +972,34 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .get(&instance_id)
                 .map(|b| b.params.clone());
             if let Some(params) = probe_params {
-                crate::components::app::contract_migration::maybe_start_child_probe(
-                    crate::components::app::contract_migration::ContractKind::Section,
-                    params.owner,
-                    instance_id,
-                    to_cbor_vec(&params),
-                )
-                .await;
+                // Skip legacy probing if the board's section record already
+                // explicitly points to this current-generation contract ID
+                // (meaning the section was created on the current WASM and can
+                // never exist on an older generation).
+                let created_on_current = crate::components::app::BOARDS
+                    .peek()
+                    .map
+                    .get(&params.owner)
+                    .and_then(|board| {
+                        board
+                            .board_state
+                            .sections
+                            .sections
+                            .iter()
+                            .filter(|e| e.section.id == params.section && !e.section.deleted)
+                            .max_by_key(|e| e.section.generation)
+                            .and_then(|e| e.section.contract)
+                    })
+                    .is_some_and(|recorded| params.page == 0 && recorded == instance_id);
+                if !created_on_current {
+                    crate::components::app::contract_migration::maybe_start_child_probe(
+                        crate::components::app::contract_migration::ContractKind::Section,
+                        params.owner,
+                        instance_id,
+                        to_cbor_vec(&params),
+                    )
+                    .await;
+                }
             }
         }
         _ => {}
