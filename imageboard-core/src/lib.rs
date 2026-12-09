@@ -1,0 +1,1723 @@
+//! Deterministic CRDT types and validation for Fora's isolated Imageboard
+//! contract (`fora-imageboard-contract`).
+//!
+//! One compact WASM handles three parameter-typed roles:
+//! 1. `BetaDirectory` — decentralized Beta listing of imageboards (discoverable
+//!    across peers without modifying `fora-directory-contract`).
+//! 2. `Board` — a single owner-run imageboard section (`/tech/`, `/random/`, …)
+//!    with stateless anonymous threads, deterministic `max_threads` rotation,
+//!    **Presidio Epochs** (`presidio_epoch`, auto-quarantine threshold, hard
+//!    activity-budget media freeze), delegated **Safety Mods** (`1-of-N` or
+//!    `2-of-N`), signed SHA-256 media blacklist, PoW anti-spam report queue,
+//!    and immutable `fork_of` provenance.
+//! 3. `Thread` — full thread replies (stateless per-thread ephemeral keys +
+//!    BLAKE3 PoW, `sage`, `>>quote`, greentext, Media v2 refs, signed removals).
+
+pub use fora_media_v2_core::{
+    identity_key_set_id, MediaRefV2, OwnerDelegatorRole, SafetyModDelegationPayloadV1,
+    SafetyModDelegationV1, SignatureSet, SigningKeySet, VerifyingKeySet, HYBRID_DEFAULT,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const PROTOCOL_VERSION: u16 = 1;
+pub const IB_CONFIG_SIG_DOMAIN: &[u8] = b"fora-ib-v1-config";
+pub const IB_PRESIDIO_SIG_DOMAIN: &[u8] = b"fora-ib-v1-presidio";
+pub const IB_POST_SIG_DOMAIN: &[u8] = b"fora-ib-v1-post";
+pub const IB_POST_POW_DOMAIN: &[u8] = b"fora-ib-v1-post-pow";
+pub const IB_REPORT_POW_DOMAIN: &[u8] = b"fora-ib-v1-report-pow";
+pub const IB_THREAD_MOD_SIG_DOMAIN: &[u8] = b"fora-ib-v1-thread-mod";
+pub const IB_DIR_ENTRY_SIG_DOMAIN: &[u8] = b"fora-ib-v1-dir-entry";
+pub const IB_DIR_POW_DOMAIN: &[u8] = b"fora-ib-v1-dir-pow";
+pub const IB_DIR_DELIST_SIG_DOMAIN: &[u8] = b"fora-ib-v1-dir-delist";
+
+/// Default singleton salt for the Beta Imageboards directory.
+pub const BETA_DIRECTORY_SALT: [u8; 16] = *b"fora-ib-beta-v01";
+
+pub const MAX_IB_STATE_BYTES: usize = 900 * 1024;
+pub const MAX_SLUG_LEN: usize = 24;
+pub const MAX_TITLE_LEN: usize = 80;
+pub const MAX_DESC_LEN: usize = 360;
+pub const MAX_SUBJECT_LEN: usize = 120;
+pub const MAX_BODY_LEN: usize = 8 * 1024;
+pub const MAX_TRIPCODE_LEN: usize = 24;
+pub const MAX_REPORT_REASON_LEN: usize = 200;
+pub const MAX_SAFETY_MODS: usize = 12;
+pub const MAX_THREADS_LIMIT: u16 = 300;
+pub const MIN_THREADS_LIMIT: u16 = 10;
+pub const MAX_BUMP_LIMIT: u16 = 500;
+pub const MAX_PREVIEW_REPLIES: usize = 3;
+pub const MAX_REPLIES_PER_THREAD: usize = 500;
+pub const MAX_REPORTS: usize = 100;
+pub const MAX_BLOCKED_MEDIA_HASHES: usize = 1024;
+pub const MAX_REMOVED_IDS: usize = 2048;
+pub const MAX_DIR_ENTRIES: usize = 200;
+pub const REPORT_POW_BITS: u8 = 14;
+pub const DIR_LISTING_POW_BITS: u8 = 14;
+pub const MAX_POW_BITS: u8 = 24;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+pub fn encode_cbor<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    ciborium::ser::into_writer(value, &mut buf).map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
+pub fn leading_zero_bits(hash: &[u8; 32]) -> u8 {
+    let mut bits = 0u8;
+    for &b in hash {
+        if b == 0 {
+            bits = bits.saturating_add(8);
+        } else {
+            bits = bits.saturating_add(b.leading_zeros() as u8);
+            break;
+        }
+    }
+    bits
+}
+
+pub fn check_blake3_pow(domain: &[u8], challenge: &[u8], nonce: u64, required_bits: u8) -> bool {
+    if required_bits == 0 {
+        return true;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(challenge);
+    hasher.update(&nonce.to_le_bytes());
+    let hash: [u8; 32] = *hasher.finalize().as_bytes();
+    leading_zero_bits(&hash) >= required_bits
+}
+
+pub fn mine_blake3_pow(domain: &[u8], challenge: &[u8], required_bits: u8) -> u64 {
+    if required_bits == 0 {
+        return 0;
+    }
+    let mut nonce = 0u64;
+    loop {
+        if check_blake3_pow(domain, challenge, nonce, required_bits) {
+            return nonce;
+        }
+        nonce = nonce.wrapping_add(1);
+    }
+}
+
+pub fn is_valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= MAX_SLUG_LEN
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Deterministic short per-thread colored ID (6 hex chars) derived from
+/// `(thread_id, author_ephemeral_id)`. Unlinkable across threads because each
+/// thread uses a fresh ephemeral keypair.
+pub fn per_thread_author_tag(thread_id: &[u8; 32], author_ephemeral_id: &[u8; 32]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"fora-ib-thread-id-tag");
+    h.update(thread_id);
+    h.update(author_ephemeral_id);
+    let out = h.finalize();
+    let b = out.as_bytes();
+    format!("{:02x}{:02x}{:02x}", b[0], b[1], b[2])
+}
+
+/// Deterministic tripcode (`!xxxxxxxx`) derived client-side from a user secret.
+pub fn derive_tripcode(secret: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"fora-ib-tripcode-v1");
+    h.update(secret.as_bytes());
+    let b = h.finalize();
+    let bytes = b.as_bytes();
+    format!(
+        "!{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3]
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageboardParamsV1 {
+    BetaDirectory {
+        protocol_version: u16,
+        salt: [u8; 16],
+    },
+    Board {
+        protocol_version: u16,
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_of: Option<[u8; 32]>,
+    },
+    Thread {
+        protocol_version: u16,
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        thread_id: [u8; 32],
+    },
+}
+
+impl ImageboardParamsV1 {
+    pub fn beta_directory() -> Self {
+        Self::BetaDirectory {
+            protocol_version: PROTOCOL_VERSION,
+            salt: BETA_DIRECTORY_SALT,
+        }
+    }
+
+    pub fn verify(&self) -> Result<(), String> {
+        let ver = match self {
+            Self::BetaDirectory {
+                protocol_version, ..
+            }
+            | Self::Board {
+                protocol_version, ..
+            }
+            | Self::Thread {
+                protocol_version, ..
+            } => *protocol_version,
+        };
+        if ver != PROTOCOL_VERSION {
+            return Err(format!("unsupported imageboard protocol version {ver}"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AnonymityMode {
+    PureAnonymous,
+    #[default]
+    PerThreadId,
+    OptionalTripcode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardConfigV1 {
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nsfw: bool,
+    pub max_threads: u16,
+    pub bump_limit: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_media_for_thread: bool,
+    #[serde(default)]
+    pub anonymity_mode: AnonymityMode,
+    pub pow_bits_reply: u8,
+    pub pow_bits_thread: u8,
+    pub pow_bits_media: u8,
+    /// Media uploads in the current epoch above this count enter automatic visual quarantine.
+    pub quarantine_after_media: u16,
+    /// Hard contract cap: once `media_in_epoch >= freeze_after_media`, the contract rejects
+    /// new media uploads until Owner or a Safety Mod advances `presidio_epoch`.
+    pub freeze_after_media: u16,
+    /// Client/Explore Canary window in days (e.g. 7 or 14 days).
+    pub canary_window_days: u16,
+    /// Quorum required for Safety Mods (`1` or `2`..=`5`).
+    pub safety_mod_quorum: u8,
+    /// Owner-signed Safety Mod delegations (also usable directly for Media v2 physical retirement!).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub safety_mods: Vec<SafetyModDelegationV1>,
+}
+
+impl BoardConfigV1 {
+    pub fn validate(&self, owner_founding: &[u8; 32]) -> Result<(), String> {
+        if !is_valid_slug(&self.slug) {
+            return Err("invalid imageboard slug (use 1..24 lowercase a-z, 0-9, -, _)".to_string());
+        }
+        if self.title.trim().is_empty() || self.title.len() > MAX_TITLE_LEN {
+            return Err("invalid imageboard title length".to_string());
+        }
+        if self.description.len() > MAX_DESC_LEN {
+            return Err("imageboard description too long".to_string());
+        }
+        if self.max_threads < MIN_THREADS_LIMIT || self.max_threads > MAX_THREADS_LIMIT {
+            return Err(format!(
+                "max_threads must be in {MIN_THREADS_LIMIT}..={MAX_THREADS_LIMIT}"
+            ));
+        }
+        if self.bump_limit < 20 || self.bump_limit > MAX_BUMP_LIMIT {
+            return Err(format!("bump_limit must be in 20..={MAX_BUMP_LIMIT}"));
+        }
+        if self.pow_bits_reply > MAX_POW_BITS
+            || self.pow_bits_thread > MAX_POW_BITS
+            || self.pow_bits_media > MAX_POW_BITS
+        {
+            return Err("PoW difficulty exceeds max 24 bits".to_string());
+        }
+        if self.freeze_after_media == 0 || self.quarantine_after_media > self.freeze_after_media {
+            return Err("invalid quarantine/freeze media thresholds".to_string());
+        }
+        if self.canary_window_days == 0 || self.canary_window_days > 365 {
+            return Err("canary_window_days must be in 1..=365".to_string());
+        }
+        if self.safety_mod_quorum == 0 || self.safety_mod_quorum > 5 {
+            return Err("safety_mod_quorum must be in 1..=5".to_string());
+        }
+        if self.safety_mods.len() > MAX_SAFETY_MODS {
+            return Err("too many safety mods".to_string());
+        }
+        let mut seen = BTreeSet::new();
+        for del in &self.safety_mods {
+            del.verify_for_owner(owner_founding, owner_founding)?;
+            if !seen.insert(del.payload.mod_id) {
+                return Err("duplicate safety mod in board config".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_authorized_presidio_signer(&self, owner_founding: &[u8; 32], signer_id: &[u8; 32]) -> bool {
+        signer_id == owner_founding
+            || self
+                .safety_mods
+                .iter()
+                .any(|d| &d.payload.mod_id == signer_id)
+    }
+}
+
+#[derive(Serialize)]
+struct ConfigToSign<'a> {
+    owner_founding: [u8; 32],
+    salt: [u8; 16],
+    fork_of: Option<[u8; 32]>,
+    config_version: u64,
+    config: &'a BoardConfigV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresidioStateV1 {
+    pub epoch: u64,
+    pub last_heartbeat_ms: u64,
+    pub last_signer: [u8; 32],
+    pub last_signer_keys: VerifyingKeySet,
+    /// Threads removed by Owner or Safety Mod (prevents resurrection).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_threads: BTreeSet<[u8; 32]>,
+    /// Individual posts removed from preview or thread (prevents resurrection).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_posts: BTreeSet<[u8; 32]>,
+    /// Media SHA-256 hashes hard-blocked on this board by Owner / Safety Mod.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub blocked_media_hashes: BTreeSet<[u8; 32]>,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct PresidioToSign<'a> {
+    owner_founding: [u8; 32],
+    salt: [u8; 16],
+    epoch: u64,
+    last_heartbeat_ms: u64,
+    last_signer: [u8; 32],
+    removed_threads: &'a BTreeSet<[u8; 32]>,
+    removed_posts: &'a BTreeSet<[u8; 32]>,
+    blocked_media_hashes: &'a BTreeSet<[u8; 32]>,
+}
+
+impl PresidioStateV1 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign(
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        epoch: u64,
+        last_heartbeat_ms: u64,
+        removed_threads: BTreeSet<[u8; 32]>,
+        removed_posts: BTreeSet<[u8; 32]>,
+        blocked_media_hashes: BTreeSet<[u8; 32]>,
+        signer_keys: VerifyingKeySet,
+        signer_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        let last_signer = identity_key_set_id(&signer_keys);
+        let to_sign = PresidioToSign {
+            owner_founding,
+            salt,
+            epoch,
+            last_heartbeat_ms,
+            last_signer,
+            removed_threads: &removed_threads,
+            removed_posts: &removed_posts,
+            blocked_media_hashes: &blocked_media_hashes,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let signature = signer_sk
+            .sign(IB_PRESIDIO_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("presidio sign failed: {e:?}"))?;
+        Ok(Self {
+            epoch,
+            last_heartbeat_ms,
+            last_signer,
+            last_signer_keys: signer_keys,
+            removed_threads,
+            removed_posts,
+            blocked_media_hashes,
+            signature,
+        })
+    }
+
+    pub fn validate(
+        &self,
+        owner_founding: &[u8; 32],
+        salt: [u8; 16],
+        config: &BoardConfigV1,
+    ) -> Result<(), String> {
+        if self.removed_threads.len() > MAX_REMOVED_IDS
+            || self.removed_posts.len() > MAX_REMOVED_IDS
+            || self.blocked_media_hashes.len() > MAX_BLOCKED_MEDIA_HASHES
+        {
+            return Err("presidio tombstones or blocked hashes exceed cap".to_string());
+        }
+        if identity_key_set_id(&self.last_signer_keys) != self.last_signer {
+            return Err("presidio signer_keys mismatch".to_string());
+        }
+        if !config.is_authorized_presidio_signer(owner_founding, &self.last_signer) {
+            return Err("presidio signer is neither board owner nor delegated safety mod".to_string());
+        }
+        let to_sign = PresidioToSign {
+            owner_founding: *owner_founding,
+            salt,
+            epoch: self.epoch,
+            last_heartbeat_ms: self.last_heartbeat_ms,
+            last_signer: self.last_signer,
+            removed_threads: &self.removed_threads,
+            removed_posts: &self.removed_posts,
+            blocked_media_hashes: &self.blocked_media_hashes,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.last_signer_keys
+            .verify_exact(HYBRID_DEFAULT, IB_PRESIDIO_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid presidio signature: {e}"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbPostV1 {
+    pub post_id: [u8; 32],
+    pub thread_id: [u8; 32],
+    pub is_op: bool,
+    pub author_ephemeral_id: [u8; 32],
+    pub author_keys: VerifyingKeySet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tripcode: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaRefV2>,
+    /// Board presidio epoch when this post was authored (for Activity-Budget Freeze & Auto-Quarantine).
+    pub media_epoch: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sage: bool,
+    pub created_at_ms: u64,
+    pub pow_nonce: u64,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct PostToSign<'a> {
+    board_scope: [u8; 32],
+    thread_id: [u8; 32],
+    is_op: bool,
+    author_ephemeral_id: [u8; 32],
+    tripcode: &'a Option<String>,
+    subject: &'a str,
+    body: &'a str,
+    media: &'a Option<MediaRefV2>,
+    media_epoch: u64,
+    sage: bool,
+    created_at_ms: u64,
+}
+
+impl IbPostV1 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_and_mine(
+        board_scope: [u8; 32],
+        thread_id: [u8; 32],
+        is_op: bool,
+        tripcode: Option<String>,
+        subject: String,
+        body: String,
+        media: Option<MediaRefV2>,
+        media_epoch: u64,
+        sage: bool,
+        created_at_ms: u64,
+        required_pow_bits: u8,
+        author_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        let author_keys = author_sk.verifying_keys();
+        let author_ephemeral_id = identity_key_set_id(&author_keys);
+        let to_sign = PostToSign {
+            board_scope,
+            thread_id,
+            is_op,
+            author_ephemeral_id,
+            tripcode: &tripcode,
+            subject: &subject,
+            body: &body,
+            media: &media,
+            media_epoch,
+            sage,
+            created_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let post_id: [u8; 32] = *blake3::hash(&msg).as_bytes();
+        let pow_nonce = mine_blake3_pow(IB_POST_POW_DOMAIN, &post_id, required_pow_bits);
+        let signature = author_sk
+            .sign(IB_POST_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("ib post sign failed: {e:?}"))?;
+        let post = Self {
+            post_id,
+            thread_id,
+            is_op,
+            author_ephemeral_id,
+            author_keys,
+            tripcode,
+            subject,
+            body,
+            media,
+            media_epoch,
+            sage,
+            created_at_ms,
+            pow_nonce,
+            signature,
+        };
+        post.validate(board_scope, required_pow_bits)?;
+        Ok(post)
+    }
+
+    pub fn validate(&self, board_scope: [u8; 32], required_pow_bits: u8) -> Result<(), String> {
+        if self.subject.len() > MAX_SUBJECT_LEN {
+            return Err("subject too long".to_string());
+        }
+        if self.body.len() > MAX_BODY_LEN {
+            return Err("post body too long".to_string());
+        }
+        if self.body.trim().is_empty() && self.media.is_none() {
+            return Err("post must contain text or media".to_string());
+        }
+        if let Some(tc) = &self.tripcode {
+            if tc.len() > MAX_TRIPCODE_LEN {
+                return Err("tripcode too long".to_string());
+            }
+        }
+        if identity_key_set_id(&self.author_keys) != self.author_ephemeral_id {
+            return Err("post author_keys mismatch".to_string());
+        }
+        let to_sign = PostToSign {
+            board_scope,
+            thread_id: self.thread_id,
+            is_op: self.is_op,
+            author_ephemeral_id: self.author_ephemeral_id,
+            tripcode: &self.tripcode,
+            subject: &self.subject,
+            body: &self.body,
+            media: &self.media,
+            media_epoch: self.media_epoch,
+            sage: self.sage,
+            created_at_ms: self.created_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let expected_id: [u8; 32] = *blake3::hash(&msg).as_bytes();
+        if self.post_id != expected_id {
+            return Err("post_id hash mismatch".to_string());
+        }
+        if !check_blake3_pow(IB_POST_POW_DOMAIN, &self.post_id, self.pow_nonce, required_pow_bits) {
+            return Err(format!("post PoW below required {required_pow_bits} bits"));
+        }
+        self.author_keys
+            .verify_exact(HYBRID_DEFAULT, IB_POST_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid post signature: {e}"))
+    }
+}
+
+/// Deterministic board-scope digest used to bind posts to a specific imageboard.
+pub fn board_scope_id(owner_founding: &[u8; 32], salt: &[u8; 16], fork_of: Option<[u8; 32]>) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"fora-ib-board-scope-v1");
+    h.update(owner_founding);
+    h.update(salt);
+    if let Some(f) = fork_of {
+        h.update(&[1u8]);
+        h.update(&f);
+    } else {
+        h.update(&[0u8]);
+    }
+    *h.finalize().as_bytes()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbThreadSummaryV1 {
+    pub thread_id: [u8; 32],
+    pub op: IbPostV1,
+    /// Up to `MAX_PREVIEW_REPLIES` (3) latest non-removed replies for instant
+    /// rendering in Classic Board view without fetching every thread contract.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_replies: Vec<IbPostV1>,
+    pub reply_count: u32,
+    pub media_count: u32,
+    pub last_bump_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+}
+
+/// Anonymous PoW-gated report for illegal content / abuse. Never auto-deletes:
+/// populates the priority queue for Owner & Safety Mods.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbReportV1 {
+    pub report_id: [u8; 32],
+    pub thread_id: [u8; 32],
+    pub post_id: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_sha256: Option<[u8; 32]>,
+    pub reason: String,
+    pub created_at_ms: u64,
+    pub pow_nonce: u64,
+}
+
+impl IbReportV1 {
+    pub fn create_and_mine(
+        board_scope: [u8; 32],
+        thread_id: [u8; 32],
+        post_id: [u8; 32],
+        media_sha256: Option<[u8; 32]>,
+        reason: String,
+        created_at_ms: u64,
+    ) -> Result<Self, String> {
+        if reason.trim().is_empty() || reason.len() > MAX_REPORT_REASON_LEN {
+            return Err("invalid report reason length".to_string());
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(&board_scope);
+        h.update(&thread_id);
+        h.update(&post_id);
+        if let Some(ms) = media_sha256 {
+            h.update(&ms);
+        }
+        h.update(reason.as_bytes());
+        h.update(&created_at_ms.to_le_bytes());
+        let report_id: [u8; 32] = *h.finalize().as_bytes();
+        let pow_nonce = mine_blake3_pow(IB_REPORT_POW_DOMAIN, &report_id, REPORT_POW_BITS);
+        Ok(Self {
+            report_id,
+            thread_id,
+            post_id,
+            media_sha256,
+            reason,
+            created_at_ms,
+            pow_nonce,
+        })
+    }
+
+    pub fn validate(&self, board_scope: [u8; 32]) -> Result<(), String> {
+        if self.reason.trim().is_empty() || self.reason.len() > MAX_REPORT_REASON_LEN {
+            return Err("invalid report reason length".to_string());
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(&board_scope);
+        h.update(&self.thread_id);
+        h.update(&self.post_id);
+        if let Some(ms) = self.media_sha256 {
+            h.update(&ms);
+        }
+        h.update(self.reason.as_bytes());
+        h.update(&self.created_at_ms.to_le_bytes());
+        let expected: [u8; 32] = *h.finalize().as_bytes();
+        if self.report_id != expected {
+            return Err("report_id mismatch".to_string());
+        }
+        if !check_blake3_pow(IB_REPORT_POW_DOMAIN, &self.report_id, self.pow_nonce, REPORT_POW_BITS) {
+            return Err("report PoW insufficient".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbBoardStateV1 {
+    pub config: BoardConfigV1,
+    pub config_version: u64,
+    pub config_owner_keys: VerifyingKeySet,
+    pub config_signature: SignatureSet,
+    pub presidio: PresidioStateV1,
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub threads: BTreeMap<[u8; 32], IbThreadSummaryV1>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reports: BTreeMap<[u8; 32], IbReportV1>,
+}
+
+impl IbBoardStateV1 {
+    pub fn sign_new(
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+        config: BoardConfigV1,
+        now_ms: u64,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        config.validate(&owner_founding)?;
+        let config_version = 1;
+        let to_sign = ConfigToSign {
+            owner_founding,
+            salt,
+            fork_of,
+            config_version,
+            config: &config,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let config_signature = owner_sk
+            .sign(IB_CONFIG_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("board config sign failed: {e:?}"))?;
+        let presidio = PresidioStateV1::sign(
+            owner_founding,
+            salt,
+            1,
+            now_ms,
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            owner_keys.clone(),
+            owner_sk,
+        )?;
+        let st = Self {
+            config,
+            config_version,
+            config_owner_keys: owner_keys,
+            config_signature,
+            presidio,
+            created_at_ms: now_ms,
+            threads: BTreeMap::new(),
+            reports: BTreeMap::new(),
+        };
+        st.validate(owner_founding, salt, fork_of)?;
+        Ok(st)
+    }
+
+    pub fn sign_config_update(
+        &mut self,
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+        new_config: BoardConfigV1,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
+    ) -> Result<(), String> {
+        new_config.validate(&owner_founding)?;
+        let next_ver = self.config_version.saturating_add(1);
+        let to_sign = ConfigToSign {
+            owner_founding,
+            salt,
+            fork_of,
+            config_version: next_ver,
+            config: &new_config,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let sig = owner_sk
+            .sign(IB_CONFIG_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("config update sign failed: {e:?}"))?;
+        self.config = new_config;
+        self.config_version = next_ver;
+        self.config_owner_keys = owner_keys;
+        self.config_signature = sig;
+        self.enforce_caps();
+        Ok(())
+    }
+
+    /// Number of media attachments currently present in the active presidio epoch.
+    pub fn media_count_in_current_epoch(&self) -> u16 {
+        let ep = self.presidio.epoch;
+        let mut count = 0u16;
+        for t in self.threads.values() {
+            if t.op.media.is_some() && t.op.media_epoch == ep {
+                count = count.saturating_add(1);
+            }
+            for r in &t.last_replies {
+                if r.media.is_some() && r.media_epoch == ep {
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+        count
+    }
+
+    pub fn is_media_frozen(&self) -> bool {
+        self.media_count_in_current_epoch() >= self.config.freeze_after_media
+    }
+
+    pub fn is_media_quarantined(&self) -> bool {
+        self.media_count_in_current_epoch() >= self.config.quarantine_after_media
+    }
+
+    pub fn required_pow_for_post(&self, is_op: bool, has_media: bool) -> u8 {
+        let base = if is_op {
+            self.config.pow_bits_thread
+        } else {
+            self.config.pow_bits_reply
+        };
+        if has_media {
+            base.max(self.config.pow_bits_media)
+        } else {
+            base
+        }
+    }
+
+    pub fn validate(
+        &self,
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+    ) -> Result<(), String> {
+        self.config.validate(&owner_founding)?;
+        if identity_key_set_id(&self.config_owner_keys) != owner_founding {
+            return Err("board config_owner_keys do not match owner_founding".to_string());
+        }
+        let to_sign = ConfigToSign {
+            owner_founding,
+            salt,
+            fork_of,
+            config_version: self.config_version,
+            config: &self.config,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.config_owner_keys
+            .verify_exact(HYBRID_DEFAULT, IB_CONFIG_SIG_DOMAIN, &msg, &self.config_signature)
+            .map_err(|e| format!("invalid board config signature: {e}"))?;
+
+        self.presidio.validate(&owner_founding, salt, &self.config)?;
+
+        let scope = board_scope_id(&owner_founding, &salt, fork_of);
+        if self.threads.len() > self.config.max_threads as usize {
+            return Err("thread count exceeds config.max_threads".to_string());
+        }
+        let mut media_in_cur_epoch = 0u16;
+        for (tid, summary) in &self.threads {
+            if tid != &summary.thread_id || summary.op.thread_id != *tid || !summary.op.is_op {
+                return Err("thread summary key/op mismatch".to_string());
+            }
+            if self.presidio.removed_threads.contains(tid) {
+                return Err("removed thread must not remain in board state".to_string());
+            }
+            if self.config.require_media_for_thread && summary.op.media.is_none() {
+                return Err("board requires media to open a new thread".to_string());
+            }
+            if let Some(m) = &summary.op.media {
+                if self.presidio.blocked_media_hashes.contains(&m.sha256) {
+                    return Err("blocked media hash present in thread OP".to_string());
+                }
+                if summary.op.media_epoch == self.presidio.epoch {
+                    media_in_cur_epoch = media_in_cur_epoch.saturating_add(1);
+                }
+            }
+            summary
+                .op
+                .validate(scope, self.required_pow_for_post(true, summary.op.media.is_some()))?;
+            if summary.last_replies.len() > MAX_PREVIEW_REPLIES {
+                return Err("too many preview replies in thread summary".to_string());
+            }
+            for rep in &summary.last_replies {
+                if rep.is_op || rep.thread_id != *tid {
+                    return Err("invalid preview reply in thread summary".to_string());
+                }
+                if self.presidio.removed_posts.contains(&rep.post_id) {
+                    return Err("removed post must not remain in preview replies".to_string());
+                }
+                if let Some(m) = &rep.media {
+                    if self.presidio.blocked_media_hashes.contains(&m.sha256) {
+                        return Err("blocked media hash present in preview reply".to_string());
+                    }
+                    if rep.media_epoch == self.presidio.epoch {
+                        media_in_cur_epoch = media_in_cur_epoch.saturating_add(1);
+                    }
+                }
+                rep.validate(scope, self.required_pow_for_post(false, rep.media.is_some()))?;
+            }
+        }
+        if media_in_cur_epoch > self.config.freeze_after_media {
+            return Err("activity-budget freeze: media uploads in current epoch exceed cap".to_string());
+        }
+        if self.reports.len() > MAX_REPORTS {
+            return Err("report queue exceeds cap".to_string());
+        }
+        for (rid, rep) in &self.reports {
+            if rid != &rep.report_id {
+                return Err("report map key mismatch".to_string());
+            }
+            rep.validate(scope)?;
+        }
+        Ok(())
+    }
+
+    pub fn enforce_caps(&mut self) {
+        // Strip any removed threads / posts / blocked media hashes.
+        let removed_threads = &self.presidio.removed_threads;
+        let removed_posts = &self.presidio.removed_posts;
+        let blocked_hashes = &self.presidio.blocked_media_hashes;
+        self.threads.retain(|tid, t| {
+            if removed_threads.contains(tid) {
+                return false;
+            }
+            if let Some(m) = &t.op.media {
+                if blocked_hashes.contains(&m.sha256) {
+                    return false;
+                }
+            }
+            t.last_replies.retain(|r| {
+                !removed_posts.contains(&r.post_id)
+                    && r.media
+                        .as_ref()
+                        .is_none_or(|m| !blocked_hashes.contains(&m.sha256))
+            });
+            t.last_replies
+                .sort_by_key(|r| (r.created_at_ms, r.post_id));
+            if t.last_replies.len() > MAX_PREVIEW_REPLIES {
+                let drop_n = t.last_replies.len() - MAX_PREVIEW_REPLIES;
+                t.last_replies.drain(0..drop_n);
+            }
+            true
+        });
+
+        // Deterministic Activity-Budget Freeze enforcement during merge:
+        // keep earliest posts up to `freeze_after_media` in the current epoch.
+        let cur_ep = self.presidio.epoch;
+        let cap = self.config.freeze_after_media as usize;
+        let mut epoch_media_ops: Vec<(u64, [u8; 32])> = self
+            .threads
+            .values()
+            .filter(|t| t.op.media.is_some() && t.op.media_epoch == cur_ep)
+            .map(|t| (t.op.created_at_ms, t.thread_id))
+            .collect();
+        epoch_media_ops.sort();
+        if epoch_media_ops.len() > cap {
+            for (_, tid) in epoch_media_ops.into_iter().skip(cap) {
+                self.threads.remove(&tid);
+            }
+        }
+
+        // Deterministic `max_threads` bump-order eviction (like 4chan catalog rotation).
+        let max_t = self.config.max_threads as usize;
+        if self.threads.len() > max_t {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .threads
+                .iter()
+                .map(|(tid, t)| (t.last_bump_ms, *tid))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - max_t;
+            for (_, tid) in order.into_iter().take(evict_n) {
+                self.threads.remove(&tid);
+            }
+        }
+
+        // Cap reports deterministically (keep latest `MAX_REPORTS`).
+        self.reports
+            .retain(|_, r| !self.presidio.removed_threads.contains(&r.thread_id));
+        if self.reports.len() > MAX_REPORTS {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .reports
+                .iter()
+                .map(|(rid, r)| (r.created_at_ms, *rid))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - MAX_REPORTS;
+            for (_, rid) in order.into_iter().take(evict_n) {
+                self.reports.remove(&rid);
+            }
+        }
+    }
+
+    /// Commutative, idempotent merge of two valid board states.
+    pub fn merge(
+        &mut self,
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+        other: &Self,
+    ) -> Result<(), String> {
+        other.validate(owner_founding, salt, fork_of)?;
+        // Higher config_version wins; tiebreak by canonical CBOR hash.
+        if other.config_version > self.config_version
+            || (other.config_version == self.config_version
+                && encode_cbor(&other.config)? < encode_cbor(&self.config)?)
+        {
+            self.config = other.config.clone();
+            self.config_version = other.config_version;
+            self.config_owner_keys = other.config_owner_keys.clone();
+            self.config_signature = other.config_signature.clone();
+        }
+        // Higher presidio epoch wins; tiebreak by (last_heartbeat_ms, last_signer).
+        if (other.presidio.epoch, other.presidio.last_heartbeat_ms, other.presidio.last_signer)
+            > (self.presidio.epoch, self.presidio.last_heartbeat_ms, self.presidio.last_signer)
+        {
+            self.presidio = other.presidio.clone();
+        }
+        self.created_at_ms = self.created_at_ms.min(other.created_at_ms);
+
+        for (tid, ot) in &other.threads {
+            match self.threads.get_mut(tid) {
+                None => {
+                    self.threads.insert(*tid, ot.clone());
+                }
+                Some(cur) => {
+                    cur.reply_count = cur.reply_count.max(ot.reply_count);
+                    cur.media_count = cur.media_count.max(ot.media_count);
+                    cur.last_bump_ms = cur.last_bump_ms.max(ot.last_bump_ms);
+                    cur.locked = cur.locked || ot.locked;
+                    let mut by_id: BTreeMap<[u8; 32], IbPostV1> = BTreeMap::new();
+                    for r in cur.last_replies.iter().chain(ot.last_replies.iter()) {
+                        by_id.entry(r.post_id).or_insert_with(|| r.clone());
+                    }
+                    let mut merged_reps: Vec<IbPostV1> = by_id.into_values().collect();
+                    merged_reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
+                    if merged_reps.len() > MAX_PREVIEW_REPLIES {
+                        let drop_n = merged_reps.len() - MAX_PREVIEW_REPLIES;
+                        merged_reps.drain(0..drop_n);
+                    }
+                    cur.last_replies = merged_reps;
+                }
+            }
+        }
+        for (rid, rep) in &other.reports {
+            self.reports.entry(*rid).or_insert_with(|| rep.clone());
+        }
+        self.enforce_caps();
+        Ok(())
+    }
+}
+
+/// Signed Owner / Safety Mod moderation update for a standalone thread contract.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadModerationStateV1 {
+    pub version: u64,
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_posts: BTreeSet<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<SafetyModDelegationV1>,
+    pub signer_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct ThreadModToSign<'a> {
+    board_instance: [u8; 32],
+    thread_id: [u8; 32],
+    version: u64,
+    locked: bool,
+    removed_posts: &'a BTreeSet<[u8; 32]>,
+}
+
+impl ThreadModerationStateV1 {
+    pub fn sign(
+        board_instance: [u8; 32],
+        thread_id: [u8; 32],
+        version: u64,
+        locked: bool,
+        removed_posts: BTreeSet<[u8; 32]>,
+        delegation: Option<SafetyModDelegationV1>,
+        signer_keys: VerifyingKeySet,
+        signer_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        let to_sign = ThreadModToSign {
+            board_instance,
+            thread_id,
+            version,
+            locked,
+            removed_posts: &removed_posts,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let signature = signer_sk
+            .sign(IB_THREAD_MOD_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("thread mod sign failed: {e:?}"))?;
+        Ok(Self {
+            version,
+            locked,
+            removed_posts,
+            delegation,
+            signer_keys,
+            signature,
+        })
+    }
+
+    pub fn validate(
+        &self,
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        thread_id: [u8; 32],
+    ) -> Result<(), String> {
+        if self.removed_posts.len() > MAX_REMOVED_IDS {
+            return Err("thread removed_posts exceeds cap".to_string());
+        }
+        let signer_id = identity_key_set_id(&self.signer_keys);
+        if signer_id != owner_founding {
+            let del = self
+                .delegation
+                .as_ref()
+                .ok_or_else(|| "non-owner thread moderation requires SafetyModDelegationV1".to_string())?;
+            del.verify_for_owner(&owner_founding, &owner_founding)?;
+            if del.payload.mod_id != signer_id {
+                return Err("thread moderation signer does not match delegation".to_string());
+            }
+        }
+        let to_sign = ThreadModToSign {
+            board_instance,
+            thread_id,
+            version: self.version,
+            locked: self.locked,
+            removed_posts: &self.removed_posts,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.signer_keys
+            .verify_exact(HYBRID_DEFAULT, IB_THREAD_MOD_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid thread moderation signature: {e}"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbThreadStateV1 {
+    pub board_scope: [u8; 32],
+    pub pow_bits_reply: u8,
+    pub pow_bits_media: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<IbPostV1>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replies: BTreeMap<[u8; 32], IbPostV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moderation: Option<ThreadModerationStateV1>,
+}
+
+impl IbThreadStateV1 {
+    pub fn validate(
+        &self,
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        thread_id: [u8; 32],
+    ) -> Result<(), String> {
+        if self.pow_bits_reply > MAX_POW_BITS || self.pow_bits_media > MAX_POW_BITS {
+            return Err("invalid thread PoW bits".to_string());
+        }
+        if let Some(m) = &self.moderation {
+            m.validate(board_instance, owner_founding, thread_id)?;
+        }
+        if let Some(op) = &self.op {
+            if !op.is_op || op.thread_id != thread_id {
+                return Err("invalid thread OP".to_string());
+            }
+            let req = if op.media.is_some() {
+                self.pow_bits_reply.max(self.pow_bits_media)
+            } else {
+                self.pow_bits_reply
+            };
+            op.validate(self.board_scope, req)?;
+        }
+        if self.replies.len() > MAX_REPLIES_PER_THREAD {
+            return Err("thread reply count exceeds cap".to_string());
+        }
+        let removed = self.moderation.as_ref().map(|m| &m.removed_posts);
+        for (pid, rep) in &self.replies {
+            if pid != &rep.post_id || rep.is_op || rep.thread_id != thread_id {
+                return Err("invalid reply in thread state".to_string());
+            }
+            if removed.is_some_and(|set| set.contains(pid)) {
+                return Err("removed reply still present in thread state".to_string());
+            }
+            let req = if rep.media.is_some() {
+                self.pow_bits_reply.max(self.pow_bits_media)
+            } else {
+                self.pow_bits_reply
+            };
+            rep.validate(self.board_scope, req)?;
+        }
+        Ok(())
+    }
+
+    pub fn merge(
+        &mut self,
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        thread_id: [u8; 32],
+        other: &Self,
+    ) -> Result<(), String> {
+        other.validate(board_instance, owner_founding, thread_id)?;
+        if self.op.is_none() && other.op.is_some() {
+            self.op = other.op.clone();
+        }
+        self.pow_bits_reply = self.pow_bits_reply.max(other.pow_bits_reply);
+        self.pow_bits_media = self.pow_bits_media.max(other.pow_bits_media);
+        if let Some(om) = &other.moderation {
+            let take = match &self.moderation {
+                None => true,
+                Some(cm) => om.version > cm.version,
+            };
+            if take {
+                self.moderation = Some(om.clone());
+            }
+        }
+        for (pid, rep) in &other.replies {
+            self.replies.entry(*pid).or_insert_with(|| rep.clone());
+        }
+        if let Some(m) = &self.moderation {
+            self.replies.retain(|pid, _| !m.removed_posts.contains(pid));
+        }
+        if self.replies.len() > MAX_REPLIES_PER_THREAD {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .replies
+                .iter()
+                .map(|(pid, r)| (r.created_at_ms, *pid))
+                .collect();
+            order.sort();
+            for (_, pid) in order.into_iter().skip(MAX_REPLIES_PER_THREAD) {
+                self.replies.remove(&pid);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One entry in the isolated Beta Imageboards directory (`ImageboardParamsV1::BetaDirectory`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbDirectoryEntryV1 {
+    pub board_instance: [u8; 32],
+    pub owner_founding: [u8; 32],
+    pub salt: [u8; 16],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<[u8; 32]>,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nsfw: bool,
+    pub max_threads: u16,
+    pub anonymity_mode: AnonymityMode,
+    pub pow_bits_reply: u8,
+    pub pow_bits_thread: u8,
+    pub canary_window_days: u16,
+    pub presidio_epoch: u64,
+    pub last_heartbeat_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub media_frozen: bool,
+    pub thread_count: u32,
+    pub reply_count: u32,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub pow_nonce: u64,
+    pub owner_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct DirEntryToSign<'a> {
+    board_instance: [u8; 32],
+    owner_founding: [u8; 32],
+    salt: [u8; 16],
+    fork_of: Option<[u8; 32]>,
+    slug: &'a str,
+    title: &'a str,
+    description: &'a str,
+    nsfw: bool,
+    max_threads: u16,
+    anonymity_mode: AnonymityMode,
+    pow_bits_reply: u8,
+    pow_bits_thread: u8,
+    canary_window_days: u16,
+    presidio_epoch: u64,
+    last_heartbeat_ms: u64,
+    media_frozen: bool,
+    thread_count: u32,
+    reply_count: u32,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+}
+
+impl IbDirectoryEntryV1 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_and_mine(
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+        board: &IbBoardStateV1,
+        updated_at_ms: u64,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        let reply_count: u32 = board.threads.values().map(|t| t.reply_count).sum();
+        let to_sign = DirEntryToSign {
+            board_instance,
+            owner_founding,
+            salt,
+            fork_of,
+            slug: &board.config.slug,
+            title: &board.config.title,
+            description: &board.config.description,
+            nsfw: board.config.nsfw,
+            max_threads: board.config.max_threads,
+            anonymity_mode: board.config.anonymity_mode,
+            pow_bits_reply: board.config.pow_bits_reply,
+            pow_bits_thread: board.config.pow_bits_thread,
+            canary_window_days: board.config.canary_window_days,
+            presidio_epoch: board.presidio.epoch,
+            last_heartbeat_ms: board.presidio.last_heartbeat_ms,
+            media_frozen: board.is_media_frozen(),
+            thread_count: board.threads.len() as u32,
+            reply_count,
+            created_at_ms: board.created_at_ms,
+            updated_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let pow_nonce = mine_blake3_pow(IB_DIR_POW_DOMAIN, &board_instance, DIR_LISTING_POW_BITS);
+        let signature = owner_sk
+            .sign(IB_DIR_ENTRY_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("dir entry sign failed: {e:?}"))?;
+        let entry = Self {
+            board_instance,
+            owner_founding,
+            salt,
+            fork_of,
+            slug: board.config.slug.clone(),
+            title: board.config.title.clone(),
+            description: board.config.description.clone(),
+            nsfw: board.config.nsfw,
+            max_threads: board.config.max_threads,
+            anonymity_mode: board.config.anonymity_mode,
+            pow_bits_reply: board.config.pow_bits_reply,
+            pow_bits_thread: board.config.pow_bits_thread,
+            canary_window_days: board.config.canary_window_days,
+            presidio_epoch: board.presidio.epoch,
+            last_heartbeat_ms: board.presidio.last_heartbeat_ms,
+            media_frozen: board.is_media_frozen(),
+            thread_count: board.threads.len() as u32,
+            reply_count,
+            created_at_ms: board.created_at_ms,
+            updated_at_ms,
+            pow_nonce,
+            owner_keys,
+            signature,
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !is_valid_slug(&self.slug) {
+            return Err("invalid directory slug".to_string());
+        }
+        if self.title.trim().is_empty() || self.title.len() > MAX_TITLE_LEN {
+            return Err("invalid directory title".to_string());
+        }
+        if self.description.len() > MAX_DESC_LEN {
+            return Err("directory description too long".to_string());
+        }
+        if identity_key_set_id(&self.owner_keys) != self.owner_founding {
+            return Err("directory entry owner_keys mismatch".to_string());
+        }
+        if !check_blake3_pow(
+            IB_DIR_POW_DOMAIN,
+            &self.board_instance,
+            self.pow_nonce,
+            DIR_LISTING_POW_BITS,
+        ) {
+            return Err("directory entry PoW insufficient".to_string());
+        }
+        let to_sign = DirEntryToSign {
+            board_instance: self.board_instance,
+            owner_founding: self.owner_founding,
+            salt: self.salt,
+            fork_of: self.fork_of,
+            slug: &self.slug,
+            title: &self.title,
+            description: &self.description,
+            nsfw: self.nsfw,
+            max_threads: self.max_threads,
+            anonymity_mode: self.anonymity_mode,
+            pow_bits_reply: self.pow_bits_reply,
+            pow_bits_thread: self.pow_bits_thread,
+            canary_window_days: self.canary_window_days,
+            presidio_epoch: self.presidio_epoch,
+            last_heartbeat_ms: self.last_heartbeat_ms,
+            media_frozen: self.media_frozen,
+            thread_count: self.thread_count,
+            reply_count: self.reply_count,
+            created_at_ms: self.created_at_ms,
+            updated_at_ms: self.updated_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.owner_keys
+            .verify_exact(HYBRID_DEFAULT, IB_DIR_ENTRY_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid directory entry signature: {e}"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct IbDirectoryStateV1 {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entries: BTreeMap<[u8; 32], IbDirectoryEntryV1>,
+}
+
+impl IbDirectoryStateV1 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.entries.len() > MAX_DIR_ENTRIES {
+            return Err("directory entry count exceeds cap".to_string());
+        }
+        for (k, v) in &self.entries {
+            if k != &v.board_instance {
+                return Err("directory key mismatch".to_string());
+            }
+            v.validate()?;
+        }
+        Ok(())
+    }
+
+    pub fn merge(&mut self, other: &Self) -> Result<(), String> {
+        other.validate()?;
+        for (k, v) in &other.entries {
+            match self.entries.get(k) {
+                Some(cur)
+                    if (cur.presidio_epoch, cur.updated_at_ms, cur.reply_count)
+                        >= (v.presidio_epoch, v.updated_at_ms, v.reply_count) => {}
+                _ => {
+                    self.entries.insert(*k, v.clone());
+                }
+            }
+        }
+        if self.entries.len() > MAX_DIR_ENTRIES {
+            let mut order: Vec<(u64, u32, [u8; 32])> = self
+                .entries
+                .iter()
+                .map(|(k, v)| (v.last_heartbeat_ms, v.reply_count, *k))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - MAX_DIR_ENTRIES;
+            for (_, _, k) in order.into_iter().take(evict_n) {
+                self.entries.remove(&k);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageboardStateV1 {
+    BetaDirectory(IbDirectoryStateV1),
+    Board(IbBoardStateV1),
+    Thread(IbThreadStateV1),
+}
+
+impl ImageboardStateV1 {
+    pub fn validate(&self, params: &ImageboardParamsV1) -> Result<(), String> {
+        params.verify()?;
+        match (params, self) {
+            (ImageboardParamsV1::BetaDirectory { .. }, Self::BetaDirectory(d)) => d.validate(),
+            (
+                ImageboardParamsV1::Board {
+                    owner_founding,
+                    salt,
+                    fork_of,
+                    ..
+                },
+                Self::Board(b),
+            ) => b.validate(*owner_founding, *salt, *fork_of),
+            (
+                ImageboardParamsV1::Thread {
+                    board_instance,
+                    owner_founding,
+                    thread_id,
+                    ..
+                },
+                Self::Thread(t),
+            ) => t.validate(*board_instance, *owner_founding, *thread_id),
+            _ => Err("imageboard state variant does not match contract parameters".to_string()),
+        }
+    }
+
+    pub fn merge(&mut self, params: &ImageboardParamsV1, other: &Self) -> Result<(), String> {
+        other.validate(params)?;
+        match (params, self, other) {
+            (
+                ImageboardParamsV1::BetaDirectory { .. },
+                Self::BetaDirectory(a),
+                Self::BetaDirectory(b),
+            ) => a.merge(b),
+            (
+                ImageboardParamsV1::Board {
+                    owner_founding,
+                    salt,
+                    fork_of,
+                    ..
+                },
+                Self::Board(a),
+                Self::Board(b),
+            ) => a.merge(*owner_founding, *salt, *fork_of, b),
+            (
+                ImageboardParamsV1::Thread {
+                    board_instance,
+                    owner_founding,
+                    thread_id,
+                    ..
+                },
+                Self::Thread(a),
+                Self::Thread(b),
+            ) => a.merge(*board_instance, *owner_founding, *thread_id, b),
+            _ => Err("mismatched imageboard state variants on merge".to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_keys(seed: u8) -> (SigningKeySet, VerifyingKeySet, [u8; 32]) {
+        let sk = SigningKeySet::from_seed(&[seed; 32], HYBRID_DEFAULT).unwrap();
+        let vk = sk.verifying_keys();
+        let id = identity_key_set_id(&vk);
+        (sk, vk, id)
+    }
+
+    fn sample_config(max_threads: u16, freeze: u16) -> BoardConfigV1 {
+        BoardConfigV1 {
+            slug: "tech".into(),
+            title: "Technology".into(),
+            description: "P2P & Rust".into(),
+            nsfw: false,
+            max_threads,
+            bump_limit: 300,
+            require_media_for_thread: false,
+            anonymity_mode: AnonymityMode::PerThreadId,
+            pow_bits_reply: 4,
+            pow_bits_thread: 4,
+            pow_bits_media: 4,
+            quarantine_after_media: freeze.saturating_sub(1).max(1),
+            freeze_after_media: freeze,
+            canary_window_days: 14,
+            safety_mod_quorum: 1,
+            safety_mods: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn activity_budget_freeze_and_presidio_epoch_reset() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0x11);
+        let (mod_sk, mod_vk, mod_id) = mk_keys(0x22);
+        let (anon_sk, _, _) = mk_keys(0x33);
+        let salt = [7u8; 16];
+        let mut cfg = sample_config(20, 2);
+        let del = SafetyModDelegationV1::sign(
+            SafetyModDelegationPayloadV1 {
+                board_owner_founding: owner_id,
+                mod_id,
+                quorum_required: 1,
+                issued_epoch: 1,
+                label: "Mod1".into(),
+            },
+            OwnerDelegatorRole::OwnerFounding,
+            owner_vk.clone(),
+            &owner_sk,
+        )
+        .unwrap();
+        cfg.safety_mods.push(del);
+
+        let mut board =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk, &owner_sk).unwrap();
+        let scope = board_scope_id(&owner_id, &salt, None);
+
+        // Add 2 media threads in epoch 1 (hits freeze_after_media = 2)
+        for i in 0u8..2 {
+            let tid = [i + 1; 32];
+            let media = MediaRefV2 {
+                instance: [i + 10; 32],
+                sha256: [i + 20; 32],
+                filename: format!("clip{i}.webm"),
+                mime: "video/webm".into(),
+                width: 640,
+                height: 360,
+                total_bytes: 500_000,
+                sealed: false,
+                nsfw: false,
+            };
+            let op = IbPostV1::sign_and_mine(
+                scope,
+                tid,
+                true,
+                None,
+                format!("Thread {i}"),
+                "body".into(),
+                Some(media),
+                1,
+                false,
+                2_000 + i as u64,
+                4,
+                &anon_sk,
+            )
+            .unwrap();
+            board.threads.insert(
+                tid,
+                IbThreadSummaryV1 {
+                    thread_id: tid,
+                    op,
+                    last_replies: Vec::new(),
+                    reply_count: 0,
+                    media_count: 1,
+                    last_bump_ms: 2_000 + i as u64,
+                    locked: false,
+                },
+            );
+        }
+        assert!(board.is_media_frozen());
+        board.validate(owner_id, salt, None).unwrap();
+
+        // A 3rd media upload in epoch 1 MUST fail validation!
+        let mut over = board.clone();
+        let tid3 = [3u8; 32];
+        let media3 = MediaRefV2 {
+            instance: [30u8; 32],
+            sha256: [40u8; 32],
+            filename: "raid.mp4".into(),
+            mime: "video/mp4".into(),
+            width: 640,
+            height: 360,
+            total_bytes: 900_000,
+            sealed: false,
+            nsfw: false,
+        };
+        let op3 = IbPostV1::sign_and_mine(
+            scope,
+            tid3,
+            true,
+            None,
+            "Raid".into(),
+            "spam".into(),
+            Some(media3),
+            1,
+            false,
+            3_000,
+            4,
+            &anon_sk,
+        )
+        .unwrap();
+        over.threads.insert(
+            tid3,
+            IbThreadSummaryV1 {
+                thread_id: tid3,
+                op: op3,
+                last_replies: Vec::new(),
+                reply_count: 0,
+                media_count: 1,
+                last_bump_ms: 3_000,
+                locked: false,
+            },
+        );
+        assert!(over.validate(owner_id, salt, None).is_err());
+
+        // Delegated Safety Mod removes thread 2, blocks its hash, and advances presidio_epoch -> 2
+        let mut removed_t = BTreeSet::new();
+        removed_t.insert([2u8; 32]);
+        let mut blocked = BTreeSet::new();
+        blocked.insert([21u8; 32]);
+        board.presidio = PresidioStateV1::sign(
+            owner_id,
+            salt,
+            2,
+            5_000,
+            removed_t,
+            BTreeSet::new(),
+            blocked,
+            mod_vk,
+            &mod_sk,
+        )
+        .unwrap();
+        board.enforce_caps();
+        assert!(!board.is_media_frozen());
+        assert_eq!(board.threads.len(), 1);
+        board.validate(owner_id, salt, None).unwrap();
+    }
+
+    #[test]
+    fn board_merge_is_commutative_idempotent_and_enforces_max_threads() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0x11);
+        let (anon_sk, _, _) = mk_keys(0x44);
+        let salt = [9u8; 16];
+        let cfg = sample_config(10, 50);
+        let base = IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk, &owner_sk)
+            .unwrap();
+        let scope = board_scope_id(&owner_id, &salt, None);
+
+        let mut s1 = base.clone();
+        let mut s2 = base;
+        for i in 0u8..8 {
+            let tid = [i + 1; 32];
+            let op = IbPostV1::sign_and_mine(
+                scope,
+                tid,
+                true,
+                None,
+                format!("A{i}"),
+                "text".into(),
+                None,
+                1,
+                false,
+                1000 + i as u64,
+                4,
+                &anon_sk,
+            )
+            .unwrap();
+            s1.threads.insert(
+                tid,
+                IbThreadSummaryV1 {
+                    thread_id: tid,
+                    op,
+                    last_replies: Vec::new(),
+                    reply_count: 0,
+                    media_count: 0,
+                    last_bump_ms: 1000 + i as u64,
+                    locked: false,
+                },
+            );
+        }
+        for i in 8u8..16 {
+            let tid = [i + 1; 32];
+            let op = IbPostV1::sign_and_mine(
+                scope,
+                tid,
+                true,
+                None,
+                format!("B{i}"),
+                "text".into(),
+                None,
+                1,
+                false,
+                1000 + i as u64,
+                4,
+                &anon_sk,
+            )
+            .unwrap();
+            s2.threads.insert(
+                tid,
+                IbThreadSummaryV1 {
+                    thread_id: tid,
+                    op,
+                    last_replies: Vec::new(),
+                    reply_count: 0,
+                    media_count: 0,
+                    last_bump_ms: 1000 + i as u64,
+                    locked: false,
+                },
+            );
+        }
+
+        let mut ab = s1.clone();
+        ab.merge(owner_id, salt, None, &s2).unwrap();
+        let mut ba = s2.clone();
+        ba.merge(owner_id, salt, None, &s1).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab.threads.len(), 10); // Deterministic rotation capped at max_threads = 10
+
+        let snap = ab.clone();
+        ab.merge(owner_id, salt, None, &snap).unwrap();
+        assert_eq!(ab, snap);
+    }
+}

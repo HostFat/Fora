@@ -48,6 +48,8 @@ const TRACKED_CONTRACTS: &[(&str, &str)] = &[
     ("ephemeral", "ui/public/contracts/fora_ephemeral_contract.wasm"),
     ("canary", "ui/public/contracts/fora_canary_contract.wasm"),
     ("mod_overlay", "ui/public/contracts/fora_mod_overlay_contract.wasm"),
+    ("media_v2", "ui/public/contracts/fora_media_v2_contract.wasm"),
+    ("imageboard", "ui/public/contracts/fora_imageboard_contract.wasm"),
 ];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -515,6 +517,20 @@ const WASM_TARGETS: &[WasmTarget] = &[
         wasm_file: "fora_mod_overlay_contract.wasm",
         destinations: &["ui/public/contracts/fora_mod_overlay_contract.wasm"],
         watch_paths: &["mod-overlay-contract", "mod-overlay-core"],
+    },
+    WasmTarget {
+        package: "fora-media-v2-contract",
+        manifest_dir: "media-v2-contract",
+        wasm_file: "fora_media_v2_contract.wasm",
+        destinations: &["ui/public/contracts/fora_media_v2_contract.wasm"],
+        watch_paths: &["media-v2-contract", "media-v2-core"],
+    },
+    WasmTarget {
+        package: "fora-imageboard-contract",
+        manifest_dir: "imageboard-contract",
+        wasm_file: "fora_imageboard_contract.wasm",
+        destinations: &["ui/public/contracts/fora_imageboard_contract.wasm"],
+        watch_paths: &["imageboard-contract", "imageboard-core", "media-v2-core"],
     },
 ];
 

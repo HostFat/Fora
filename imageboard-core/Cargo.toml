@@ -1,0 +1,20 @@
+[package]
+name = "fora-imageboard-core"
+version.workspace = true
+edition.workspace = true
+license = "LGPL-3.0"
+
+[dependencies]
+serde.workspace = true
+ciborium.workspace = true
+blake3.workspace = true
+freenet-crypto.workspace = true
+fora-media-v2-core = { path = "../media-v2-core" }
+getrandom = { version = "0.2.15", optional = true, default-features = false }
+
+[features]
+default = []
+contract-wasm = ["dep:getrandom", "getrandom/custom", "fora-media-v2-core/contract-wasm"]
+
+[dev-dependencies]
+rand.workspace = true

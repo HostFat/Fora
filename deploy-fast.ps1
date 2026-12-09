@@ -313,7 +313,9 @@ if (-not $ImmutableRelease -and $SkipIfUnchanged -and ($Version -le 0 -or $Versi
             'section-contract/src', 'activity-contract/src',
             'moderation-contract/src', 'profile-contract/src',
             'member-contract/src', 'secret-contract/src', 'directory-core/src', 'directory-contract/src',
-            'vault-core/src', 'vault-contract/src'
+            'vault-core/src', 'vault-contract/src',
+            'media-v2-core/src', 'media-v2-contract/src',
+            'imageboard-core/src', 'imageboard-contract/src'
         ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
@@ -336,14 +338,17 @@ if (-not $ImmutableRelease -and $SkipIfUnchanged -and ($Version -le 0 -or $Versi
             'dm-core/Cargo.toml',
             'topic-core/Cargo.toml',
             'directory-core/Cargo.toml',
-            'vault-core/Cargo.toml'
+            'vault-core/Cargo.toml',
+            'media-v2-core/Cargo.toml',
+            'imageboard-core/Cargo.toml'
         )
         foreach ($contractDir in @(
             'fora-contract', 'fora-delegate', 'fora-blob',
             'dm-contract', 'dm-inbox-contract', 'dm-delegate',
             'topic-contract', 'section-contract', 'activity-contract',
             'moderation-contract', 'profile-contract', 'member-contract',
-            'secret-contract', 'directory-contract', 'vault-contract'
+            'secret-contract', 'directory-contract', 'vault-contract',
+            'media-v2-contract', 'imageboard-contract'
         )) {
             $manifestPaths += "$contractDir/Cargo.toml"
             $manifestPaths += "$contractDir/Cargo.lock"
@@ -437,7 +442,9 @@ if (-not $SkipContractBuild) {
         @{ Dest = 'fora_attestation_contract.wasm'; Package = 'fora-attestation-contract'; IsDelegate = $false },
         @{ Dest = 'fora_ephemeral_contract.wasm'; Package = 'fora-ephemeral-contract'; IsDelegate = $false },
         @{ Dest = 'fora_canary_contract.wasm'; Package = 'fora-canary-contract'; IsDelegate = $false },
-        @{ Dest = 'fora_mod_overlay_contract.wasm'; Package = 'fora-mod-overlay-contract'; IsDelegate = $false }
+        @{ Dest = 'fora_mod_overlay_contract.wasm'; Package = 'fora-mod-overlay-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_media_v2_contract.wasm'; Package = 'fora-media-v2-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_imageboard_contract.wasm'; Package = 'fora-imageboard-contract'; IsDelegate = $false }
     )
     $allowedPackages = @()
     foreach ($artifact in $wasmArtifacts) {
@@ -560,7 +567,9 @@ $extContractWasmNames = @(
     'fora_attestation_contract.wasm',
     'fora_ephemeral_contract.wasm',
     'fora_canary_contract.wasm',
-    'fora_mod_overlay_contract.wasm'
+    'fora_mod_overlay_contract.wasm',
+    'fora_media_v2_contract.wasm',
+    'fora_imageboard_contract.wasm'
 )
 $contractsContractId = ''
 $contractsExtContractId = ''

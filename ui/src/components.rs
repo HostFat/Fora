@@ -23,6 +23,7 @@ pub mod file_attachments;
 pub mod fork_modal;
 pub mod icons;
 pub mod identity_guide_modal;
+pub mod imageboard_view;
 pub mod independent_site_modal;
 pub mod invite_click_interceptor;
 pub mod join_screen;

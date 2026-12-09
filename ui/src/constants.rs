@@ -45,12 +45,14 @@ pub enum WasmAsset {
     EphemeralContract,
     CanaryContract,
     ModOverlayContract,
+    MediaV2Contract,
+    ImageboardContract,
     ChatDelegate,
     DmDelegate,
 }
 
 impl WasmAsset {
-    pub const ALL: [WasmAsset; 22] = [
+    pub const ALL: [WasmAsset; 24] = [
         Self::BoardContract,
         Self::BlobContract,
         Self::DmContract,
@@ -71,6 +73,8 @@ impl WasmAsset {
         Self::EphemeralContract,
         Self::CanaryContract,
         Self::ModOverlayContract,
+        Self::MediaV2Contract,
+        Self::ImageboardContract,
         Self::ChatDelegate,
         Self::DmDelegate,
     ];
@@ -97,6 +101,8 @@ impl WasmAsset {
             Self::EphemeralContract => "fora_ephemeral_contract.wasm",
             Self::CanaryContract => "fora_canary_contract.wasm",
             Self::ModOverlayContract => "fora_mod_overlay_contract.wasm",
+            Self::MediaV2Contract => "fora_media_v2_contract.wasm",
+            Self::ImageboardContract => "fora_imageboard_contract.wasm",
             Self::ChatDelegate => "fora_delegate.wasm",
             Self::DmDelegate => "fora_dm_delegate.wasm",
         }
@@ -124,6 +130,8 @@ impl WasmAsset {
             Self::EphemeralContract => EPHEMERAL_CONTRACT_CODE_HASH,
             Self::CanaryContract => CANARY_CONTRACT_CODE_HASH,
             Self::ModOverlayContract => MOD_OVERLAY_CONTRACT_CODE_HASH,
+            Self::MediaV2Contract => MEDIA_V2_CONTRACT_CODE_HASH,
+            Self::ImageboardContract => IMAGEBOARD_CONTRACT_CODE_HASH,
             Self::ChatDelegate => CHAT_DELEGATE_CODE_HASH,
             Self::DmDelegate => DM_DELEGATE_CODE_HASH,
         }
@@ -147,6 +155,8 @@ impl WasmAsset {
                 | Self::EphemeralContract
                 | Self::CanaryContract
                 | Self::ModOverlayContract
+                | Self::MediaV2Contract
+                | Self::ImageboardContract
         )
     }
 

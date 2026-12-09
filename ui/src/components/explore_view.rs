@@ -842,6 +842,19 @@ pub fn ExploreView() -> Element {
                                 }
                                 span { class: "hidden sm:inline", {t("Refresh")} }
                             }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 rounded-full bg-surface hover:bg-surface-hover border border-accent/45 text-xs font-medium text-text transition-colors flex-shrink-0",
+                                title: t("Imageboards (Beta)"),
+                                aria_label: t("Imageboards (Beta)"),
+                                onclick: move |_| {
+                                    navigator().push(crate::components::app::Route::ImageboardsBeta);
+                                },
+                                span { {t("Imageboards")} }
+                                span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none",
+                                    {t("Beta")}
+                                }
+                            }
                         }
 
                         if !all_tags.is_empty() {

@@ -208,6 +208,22 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::media_v2_contract::is_media_v2_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::media_v2_contract::handle_contract_response(
+                        &contract_response,
+                    );
+                    return Ok(flags);
+                }
+                if crate::components::app::imageboard_contract::is_imageboard_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::imageboard_contract::handle_contract_response(
+                        &contract_response,
+                    );
+                    return Ok(flags);
+                }
                 if crate::components::app::vault_contract::is_vault_contract_response(
                     &contract_response,
                 ) {

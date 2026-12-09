@@ -11,6 +11,8 @@ pub mod attestation_contract;
 pub mod ephemeral_contract;
 pub mod canary_contract;
 pub mod mod_overlay_contract;
+pub mod media_v2_contract;
+pub mod imageboard_contract;
 pub mod time_machine;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
@@ -104,6 +106,12 @@ pub enum Route {
     Home,
     #[route("/explore")]
     Explore,
+    #[route("/ib")]
+    ImageboardsBeta,
+    #[route("/ib/:board_id")]
+    ImageboardBoard { board_id: String },
+    #[route("/ib/:board_id/thread/:thread_id")]
+    ImageboardThread { board_id: String, thread_id: String },
     #[route("/feed")]
     Feed,
     #[route("/invite/:invite_code")]
@@ -3467,54 +3475,11 @@ pub fn AppFooter() -> Element {
     }
 }
 
-/// Route component when no board is selected
+/// Route component when no specific board is selected: Explore is the default homepage.
 #[component]
 fn Home() -> Element {
     rsx! {
-        div { class: "flex-1 flex flex-col overflow-y-auto",
-            div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted",
-                div { class: "flex items-center gap-3",
-                    img {
-                        src: crate::util::site_asset_url("fora_logo.svg"),
-                        class: "w-14 h-14 flex-shrink-0",
-                        alt: "",
-                    }
-                    h1 { class: "text-3xl font-semibold text-text", "Fora" }
-                }
-                p { class: "text-sm mt-1 mb-4", {t("Forums on Freenet")} }
-                p { class: "text-xl", {t("Select a forum above or create one")} }
-                p { class: "text-sm mt-2", {t("Topics will appear here")} }
-                div { class: "mt-6 flex flex-wrap items-center justify-center gap-3",
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium transition-colors",
-                        onclick: move |_| {
-                            if let Some(win) = window() {
-                                let _ = win.location().set_hash("/explore");
-                            }
-                        },
-                        crate::components::icons::Ld {
-                            icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
-                            size: 16,
-                        }
-                        span { {t("Explore Public Forums")} }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-sm font-medium transition-colors",
-                        onclick: move |_| {
-                            CREATE_BOARD_MODAL.write().show = true;
-                        },
-                        crate::components::icons::Ld {
-                            icon: dioxus_free_icons::icons::ld_icons::LdPlus,
-                            size: 16,
-                        }
-                        span { {t("Create a Forum")} }
-                    }
-                }
-            }
-            AppFooter {}
-        }
+        crate::components::explore_view::ExploreView {}
     }
 }
 
@@ -3522,6 +3487,27 @@ fn Home() -> Element {
 fn Explore() -> Element {
     rsx! {
         crate::components::explore_view::ExploreView {}
+    }
+}
+
+#[component]
+fn ImageboardsBeta() -> Element {
+    rsx! {
+        crate::components::imageboard_view::ImageboardsBetaView {}
+    }
+}
+
+#[component]
+fn ImageboardBoard(board_id: String) -> Element {
+    rsx! {
+        crate::components::imageboard_view::ImageboardBoardView { board_id }
+    }
+}
+
+#[component]
+fn ImageboardThread(board_id: String, thread_id: String) -> Element {
+    rsx! {
+        crate::components::imageboard_view::ImageboardThreadView { board_id, thread_id }
     }
 }
 

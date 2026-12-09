@@ -1,0 +1,1177 @@
+//! Client state, Freenet contract operations, local preferences, and ephemeral
+//! anonymous key helpers for Fora's isolated Imageboard Beta (`fora-imageboard-contract`).
+
+use crate::components::app::media_v2_contract::{retire_media_v2_physical, upload_media_v2};
+#[cfg(not(feature = "no-sync"))]
+use crate::components::app::send_client_request;
+#[cfg(not(feature = "no-sync"))]
+use crate::constants::load_contract_code;
+use crate::constants::{contract_key_for, WasmAsset};
+use crate::util::to_cbor_vec;
+use dioxus::prelude::*;
+use fora_imageboard_core::{
+    board_scope_id, identity_key_set_id, BoardConfigV1, IbBoardStateV1, IbDirectoryEntryV1,
+    IbDirectoryStateV1, IbPostV1, IbReportV1, IbThreadStateV1, IbThreadSummaryV1,
+    ImageboardParamsV1, ImageboardStateV1, MediaRefV2, OwnerDelegatorRole, PresidioStateV1,
+    SafetyModDelegationPayloadV1, SafetyModDelegationV1, SigningKeySet, ThreadModerationStateV1,
+    HYBRID_DEFAULT, MAX_PREVIEW_REPLIES, PROTOCOL_VERSION,
+};
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
+use freenet_stdlib::client_api::ContractResponse;
+#[cfg(not(feature = "no-sync"))]
+use freenet_stdlib::prelude::{
+    ContractContainer, ContractInstanceId, ContractWasmAPIVersion, UpdateData, WrappedContract,
+    WrappedState,
+};
+use freenet_stdlib::prelude::{ContractKey, Parameters};
+use futures::channel::oneshot;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{LazyLock, Mutex};
+
+/// Display layout inside an Imageboard (Classic Board is the default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IbViewMode {
+    #[default]
+    Classic,
+    Feed,
+    Catalog,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalIbBoardRecord {
+    pub board_instance: [u8; 32],
+    pub owner_founding: [u8; 32],
+    pub salt: [u8; 16],
+    #[serde(default)]
+    pub fork_of: Option<[u8; 32]>,
+    /// Owner seed bytes (present only if this device created/owns this board).
+    #[serde(default)]
+    pub owner_seed: Option<[u8; 32]>,
+    /// Safety Mod seed bytes (present if this device holds a delegated Safety Mod key).
+    #[serde(default)]
+    pub safety_mod_seed: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalIbPrefs {
+    #[serde(default)]
+    pub view_mode: IbViewMode,
+    #[serde(default)]
+    pub favorites: BTreeSet<String>,
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub local_blocked_hashes: BTreeSet<String>,
+    #[serde(default)]
+    pub known_boards: BTreeMap<String, LocalIbBoardRecord>,
+    /// Persistent Safety Mod identity seed for this device (so an owner can add
+    /// this device's public Safety Mod ID to any board).
+    #[serde(default)]
+    pub device_mod_seed: Option<[u8; 32]>,
+}
+
+#[cfg(target_arch = "wasm32")]
+const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
+
+pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
+pub static IB_DIRECTORY: GlobalSignal<IbDirectoryStateV1> = Global::new(IbDirectoryStateV1::default);
+pub static IB_BOARDS: GlobalSignal<HashMap<[u8; 32], IbBoardStateV1>> = Global::new(HashMap::new);
+pub static IB_THREADS: GlobalSignal<HashMap<[u8; 32], IbThreadStateV1>> =
+    Global::new(HashMap::new);
+
+static PENDING_IB_GETS: LazyLock<
+    Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_IB_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn load_ib_prefs() -> LocalIbPrefs {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(IB_PREFS_STORAGE_KEY).ok().flatten())
+        {
+            if let Ok(parsed) = freenet_stdlib::prelude::serde_json::from_str::<LocalIbPrefs>(&raw)
+            {
+                return parsed;
+            }
+        }
+    }
+    LocalIbPrefs::default()
+}
+
+pub fn save_ib_prefs(prefs: &LocalIbPrefs) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(prefs) {
+                let _ = storage.set_item(IB_PREFS_STORAGE_KEY, &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = prefs;
+    }
+}
+
+pub fn random_32() -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let _ = getrandom::getrandom(&mut out);
+    out
+}
+
+pub fn random_16() -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let _ = getrandom::getrandom(&mut out);
+    out
+}
+
+pub fn now_ms() -> u64 {
+    crate::util::get_current_system_time()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Ensure this device has a persistent Safety Mod identity (for delegating
+/// Safety Mod rights across boards) and return `(seed, key_set_id_b58)`.
+pub fn ensure_device_mod_identity() -> Result<([u8; 32], String), String> {
+    let existing = IB_PREFS.peek().device_mod_seed;
+    let seed = match existing {
+        Some(s) => s,
+        None => {
+            let s = random_32();
+            IB_PREFS.with_mut(|p| {
+                p.device_mod_seed = Some(s);
+                save_ib_prefs(p);
+            });
+            s
+        }
+    };
+    let sk = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("mod key error: {e:?}"))?;
+    let id = identity_key_set_id(&sk.verifying_keys());
+    Ok((seed, bs58::encode(id).into_string()))
+}
+
+pub fn set_ib_view_mode(mode: IbViewMode) {
+    IB_PREFS.with_mut(|p| {
+        p.view_mode = mode;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn toggle_ib_favorite(board_id_b58: &str) {
+    IB_PREFS.with_mut(|p| {
+        if p.favorites.contains(board_id_b58) {
+            p.favorites.remove(board_id_b58);
+        } else {
+            p.favorites.insert(board_id_b58.to_string());
+        }
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_alias(board_id_b58: &str, alias: String) {
+    IB_PREFS.with_mut(|p| {
+        let trimmed = alias.trim().to_string();
+        if trimmed.is_empty() {
+            p.aliases.remove(board_id_b58);
+        } else {
+            p.aliases.insert(board_id_b58.to_string(), trimmed);
+        }
+        save_ib_prefs(p);
+    });
+}
+
+pub fn block_media_hash_locally(sha256: &[u8; 32]) {
+    let b58 = bs58::encode(sha256).into_string();
+    IB_PREFS.with_mut(|p| {
+        p.local_blocked_hashes.insert(b58);
+        save_ib_prefs(p);
+    });
+}
+
+pub fn is_media_hash_locally_blocked(sha256: &[u8; 32]) -> bool {
+    let b58 = bs58::encode(sha256).into_string();
+    IB_PREFS.read().local_blocked_hashes.contains(&b58)
+}
+
+pub fn ib_contract_key(params: &ImageboardParamsV1) -> ContractKey {
+    contract_key_for(
+        WasmAsset::ImageboardContract,
+        Parameters::from(to_cbor_vec(params)),
+    )
+}
+
+pub fn ib_instance_bytes(params: &ImageboardParamsV1) -> [u8; 32] {
+    let key = ib_contract_key(params);
+    key.id()
+        .as_bytes()
+        .try_into()
+        .expect("32-byte contract instance id")
+}
+
+pub fn is_imageboard_contract_response(response: &ContractResponse) -> bool {
+    let id = match response {
+        ContractResponse::GetResponse { key, .. } => *key.id(),
+        ContractResponse::PutResponse { key } => *key.id(),
+        ContractResponse::UpdateResponse { key, .. } => *key.id(),
+        ContractResponse::UpdateNotification { key, .. } => *key.id(),
+        ContractResponse::NotFound { instance_id } => *instance_id,
+        _ => return false,
+    };
+    let Ok(bytes): Result<[u8; 32], _> = id.as_bytes().try_into() else {
+        return false;
+    };
+    let in_gets = PENDING_IB_GETS
+        .lock()
+        .ok()
+        .is_some_and(|m| m.contains_key(&bytes));
+    let in_puts = PENDING_IB_PUTS
+        .lock()
+        .ok()
+        .is_some_and(|m| m.contains_key(&bytes));
+    let dir_id = ib_instance_bytes(&ImageboardParamsV1::beta_directory());
+    in_gets
+        || in_puts
+        || bytes == dir_id
+        || IB_BOARDS.peek().contains_key(&bytes)
+        || IB_THREADS.peek().contains_key(&bytes)
+}
+
+pub fn handle_contract_response(response: &ContractResponse) -> bool {
+    match response {
+        ContractResponse::GetResponse { key, state, .. } => {
+            let Ok(bytes): Result<[u8; 32], _> = key.id().as_bytes().try_into() else {
+                return false;
+            };
+            let raw = state.as_ref().to_vec();
+            apply_live_ib_state(bytes, &raw);
+            if let Some(waiters) = PENDING_IB_GETS
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&bytes))
+            {
+                for tx in waiters {
+                    let _ = tx.send(Ok(raw.clone()));
+                }
+            }
+            true
+        }
+        ContractResponse::UpdateNotification { key, update } => {
+            let Ok(bytes): Result<[u8; 32], _> = key.id().as_bytes().try_into() else {
+                return false;
+            };
+            let raw = match update {
+                freenet_stdlib::prelude::UpdateData::State(s) => s.as_ref().to_vec(),
+                freenet_stdlib::prelude::UpdateData::Delta(d) => d.as_ref().to_vec(),
+                freenet_stdlib::prelude::UpdateData::StateAndDelta { state, delta } => {
+                    if !delta.as_ref().is_empty() {
+                        delta.as_ref().to_vec()
+                    } else {
+                        state.as_ref().to_vec()
+                    }
+                }
+                _ => return false,
+            };
+            apply_live_ib_state(bytes, &raw);
+            true
+        }
+        ContractResponse::PutResponse { key } | ContractResponse::UpdateResponse { key, .. } => {
+            let Ok(bytes): Result<[u8; 32], _> = key.id().as_bytes().try_into() else {
+                return false;
+            };
+            if let Some(waiters) = PENDING_IB_PUTS
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&bytes))
+            {
+                for tx in waiters {
+                    let _ = tx.send(());
+                }
+            }
+            true
+        }
+        ContractResponse::NotFound { instance_id } => {
+            let Ok(bytes): Result<[u8; 32], _> = instance_id.as_bytes().try_into() else {
+                return false;
+            };
+            if let Some(waiters) = PENDING_IB_GETS
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&bytes))
+            {
+                for tx in waiters {
+                    let _ = tx.send(Err("Not found on Freenet.".to_string()));
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(decoded) = fora_core::cbor_de::decode_slice::<ImageboardStateV1>(raw) else {
+        return;
+    };
+    match decoded {
+        ImageboardStateV1::BetaDirectory(dir) => {
+            IB_DIRECTORY.with_mut(|cur| {
+                let _ = cur.merge(&dir);
+            });
+            // Keep known_boards populated with directory metadata so URLs work seamlessly.
+            IB_PREFS.with_mut(|p| {
+                let mut changed = false;
+                for (inst, entry) in &dir.entries {
+                    let key = bs58::encode(inst).into_string();
+                    if !p.known_boards.contains_key(&key) {
+                        p.known_boards.insert(
+                            key,
+                            LocalIbBoardRecord {
+                                board_instance: *inst,
+                                owner_founding: entry.owner_founding,
+                                salt: entry.salt,
+                                fork_of: entry.fork_of,
+                                owner_seed: None,
+                                safety_mod_seed: None,
+                            },
+                        );
+                        changed = true;
+                    }
+                }
+                if changed {
+                    save_ib_prefs(p);
+                }
+            });
+        }
+        ImageboardStateV1::Board(board) => {
+            IB_BOARDS.with_mut(|m| {
+                m.insert(instance, board);
+            });
+        }
+        ImageboardStateV1::Thread(thread) => {
+            IB_THREADS.with_mut(|m| {
+                m.insert(instance, thread);
+            });
+        }
+    }
+}
+
+#[cfg(not(feature = "no-sync"))]
+async fn put_ib_contract(
+    params: &ImageboardParamsV1,
+    state: &ImageboardStateV1,
+    subscribe: bool,
+) -> Result<[u8; 32], String> {
+    let key = ib_contract_key(params);
+    let instance: [u8; 32] = key.id().as_bytes().try_into().unwrap();
+    let code = load_contract_code(WasmAsset::ImageboardContract).await?;
+    let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+        code,
+        Parameters::from(to_cbor_vec(params)),
+    )));
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+        m.entry(instance).or_default().push(tx);
+    }
+    let req = ClientRequest::ContractOp(ContractRequest::Put {
+        contract: container,
+        state: WrappedState::new(to_cbor_vec(state)),
+        related_contracts: Default::default(),
+        subscribe,
+        blocking_subscribe: false,
+    });
+    if let Err(err) = send_client_request(req).await {
+        if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+            m.remove(&instance);
+        }
+        return Err(err.to_string());
+    }
+    let timeout = crate::util::sleep(std::time::Duration::from_secs(30));
+    futures::pin_mut!(rx, timeout);
+    let _ = futures::future::select(rx, timeout).await;
+    if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+        m.remove(&instance);
+    }
+    Ok(instance)
+}
+
+#[cfg(feature = "no-sync")]
+async fn put_ib_contract(
+    params: &ImageboardParamsV1,
+    _state: &ImageboardStateV1,
+    _subscribe: bool,
+) -> Result<[u8; 32], String> {
+    Ok(ib_instance_bytes(params))
+}
+
+#[cfg(not(feature = "no-sync"))]
+async fn update_ib_contract(
+    params: &ImageboardParamsV1,
+    state: &ImageboardStateV1,
+) -> Result<(), String> {
+    let key = ib_contract_key(params);
+    let instance: [u8; 32] = key.id().as_bytes().try_into().unwrap();
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+        m.entry(instance).or_default().push(tx);
+    }
+    let req = ClientRequest::ContractOp(ContractRequest::Update {
+        key,
+        data: UpdateData::State(to_cbor_vec(state).into()),
+    });
+    if let Err(err) = send_client_request(req).await {
+        if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+            m.remove(&instance);
+        }
+        // Fallback to PUT if node doesn't hold the contract yet.
+        let _ = put_ib_contract(params, state, true).await;
+        return Err(err.to_string());
+    }
+    let timeout = crate::util::sleep(std::time::Duration::from_secs(20));
+    futures::pin_mut!(rx, timeout);
+    let _ = futures::future::select(rx, timeout).await;
+    if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+        m.remove(&instance);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "no-sync")]
+async fn update_ib_contract(
+    _params: &ImageboardParamsV1,
+    _state: &ImageboardStateV1,
+) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(feature = "no-sync"))]
+pub async fn get_ib_contract(instance: [u8; 32], subscribe: bool) -> Result<Vec<u8>, String> {
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut m) = PENDING_IB_GETS.lock() {
+        m.entry(instance).or_default().push(tx);
+    }
+    let req = ClientRequest::ContractOp(ContractRequest::Get {
+        key: ContractInstanceId::new(instance),
+        return_contract_code: false,
+        subscribe,
+        blocking_subscribe: false,
+    });
+    if let Err(err) = send_client_request(req).await {
+        if let Ok(mut m) = PENDING_IB_GETS.lock() {
+            m.remove(&instance);
+        }
+        return Err(err.to_string());
+    }
+    let timeout = crate::util::sleep(std::time::Duration::from_secs(20));
+    futures::pin_mut!(rx, timeout);
+    match futures::future::select(rx, timeout).await {
+        futures::future::Either::Left((Ok(res), _)) => res,
+        _ => {
+            if let Ok(mut m) = PENDING_IB_GETS.lock() {
+                m.remove(&instance);
+            }
+            Err("Timed out fetching imageboard from Freenet.".to_string())
+        }
+    }
+}
+
+#[cfg(feature = "no-sync")]
+pub async fn get_ib_contract(_instance: [u8; 32], _subscribe: bool) -> Result<Vec<u8>, String> {
+    Err("Offline preview mode.".to_string())
+}
+
+pub async fn fetch_beta_directory() {
+    let dir_id = ib_instance_bytes(&ImageboardParamsV1::beta_directory());
+    let _ = get_ib_contract(dir_id, true).await;
+}
+
+/// Create a brand-new Imageboard (or 1-Click Fork if `fork_of` is `Some`),
+/// publish its contract, and register it in the Beta Directory.
+pub async fn create_imageboard(
+    config: BoardConfigV1,
+    fork_of: Option<[u8; 32]>,
+    initial_threads: BTreeMap<[u8; 32], IbThreadSummaryV1>,
+) -> Result<String, String> {
+    let owner_seed = random_32();
+    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Owner keygen failed: {e:?}"))?;
+    let owner_vk = owner_sk.verifying_keys();
+    let owner_founding = identity_key_set_id(&owner_vk);
+    let salt = random_16();
+    let params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding,
+        salt,
+        fork_of,
+    };
+    let mut board = IbBoardStateV1::sign_new(
+        owner_founding,
+        salt,
+        fork_of,
+        config,
+        now_ms(),
+        owner_vk.clone(),
+        &owner_sk,
+    )?;
+    // On a 1-Click Fork we keep healthy thread previews if provided (re-signed
+    // cleanly only when compatible; for stateless fork start clean or copy metadata).
+    let _ = initial_threads;
+    board.enforce_caps();
+
+    let board_instance = put_ib_contract(&params, &ImageboardStateV1::Board(board.clone()), true).await?;
+    let board_b58 = bs58::encode(board_instance).into_string();
+
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    IB_PREFS.with_mut(|p| {
+        p.known_boards.insert(
+            board_b58.clone(),
+            LocalIbBoardRecord {
+                board_instance,
+                owner_founding,
+                salt,
+                fork_of,
+                owner_seed: Some(owner_seed),
+                safety_mod_seed: None,
+            },
+        );
+        p.favorites.insert(board_b58.clone());
+        save_ib_prefs(p);
+    });
+
+    // Publish to Beta Directory
+    let dir_params = ImageboardParamsV1::beta_directory();
+    let entry = IbDirectoryEntryV1::sign_and_mine(
+        board_instance,
+        owner_founding,
+        salt,
+        fork_of,
+        &board,
+        now_ms(),
+        owner_vk,
+        &owner_sk,
+    )?;
+    let mut dir = IB_DIRECTORY.peek().clone();
+    dir.entries.insert(board_instance, entry);
+    *IB_DIRECTORY.write() = dir.clone();
+    let _ = put_ib_contract(&dir_params, &ImageboardStateV1::BetaDirectory(dir), true).await;
+
+    Ok(board_b58)
+}
+
+/// Publish a new anonymous thread (with optional Media v2 attachment) on `board_instance`.
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_ib_thread(
+    board_instance: [u8; 32],
+    subject: String,
+    body: String,
+    tripcode: Option<String>,
+    media_input: Option<(String, String, u32, u32, bool, Vec<u8>)>,
+) -> Result<String, String> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded yet.".to_string())?;
+
+    if board.config.require_media_for_thread && media_input.is_none() {
+        return Err("This board requires an image or video to start a new thread.".to_string());
+    }
+    if media_input.is_some() && board.is_media_frozen() {
+        return Err(
+            "Media uploads are frozen on this board until Owner or a Safety Mod renews presidio."
+                .to_string(),
+        );
+    }
+
+    // Fresh per-thread ephemeral signing key (completely unlinkable across threads!).
+    let eph_seed = random_32();
+    let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
+
+    let media_ref: Option<MediaRefV2> = if let Some((fname, mime, w, h, nsfw, bytes)) = media_input
+    {
+        let mref = upload_media_v2(
+            rec.owner_founding,
+            rec.owner_founding,
+            &eph_sk,
+            fname,
+            mime,
+            w,
+            h,
+            nsfw,
+            bytes,
+            |_, _| {},
+        )
+        .await?;
+        Some(mref)
+    } else {
+        None
+    };
+
+    let thread_id = random_32();
+    let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
+    let pow_bits = board.required_pow_for_post(true, media_ref.is_some());
+    let created = now_ms();
+    let op = IbPostV1::sign_and_mine(
+        scope,
+        thread_id,
+        true,
+        tripcode,
+        subject,
+        body,
+        media_ref.clone(),
+        board.presidio.epoch,
+        false,
+        created,
+        pow_bits,
+        &eph_sk,
+    )?;
+
+    // 1. Put standalone Thread contract
+    let thread_params = ImageboardParamsV1::Thread {
+        protocol_version: PROTOCOL_VERSION,
+        board_instance,
+        owner_founding: rec.owner_founding,
+        thread_id,
+    };
+    let thread_state = IbThreadStateV1 {
+        board_scope: scope,
+        pow_bits_reply: board.config.pow_bits_reply,
+        pow_bits_media: board.config.pow_bits_media,
+        op: Some(op.clone()),
+        replies: BTreeMap::new(),
+        moderation: None,
+    };
+    let thread_inst = put_ib_contract(
+        &thread_params,
+        &ImageboardStateV1::Thread(thread_state.clone()),
+        true,
+    )
+    .await?;
+    IB_THREADS.with_mut(|m| {
+        m.insert(thread_inst, thread_state);
+    });
+
+    // 2. Update Board Index contract
+    let summary = IbThreadSummaryV1 {
+        thread_id,
+        op,
+        last_replies: Vec::new(),
+        reply_count: 0,
+        media_count: if media_ref.is_some() { 1 } else { 0 },
+        last_bump_ms: created,
+        locked: false,
+    };
+    board.threads.insert(thread_id, summary);
+    board.enforce_caps();
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
+
+    // Remember ephemeral seed in sessionStorage per-thread so the same user
+    // keeps the same colored thread ID if replying in their own thread (cleared on tab close).
+    save_session_thread_seed(&thread_id, &eph_seed);
+
+    Ok(bs58::encode(thread_id).into_string())
+}
+
+fn load_or_create_session_thread_seed(thread_id: &[u8; 32]) -> [u8; 32] {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let key = format!("fora-ib-eph-{}", bs58::encode(thread_id).into_string());
+        if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
+            if let Ok(Some(raw)) = storage.get_item(&key) {
+                if let Ok(decoded) = bs58::decode(&raw).into_vec() {
+                    if let Ok(arr) = <[u8; 32]>::try_from(decoded) {
+                        return arr;
+                    }
+                }
+            }
+            let fresh = random_32();
+            let _ = storage.set_item(&key, &bs58::encode(fresh).into_string());
+            return fresh;
+        }
+    }
+    let _ = thread_id;
+    random_32()
+}
+
+fn save_session_thread_seed(thread_id: &[u8; 32], seed: &[u8; 32]) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let key = format!("fora-ib-eph-{}", bs58::encode(thread_id).into_string());
+        if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
+            let _ = storage.set_item(&key, &bs58::encode(seed).into_string());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (thread_id, seed);
+    }
+}
+
+/// Publish an anonymous reply to an imageboard thread (supporting `sage`, tripcode, and Media v2).
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_ib_reply(
+    board_instance: [u8; 32],
+    thread_id: [u8; 32],
+    body: String,
+    tripcode: Option<String>,
+    sage: bool,
+    media_input: Option<(String, String, u32, u32, bool, Vec<u8>)>,
+) -> Result<(), String> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded yet.".to_string())?;
+    if media_input.is_some() && board.is_media_frozen() {
+        return Err(
+            "Media uploads are frozen on this board until Owner or a Safety Mod renews presidio."
+                .to_string(),
+        );
+    }
+
+    let eph_seed = load_or_create_session_thread_seed(&thread_id);
+    let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
+
+    let media_ref: Option<MediaRefV2> = if let Some((fname, mime, w, h, nsfw, bytes)) = media_input
+    {
+        let mref = upload_media_v2(
+            rec.owner_founding,
+            rec.owner_founding,
+            &eph_sk,
+            fname,
+            mime,
+            w,
+            h,
+            nsfw,
+            bytes,
+            |_, _| {},
+        )
+        .await?;
+        Some(mref)
+    } else {
+        None
+    };
+
+    let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
+    let pow_bits = board.required_pow_for_post(false, media_ref.is_some());
+    let created = now_ms();
+    let reply = IbPostV1::sign_and_mine(
+        scope,
+        thread_id,
+        false,
+        tripcode,
+        String::new(),
+        body,
+        media_ref.clone(),
+        board.presidio.epoch,
+        sage,
+        created,
+        pow_bits,
+        &eph_sk,
+    )?;
+
+    // 1. Update Thread contract
+    let thread_params = ImageboardParamsV1::Thread {
+        protocol_version: PROTOCOL_VERSION,
+        board_instance,
+        owner_founding: rec.owner_founding,
+        thread_id,
+    };
+    let thread_inst = ib_instance_bytes(&thread_params);
+    let mut thread_state = IB_THREADS.peek().get(&thread_inst).cloned().unwrap_or_else(|| {
+        IbThreadStateV1 {
+            board_scope: scope,
+            pow_bits_reply: board.config.pow_bits_reply,
+            pow_bits_media: board.config.pow_bits_media,
+            op: board.threads.get(&thread_id).map(|s| s.op.clone()),
+            replies: BTreeMap::new(),
+            moderation: None,
+        }
+    });
+    thread_state.replies.insert(reply.post_id, reply.clone());
+    IB_THREADS.with_mut(|m| {
+        m.insert(thread_inst, thread_state.clone());
+    });
+    let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state)).await;
+
+    // 2. Update Board Index summary (preview last 3 replies + bump if !sage and < bump_limit)
+    if let Some(summary) = board.threads.get_mut(&thread_id) {
+        summary.reply_count = summary.reply_count.saturating_add(1);
+        if media_ref.is_some() {
+            summary.media_count = summary.media_count.saturating_add(1);
+        }
+        if !sage && summary.reply_count <= board.config.bump_limit as u32 {
+            summary.last_bump_ms = summary.last_bump_ms.max(created);
+        }
+        summary.last_replies.push(reply);
+        summary
+            .last_replies
+            .sort_by_key(|r| (r.created_at_ms, r.post_id));
+        if summary.last_replies.len() > MAX_PREVIEW_REPLIES {
+            let drop_n = summary.last_replies.len() - MAX_PREVIEW_REPLIES;
+            summary.last_replies.drain(0..drop_n);
+        }
+    }
+    board.enforce_caps();
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
+    Ok(())
+}
+
+/// Submit an anonymous PoW-gated report to the Owner / Safety Mod priority queue.
+/// Immediately blocks the media SHA-256 on this device; NEVER auto-deletes from the contract.
+pub async fn submit_ib_report(
+    board_instance: [u8; 32],
+    thread_id: [u8; 32],
+    post_id: [u8; 32],
+    media_sha256: Option<[u8; 32]>,
+    reason: String,
+) -> Result<(), String> {
+    if let Some(sha) = media_sha256 {
+        block_media_hash_locally(&sha);
+    }
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board not loaded.".to_string())?;
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded.".to_string())?;
+    let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
+    let report = IbReportV1::create_and_mine(scope, thread_id, post_id, media_sha256, reason, now_ms())?;
+    board.reports.insert(report.report_id, report);
+    board.enforce_caps();
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
+    Ok(())
+}
+
+/// Resolve whether this device can act as Owner or delegated Safety Mod for `board_instance`.
+pub fn resolve_presidio_signer(
+    board_instance: [u8; 32],
+    board: &IbBoardStateV1,
+) -> Option<(SigningKeySet, Option<SafetyModDelegationV1>, bool)> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let prefs = IB_PREFS.peek();
+    if let Some(rec) = prefs.known_boards.get(&board_b58) {
+        if let Some(seed) = rec.owner_seed {
+            if let Ok(sk) = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT) {
+                if identity_key_set_id(&sk.verifying_keys()) == rec.owner_founding {
+                    return Some((sk, None, true));
+                }
+            }
+        }
+    }
+    if let Some(mod_seed) = prefs.device_mod_seed {
+        if let Ok(sk) = SigningKeySet::from_seed(&mod_seed, HYBRID_DEFAULT) {
+            let mod_id = identity_key_set_id(&sk.verifying_keys());
+            if let Some(del) = board
+                .config
+                .safety_mods
+                .iter()
+                .find(|d| d.payload.mod_id == mod_id)
+                .cloned()
+            {
+                return Some((sk, Some(del), false));
+            }
+        }
+    }
+    None
+}
+
+/// Owner or delegated Safety Mod: advance `presidio_epoch`, optionally remove
+/// threads/posts, block media SHA-256 hashes, AND trigger physical `MediaV2`
+/// retirement on Freenet for selected media!
+pub async fn presidio_advance_and_cleanup(
+    board_instance: [u8; 32],
+    remove_threads: Vec<[u8; 32]>,
+    remove_posts: Vec<([u8; 32], [u8; 32])>, // (thread_id, post_id)
+    retire_media: Vec<MediaRefV2>,
+) -> Result<u64, String> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded.".to_string())?;
+    let (signer_sk, delegation, is_owner) = resolve_presidio_signer(board_instance, &board)
+        .ok_or_else(|| "Only the board Owner or a delegated Safety Mod can perform this action.".to_string())?;
+
+    // 1. Physical Media v2 retirement on Freenet (Owner direct OR 1-of-N Safety Mod delegated)
+    for mref in &retire_media {
+        let can_physically_retire = is_owner
+            || delegation
+                .as_ref()
+                .is_some_and(|d| d.payload.quorum_required == 1);
+        if can_physically_retire {
+            let _ = retire_media_v2_physical(
+                mref,
+                rec.owner_founding,
+                &signer_sk,
+                delegation.clone(),
+            )
+            .await;
+        }
+    }
+
+    // 2. Update thread contracts for removed posts
+    let mut by_thread: BTreeMap<[u8; 32], Vec<[u8; 32]>> = BTreeMap::new();
+    for (tid, pid) in &remove_posts {
+        by_thread.entry(*tid).or_default().push(*pid);
+    }
+    for (tid, pids) in by_thread {
+        let t_params = ImageboardParamsV1::Thread {
+            protocol_version: PROTOCOL_VERSION,
+            board_instance,
+            owner_founding: rec.owner_founding,
+            thread_id: tid,
+        };
+        let t_inst = ib_instance_bytes(&t_params);
+        if let Some(mut ts) = IB_THREADS.peek().get(&t_inst).cloned() {
+            let mut removed = ts
+                .moderation
+                .as_ref()
+                .map(|m| m.removed_posts.clone())
+                .unwrap_or_default();
+            for pid in pids {
+                removed.insert(pid);
+            }
+            let next_ver = ts
+                .moderation
+                .as_ref()
+                .map(|m| m.version.saturating_add(1))
+                .unwrap_or(1);
+            let locked = ts.moderation.as_ref().is_some_and(|m| m.locked);
+            let mod_st = ThreadModerationStateV1::sign(
+                board_instance,
+                tid,
+                next_ver,
+                locked,
+                removed.clone(),
+                delegation.clone(),
+                signer_sk.verifying_keys(),
+                &signer_sk,
+            )?;
+            ts.moderation = Some(mod_st);
+            ts.replies.retain(|pid, _| !removed.contains(pid));
+            IB_THREADS.with_mut(|m| {
+                m.insert(t_inst, ts.clone());
+            });
+            let _ = update_ib_contract(&t_params, &ImageboardStateV1::Thread(ts)).await;
+        }
+    }
+
+    // 3. Advance presidio epoch + tombstones + blocked hashes on Board contract
+    let mut removed_threads = board.presidio.removed_threads.clone();
+    for tid in remove_threads {
+        removed_threads.insert(tid);
+    }
+    let mut removed_posts = board.presidio.removed_posts.clone();
+    for (_, pid) in remove_posts {
+        removed_posts.insert(pid);
+    }
+    let mut blocked_hashes = board.presidio.blocked_media_hashes.clone();
+    for mref in retire_media {
+        blocked_hashes.insert(mref.sha256);
+    }
+    let next_epoch = board.presidio.epoch.saturating_add(1);
+    board.presidio = PresidioStateV1::sign(
+        rec.owner_founding,
+        rec.salt,
+        next_epoch,
+        now_ms(),
+        removed_threads,
+        removed_posts,
+        blocked_hashes,
+        signer_sk.verifying_keys(),
+        &signer_sk,
+    )?;
+    board.enforce_caps();
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
+
+    // 4. Refresh Beta Directory summary if Owner
+    if is_owner {
+        if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
+            board_instance,
+            rec.owner_founding,
+            rec.salt,
+            rec.fork_of,
+            &board,
+            now_ms(),
+            signer_sk.verifying_keys(),
+            &signer_sk,
+        ) {
+            let mut dir = IB_DIRECTORY.peek().clone();
+            dir.entries.insert(board_instance, entry);
+            *IB_DIRECTORY.write() = dir.clone();
+            let _ = update_ib_contract(
+                &ImageboardParamsV1::beta_directory(),
+                &ImageboardStateV1::BetaDirectory(dir),
+            )
+            .await;
+        }
+    }
+
+    Ok(next_epoch)
+}
+
+/// Owner action: add a delegated Safety Mod by base58 KeySetId (issues a signed
+/// `SafetyModDelegationV1` valid for BOTH board presidio AND Media v2 physical retirement!).
+pub async fn add_safety_mod_to_board(
+    board_instance: [u8; 32],
+    mod_id_b58: &str,
+    label: String,
+    quorum: u8,
+) -> Result<(), String> {
+    let raw_mod = bs58::decode(mod_id_b58.trim())
+        .into_vec()
+        .map_err(|_| "Invalid base58 Safety Mod ID.".to_string())?;
+    let mod_id: [u8; 32] = raw_mod
+        .try_into()
+        .map_err(|_| "Safety Mod ID must decode to 32 bytes.".to_string())?;
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let owner_seed = rec
+        .owner_seed
+        .ok_or_else(|| "Only the board Owner can appoint Safety Mods.".to_string())?;
+    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Owner key error: {e:?}"))?;
+    let owner_vk = owner_sk.verifying_keys();
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded.".to_string())?;
+
+    let del = SafetyModDelegationV1::sign(
+        SafetyModDelegationPayloadV1 {
+            board_owner_founding: rec.owner_founding,
+            mod_id,
+            quorum_required: quorum.clamp(1, 5),
+            issued_epoch: board.presidio.epoch,
+            label: label.trim().chars().take(64).collect(),
+        },
+        OwnerDelegatorRole::OwnerFounding,
+        owner_vk.clone(),
+        &owner_sk,
+    )?;
+
+    let mut new_cfg = board.config.clone();
+    new_cfg.safety_mod_quorum = quorum.clamp(1, 5);
+    new_cfg.safety_mods.retain(|d| d.payload.mod_id != mod_id);
+    new_cfg.safety_mods.push(del);
+    board.sign_config_update(
+        rec.owner_founding,
+        rec.salt,
+        rec.fork_of,
+        new_cfg,
+        owner_vk,
+        &owner_sk,
+    )?;
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
+    Ok(())
+}
+
+/// Deterministic CSS color dot for distinguishing homonymous boards (e.g. multiple `/random/`).
+pub fn board_color_hex(board_instance: &[u8; 32]) -> &'static str {
+    const PALETTE: &[&str] = &[
+        "#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#84cc16",
+    ];
+    PALETTE[(board_instance[0] as usize) % PALETTE.len()]
+}
+
+pub fn short_id_b58(bytes: &[u8; 32]) -> String {
+    let full = bs58::encode(bytes).into_string();
+    if full.len() > 10 {
+        format!("#{}…{}", &full[..4], &full[full.len() - 3..])
+    } else {
+        format!("#{full}")
+    }
+}

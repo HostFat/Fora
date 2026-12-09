@@ -13,6 +13,8 @@ members = [
     "ephemeral-core",
     "canary-core",
     "mod-overlay-core",
+    "media-v2-core",
+    "imageboard-core",
     "ui",
 ]
 exclude = [
@@ -38,6 +40,8 @@ exclude = [
     "ephemeral-contract",
     "canary-contract",
     "mod-overlay-contract",
+    "media-v2-contract",
+    "imageboard-contract",
     "tools/wasm-tool",
     "tools/fora-cli",
 ]
@@ -83,6 +87,8 @@ fora-attestation-core = { path = "attestation-core", package = "fora-attestation
 fora-ephemeral-core = { path = "ephemeral-core", package = "fora-ephemeral-core" }
 fora-canary-core = { path = "canary-core", package = "fora-canary-core" }
 fora-mod-overlay-core = { path = "mod-overlay-core", package = "fora-mod-overlay-core" }
+fora-media-v2-core = { path = "media-v2-core", package = "fora-media-v2-core" }
+fora-imageboard-core = { path = "imageboard-core", package = "fora-imageboard-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

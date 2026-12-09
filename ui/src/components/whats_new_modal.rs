@@ -111,6 +111,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Expanded safe raster image formats: added JPEG XL (JXL), BMP, and ICO client-side conversion to WebP alongside PNG/APNG, JPEG, WebP (static & animated), GIF, AVIF, and HEIC/HEIF.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 912,
+        items: &[
+            "Explore is now Fora's default homepage (direct forum links and dedicated independent forum sites still open straight to their forum).",
+            "New Imageboards (Beta) accessible from the discreet pill in Explore: owner-run anonymous boards (Classic Board view by default, plus Feed & Catalog), >>quote hover previews, backlinks, greentext, sage, homonym disambiguation, and 1-Click Fork.",
+            "Shared Media v2 contract & Presidio Epochs: unified images + WebM/MP4/OGV/MOV up to 20 MiB, Activity-Budget Freeze & auto-quarantine against unattended raids, and Owner-delegated Safety Mods able to physically retire illegal media.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

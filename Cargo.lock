@@ -1676,6 +1676,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-imageboard-core"
+version = "0.1.3"
+dependencies = [
+ "blake3",
+ "ciborium",
+ "fora-media-v2-core",
+ "freenet-crypto",
+ "getrandom 0.2.17",
+ "rand 0.8.8",
+ "serde",
+]
+
+[[package]]
+name = "fora-media-v2-core"
+version = "0.1.3"
+dependencies = [
+ "ciborium",
+ "freenet-crypto",
+ "getrandom 0.2.17",
+ "rand 0.8.8",
+ "serde",
+ "serde_bytes",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "fora-mod-overlay-core"
 version = "0.1.3"
 dependencies = [
@@ -1741,6 +1767,8 @@ dependencies = [
  "fora-ephemeral-core",
  "fora-file-core",
  "fora-fork-core",
+ "fora-imageboard-core",
+ "fora-media-v2-core",
  "fora-mod-overlay-core",
  "fora-topic-core",
  "fora-topic-meta-core",

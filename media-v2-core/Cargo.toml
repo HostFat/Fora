@@ -1,0 +1,20 @@
+[package]
+name = "fora-media-v2-core"
+version.workspace = true
+edition.workspace = true
+license = "LGPL-3.0"
+
+[dependencies]
+serde.workspace = true
+serde_bytes = "0.11"
+ciborium.workspace = true
+freenet-crypto.workspace = true
+sha2.workspace = true
+getrandom = { version = "0.2.15", optional = true, default-features = false }
+
+[features]
+default = []
+contract-wasm = ["dep:getrandom", "getrandom/custom"]
+
+[dev-dependencies]
+rand.workspace = true
