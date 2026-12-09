@@ -190,6 +190,24 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::canary_contract::is_canary_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::canary_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
+                if crate::components::app::mod_overlay_contract::is_mod_overlay_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::mod_overlay_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
                 if crate::components::app::vault_contract::is_vault_contract_response(
                     &contract_response,
                 ) {

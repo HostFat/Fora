@@ -1077,6 +1077,15 @@ pub fn BoardSettingsContent(
                 crate::components::ephemeral_topic_view::EphemeralPolicySettingsPanel {
                     board_vk,
                 }
+                crate::components::canary_panel::OwnerCanarySettingsPanel {
+                    board_vk,
+                }
+            } else if let Some(bd_view) = BOARDS.read().map.get(&board_vk).cloned() {
+                div { class: "rounded-xl border border-border/70 bg-bg/40 p-3 flex items-center justify-between gap-2 flex-wrap",
+                    crate::components::canary_panel::PassiveOwnerActivityBadge {
+                        board_data: bd_view,
+                    }
+                }
             }
 
             // 5. Danger Zone & Technical details (collapsed by default)

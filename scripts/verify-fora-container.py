@@ -51,6 +51,8 @@ CONTRACT_WASMS = [
     "fora_file_contract.wasm",
     "fora_attestation_contract.wasm",
     "fora_ephemeral_contract.wasm",
+    "fora_canary_contract.wasm",
+    "fora_mod_overlay_contract.wasm",
 ]
 
 ALL_WASMS = DELEGATE_WASMS + CONTRACT_WASMS

@@ -46,6 +46,8 @@ const TRACKED_CONTRACTS: &[(&str, &str)] = &[
     ("file", "ui/public/contracts/fora_file_contract.wasm"),
     ("attestation", "ui/public/contracts/fora_attestation_contract.wasm"),
     ("ephemeral", "ui/public/contracts/fora_ephemeral_contract.wasm"),
+    ("canary", "ui/public/contracts/fora_canary_contract.wasm"),
+    ("mod_overlay", "ui/public/contracts/fora_mod_overlay_contract.wasm"),
 ];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -499,6 +501,20 @@ const WASM_TARGETS: &[WasmTarget] = &[
         wasm_file: "fora_ephemeral_contract.wasm",
         destinations: &["ui/public/contracts/fora_ephemeral_contract.wasm"],
         watch_paths: &["ephemeral-contract", "ephemeral-core"],
+    },
+    WasmTarget {
+        package: "fora-canary-contract",
+        manifest_dir: "canary-contract",
+        wasm_file: "fora_canary_contract.wasm",
+        destinations: &["ui/public/contracts/fora_canary_contract.wasm"],
+        watch_paths: &["canary-contract", "canary-core"],
+    },
+    WasmTarget {
+        package: "fora-mod-overlay-contract",
+        manifest_dir: "mod-overlay-contract",
+        wasm_file: "fora_mod_overlay_contract.wasm",
+        destinations: &["ui/public/contracts/fora_mod_overlay_contract.wasm"],
+        watch_paths: &["mod-overlay-contract", "mod-overlay-core"],
     },
 ];
 

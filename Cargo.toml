@@ -11,6 +11,8 @@ members = [
     "file-core",
     "attestation-core",
     "ephemeral-core",
+    "canary-core",
+    "mod-overlay-core",
     "ui",
 ]
 exclude = [
@@ -34,6 +36,8 @@ exclude = [
     "file-contract",
     "attestation-contract",
     "ephemeral-contract",
+    "canary-contract",
+    "mod-overlay-contract",
     "tools/wasm-tool",
     "tools/fora-cli",
 ]
@@ -77,6 +81,8 @@ fora-topic-meta-core = { path = "topic-meta-core", package = "fora-topic-meta-co
 fora-file-core = { path = "file-core", package = "fora-file-core" }
 fora-attestation-core = { path = "attestation-core", package = "fora-attestation-core" }
 fora-ephemeral-core = { path = "ephemeral-core", package = "fora-ephemeral-core" }
+fora-canary-core = { path = "canary-core", package = "fora-canary-core" }
+fora-mod-overlay-core = { path = "mod-overlay-core", package = "fora-mod-overlay-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

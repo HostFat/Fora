@@ -314,6 +314,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut editing_tags = use_signal(|| false);
     let mut tags_draft = use_signal(String::new);
     let mut meta_busy = use_signal(|| false);
+    let mut revealed_soft_posts = use_signal(std::collections::HashSet::<MessageId>::new);
+    let mut staff_reveal_redacted = use_signal(std::collections::HashSet::<MessageId>::new);
+    let mut only_recommended_posts = use_signal(|| false);
     let topic_id_b58_for_draft = bs58::encode(topic_id_value.as_bytes()).into_string();
 
     let mut trigger_send_reply = move || {
@@ -528,6 +531,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
+        crate::components::app::mod_overlay_contract::ensure_subscribed_overlays_loaded(owner);
         let has_posts = topic_contract::topic_head(owner, topic_id_value)
             .is_some_and(|head| !head.posts.is_empty());
         if !has_posts {
@@ -701,6 +705,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
+        crate::components::app::mod_overlay_contract::ensure_subscribed_overlays_loaded(owner);
         let Some(auth_hash) = BOARDS
             .read()
             .map
@@ -742,6 +747,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
+        crate::components::app::mod_overlay_contract::ensure_subscribed_overlays_loaded(owner);
         topic_meta_contract::ensure_meta_loaded(owner);
         let part = (*loaded_part.read()).unwrap_or(0);
         let mut ids: Vec<MemberId> = Vec::new();
@@ -1030,16 +1036,42 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     let mention_dir = mention_dir_memo.read();
 
+    let op_overlay = crate::components::app::mod_overlay_contract::evaluate_message_overlays(
+        &board_data,
+        topic_id_value,
+        header.header.id(),
+        Some(header.header.author),
+        &scope_chain,
+    );
+    let op_staff_revealed =
+        can_moderate && staff_reveal_redacted.read().contains(&header.header.id());
+    let op_redaction_rules = {
+        let mut r = Vec::new();
+        if !op_staff_revealed {
+            r.extend(op_overlay.official_redactions.iter().cloned());
+        }
+        r.extend(op_overlay.soft_redactions.iter().cloned());
+        r
+    };
     let (body_no_files, op_file_attachments) =
         crate::components::app::file_contract::extract_file_tokens(&body);
     let (body_clean, op_attestations) =
         crate::components::app::attestation_contract::extract_verified_attestation_tokens(
             &body_no_files,
         );
-    let body_html = if body_clean.trim().is_empty() {
+    let body_redacted = if op_redaction_rules.is_empty() {
+        body_clean.clone()
+    } else {
+        crate::components::app::mod_overlay_contract::apply_redactions(
+            &body_clean,
+            &op_redaction_rules,
+            "[redacted]",
+        )
+    };
+    let body_html = if body_redacted.trim().is_empty() {
         String::new()
     } else {
-        mention_dir.render_html(&body_clean, Some(self_id))
+        mention_dir.render_html(&body_redacted, Some(self_id))
     };
 
     let mut posts: Vec<_> = state.posts().values().cloned().collect();
@@ -1056,6 +1088,23 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 || can_moderate
         })
         .collect();
+    let any_endorsed_posts = !op_overlay.endorsements.is_empty()
+        || visible_posts.iter().any(|p| {
+            !crate::components::app::mod_overlay_contract::evaluate_message_overlays(
+                &board_data,
+                topic_id_value,
+                p.id(),
+                Some(p.post.author),
+                &scope_chain,
+            )
+            .endorsements
+            .is_empty()
+        });
+    let filter_rec_posts = *only_recommended_posts.read();
+    let can_open_mod_actions = !board_data.spectator
+        && (can_moderate
+            || !crate::components::app::mod_overlay_contract::my_writable_overlays(&board_data)
+                .is_empty());
 
     let board_for_reply = board_data.clone();
     let split_navigator = navigator;
@@ -1327,6 +1376,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         },
                         Ld { icon: dioxus_free_icons::icons::ld_icons::LdShieldCheck, size: 12, class: "text-accent" }
                         span { class: "hidden sm:inline", {t("Proof")} }
+                    }
+                    if any_endorsed_posts || filter_rec_posts {
+                        button {
+                            r#type: "button",
+                            class: if filter_rec_posts {
+                                "inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-500 bg-amber-500 text-white text-[11px] font-semibold transition-colors"
+                            } else {
+                                "inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 text-[11px] font-medium transition-colors"
+                            },
+                            onclick: move |_| {
+                                let next = !*only_recommended_posts.peek();
+                                only_recommended_posts.set(next);
+                            },
+                            "★ " {t("Recommended only")}
+                        }
                     }
                     if can_manage_topic_pow {
                         button {
@@ -2074,8 +2138,45 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 if topic_edited {
                                     span { class: "italic", "· " {t("edited")} }
                                 }
+                                for end in op_overlay.endorsements.iter() {
+                                    {
+                                        let lbl = if end.is_team {
+                                            tf("Recommended by team {name}", &[("name", &end.overlay_name)])
+                                        } else {
+                                            tf("Recommended by {name}", &[("name", &end.overlay_name)])
+                                        };
+                                        rsx! {
+                                            span {
+                                                key: "op-end-{end.founder_id_b58}",
+                                                class: "px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold",
+                                                title: end.label.clone().unwrap_or_default(),
+                                                "★ {lbl}"
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                if can_open_mod_actions {
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text",
+                                        onclick: {
+                                            let target = crate::components::mod_overlay_modal::PostRedactionTarget {
+                                                owner,
+                                                topic_id: topic_id_value,
+                                                message_id: header.header.id(),
+                                                author_id: Some(header.header.author),
+                                                author_name: author.clone(),
+                                                scope_chain: scope_chain.clone(),
+                                                post_body: body.clone(),
+                                                is_topic_op: true,
+                                            };
+                                            move |_| crate::components::mod_overlay_modal::open_post_redaction_modal(target.clone())
+                                        },
+                                        {t("Moderate / Redact")}
+                                    }
+                                }
                                 if can_reply_here {
                                     button {
                                         r#type: "button",
@@ -2231,6 +2332,63 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     html: body_html,
                                     images: header_images.clone(),
                                     auto_load,
+                                }
+                            }
+                            if !op_overlay.official_redactions.is_empty() {
+                                div { class: "mt-2 flex items-center gap-2 flex-wrap text-[11px] text-amber-500",
+                                    span {
+                                        "✂️ "
+                                        {tf(
+                                            "Partially redacted by {actor}",
+                                            &[("actor", &op_overlay.official_redactions[0].actor_name)],
+                                        )}
+                                    }
+                                    if can_moderate {
+                                        button {
+                                            r#type: "button",
+                                            class: "underline hover:text-text",
+                                            onclick: {
+                                                let hid = header.header.id();
+                                                move |_| {
+                                                    staff_reveal_redacted.with_mut(|s| {
+                                                        if !s.insert(hid) {
+                                                            s.remove(&hid);
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            if op_staff_revealed { {t("Staff: Hide original")} } else { {t("Staff: View original")} }
+                                        }
+                                    }
+                                }
+                            }
+                            for (n_idx, note) in op_overlay.notes.iter().enumerate() {
+                                {
+                                    let attribution = if note.is_official {
+                                        tf("Official mod note by {actor}", &[("actor", &note.actor_name)])
+                                    } else if note.is_team {
+                                        tf(
+                                            "Mod note by team {overlay} ({actor})",
+                                            &[
+                                                ("overlay", note.overlay_name.as_deref().unwrap_or("")),
+                                                ("actor", &note.actor_name),
+                                            ],
+                                        )
+                                    } else {
+                                        tf("Mod note by {actor}", &[("actor", &note.actor_name)])
+                                    };
+                                    rsx! {
+                                        div {
+                                            key: "op-mod-note-{n_idx}",
+                                            class: if note.is_official {
+                                                "mt-2.5 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-xs"
+                                            } else {
+                                                "mt-2.5 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs"
+                                            },
+                                            p { class: "font-semibold text-[11px] text-amber-500", "{attribution}" }
+                                            p { class: "text-text mt-0.5 whitespace-pre-wrap break-words", "{note.note}" }
+                                        }
+                                    }
                                 }
                             }
                             if !op_file_attachments.is_empty() {
@@ -2805,10 +2963,36 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 crate::components::app::attestation_contract::extract_verified_attestation_tokens(
                                     &content_no_files,
                                 );
-                            let content_html = if content_clean.trim().is_empty() {
+                            let post_overlay = crate::components::app::mod_overlay_contract::evaluate_message_overlays(
+                                &board_for_reply,
+                                topic_id_value,
+                                id,
+                                Some(post_value.author),
+                                &scope_chain,
+                            );
+                            let post_staff_revealed =
+                                can_moderate && staff_reveal_redacted.read().contains(&id);
+                            let post_redaction_rules = {
+                                let mut r = Vec::new();
+                                if !post_staff_revealed {
+                                    r.extend(post_overlay.official_redactions.iter().cloned());
+                                }
+                                r.extend(post_overlay.soft_redactions.iter().cloned());
+                                r
+                            };
+                            let content_redacted = if post_redaction_rules.is_empty() {
+                                content_clean.clone()
+                            } else {
+                                crate::components::app::mod_overlay_contract::apply_redactions(
+                                    &content_clean,
+                                    &post_redaction_rules,
+                                    "[redacted]",
+                                )
+                            };
+                            let content_html = if content_redacted.trim().is_empty() {
                                 String::new()
                             } else {
-                                mention_dir.render_html(&content_clean, Some(self_id))
+                                mention_dir.render_html(&content_redacted, Some(self_id))
                             };
                             let poll = match &decoded {
                                 Some(TopicPostContentV1::Poll(poll)) => Some(poll.clone()),
@@ -2881,7 +3065,47 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 || mod_menu_delete
                                 || (is_owner && !has_poll);
                             let mobile_menu_open = *mobile_post_menu.read() == Some(id);
+                            let is_reply_soft_hidden = post_overlay.is_soft_hidden
+                                && !revealed_soft_posts.read().contains(&id);
+                            let filtered_out_by_rec =
+                                filter_rec_posts && post_overlay.endorsements.is_empty();
 
+                            if filtered_out_by_rec || (is_reply_soft_hidden && post_overlay.hide_stubs) {
+                                rsx! {}
+                            } else if is_reply_soft_hidden {
+                                let attribution = post_overlay
+                                    .hidden_signals
+                                    .iter()
+                                    .map(|h| {
+                                        if h.is_team {
+                                            tf("team {name}", &[("name", &h.overlay_name)])
+                                        } else {
+                                            h.overlay_name.clone()
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                rsx! {
+                                    div {
+                                        key: "soft-hidden-post-{id}",
+                                        class: "px-4 py-2 text-xs text-text-muted bg-surface/35 flex items-center justify-between gap-2 flex-wrap",
+                                        span {
+                                            {tf(
+                                                "Message #{num} hidden by {by}",
+                                                &[("num", &post_num.to_string()), ("by", &attribution)],
+                                            )}
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "text-accent hover:underline font-medium",
+                                            onclick: move |_| {
+                                                revealed_soft_posts.write().insert(id);
+                                            },
+                                            {t("Show")}
+                                        }
+                                    }
+                                }
+                            } else {
                             rsx! {
                                 div {
                                     key: "{id}",
@@ -3069,8 +3293,45 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 if is_accepted_solution {
                                                     span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold", "✓ " {t("Accepted solution")} }
                                                 }
+                                                for end in post_overlay.endorsements.iter() {
+                                                    {
+                                                        let lbl = if end.is_team {
+                                                            tf("Recommended by team {name}", &[("name", &end.overlay_name)])
+                                                        } else {
+                                                            tf("Recommended by {name}", &[("name", &end.overlay_name)])
+                                                        };
+                                                        rsx! {
+                                                            span {
+                                                                key: "reply-end-{id}-{end.founder_id_b58}",
+                                                                class: "text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30 font-semibold",
+                                                                title: end.label.clone().unwrap_or_default(),
+                                                                "★ {lbl}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                             div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                if can_open_mod_actions && !has_poll {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text",
+                                                        onclick: {
+                                                            let target = crate::components::mod_overlay_modal::PostRedactionTarget {
+                                                                owner,
+                                                                topic_id: topic_id_value,
+                                                                message_id: id,
+                                                                author_id: Some(post_value.author),
+                                                                author_name: author.clone(),
+                                                                scope_chain: scope_chain.clone(),
+                                                                post_body: content.clone(),
+                                                                is_topic_op: false,
+                                                            };
+                                                            move |_| crate::components::mod_overlay_modal::open_post_redaction_modal(target.clone())
+                                                        },
+                                                        {t("Moderate / Redact")}
+                                                    }
+                                                }
                                                 if can_edit_meta && !has_poll {
                                                 button {
                                                     r#type: "button",
@@ -3273,6 +3534,60 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     html: content_html,
                                                     images: post_images,
                                                     auto_load,
+                                                }
+                                            }
+                                            if !post_overlay.official_redactions.is_empty() {
+                                                div { class: "mt-2 flex items-center gap-2 flex-wrap text-[11px] text-amber-500",
+                                                    span {
+                                                        "✂️ "
+                                                        {tf(
+                                                            "Partially redacted by {actor}",
+                                                            &[("actor", &post_overlay.official_redactions[0].actor_name)],
+                                                        )}
+                                                    }
+                                                    if can_moderate {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "underline hover:text-text",
+                                                            onclick: move |_| {
+                                                                staff_reveal_redacted.with_mut(|s| {
+                                                                    if !s.insert(id) {
+                                                                        s.remove(&id);
+                                                                    }
+                                                                });
+                                                            },
+                                                            if post_staff_revealed { {t("Staff: Hide original")} } else { {t("Staff: View original")} }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            for (n_idx, note) in post_overlay.notes.iter().enumerate() {
+                                                {
+                                                    let attribution = if note.is_official {
+                                                        tf("Official mod note by {actor}", &[("actor", &note.actor_name)])
+                                                    } else if note.is_team {
+                                                        tf(
+                                                            "Mod note by team {overlay} ({actor})",
+                                                            &[
+                                                                ("overlay", note.overlay_name.as_deref().unwrap_or("")),
+                                                                ("actor", &note.actor_name),
+                                                            ],
+                                                        )
+                                                    } else {
+                                                        tf("Mod note by {actor}", &[("actor", &note.actor_name)])
+                                                    };
+                                                    rsx! {
+                                                        div {
+                                                            key: "reply-mod-note-{id}-{n_idx}",
+                                                            class: if note.is_official {
+                                                                "mt-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-xs"
+                                                            } else {
+                                                                "mt-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs"
+                                                            },
+                                                            p { class: "font-semibold text-[11px] text-amber-500", "{attribution}" }
+                                                            p { class: "text-text mt-0.5 whitespace-pre-wrap break-words", "{note.note}" }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if !post_file_attachments.is_empty() {
@@ -3801,6 +4116,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         }
                                     }
                                 }
+                            }
                             }
                             }
                         }

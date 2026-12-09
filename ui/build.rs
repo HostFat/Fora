@@ -288,6 +288,8 @@ fn generate_wasm_hashes() {
         ("FILE_CONTRACT_CODE_HASH", "fora_file_contract.wasm"),
         ("ATTESTATION_CONTRACT_CODE_HASH", "fora_attestation_contract.wasm"),
         ("EPHEMERAL_CONTRACT_CODE_HASH", "fora_ephemeral_contract.wasm"),
+        ("CANARY_CONTRACT_CODE_HASH", "fora_canary_contract.wasm"),
+        ("MOD_OVERLAY_CONTRACT_CODE_HASH", "fora_mod_overlay_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),
     ];
@@ -371,6 +373,8 @@ fn generate_legacy_contracts() {
         ("file", "LEGACY_FILE_CONTRACTS"),
         ("attestation", "LEGACY_ATTESTATION_CONTRACTS"),
         ("ephemeral", "LEGACY_EPHEMERAL_CONTRACTS"),
+        ("canary", "LEGACY_CANARY_CONTRACTS"),
+        ("mod_overlay", "LEGACY_MOD_OVERLAY_CONTRACTS"),
     ];
 
     let mut by_kind: std::collections::BTreeMap<String, Vec<(String, [u8; 32])>> =

@@ -1571,6 +1571,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-canary-core"
+version = "0.1.3"
+dependencies = [
+ "blake3",
+ "ciborium",
+ "freenet-crypto",
+ "getrandom 0.2.17",
+ "rand 0.8.8",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
 name = "fora-core"
 version = "0.1.3"
 dependencies = [
@@ -1663,6 +1676,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-mod-overlay-core"
+version = "0.1.3"
+dependencies = [
+ "blake3",
+ "ciborium",
+ "freenet-crypto",
+ "getrandom 0.2.17",
+ "rand 0.8.8",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
 name = "fora-topic-core"
 version = "0.1.3"
 dependencies = [
@@ -1708,12 +1734,14 @@ dependencies = [
  "ed25519-dalek",
  "fora-attestation-core",
  "fora-blob-core",
+ "fora-canary-core",
  "fora-core",
  "fora-directory-core",
  "fora-dm-core",
  "fora-ephemeral-core",
  "fora-file-core",
  "fora-fork-core",
+ "fora-mod-overlay-core",
  "fora-topic-core",
  "fora-topic-meta-core",
  "fora-vault-core",

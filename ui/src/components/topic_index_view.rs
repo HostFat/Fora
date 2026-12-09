@@ -170,6 +170,8 @@ pub fn TopicIndexView(
     let mut drag_over = use_signal(|| None::<ReorderDropTarget>);
     let mut selected_tag = use_signal(|| None::<String>);
     let mut only_solved = use_signal(|| false);
+    let mut only_recommended = use_signal(|| false);
+    let mut revealed_soft_topics = use_signal(std::collections::HashSet::<MessageId>::new);
     let navigator = navigator();
 
     let mut last_initial_section = use_signal(move || initial_section_id.peek().clone());
@@ -303,6 +305,8 @@ pub fn TopicIndexView(
             drag_over.set(None);
             selected_tag.set(None);
             only_solved.set(false);
+            only_recommended.set(false);
+            revealed_soft_topics.write().clear();
             QUOTE_COLLECTION.write().clear();
         }
     });
@@ -317,6 +321,8 @@ pub fn TopicIndexView(
         let owner = board_data.owner_vk;
         topic_meta_contract::ensure_meta_loaded(owner);
         crate::components::app::ephemeral_contract::ensure_board_ephemeral_loaded(owner);
+        crate::components::app::canary_contract::ensure_canary_loaded(owner);
+        crate::components::app::mod_overlay_contract::ensure_subscribed_overlays_loaded(owner);
         let authors: Vec<fora_core::board_state::member::MemberId> = board_data
             .board_state
             .topics
@@ -623,7 +629,13 @@ pub fn TopicIndexView(
 
     let active_tag_filter = selected_tag.read().clone();
     let filter_solved_only = *only_solved.read();
+    let filter_recommended_only = *only_recommended.read();
     let board_tags = topic_meta_contract::all_board_tags(&board_data);
+    let board_id_b58 = owner.to_base58();
+    let has_overlay_subs = crate::components::app::MOD_OVERLAY_PREFS
+        .read()
+        .get(&board_id_b58)
+        .is_some_and(|p| !p.subscribed_founders.is_empty());
 
     let mut topics: Vec<_> = all_topics
         .iter()
@@ -645,8 +657,27 @@ pub fn TopicIndexView(
             .accepted_answer
             .is_some()
     });
+    let any_recommended = has_overlay_subs
+        && topics.iter().any(|entry| {
+            !crate::components::app::mod_overlay_contract::evaluate_topic_overlays(
+                &board_data,
+                entry.entry.topic_id,
+                Some(entry.entry.author),
+            )
+            .endorsements
+            .is_empty()
+        });
 
-    if active_tag_filter.is_some() || filter_solved_only {
+    let hide_soft_stubs = crate::components::app::MOD_OVERLAY_PREFS
+        .read()
+        .get(&board_id_b58)
+        .is_some_and(|p| p.hide_stubs);
+
+    if active_tag_filter.is_some()
+        || filter_solved_only
+        || filter_recommended_only
+        || hide_soft_stubs
+    {
         topics.retain(|entry| {
             let meta = topic_meta_contract::effective_topic_meta(&board_data, entry.entry.topic_id);
             if filter_solved_only && meta.accepted_answer.is_none() {
@@ -654,6 +685,22 @@ pub fn TopicIndexView(
             }
             if let Some(ref tag) = active_tag_filter {
                 if !meta.tags.iter().any(|t| t == tag) {
+                    return false;
+                }
+            }
+            if filter_recommended_only || hide_soft_stubs {
+                let ov_eval = crate::components::app::mod_overlay_contract::evaluate_topic_overlays(
+                    &board_data,
+                    entry.entry.topic_id,
+                    Some(entry.entry.author),
+                );
+                if filter_recommended_only && ov_eval.endorsements.is_empty() {
+                    return false;
+                }
+                if hide_soft_stubs
+                    && ov_eval.is_soft_hidden
+                    && !revealed_soft_topics.read().contains(&entry.entry.topic_id)
+                {
                     return false;
                 }
             }
@@ -728,6 +775,12 @@ pub fn TopicIndexView(
             div { class: if composing { "hidden" } else { "{width_class} py-3 sm:py-5 flex flex-col gap-4 flex-1" },
 
                 crate::components::fork_modal::ForkProvenanceBanner { board_vk: owner }
+                crate::components::canary_panel::OwnerCanaryBanner { owner }
+                div { class: "flex items-center justify-between gap-2 flex-wrap px-0.5",
+                    crate::components::canary_panel::PassiveOwnerActivityBadge {
+                        board_data: board_data.clone(),
+                    }
+                }
 
                 // --- SECTION INNER VIEW HEADER (Breadcrumb + New Topic + Follow + Subsection) ---
                 if let Some(section_id) = active_filter {
@@ -1089,6 +1142,15 @@ pub fn TopicIndexView(
                                                     Ld { icon: LdSquarePen, size: 14 }
                                                     span { class: "hidden sm:inline", {t("New Topic")} }
                                                 }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                title: t("Moderators & Teams"),
+                                                aria_label: t("Moderators & Teams"),
+                                                onclick: move |_| crate::components::mod_overlay_modal::open_mod_overlay_modal(owner),
+                                                Ld { icon: LdShieldCheck, size: 14, class: "text-accent" }
+                                                span { class: "hidden sm:inline", {t("Moderators & Teams")} }
                                             }
                                             if can_reorder {
                                                 button {
@@ -1820,11 +1882,18 @@ pub fn TopicIndexView(
                             }
                         }
                     }
-                    if !board_tags.is_empty() || any_solved || active_tag_filter.is_some() || filter_solved_only {
+                    if !board_tags.is_empty()
+                        || any_solved
+                        || any_recommended
+                        || has_overlay_subs
+                        || active_tag_filter.is_some()
+                        || filter_solved_only
+                        || filter_recommended_only
+                    {
                         div { class: "flex items-center gap-1.5 flex-wrap text-xs",
                             button {
                                 r#type: "button",
-                                class: if active_tag_filter.is_none() && !filter_solved_only {
+                                class: if active_tag_filter.is_none() && !filter_solved_only && !filter_recommended_only {
                                     "px-2 py-0.5 rounded-full bg-accent text-white font-medium"
                                 } else {
                                     "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted hover:text-text"
@@ -1832,9 +1901,26 @@ pub fn TopicIndexView(
                                 onclick: move |_| {
                                     selected_tag.set(None);
                                     only_solved.set(false);
+                                    only_recommended.set(false);
                                     page.set(0);
                                 },
                                 {t("All")}
+                            }
+                            if any_recommended || filter_recommended_only || has_overlay_subs {
+                                button {
+                                    r#type: "button",
+                                    class: if filter_recommended_only {
+                                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white font-medium"
+                                    } else {
+                                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/35 text-amber-500 hover:bg-amber-500/20 font-medium"
+                                    },
+                                    onclick: move |_| {
+                                        let next = !*only_recommended.peek();
+                                        only_recommended.set(next);
+                                        page.set(0);
+                                    },
+                                    "★ " {t("Recommended")}
+                                }
                             }
                             if any_solved || filter_solved_only {
                                 button {
@@ -2021,7 +2107,14 @@ pub fn TopicIndexView(
                                     .unwrap_or(entry_value.created_at);
                                 let unread = last_at > board_data.topic_last_read(&tid_val);
                                 let topic_meta = topic_meta_contract::effective_topic_meta(&board_data, tid_val);
+                                let topic_overlay = crate::components::app::mod_overlay_contract::evaluate_topic_overlays(
+                                    &board_data,
+                                    tid_val,
+                                    Some(entry_value.author),
+                                );
                                 let topic_id_str = bs58::encode(tid_val.as_bytes()).into_string();
+                                let is_topic_soft_hidden = topic_overlay.is_soft_hidden
+                                    && !revealed_soft_topics.read().contains(&tid_val);
                                 let is_quoted = QUOTE_COLLECTION
                                     .read()
                                     .iter()
@@ -2038,6 +2131,37 @@ pub fn TopicIndexView(
                                     preview.clone()
                                 };
 
+                                if is_topic_soft_hidden {
+                                    let attribution = topic_overlay
+                                        .hidden_by
+                                        .iter()
+                                        .map(|h| {
+                                            if h.is_team {
+                                                tf("team {name}", &[("name", &h.overlay_name)])
+                                            } else {
+                                                h.overlay_name.clone()
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    rsx! {
+                                        div {
+                                            key: "soft-hidden-topic-{topic_id_str}",
+                                            class: "bg-surface/40 border border-border/60 rounded-xl px-4 py-2 text-xs text-text-muted flex items-center justify-between gap-2 flex-wrap",
+                                            span {
+                                                {tf("Topic hidden by {by}", &[("by", &attribution)])}
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "text-accent hover:underline font-medium",
+                                                onclick: move |_| {
+                                                    revealed_soft_topics.write().insert(tid_val);
+                                                },
+                                                {t("Show")}
+                                            }
+                                        }
+                                    }
+                                } else {
                                 rsx! {
                                     div {
                                         key: "{topic_id_str}",
@@ -2111,6 +2235,23 @@ pub fn TopicIndexView(
                                                     if topic_meta.accepted_answer.is_some() {
                                                         span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold",
                                                             "✓ " {t("Solved")}
+                                                        }
+                                                    }
+                                                    for end in topic_overlay.endorsements.iter().take(2) {
+                                                        {
+                                                            let rec_text = if end.is_team {
+                                                                tf("Recommended by team {name}", &[("name", &end.overlay_name)])
+                                                            } else {
+                                                                tf("Recommended by {name}", &[("name", &end.overlay_name)])
+                                                            };
+                                                            rsx! {
+                                                                span {
+                                                                    key: "row-end-{topic_id_str}-{end.founder_id_b58}",
+                                                                    class: "text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30 font-semibold",
+                                                                    title: end.label.clone().unwrap_or_default(),
+                                                                    "★ {rec_text}"
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     for tg in topic_meta.tags.iter() {
@@ -2450,6 +2591,7 @@ pub fn TopicIndexView(
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }

@@ -38,12 +38,14 @@ pub enum WasmAsset {
     FileContract,
     AttestationContract,
     EphemeralContract,
+    CanaryContract,
+    ModOverlayContract,
     ChatDelegate,
     DmDelegate,
 }
 
 impl WasmAsset {
-    pub const ALL: [WasmAsset; 20] = [
+    pub const ALL: [WasmAsset; 22] = [
         Self::BoardContract,
         Self::BlobContract,
         Self::DmContract,
@@ -62,6 +64,8 @@ impl WasmAsset {
         Self::FileContract,
         Self::AttestationContract,
         Self::EphemeralContract,
+        Self::CanaryContract,
+        Self::ModOverlayContract,
         Self::ChatDelegate,
         Self::DmDelegate,
     ];
@@ -86,6 +90,8 @@ impl WasmAsset {
             Self::FileContract => "fora_file_contract.wasm",
             Self::AttestationContract => "fora_attestation_contract.wasm",
             Self::EphemeralContract => "fora_ephemeral_contract.wasm",
+            Self::CanaryContract => "fora_canary_contract.wasm",
+            Self::ModOverlayContract => "fora_mod_overlay_contract.wasm",
             Self::ChatDelegate => "fora_delegate.wasm",
             Self::DmDelegate => "fora_dm_delegate.wasm",
         }
@@ -111,6 +117,8 @@ impl WasmAsset {
             Self::FileContract => FILE_CONTRACT_CODE_HASH,
             Self::AttestationContract => ATTESTATION_CONTRACT_CODE_HASH,
             Self::EphemeralContract => EPHEMERAL_CONTRACT_CODE_HASH,
+            Self::CanaryContract => CANARY_CONTRACT_CODE_HASH,
+            Self::ModOverlayContract => MOD_OVERLAY_CONTRACT_CODE_HASH,
             Self::ChatDelegate => CHAT_DELEGATE_CODE_HASH,
             Self::DmDelegate => DM_DELEGATE_CODE_HASH,
         }

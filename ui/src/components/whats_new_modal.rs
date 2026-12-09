@@ -87,6 +87,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Contract-Enforced Ephemeral Forums, Sections & Topics: deterministic expiration by topic creation, inactivity, or per-reply TTL (with optional 'Keep OP permanently' toggle) via the new isolated fora-ephemeral-contract.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 901,
+        items: &[
+            "Owner Canary (Dead-Man's Switch) + passive last signed owner activity indicator: warns the community to evaluate a Fork if an owner misses their signed heartbeat interval.",
+            "Official Partial Redactions & Moderator Notes: Owner, Admins, and official Moderators can mask specific prohibited words as [redacted] and attach separate signed moderation notes without altering the author's original signature.",
+            "Community Soft Moderation Overlays ('Moderators & Teams'): follow solo Moderators (1 person) or Moderation Teams (2+ persons), set your own quorum, endorse/highlight quality posts, or hide noise in 1 click without splitting the community.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

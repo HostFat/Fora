@@ -12,8 +12,10 @@ test.describe("Release 1 & Release 2 features (v896 + v897)", () => {
     await page.getByRole("button", { name: "Changelog" }).click();
 
     await expect(page.getByText("Changelog & release history")).toBeVisible();
+    await expect(page.getByText("v901")).toBeVisible();
     await expect(page.getByText("v897")).toBeVisible();
     await expect(page.getByText("v896")).toBeVisible();
+    await page.getByRole("button", { name: /Show all .* versions/ }).click();
     await expect(page.getByText("v895")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
