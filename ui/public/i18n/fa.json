@@ -2331,5 +2331,8 @@
   "Following {author}.": "{author} دنبال شد.",
   "Unfollowed {author}.": "دنبال کردن {author} لغو شد.",
   "Following author": "نویسنده دنبال‌شده",
-  "Follow author": "دنبال کردن نویسنده"
+  "Follow author": "دنبال کردن نویسنده",
+  "Auto-load images: On (forum setting)": "بارگذاری خودکار تصاویر: روشن (تنظیم انجمن)",
+  "Enabled for every topic in this forum. Change this in Forum Settings.": "برای تمام موضوع‌های این انجمن فعال است. در تنظیمات انجمن تغییر دهید.",
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "به‌طور پیش‌فرض خاموش است. تصاویر عادی (غیر NSFW) را در تمام موضوع‌های این انجمن بدون کلیک بارگذاری می‌کند."
 }

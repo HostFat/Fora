@@ -2331,5 +2331,8 @@
   "Following {author}.": "{author} をフォローしました。",
   "Unfollowed {author}.": "{author} のフォローを解除しました。",
   "Following author": "投稿者をフォロー中",
-  "Follow author": "投稿者をフォロー"
+  "Follow author": "投稿者をフォロー",
+  "Auto-load images: On (forum setting)": "画像の自動読み込み：オン（フォーラム設定）",
+  "Enabled for every topic in this forum. Change this in Forum Settings.": "このフォーラムの全トピックで有効です。フォーラム設定から変更できます。",
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "デフォルトではオフ。このフォーラムの全トピックで非NSFW画像をクリックなしで自動読み込みします。"
 }

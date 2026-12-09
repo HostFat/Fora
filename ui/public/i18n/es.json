@@ -2331,5 +2331,8 @@
   "Following {author}.": "Siguiendo a {author}.",
   "Unfollowed {author}.": "Dejaste de seguir a {author}.",
   "Following author": "Siguiendo autor",
-  "Follow author": "Seguir autor"
+  "Follow author": "Seguir autor",
+  "Auto-load images: On (forum setting)": "Carga automática de imágenes: Activada (ajuste del foro)",
+  "Enabled for every topic in this forum. Change this in Forum Settings.": "Activado para todos los temas de este foro. Cámbialo en Configuración del foro.",
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Desactivado por defecto. Carga automáticamente las imágenes no NSFW en todos los temas de este foro sin hacer clic."
 }

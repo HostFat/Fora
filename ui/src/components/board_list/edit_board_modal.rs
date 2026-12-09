@@ -1121,7 +1121,7 @@ pub fn BoardSettingsContent(
                                     {t("Auto-load images in this forum")}
                                 }
                                 span { class: "block text-[11px] text-text-muted leading-relaxed",
-                                    {t("Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking (can still be overridden per topic).")}
+                                    {t("Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.")}
                                 }
                             }
                         }

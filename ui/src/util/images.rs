@@ -54,19 +54,22 @@ pub static AUTO_LOAD_TOPICS: GlobalSignal<HashMap<String, bool>> = Global::new(H
 /// the attachments read it so a toggle reaches images already rendered.
 pub static AUTO_LOAD_CURRENT: GlobalSignal<bool> = Global::new(|| false);
 
+/// True when image auto-load is forced ON by the global profile preference or
+/// by the active forum's per-forum setting (Model A: forum/global ON always wins).
+pub fn auto_load_enforced_by_forum_or_global() -> bool {
+    *AUTO_LOAD_IMAGES.read()
+        || crate::components::app::CURRENT_BOARD
+            .read()
+            .owner_key
+            .is_some_and(crate::components::app::auto_load_images_enabled_for_board)
+}
+
 /// Whether the images of `topic` should open without a click.
 pub fn auto_load_for(topic: &str) -> bool {
-    AUTO_LOAD_TOPICS
-        .read()
-        .get(topic)
-        .copied()
-        .unwrap_or_else(|| {
-            *AUTO_LOAD_IMAGES.read()
-                || crate::components::app::CURRENT_BOARD
-                    .read()
-                    .owner_key
-                    .is_some_and(crate::components::app::auto_load_images_enabled_for_board)
-        })
+    if auto_load_enforced_by_forum_or_global() {
+        return true;
+    }
+    AUTO_LOAD_TOPICS.read().get(topic).copied().unwrap_or(false)
 }
 
 pub fn image_sha256(bytes: &[u8]) -> [u8; 32] {

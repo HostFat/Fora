@@ -2331,5 +2331,8 @@
   "Following {author}.": "Вы подписаны на {author}.",
   "Unfollowed {author}.": "Вы отписались от {author}.",
   "Following author": "Автор в подписках",
-  "Follow author": "Подписаться на автора"
+  "Follow author": "Подписаться на автора",
+  "Auto-load images: On (forum setting)": "Автозагрузка изображений: Вкл. (настройка форума)",
+  "Enabled for every topic in this forum. Change this in Forum Settings.": "Включено для всех тем этого форума. Измените в Настройках форума.",
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "По умолчанию выкл. Автоматически загружает обычные изображения во всех темах этого форума без клика."
 }

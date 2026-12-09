@@ -1454,32 +1454,46 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     },
                                     Ld { icon: LdInfo, size: 14 }
                                 }
-                                button {
-                                    r#type: "button",
-                                    class: if auto_load {
-                                        "inline-flex items-center justify-center w-7 h-7 rounded-lg border border-accent/60 bg-accent/15 text-accent transition-colors cursor-pointer"
-                                    } else {
-                                        "inline-flex items-center justify-center w-7 h-7 rounded-lg border border-border bg-panel hover:bg-surface text-text-muted hover:text-text transition-colors cursor-pointer"
-                                    },
-                                    title: if auto_load {
-                                        t("Auto-load images: On (click to disable)")
-                                    } else {
-                                        t("Auto-load images: Off (click to enable)")
-                                    },
-                                    aria_label: t("Toggle auto-load images"),
-                                    aria_pressed: "{auto_load}",
-                                    onclick: move |_| {
-                                        let enabled = !auto_load;
-                                        let id = topic_key_for_toggle.clone();
-                                        crate::util::images::AUTO_LOAD_TOPICS.with_mut(|topics| {
-                                            topics.insert(id, enabled);
-                                        });
-                                        crate::util::images::AUTO_LOAD_CURRENT.with_mut(|v| *v = enabled);
-                                    },
-                                    if auto_load {
-                                        Ld { icon: LdImage, size: 15 }
-                                    } else {
-                                        Ld { icon: LdImageOff, size: 15 }
+                                {
+                                    let forum_enforced =
+                                        crate::util::images::auto_load_enforced_by_forum_or_global();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            disabled: forum_enforced,
+                                            class: if forum_enforced {
+                                                "inline-flex items-center justify-center w-7 h-7 rounded-lg border border-accent/60 bg-accent/15 text-accent opacity-85 cursor-default transition-colors"
+                                            } else if auto_load {
+                                                "inline-flex items-center justify-center w-7 h-7 rounded-lg border border-accent/60 bg-accent/15 text-accent transition-colors cursor-pointer"
+                                            } else {
+                                                "inline-flex items-center justify-center w-7 h-7 rounded-lg border border-border bg-panel hover:bg-surface text-text-muted hover:text-text transition-colors cursor-pointer"
+                                            },
+                                            title: if forum_enforced {
+                                                t("Auto-load images: On (forum setting)")
+                                            } else if auto_load {
+                                                t("Auto-load images: On (click to disable)")
+                                            } else {
+                                                t("Auto-load images: Off (click to enable)")
+                                            },
+                                            aria_label: t("Toggle auto-load images"),
+                                            aria_pressed: "{auto_load}",
+                                            onclick: move |_| {
+                                                if forum_enforced {
+                                                    return;
+                                                }
+                                                let enabled = !auto_load;
+                                                let id = topic_key_for_toggle.clone();
+                                                crate::util::images::AUTO_LOAD_TOPICS.with_mut(|topics| {
+                                                    topics.insert(id, enabled);
+                                                });
+                                                crate::util::images::AUTO_LOAD_CURRENT.with_mut(|v| *v = enabled);
+                                            },
+                                            if auto_load {
+                                                Ld { icon: LdImage, size: 15 }
+                                            } else {
+                                                Ld { icon: LdImageOff, size: 15 }
+                                            }
+                                        }
                                     }
                                 }
                                 if *images_info_pinned.read() {
@@ -1493,14 +1507,30 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
                                 }
                                 if images_info_open {
-                                    div {
-                                        class: "w-60 rounded-lg border border-border bg-panel p-2.5 shadow-xl text-xs text-text-muted leading-relaxed pointer-events-none",
-                                        style: "{images_info_style}",
-                                        p { class: "font-medium text-text mb-0.5",
-                                            {if auto_load { t("Auto-load images: On") } else { t("Auto-load images: Off") }}
-                                        }
-                                        p {
-                                            {t("When enabled, every image in this topic opens automatically without asking first.")}
+                                    {
+                                        let forum_enforced =
+                                            crate::util::images::auto_load_enforced_by_forum_or_global();
+                                        rsx! {
+                                            div {
+                                                class: "w-60 rounded-lg border border-border bg-panel p-2.5 shadow-xl text-xs text-text-muted leading-relaxed pointer-events-none",
+                                                style: "{images_info_style}",
+                                                p { class: "font-medium text-text mb-0.5",
+                                                    {if forum_enforced {
+                                                        t("Auto-load images: On (forum setting)")
+                                                    } else if auto_load {
+                                                        t("Auto-load images: On")
+                                                    } else {
+                                                        t("Auto-load images: Off")
+                                                    }}
+                                                }
+                                                p {
+                                                    {if forum_enforced {
+                                                        t("Enabled for every topic in this forum. Change this in Forum Settings.")
+                                                    } else {
+                                                        t("When enabled, every image in this topic opens automatically without asking first.")
+                                                    }}
+                                                }
+                                            }
                                         }
                                     }
                                 }
