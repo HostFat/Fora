@@ -2271,5 +2271,9 @@
   "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "更快的 Freenet 載入與更輕量的容器：核心/擴充合約容器拆分（各約 750 KB）以及 5 個併發載入的 UI WASM 分塊。",
   "Hive (Freenet)": "Hive (Freenet)",
   "Hive clone:": "Hive 複製：",
-  "Hive clone command copied.": "已複製 Hive 複製指令。"
+  "Hive clone command copied.": "已複製 Hive 複製指令。",
+  "Media & Images (this device)": "媒體與圖片（此裝置）",
+  "Local preference": "本機偏好",
+  "Auto-load NSFW images in this forum": "在此論壇中自動載入 NSFW 圖片",
+  "Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for a topic or globally). Retired or blocked images never auto-load.": "預設關閉。啟用後，只要圖片自動載入已開啟（針對主題或全域），此論壇中的 NSFW 圖片也會自動載入。已撤回或已封鎖的圖片永遠不會自動載入。"
 }

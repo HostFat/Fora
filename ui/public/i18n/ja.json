@@ -2271,5 +2271,9 @@
   "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "Freenet の高速読み込みとコンテナ軽量化：Core / Extensions 契約コンテナ分割（各約750KB）と UI WASM の5分割並列ダウンロード。",
   "Hive (Freenet)": "Hive (Freenet)",
   "Hive clone:": "Hive クローン:",
-  "Hive clone command copied.": "Hive クローンコマンドをコピーしました。"
+  "Hive clone command copied.": "Hive クローンコマンドをコピーしました。",
+  "Media & Images (this device)": "メディアと画像（この端末）",
+  "Local preference": "ローカル設定",
+  "Auto-load NSFW images in this forum": "このフォーラムの NSFW 画像を自動読み込みする",
+  "Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for a topic or globally). Retired or blocked images never auto-load.": "デフォルトではオフです。有効にすると、画像の自動読み込み（トピック単位または全体）がオンのときに、このフォーラムの NSFW 画像も自動で読み込まれます。取り下げ済み・ブロック済み画像は自動読み込みされません。"
 }

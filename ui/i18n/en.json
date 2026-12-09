@@ -2271,5 +2271,9 @@
   "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.",
   "Hive (Freenet)": "Hive (Freenet)",
   "Hive clone:": "Hive clone:",
-  "Hive clone command copied.": "Hive clone command copied."
+  "Hive clone command copied.": "Hive clone command copied.",
+  "Media & Images (this device)": "Media & Images (this device)",
+  "Local preference": "Local preference",
+  "Auto-load NSFW images in this forum": "Auto-load NSFW images in this forum",
+  "Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for a topic or globally). Retired or blocked images never auto-load.": "Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for a topic or globally). Retired or blocked images never auto-load."
 }

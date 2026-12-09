@@ -169,11 +169,17 @@ pub fn ImageAttachment(
     };
 
     use_effect(move || {
-        // NSFW, retired, and locally blocked images must never auto-fetch over the network.
+        // Retired and locally blocked images must never auto-fetch over the network.
+        // NSFW images stay click-to-load unless the user explicitly opted in for this forum
+        // AND image auto-load is active (Option A).
         let auto = auto_load
             || *crate::util::images::AUTO_LOAD_CURRENT.read()
             || *crate::util::images::AUTO_LOAD_IMAGES.read();
-        if auto && !nsfw && !retired() && !blocked() && !opened() {
+        let allow_nsfw_auto = CURRENT_BOARD
+            .read()
+            .owner_key
+            .is_some_and(crate::components::app::auto_load_nsfw_enabled_for_board);
+        if auto && (!nsfw || allow_nsfw_auto) && !retired() && !blocked() && !opened() {
             opened.set(true);
             request_image(instance, expected);
         }

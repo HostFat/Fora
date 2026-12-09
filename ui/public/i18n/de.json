@@ -2271,5 +2271,9 @@
   "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "Schnelleres Freenet-Laden & leichtere Container: aufgeteilte Core/Extensions-Vertragscontainer (~750 KB) und 5 parallele UI-WASM-Chunks.",
   "Hive (Freenet)": "Hive (Freenet)",
   "Hive clone:": "Hive-Klon:",
-  "Hive clone command copied.": "Hive-Klonbefehl kopiert."
+  "Hive clone command copied.": "Hive-Klonbefehl kopiert.",
+  "Media & Images (this device)": "Medien & Bilder (dieses Gerät)",
+  "Local preference": "Lokale Einstellung",
+  "Auto-load NSFW images in this forum": "NSFW-Bilder in diesem Forum automatisch laden",
+  "Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for a topic or globally). Retired or blocked images never auto-load.": "Standardmäßig deaktiviert. Wenn aktiviert, werden NSFW-Bilder in diesem Forum automatisch geladen, sobald das automatische Laden von Bildern (pro Thema oder global) aktiv ist. Zurückgezogene oder blockierte Bilder werden nie automatisch geladen."
 }

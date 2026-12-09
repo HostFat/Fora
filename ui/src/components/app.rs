@@ -508,6 +508,67 @@ const UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED: u32 = 1 << 13;
 const UI_PREF_DIRTY_PUBLISHED_SITES: u32 = 1 << 14;
 const UI_PREF_DIRTY_LAST_SEEN_WEB_VERSION: u32 = 1 << 15;
 const UI_PREF_DIRTY_MOD_OVERLAYS: u32 = 1 << 16;
+const UI_PREF_DIRTY_AUTO_LOAD_NSFW_BOARDS: u32 = 1 << 17;
+
+pub static AUTO_LOAD_NSFW_BOARDS: GlobalSignal<std::collections::BTreeSet<String>> =
+    Global::new(load_auto_load_nsfw_boards);
+
+fn load_auto_load_nsfw_boards() -> std::collections::BTreeSet<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-auto-load-nsfw-boards-v1").ok().flatten())
+        {
+            if let Ok(parsed) =
+                freenet_stdlib::prelude::serde_json::from_str::<std::collections::BTreeSet<String>>(
+                    &raw,
+                )
+            {
+                return parsed;
+            }
+        }
+    }
+    std::collections::BTreeSet::new()
+}
+
+fn save_auto_load_nsfw_boards_to_local_storage(set: &std::collections::BTreeSet<String>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(set) {
+                let _ = storage.set_item("fora-auto-load-nsfw-boards-v1", &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = set;
+    }
+}
+
+/// Whether this device opts in to auto-loading NSFW images in `owner` when image
+/// auto-load is enabled (defaults to `false` for every forum).
+pub fn auto_load_nsfw_enabled_for_board(owner: KeySetId) -> bool {
+    AUTO_LOAD_NSFW_BOARDS
+        .read()
+        .contains(&owner.to_base58())
+}
+
+pub fn set_auto_load_nsfw_for_board(owner: KeySetId, enabled: bool) {
+    let key = owner.to_base58();
+    let updated = {
+        let mut set = AUTO_LOAD_NSFW_BOARDS.write();
+        if enabled {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+        set.clone()
+    };
+    save_auto_load_nsfw_boards_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_AUTO_LOAD_NSFW_BOARDS);
+}
 
 fn default_overlay_quorum() -> u8 {
     1
@@ -1200,6 +1261,8 @@ struct PersistedUiPrefs {
     last_seen_web_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mod_overlay_prefs: Option<std::collections::BTreeMap<String, BoardModOverlayPrefsV1>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_load_nsfw_boards: Option<std::collections::BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1222,6 +1285,7 @@ struct UiPrefsSnapshot {
         std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
     last_seen_web_version: Option<u64>,
     mod_overlay_prefs: std::collections::BTreeMap<String, BoardModOverlayPrefsV1>,
+    auto_load_nsfw_boards: std::collections::BTreeSet<String>,
 }
 
 impl UiPrefsSnapshot {
@@ -1244,6 +1308,7 @@ impl UiPrefsSnapshot {
             && self.published_sites.is_empty()
             && self.last_seen_web_version.is_none()
             && self.mod_overlay_prefs.is_empty()
+            && self.auto_load_nsfw_boards.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1282,6 +1347,11 @@ impl UiPrefsSnapshot {
                 None
             } else {
                 Some(self.mod_overlay_prefs.clone())
+            },
+            auto_load_nsfw_boards: if self.auto_load_nsfw_boards.is_empty() {
+                None
+            } else {
+                Some(self.auto_load_nsfw_boards.clone())
             },
         }
     }
@@ -1388,6 +1458,11 @@ fn merge_ui_prefs(
                 merged.mod_overlay_prefs = ov;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_AUTO_LOAD_NSFW_BOARDS == 0 {
+            if let Some(nsfw_boards) = prefs.auto_load_nsfw_boards {
+                merged.auto_load_nsfw_boards = nsfw_boards;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1476,6 +1551,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         published_sites: PUBLISHED_SITES.peek().clone(),
         last_seen_web_version: *LAST_SEEN_WEB_VERSION.peek(),
         mod_overlay_prefs: MOD_OVERLAY_PREFS.peek().clone(),
+        auto_load_nsfw_boards: AUTO_LOAD_NSFW_BOARDS.peek().clone(),
     }
 }
 
@@ -1592,6 +1668,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.mod_overlay_prefs != current.mod_overlay_prefs {
         *MOD_OVERLAY_PREFS.write() = merged.mod_overlay_prefs.clone();
         save_mod_overlay_prefs_to_local_storage(&merged.mod_overlay_prefs);
+    }
+    if merged.auto_load_nsfw_boards != current.auto_load_nsfw_boards {
+        *AUTO_LOAD_NSFW_BOARDS.write() = merged.auto_load_nsfw_boards.clone();
+        save_auto_load_nsfw_boards_to_local_storage(&merged.auto_load_nsfw_boards);
     }
     if !*UI_PREFS_LOADED_SIGNAL.peek() {
         *UI_PREFS_LOADED_SIGNAL.write() = true;
@@ -4188,6 +4268,7 @@ mod ui_prefs_tests {
             published_sites: std::collections::BTreeMap::new(),
             last_seen_web_version: None,
             mod_overlay_prefs: std::collections::BTreeMap::new(),
+            auto_load_nsfw_boards: std::collections::BTreeSet::new(),
         }
     }
 
@@ -4255,6 +4336,7 @@ mod ui_prefs_tests {
             published_sites,
             last_seen_web_version: Some(893),
             mod_overlay_prefs: std::collections::BTreeMap::new(),
+            auto_load_nsfw_boards: std::collections::BTreeSet::new(),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -4284,6 +4366,7 @@ mod ui_prefs_tests {
             published_sites: std::collections::BTreeMap::new(),
             last_seen_web_version: None,
             mod_overlay_prefs: std::collections::BTreeMap::new(),
+            auto_load_nsfw_boards: std::collections::BTreeSet::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -4303,6 +4386,7 @@ mod ui_prefs_tests {
             published_sites: None,
             last_seen_web_version: None,
             mod_overlay_prefs: None,
+            auto_load_nsfw_boards: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -4334,6 +4418,7 @@ mod ui_prefs_tests {
             published_sites: None,
             last_seen_web_version: None,
             mod_overlay_prefs: None,
+            auto_load_nsfw_boards: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -4365,6 +4450,7 @@ mod ui_prefs_tests {
             published_sites: std::collections::BTreeMap::new(),
             last_seen_web_version: None,
             mod_overlay_prefs: std::collections::BTreeMap::new(),
+            auto_load_nsfw_boards: std::collections::BTreeSet::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);
