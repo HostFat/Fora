@@ -38,6 +38,7 @@ pub mod proof_verifier_modal;
 pub mod search_view;
 pub mod structure_modal;
 pub mod system_notifications;
+pub mod time_machine_panel;
 pub mod top_bar;
 pub mod topic_index_view;
 pub mod topic_view;

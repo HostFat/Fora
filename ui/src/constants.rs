@@ -11,10 +11,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 // `ui/build.rs` from `ui/public/contracts/*.wasm`.
 include!(concat!(env!("OUT_DIR"), "/wasm_hashes.rs"));
 
-/// Optional separate Freenet web-container ID hosting the 13 contract WASMs so
+/// Optional separate Freenet web-container ID hosting the core contract WASMs so
 /// UI-only updates stay small while the 2 delegates remain bundled in the UI
 /// container for self-contained first-run bootstrap.
 pub const CONTRACTS_WEB_CONTAINER_ID: &str = env!("CONTRACTS_WEB_CONTAINER_ID");
+
+/// Optional separate Freenet web-container ID hosting the 11 extension contract WASMs
+/// so each contracts web-container stays compact (< ~850 KB). Falls back to
+/// `CONTRACTS_WEB_CONTAINER_ID` when empty.
+pub const CONTRACTS_EXT_WEB_CONTAINER_ID: &str = env!("CONTRACTS_EXT_WEB_CONTAINER_ID");
 
 /// Every contract and delegate WASM artifact served under `contracts/` and
 /// lazily fetched on demand instead of being embedded in `fora-ui_bg.wasm`.
@@ -128,6 +133,23 @@ impl WasmAsset {
         matches!(self, Self::ChatDelegate | Self::DmDelegate)
     }
 
+    pub const fn is_extension_contract(self) -> bool {
+        matches!(
+            self,
+            Self::BlobContract
+                | Self::DmContract
+                | Self::DmInboxContract
+                | Self::VaultContract
+                | Self::ForkContract
+                | Self::TopicMetaContract
+                | Self::FileContract
+                | Self::AttestationContract
+                | Self::EphemeralContract
+                | Self::CanaryContract
+                | Self::ModOverlayContract
+        )
+    }
+
     pub const fn code_hash(self) -> CodeHash {
         CodeHash::new(self.code_hash_bytes())
     }
@@ -207,6 +229,15 @@ fn wasm_asset_urls_from_pathname(
     asset: WasmAsset,
     contracts_container_id: &str,
 ) -> WasmAssetUrls {
+    wasm_asset_urls_from_pathname_split(pathname, asset, contracts_container_id, "")
+}
+
+fn wasm_asset_urls_from_pathname_split(
+    pathname: &str,
+    asset: WasmAsset,
+    core_container_id: &str,
+    ext_container_id: &str,
+) -> WasmAssetUrls {
     let filename = asset.filename();
     for prefix in ["/v1/contract/web/", "/v2/contract/web/"] {
         if let Some(pos) = pathname.find(prefix) {
@@ -214,13 +245,21 @@ fn wasm_asset_urls_from_pathname(
             let after = &pathname[pos + prefix.len()..];
             if let Some(ui_id) = after.split('/').next().filter(|s| !s.is_empty()) {
                 let local_url = format!("{base_prefix}{ui_id}/contracts/{filename}");
-                let external_id = contracts_container_id.trim();
-                if !asset.is_delegate() && !external_id.is_empty() && external_id != ui_id {
-                    return WasmAssetUrls {
-                        primary: format!("{base_prefix}{external_id}/contracts/{filename}"),
-                        warmup: Some(format!("{base_prefix}{external_id}/")),
-                        fallback: Some(local_url),
+                if !asset.is_delegate() {
+                    let ext_trimmed = ext_container_id.trim();
+                    let core_trimmed = core_container_id.trim();
+                    let external_id = if asset.is_extension_contract() && !ext_trimmed.is_empty() {
+                        ext_trimmed
+                    } else {
+                        core_trimmed
                     };
+                    if !external_id.is_empty() && external_id != ui_id {
+                        return WasmAssetUrls {
+                            primary: format!("{base_prefix}{external_id}/contracts/{filename}"),
+                            warmup: Some(format!("{base_prefix}{external_id}/")),
+                            fallback: Some(local_url),
+                        };
+                    }
                 }
                 return WasmAssetUrls {
                     primary: local_url,
@@ -289,7 +328,12 @@ async fn fetch_wasm_bytes(asset: WasmAsset) -> Result<Vec<u8>, String> {
 
     let window = web_sys::window().ok_or_else(|| "window is unavailable".to_string())?;
     let pathname = window.location().pathname().unwrap_or_default();
-    let urls = wasm_asset_urls_from_pathname(&pathname, asset, CONTRACTS_WEB_CONTAINER_ID);
+    let urls = wasm_asset_urls_from_pathname_split(
+        &pathname,
+        asset,
+        CONTRACTS_WEB_CONTAINER_ID,
+        CONTRACTS_EXT_WEB_CONTAINER_ID,
+    );
 
     match fetch_and_verify_url(&window, asset, &urls.primary).await {
         Ok(bytes) => Ok(bytes),
@@ -540,6 +584,33 @@ mod tests {
                 primary: "contracts/fora_contract.wasm".to_string(),
                 warmup: None,
                 fallback: None,
+            }
+        );
+        // Split Core vs Extensions containers route core contracts to Core and extension contracts to Ext.
+        assert_eq!(
+            wasm_asset_urls_from_pathname_split(
+                "/v1/contract/web/AbCd1234/",
+                WasmAsset::BoardContract,
+                "CoreId111",
+                "ExtId222",
+            ),
+            WasmAssetUrls {
+                primary: "/v1/contract/web/CoreId111/contracts/fora_contract.wasm".to_string(),
+                warmup: Some("/v1/contract/web/CoreId111/".to_string()),
+                fallback: Some("/v1/contract/web/AbCd1234/contracts/fora_contract.wasm".to_string()),
+            }
+        );
+        assert_eq!(
+            wasm_asset_urls_from_pathname_split(
+                "/v1/contract/web/AbCd1234/",
+                WasmAsset::CanaryContract,
+                "CoreId111",
+                "ExtId222",
+            ),
+            WasmAssetUrls {
+                primary: "/v1/contract/web/ExtId222/contracts/fora_canary_contract.wasm".to_string(),
+                warmup: Some("/v1/contract/web/ExtId222/".to_string()),
+                fallback: Some("/v1/contract/web/AbCd1234/contracts/fora_canary_contract.wasm".to_string()),
             }
         );
         assert_eq!(

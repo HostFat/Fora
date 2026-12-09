@@ -80,9 +80,11 @@ test.describe("v901 features: Owner Canary, Official Partial Redactions & Modera
 
     await openBoard(page, "Your Private Forum");
 
-    // 1. Open Moderators & Teams modal and toggle public directory visibility
-    await page.getByRole("button", { name: "Moderators & Teams" }).first().click();
-    await expect(page.getByRole("heading", { name: "Moderators & Teams" })).toBeVisible();
+    // 1. Open Mod Filters modal (shows Off badge initially) and toggle public directory visibility
+    const modFiltersBtn = page.getByRole("button", { name: "Mod Filters" }).first();
+    await expect(modFiltersBtn).toContainText("Off");
+    await modFiltersBtn.click();
+    await expect(page.getByRole("heading", { name: "Mod Filters — Moderators & Teams" })).toBeVisible();
     const dirCheckbox = page.getByLabel("Show public directory");
     if (await dirCheckbox.isChecked()) {
       await dirCheckbox.uncheck();
@@ -128,6 +130,7 @@ test.describe("v901 features: Owner Canary, Official Partial Redactions & Modera
     await dialog.getByRole("button", { name: "Subscribe", exact: true }).last().click();
     await expect(dialog.getByRole("button", { name: "Subscribed", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Close" }).first().click();
+    await expect(page.getByRole("button", { name: "Mod Filters" }).first()).toContainText("1");
 
     // 3. Open a topic, endorse one reply and soft-hide another reply
     await page.getByText("Reaction topic", { exact: true }).first().click();

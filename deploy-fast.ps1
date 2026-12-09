@@ -55,7 +55,7 @@ param(
     # splitting it across immutable ~0.85 MiB chunk web-containers.
     [switch]$InlineUiWasm,
     # Number of chunks to split fora-ui_bg-*.wasm into when chunked mode is active.
-    [int]$UiWasmChunkCount = 3,
+    [int]$UiWasmChunkCount = 5,
     # Force republishing UI WASM chunks even when the compiled UI WASM hash matches cache.
     [switch]$PublishUiChunks,
     # Publish a frozen, truly immutable snapshot under a brand-new throwaway
@@ -467,8 +467,103 @@ if (-not $SkipContractBuild) {
 # UI-only updates stay ~1.1 MiB smaller AND no rolling key can ever tamper with
 # the contract binaries (giving 1-click user mirrors true zero-dependency on the
 # maintainer's keys).
+# Shared helper scriptblock for packing, signing, and publishing an immutable container
+# safely inside parallel Start-ThreadJob workers.
+$publishImmutableScript = {
+    param(
+        [string]$WorkDir,
+        [string]$StageDir,
+        [string]$ContractWasmPath,
+        [string]$WebContainerToolPath,
+        [string]$FdevPath,
+        [string]$PublishOnlyScriptPath,
+        [int[]]$ExtraApiPortsList,
+        [int]$CompressionLevel
+    )
+    $ErrorActionPreference = 'Stop'
+    try {
+        $codePath = Join-Path $WorkDir 'web.contract.wasm'
+        $keyPath = Join-Path $WorkDir 'web-container-keys.toml'
+        $paramsPath = Join-Path $WorkDir 'webapp.parameters'
+        $metaPath = Join-Path $WorkDir 'webapp.metadata'
+        $archivePath = Join-Path $WorkDir 'webapp.bootstrap.tar.xz'
+        $statePath = Join-Path $WorkDir 'webapp.state'
+
+        Copy-Item $ContractWasmPath $codePath -Force
+        $items = Get-ChildItem $StageDir -Force | Select-Object -ExpandProperty Name
+        if (-not $items) { throw "The source directory $StageDir is empty." }
+        $tarVer = (& tar --version 2>$null) -join ' '
+        if ($tarVer -match 'bsdtar') {
+            & tar -cJf $archivePath --options "xz:compression-level=$CompressionLevel,xz:threads=0" -C $StageDir @items
+        } else {
+            $prevXz = $env:XZ_OPT
+            $env:XZ_OPT = "-$CompressionLevel -T0"
+            try { & tar -cJf $archivePath -C $StageDir @items } finally { $env:XZ_OPT = $prevXz }
+        }
+        if ($LASTEXITCODE -ne 0) { throw "tar failed for $archivePath." }
+
+        & $WebContainerToolPath generate --output $keyPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed." }
+        & $WebContainerToolPath sign --key-file $keyPath --input $archivePath --output $metaPath --parameters $paramsPath --version 1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed." }
+
+        $metaBytes = [IO.File]::ReadAllBytes($metaPath)
+        $archBytes = [IO.File]::ReadAllBytes($archivePath)
+        $ms = New-Object System.IO.MemoryStream
+        $bw = New-Object System.IO.BinaryWriter($ms)
+        try {
+            $ml = [BitConverter]::GetBytes([uint64]$metaBytes.Length)
+            [Array]::Reverse($ml)
+            $bw.Write($ml)
+            $bw.Write($metaBytes)
+            $al = [BitConverter]::GetBytes([uint64]$archBytes.Length)
+            [Array]::Reverse($al)
+            $bw.Write($al)
+            $bw.Write($archBytes)
+            [IO.File]::WriteAllBytes($statePath, $ms.ToArray())
+        } finally {
+            $bw.Dispose()
+            $ms.Dispose()
+        }
+
+        $cid = (& $FdevPath get-contract-id --code $codePath --parameters $paramsPath).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $cid) { throw "fdev get-contract-id failed." }
+        $stateBytes = (Get-Item $statePath).Length
+
+        & $PublishOnlyScriptPath -StateDir $WorkDir -Fdev $FdevPath | Out-Null
+        foreach ($apiPort in $ExtraApiPortsList) {
+            if ($apiPort -le 0) { continue }
+            & $PublishOnlyScriptPath -StateDir $WorkDir -Fdev $FdevPath -ApiPort $apiPort | Out-Null
+        }
+
+        [pscustomobject]@{
+            contract_id = $cid
+            state_bytes = $stateBytes
+        }
+    } finally {
+        Remove-Item $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Publish the 20 non-delegate contract WASMs split across two compact immutable containers
+# (Core: 9 contracts + web.contract.wasm; Extensions: 11 extension contracts), running any
+# uncached subset builds/publishes in parallel.
 $delegateWasmNames = @('fora_delegate.wasm', 'fora_dm_delegate.wasm')
+$extContractWasmNames = @(
+    'fora_blob.wasm',
+    'fora_dm_contract.wasm',
+    'fora_dm_inbox_contract.wasm',
+    'fora_vault_contract.wasm',
+    'fora_fork_contract.wasm',
+    'fora_topic_meta_contract.wasm',
+    'fora_file_contract.wasm',
+    'fora_attestation_contract.wasm',
+    'fora_ephemeral_contract.wasm',
+    'fora_canary_contract.wasm',
+    'fora_mod_overlay_contract.wasm'
+)
 $contractsContractId = ''
+$contractsExtContractId = ''
 $webContractSha256 = (Get-FileHash -Path $contractWasm -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $InlineAllContracts) {
     if ($ImmutableRelease) {
@@ -477,98 +572,112 @@ if (-not $InlineAllContracts) {
         $ContractsStateDir = Join-Path $StateDir 'contracts-container'
     }
     New-Item -ItemType Directory -Force $ContractsStateDir | Out-Null
-    $contractsManifestPath = Join-Path $ContractsStateDir 'immutable-manifest.json'
 
     $repoContractsDir = Join-Path $repoRoot 'ui\public\contracts'
-    $nonDelegateWasms = Get-ChildItem $repoContractsDir -File -Filter '*.wasm' |
+    $allNonDelegateWasms = Get-ChildItem $repoContractsDir -File -Filter '*.wasm' |
         Where-Object { $delegateWasmNames -notcontains $_.Name } |
         Sort-Object Name
-    if (-not $nonDelegateWasms) {
+    if (-not $allNonDelegateWasms) {
         throw "No non-delegate contract WASMs found in $repoContractsDir."
     }
-    $fpLines = @()
-    foreach ($wasmFile in $nonDelegateWasms) {
-        $h = (Get-FileHash -Path $wasmFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $fpLines += "$h  $($wasmFile.Name)"
-    }
-    $fpLines += "$webContractSha256  web.contract.wasm"
-    $contractsFingerprint = ($fpLines -join "`n")
+    $coreWasms = @($allNonDelegateWasms | Where-Object { $extContractWasmNames -notcontains $_.Name })
+    $extWasms = @($allNonDelegateWasms | Where-Object { $extContractWasmNames -contains $_.Name })
 
-    $cachedContractsId = ''
-    if (-not $ImmutableRelease -and -not $PublishContractsContainer -and (Test-Path $contractsManifestPath)) {
-        try {
-            $cached = Get-Content $contractsManifestPath -Raw | ConvertFrom-Json
-            if ($cached.fingerprint -eq $contractsFingerprint -and $cached.contract_id) {
-                $cachedContractsId = [string]$cached.contract_id
-            }
-        } catch {
-            Write-Warning "Failed to read cached immutable contracts manifest; republishing."
+    $contractSubsets = @(
+        [pscustomobject]@{
+            Role               = 'core'
+            Title              = 'Fora Core Contracts (Immutable)'
+            Wasms              = $coreWasms
+            IncludeWebContract = $true
+            ManifestPath       = Join-Path $ContractsStateDir 'immutable-core-manifest.json'
+        },
+        [pscustomobject]@{
+            Role               = 'ext'
+            Title              = 'Fora Extension Contracts (Immutable)'
+            Wasms              = $extWasms
+            IncludeWebContract = $false
+            ManifestPath       = Join-Path $ContractsStateDir 'immutable-ext-manifest.json'
         }
-    }
+    )
 
-    if (-not $cachedContractsId) {
-        $ephemeralContractsDir = Join-Path $tempDir ("fora-contracts-immutable-" + [Guid]::NewGuid().ToString('N'))
-        $stageDir = Join-Path $ephemeralContractsDir 'stage'
-        $stageContractsDir = Join-Path $stageDir 'contracts'
-        New-Item -ItemType Directory -Force $stageContractsDir | Out-Null
-        try {
-            $cCode = Join-Path $ephemeralContractsDir 'web.contract.wasm'
-            $cKey = Join-Path $ephemeralContractsDir 'web-container-keys.toml'
-            $cParams = Join-Path $ephemeralContractsDir 'webapp.parameters'
-            $cMeta = Join-Path $ephemeralContractsDir 'webapp.metadata'
-            $cArchive = Join-Path $ephemeralContractsDir 'webapp.bootstrap.tar.xz'
-            $cState = Join-Path $ephemeralContractsDir 'webapp.state'
+    $publishOnlyPath = Join-Path $repoRoot 'publish-only.ps1'
+    $subsetJobs = @()
+    foreach ($subset in $contractSubsets) {
+        $fpLines = @()
+        foreach ($wasmFile in $subset.Wasms) {
+            $h = (Get-FileHash -Path $wasmFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $fpLines += "$h  $($wasmFile.Name)"
+        }
+        if ($subset.IncludeWebContract) {
+            $fpLines += "$webContractSha256  web.contract.wasm"
+        }
+        $fp = ($fpLines -join "`n")
 
-            Copy-Item $contractWasm $cCode -Force
-            Set-Content -Path (Join-Path $stageDir 'index.html') -Value '<!doctype html><meta charset="utf-8"><title>Fora Contracts (Immutable)</title>' -NoNewline -Encoding utf8
+        $cachedId = ''
+        if (-not $ImmutableRelease -and -not $PublishContractsContainer -and (Test-Path $subset.ManifestPath)) {
+            try {
+                $cached = Get-Content $subset.ManifestPath -Raw | ConvertFrom-Json
+                if ($cached.fingerprint -eq $fp -and $cached.contract_id) {
+                    $cachedId = [string]$cached.contract_id
+                }
+            } catch {
+                Write-Warning "Failed to read cached $($subset.Role) contracts manifest; republishing."
+            }
+        }
+
+        if ($cachedId) {
+            if ($subset.Role -eq 'core') { $contractsContractId = $cachedId } else { $contractsExtContractId = $cachedId }
+            Write-Host "Reusing up-to-date IMMUTABLE $($subset.Role) contracts web-container: $cachedId"
+        } else {
+            $workDir = Join-Path $tempDir ("fora-contracts-$($subset.Role)-" + [Guid]::NewGuid().ToString('N'))
+            $stageDir = Join-Path $workDir 'stage'
+            $stageContractsDir = Join-Path $stageDir 'contracts'
+            New-Item -ItemType Directory -Force $stageContractsDir | Out-Null
+            Set-Content -Path (Join-Path $stageDir 'index.html') -Value "<!doctype html><meta charset=`"utf-8`"><title>$($subset.Title)</title>" -NoNewline -Encoding utf8
             Set-Content -Path (Join-Path $stageDir 'version.txt') -Value '1' -NoNewline -Encoding ascii
-            foreach ($wasmFile in $nonDelegateWasms) {
+            foreach ($wasmFile in $subset.Wasms) {
                 Copy-Item $wasmFile.FullName (Join-Path $stageContractsDir $wasmFile.Name) -Force
             }
-            Copy-Item $contractWasm (Join-Path $stageContractsDir 'web.contract.wasm') -Force
-
-            Write-Host "Packing $($nonDelegateWasms.Count) contract WASMs + web.contract.wasm into IMMUTABLE burn-key contracts container..."
-            New-TarXzArchive -SourceDir $stageDir -ArchivePath $cArchive -CompressionLevel 9
-
-            & $webContainerTool generate --output $cKey
-            if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for immutable contracts container." }
-            & $webContainerTool sign --key-file $cKey --input $cArchive --output $cMeta --parameters $cParams --version 1
-            if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for immutable contracts container." }
-
-            Write-WebContainerState -MetadataPath $cMeta -ArchivePath $cArchive -StatePath $cState
-            $contractsContractId = (& $fdev get-contract-id --code $cCode --parameters $cParams).Trim()
-            if ($LASTEXITCODE -ne 0 -or -not $contractsContractId) {
-                throw "fdev get-contract-id failed for immutable contracts container."
+            if ($subset.IncludeWebContract) {
+                Copy-Item $contractWasm (Join-Path $stageContractsDir 'web.contract.wasm') -Force
             }
-            $contractsStateSize = (Get-Item $cState).Length
-            Write-Host ("Publishing IMMUTABLE contracts web-container ({0:n2} MiB) to {1}..." -f ($contractsStateSize / 1MB), $contractsContractId)
-            & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ephemeralContractsDir -Fdev $fdev
-            foreach ($apiPort in $ExtraApiPorts) {
-                if ($apiPort -le 0) { continue }
-                Write-Host "Publishing immutable contracts web-container to API port $apiPort..."
-                & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ephemeralContractsDir -Fdev $fdev -ApiPort $apiPort
+            $cLevel = if ($Production) { 9 } else { 6 }
+            Write-Host "Packing & publishing IMMUTABLE $($subset.Role) contracts container ($($subset.Wasms.Count) WASMs, xz -$cLevel)..."
+            $job = Start-ThreadJob -ScriptBlock $publishImmutableScript -ArgumentList @(
+                $workDir, $stageDir, $contractWasm, $webContainerTool, $fdev, $publishOnlyPath, $ExtraApiPorts, $cLevel
+            )
+            $subsetJobs += [pscustomobject]@{
+                Subset      = $subset
+                Fingerprint = $fp
+                Job         = $job
             }
-
-            if (-not $ImmutableRelease) {
-                $manifestPayload = [pscustomobject]@{
-                    schema              = 'fora-immutable-contracts-v1'
-                    contract_id         = $contractsContractId
-                    web_contract_sha256 = $webContractSha256
-                    fingerprint         = $contractsFingerprint
-                }
-                $manifestPayload | ConvertTo-Json -Depth 4 | Set-Content -Path $contractsManifestPath -Encoding utf8
-            }
-        } finally {
-            Remove-Item $ephemeralContractsDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "Destroyed ephemeral contracts container signing key (container $contractsContractId is immutable forever)."
-    } else {
-        $contractsContractId = $cachedContractsId
-        Write-Host "Reusing up-to-date IMMUTABLE contracts web-container: $contractsContractId"
     }
+
+    foreach ($entry in $subsetJobs) {
+        $res = Receive-Job -Job $entry.Job -Wait -AutoRemoveJob
+        if (-not $res -or -not $res.contract_id) {
+            throw "Failed publishing immutable $($entry.Subset.Role) contracts container."
+        }
+        $cidOut = [string]$res.contract_id
+        if ($entry.Subset.Role -eq 'core') { $contractsContractId = $cidOut } else { $contractsExtContractId = $cidOut }
+        Write-Host ("Published IMMUTABLE {0} contracts container ({1:n2} MiB) to {2} (signing key destroyed)." -f $entry.Subset.Role, ($res.state_bytes / 1MB), $cidOut)
+        if (-not $ImmutableRelease) {
+            [pscustomobject]@{
+                schema              = 'fora-immutable-contracts-v1'
+                role                = $entry.Subset.Role
+                contract_id         = $cidOut
+                web_contract_sha256 = $webContractSha256
+                fingerprint         = $entry.Fingerprint
+            } | ConvertTo-Json -Depth 4 | Set-Content -Path $entry.Subset.ManifestPath -Encoding utf8
+        }
+    }
+
     $env:CONTRACTS_WEB_CONTAINER_ID = $contractsContractId
+    $env:CONTRACTS_EXT_WEB_CONTAINER_ID = $contractsExtContractId
 } else {
     $env:CONTRACTS_WEB_CONTAINER_ID = ''
+    $env:CONTRACTS_EXT_WEB_CONTAINER_ID = ''
 }
 
 if (-not $SkipBuild) {
@@ -714,9 +823,12 @@ if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $curren
     }
 
     if (-not $chunkMetaList) {
-        $chunkMetaList = @()
+        $chunkMetaList = New-Object object[] $UiWasmChunkCount
         $chunkSize = [int][Math]::Ceiling($wasmTotalBytes / $UiWasmChunkCount)
-        Write-Host ("Splitting {0} ({1:n2} MiB raw) into {2} immutable Freenet web-containers..." -f $currentWasm, ($wasmTotalBytes / 1MB), $UiWasmChunkCount)
+        $chunkCompressionLevel = if ($Production) { 9 } else { 6 }
+        $publishOnlyPath = Join-Path $repoRoot 'publish-only.ps1'
+        Write-Host ("Splitting {0} ({1:n2} MiB raw) into {2} immutable Freenet web-containers in parallel (xz -{3})..." -f $currentWasm, ($wasmTotalBytes / 1MB), $UiWasmChunkCount, $chunkCompressionLevel)
+        $chunkJobs = @()
         for ($i = 0; $i -lt $UiWasmChunkCount; $i++) {
             $offset = $i * $chunkSize
             $len = [Math]::Min($chunkSize, $wasmTotalBytes - $offset)
@@ -726,48 +838,33 @@ if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $curren
             $chunkWorkDir = Join-Path $tempDir ("fora-ui-chunk-$i-" + [Guid]::NewGuid().ToString('N'))
             $chunkContentDir = Join-Path $chunkWorkDir 'content'
             New-Item -ItemType Directory -Force $chunkContentDir | Out-Null
-            try {
-                $partPath = Join-Path $chunkContentDir 'part.bin'
-                [IO.File]::WriteAllBytes($partPath, $slice)
-                $chunkSha256 = (Get-FileHash -Path $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                Set-Content -Path (Join-Path $chunkContentDir 'index.html') -Value "<!doctype html><meta charset=`"utf-8`"><title>Fora UI Chunk $i</title>" -NoNewline -Encoding utf8
+            $partPath = Join-Path $chunkContentDir 'part.bin'
+            [IO.File]::WriteAllBytes($partPath, $slice)
+            $chunkSha256 = (Get-FileHash -Path $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -Path (Join-Path $chunkContentDir 'index.html') -Value "<!doctype html><meta charset=`"utf-8`"><title>Fora UI Chunk $i</title>" -NoNewline -Encoding utf8
 
-                $chunkCode = Join-Path $chunkWorkDir 'web.contract.wasm'
-                $chunkKey = Join-Path $chunkWorkDir 'web-container-keys.toml'
-                $chunkParams = Join-Path $chunkWorkDir 'webapp.parameters'
-                $chunkMeta = Join-Path $chunkWorkDir 'webapp.metadata'
-                $chunkArchive = Join-Path $chunkWorkDir 'webapp.bootstrap.tar.xz'
-                $chunkState = Join-Path $chunkWorkDir 'webapp.state'
+            $job = Start-ThreadJob -ScriptBlock $publishImmutableScript -ArgumentList @(
+                $chunkWorkDir, $chunkContentDir, $contractWasm, $webContainerTool, $fdev, $publishOnlyPath, $ExtraApiPorts, $chunkCompressionLevel
+            )
+            $chunkJobs += [pscustomobject]@{
+                Index  = $i
+                Size   = $len
+                Sha256 = $chunkSha256
+                Job    = $job
+            }
+        }
 
-                Copy-Item $contractWasm $chunkCode -Force
-                New-TarXzArchive -SourceDir $chunkContentDir -ArchivePath $chunkArchive -CompressionLevel 9
-
-                & $webContainerTool generate --output $chunkKey
-                if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for UI chunk $i." }
-                & $webContainerTool sign --key-file $chunkKey --input $chunkArchive --output $chunkMeta --parameters $chunkParams --version 1
-                if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for UI chunk $i." }
-
-                Write-WebContainerState -MetadataPath $chunkMeta -ArchivePath $chunkArchive -StatePath $chunkState
-                $chunkContractId = (& $fdev get-contract-id --code $chunkCode --parameters $chunkParams).Trim()
-                if ($LASTEXITCODE -ne 0 -or -not $chunkContractId) {
-                    throw "fdev get-contract-id failed for UI chunk $i."
-                }
-                $chunkStateBytes = (Get-Item $chunkState).Length
-                Write-Host ("  Publishing UI chunk {0}/{1} ({2:n2} MiB xz-9) to {3}..." -f ($i + 1), $UiWasmChunkCount, ($chunkStateBytes / 1MB), $chunkContractId)
-                & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $chunkWorkDir -Fdev $fdev
-                foreach ($apiPort in $ExtraApiPorts) {
-                    if ($apiPort -le 0) { continue }
-                    Write-Host "  Publishing UI chunk $($i + 1)/$UiWasmChunkCount to API port $apiPort..."
-                    & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $chunkWorkDir -Fdev $fdev -ApiPort $apiPort
-                }
-
-                $chunkMetaList += [pscustomobject]@{
-                    id     = $chunkContractId
-                    size   = $len
-                    sha256 = $chunkSha256
-                }
-            } finally {
-                Remove-Item $chunkWorkDir -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($cj in $chunkJobs) {
+            $res = Receive-Job -Job $cj.Job -Wait -AutoRemoveJob
+            if (-not $res -or -not $res.contract_id) {
+                throw "Failed publishing UI chunk $($cj.Index)."
+            }
+            $cidOut = [string]$res.contract_id
+            Write-Host ("  Published UI chunk {0}/{1} ({2:n2} MiB xz-{3}) to {4}" -f ($cj.Index + 1), $UiWasmChunkCount, ($res.state_bytes / 1MB), $chunkCompressionLevel, $cidOut)
+            $chunkMetaList[$cj.Index] = [pscustomobject]@{
+                id     = $cidOut
+                size   = $cj.Size
+                sha256 = $cj.Sha256
             }
         }
 
@@ -780,7 +877,7 @@ if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $curren
     }
 
     # Copy $publicDir to a staging dir, remove the monolithic UI WASM, and patch
-    # the bootstrap JS to fetch + verify + instantiate the chunked WASM.
+    # the bootstrap JS to fetch (up to 3 concurrent) + verify + instantiate the chunked WASM.
     $uiStageDir = Join-Path $tempDir ("fora-ui-stage-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $uiStageDir | Out-Null
     Copy-Item -Path (Join-Path $publicDir.FullName '*') -Destination $uiStageDir -Recurse -Force
@@ -796,7 +893,7 @@ if (-not $InlineUiWasm -and $UiWasmChunkCount -gt 1 -and $currentJs -and $curren
 
     $chunksJson = ConvertTo-Json -InputObject @($chunkMetaList) -Compress
     $loaderJs = @'
-async function __foraLoadChunkedWasm(chunks,totalBytes,expectedSha256){const m=location.pathname.match(/^(.*\/contract\/web\/)/),prefix=m?m[1]:"/v1/contract/web/",root=document.getElementById("main"),setStatus=(msg,err)=>{if(!root||(root.firstElementChild&&root.firstElementChild.id!=="__fora_chunk_loader"))return;root.innerHTML='<div id="__fora_chunk_loader" style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;color:'+(err?"#ef4444":"#64748b")+'"><div><div style="font-size:15px;font-weight:500">'+msg+"</div>"+(err?'<button onclick="location.reload()" style="margin-top:12px;padding:6px 14px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer">Retry</button>':"")+"</div></div>"},sha256Hex=async buf=>{if(!(globalThis.crypto&&crypto.subtle&&typeof crypto.subtle.digest==="function"))return null;const d=new Uint8Array(await crypto.subtle.digest("SHA-256",buf));let h="";for(let j=0;j<d.length;j++)h+=d[j].toString(16).padStart(2,"0");return h},out=new Uint8Array(totalBytes);let off=0;for(let i=0;i<chunks.length;i++){const c=chunks[i],url=prefix+c.id+"/part.bin";let part=null;for(let attempt=1;attempt<=6;attempt++){setStatus("Loading Fora ("+(i+1)+"/"+chunks.length+")"+(attempt>1?" - retry "+attempt:"")+"...");try{const res=await fetch(url,{cache:attempt===1?"force-cache":"no-store"});if(!res.ok)throw new Error("HTTP "+res.status);const buf=new Uint8Array(await res.arrayBuffer());if(buf.byteLength!==c.size)throw new Error("size "+buf.byteLength+" != "+c.size);const h=await sha256Hex(buf);if(h&&c.sha256&&h!==c.sha256)throw new Error("chunk hash mismatch");part=buf;break}catch(e){if(attempt===6){setStatus("Failed to load Fora chunk "+(i+1)+"/"+chunks.length+" ("+(e&&e.message?e.message:e)+").",!0);throw e}await new Promise(r=>setTimeout(r,Math.min(2000*attempt,10000)))}}out.set(part,off);off+=part.byteLength}if(off!==totalBytes||out[0]!==0||out[1]!==97||out[2]!==115||out[3]!==109){setStatus("Invalid Fora WASM payload.",!0);throw new Error("Invalid reassembled WASM")}const fullHex=await sha256Hex(out);if(fullHex&&expectedSha256&&fullHex!==expectedSha256){setStatus("Fora WASM integrity check failed.",!0);throw new Error("SHA-256 mismatch")}const el=document.getElementById("__fora_chunk_loader");if(el)el.remove();return out}
+async function __foraLoadChunkedWasm(chunks,totalBytes,expectedSha256){const m=location.pathname.match(/^(.*\/contract\/web\/)/),prefix=m?m[1]:"/v1/contract/web/",root=document.getElementById("main"),setStatus=(msg,err)=>{if(!root||(root.firstElementChild&&root.firstElementChild.id!=="__fora_chunk_loader"))return;root.innerHTML='<div id="__fora_chunk_loader" style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;color:'+(err?"#ef4444":"#64748b")+'"><div><div style="font-size:15px;font-weight:500">'+msg+"</div>"+(err?'<button onclick="location.reload()" style="margin-top:12px;padding:6px 14px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer">Retry</button>':"")+"</div></div>"},sha256Hex=async buf=>{if(!(globalThis.crypto&&crypto.subtle&&typeof crypto.subtle.digest==="function"))return null;const d=new Uint8Array(await crypto.subtle.digest("SHA-256",buf));let h="";for(let j=0;j<d.length;j++)h+=d[j].toString(16).padStart(2,"0");return h},out=new Uint8Array(totalBytes),offsets=new Array(chunks.length);let curOff=0;for(let i=0;i<chunks.length;i++){offsets[i]=curOff;curOff+=chunks[i].size}if(curOff!==totalBytes){throw new Error("Invalid chunk manifest size")}let done=0,nextIdx=0;setStatus("Loading Fora (0/"+chunks.length+")...");const worker=async()=>{while(true){const i=nextIdx++;if(i>=chunks.length)return;const c=chunks[i],url=prefix+c.id+"/part.bin";let part=null;for(let attempt=1;attempt<=6;attempt++){try{const res=await fetch(url,{cache:attempt===1?"force-cache":"no-store"});if(!res.ok)throw new Error("HTTP "+res.status);const buf=new Uint8Array(await res.arrayBuffer());if(buf.byteLength!==c.size)throw new Error("size "+buf.byteLength+" != "+c.size);const h=await sha256Hex(buf);if(h&&c.sha256&&h!==c.sha256)throw new Error("chunk hash mismatch");part=buf;break}catch(e){if(attempt===6){setStatus("Failed to load Fora chunk "+(i+1)+"/"+chunks.length+" ("+(e&&e.message?e.message:e)+").",!0);throw e}setStatus("Loading Fora ("+done+"/"+chunks.length+") - retry chunk "+(i+1)+"...");await new Promise(r=>setTimeout(r,Math.min(2000*attempt,10000)))}}out.set(part,offsets[i]);done++;setStatus("Loading Fora ("+done+"/"+chunks.length+")...")}};await Promise.all(Array.from({length:Math.min(3,chunks.length)},worker));if(out[0]!==0||out[1]!==97||out[2]!==115||out[3]!==109){setStatus("Invalid Fora WASM payload.",!0);throw new Error("Invalid reassembled WASM")}const fullHex=await sha256Hex(out);if(fullHex&&expectedSha256&&fullHex!==expectedSha256){setStatus("Fora WASM integrity check failed.",!0);throw new Error("SHA-256 mismatch")}const el=document.getElementById("__fora_chunk_loader");if(el)el.remove();return out}
 '@.Trim()
     $replacement = "{module_or_path:__foraLoadChunkedWasm($chunksJson,$wasmTotalBytes,`"$wasmSha256`")}"
     $patchedJs = ([regex]::Replace($stagedJs, $targetPattern, { param($m) $replacement }, 1)) + "`n" + $loaderJs + "`n"
@@ -895,10 +992,11 @@ if ($contractsContractId) {
         $stagedIndexHtml = Get-Content (Join-Path $uiArchiveSourceDir 'index.html') -Raw
         $indexTemplate = $stagedIndexHtml.Replace("/v1/contract/web/$contractId/", "/v1/contract/web/{{CONTRACT_ID}}/").Replace("<title>Fora</title>", "<title>{{SITE_TITLE}}</title>")
         $mirrorManifestObj = [ordered]@{
-            schema                   = 'fora-mirror-manifest-v1'
-            source_ui_version        = "$chosenVersion"
-            contracts_container_id   = $contractsContractId
-            web_contract_path        = 'contracts/web.contract.wasm'
+            schema                     = 'fora-mirror-manifest-v1'
+            source_ui_version          = "$chosenVersion"
+            contracts_container_id     = $contractsContractId
+            contracts_ext_container_id = $contractsExtContractId
+            web_contract_path          = 'contracts/web.contract.wasm'
             web_contract_sha256      = $webContractSha256
             mirror_base_id           = $mirrorBaseContractId
             mirror_base_path         = 'block1.bin'

@@ -92,6 +92,16 @@ fn main() {
         contracts_web_container_id
     );
 
+    let contracts_ext_web_container_id = std::env::var("CONTRACTS_EXT_WEB_CONTAINER_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    println!(
+        "cargo:rustc-env=CONTRACTS_EXT_WEB_CONTAINER_ID={}",
+        contracts_ext_web_container_id
+    );
+
     generate_legacy_delegates();
     generate_legacy_contracts();
     generate_wasm_hashes();
@@ -113,6 +123,7 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=WEB_CONTAINER_VERSION");
     println!("cargo:rerun-if-env-changed=CONTRACTS_WEB_CONTAINER_ID");
+    println!("cargo:rerun-if-env-changed=CONTRACTS_EXT_WEB_CONTAINER_ID");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     println!("cargo:rerun-if-env-changed=REPRODUCIBLE_BUILD");
 }

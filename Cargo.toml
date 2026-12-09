@@ -109,12 +109,12 @@ opt-level = 'z'     # Optimize all dependencies for size as well
 # development deploys. Use the regular release profile for a final build.
 [profile.release-fast]
 inherits = "release"
-opt-level = 's'
+opt-level = 1
 lto = false
 codegen-units = 16
 
 [profile.release-fast.package."*"]
-opt-level = 's'
+opt-level = 1
 
 [profile.wasm-dev]
 inherits = "dev"

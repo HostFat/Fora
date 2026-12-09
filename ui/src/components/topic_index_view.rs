@@ -776,6 +776,7 @@ pub fn TopicIndexView(
 
                 crate::components::fork_modal::ForkProvenanceBanner { board_vk: owner }
                 crate::components::canary_panel::OwnerCanaryBanner { owner }
+                crate::components::time_machine_panel::MassDeletionAlertBanner { owner }
                 div { class: "flex items-center justify-between gap-2 flex-wrap px-0.5",
                     crate::components::canary_panel::PassiveOwnerActivityBadge {
                         board_data: board_data.clone(),
@@ -1143,14 +1144,35 @@ pub fn TopicIndexView(
                                                     span { class: "hidden sm:inline", {t("New Topic")} }
                                                 }
                                             }
-                                            button {
-                                                r#type: "button",
-                                                class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                                title: t("Moderators & Teams"),
-                                                aria_label: t("Moderators & Teams"),
-                                                onclick: move |_| crate::components::mod_overlay_modal::open_mod_overlay_modal(owner),
-                                                Ld { icon: LdShieldCheck, size: 14, class: "text-accent" }
-                                                span { class: "hidden sm:inline", {t("Moderators & Teams")} }
+                                            {
+                                                let active_mod_filter_count = crate::components::app::MOD_OVERLAY_PREFS
+                                                    .read()
+                                                    .get(&owner.to_base58())
+                                                    .map(|p| p.subscribed_founders.len())
+                                                    .unwrap_or(0);
+                                                let mod_filter_badge_class = if active_mod_filter_count > 0 {
+                                                    "px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 text-accent border border-accent/30"
+                                                } else {
+                                                    "px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-panel text-text-muted border border-border/70"
+                                                };
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                        title: t("Optional user-chosen moderators & teams — separate from official forum staff"),
+                                                        aria_label: t("Mod Filters"),
+                                                        onclick: move |_| crate::components::mod_overlay_modal::open_mod_overlay_modal(owner),
+                                                        Ld { icon: LdShieldCheck, size: 14, class: "text-accent" }
+                                                        span { class: "hidden sm:inline", {t("Mod Filters")} }
+                                                        span { class: "{mod_filter_badge_class}",
+                                                            if active_mod_filter_count > 0 {
+                                                                "{active_mod_filter_count}"
+                                                            } else {
+                                                                {t("Off")}
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                             if can_reorder {
                                                 button {

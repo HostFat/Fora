@@ -95,6 +95,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Community Soft Moderation Overlays ('Moderators & Teams'): follow solo Moderators (1 person) or Moderation Teams (2+ persons), set your own quorum, endorse/highlight quality posts, or hide noise in 1 click without splitting the community.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 903,
+        items: &[
+            "Local Time Machine anti-destruction protection: automatically stores healthy IndexedDB forum snapshots and freezes the last healthy state if sudden mass deletion occurs, with 1-Click Fork (public forums) and healthy snapshot export.",
+            "Clearer user-chosen moderation button ('Mod Filters · Off / N') so community-chosen moderators & teams are immediately distinct from official forum staff.",
+            "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

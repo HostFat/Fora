@@ -290,10 +290,10 @@ pub fn ModOverlayModal() -> Element {
                         Ld { icon: LdShield, size: 18, class: "text-accent flex-shrink-0" }
                         div { class: "min-w-0",
                             h2 { class: "text-sm sm:text-base font-bold text-text truncate",
-                                {t("Moderators & Teams")}
+                                {t("Mod Filters — Moderators & Teams")}
                             }
                             p { class: "text-[11px] text-text-muted",
-                                {t("Optional user-chosen moderation lenses. One shared forum, your own choice of moderators or teams.")}
+                                {t("These are optional, user-chosen moderators & teams — separate from the forum's official Owner and Admins.")}
                             }
                         }
                     }

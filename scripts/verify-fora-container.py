@@ -55,6 +55,20 @@ CONTRACT_WASMS = [
     "fora_mod_overlay_contract.wasm",
 ]
 
+EXT_CONTRACT_WASMS = {
+    "fora_blob.wasm",
+    "fora_dm_contract.wasm",
+    "fora_dm_inbox_contract.wasm",
+    "fora_vault_contract.wasm",
+    "fora_fork_contract.wasm",
+    "fora_topic_meta_contract.wasm",
+    "fora_file_contract.wasm",
+    "fora_attestation_contract.wasm",
+    "fora_ephemeral_contract.wasm",
+    "fora_canary_contract.wasm",
+    "fora_mod_overlay_contract.wasm",
+}
+
 ALL_WASMS = DELEGATE_WASMS + CONTRACT_WASMS
 BASE58_CONTRACT_RE = re.compile(rb"[1-9A-HJ-NP-Za-km-z]{43,44}")
 CHUNK_LOADER_RE = re.compile(
@@ -320,6 +334,7 @@ def verify_container(args: argparse.Namespace) -> int:
         return emit_report(report, args.json)
 
     contracts_container = args.contracts_container
+    contracts_ext_container = None
     if not contracts_container:
         # Check if non-delegate contracts are inline in this container first.
         probe_inline = http_get_optional(f"{base}/contracts/fora_contract.wasm")
@@ -337,6 +352,10 @@ def verify_container(args: argparse.Namespace) -> int:
                     if mm_cid and mm_cid.encode("ascii") in ui_wasm_bytes:
                         contracts_container = mm_cid
                         report["contracts_mode"] = "hybrid-immutable"
+                    mm_ext_cid = str(mm.get("contracts_ext_container_id") or "").strip()
+                    if mm_ext_cid and mm_ext_cid.encode("ascii") in ui_wasm_bytes:
+                        contracts_ext_container = mm_ext_cid
+                        report["contracts_mode"] = "hybrid-split-immutable"
                 except Exception:
                     pass
             if not contracts_container:
@@ -345,6 +364,8 @@ def verify_container(args: argparse.Namespace) -> int:
     else:
         report["contracts_mode"] = "explicit"
     report["contracts_container_id"] = contracts_container
+    if contracts_ext_container:
+        report["contracts_ext_container_id"] = contracts_ext_container
 
     verified_wasms = 0
     for name in ALL_WASMS:
@@ -353,7 +374,12 @@ def verify_container(args: argparse.Namespace) -> int:
             fail(f"Expected SHA-256 missing for {name}")
             continue
         is_delegate = name in DELEGATE_WASMS
-        target_cid = cid if is_delegate else (contracts_container or cid)
+        if is_delegate:
+            target_cid = cid
+        elif name in EXT_CONTRACT_WASMS and contracts_ext_container:
+            target_cid = contracts_ext_container
+        else:
+            target_cid = contracts_container or cid
         url = f"{node}/v1/contract/web/{target_cid}/contracts/{name}"
         try:
             data = http_get(url, timeout=45)
@@ -391,6 +417,10 @@ def emit_report(report: dict[str, Any], as_json: bool) -> int:
         if report.get("contracts_container_id"):
             print(
                 f"  Contracts ID: {report['contracts_container_id']} ({report.get('contracts_mode', '')})"
+            )
+        if report.get("contracts_ext_container_id"):
+            print(
+                f"  Ext Contracts:{report['contracts_ext_container_id']} (extensions)"
             )
         if report.get("ui_wasm_sha256"):
             print(f"  UI WASM:      {report['ui_wasm_sha256']} ({report.get('ui_wasm_size', 0)} bytes)")

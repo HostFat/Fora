@@ -4,8 +4,9 @@
 
 use crate::components::app::fork_contract::{
     self, claim_inherited_identity, close_fork_modal, continue_archived_topic,
-    create_community_fork, fork_state_for, is_impersonating_origin_owner, submit_fork_post_overlay,
-    unclaimed_matching_wallet_profile, FORK_MODAL_ORIGIN,
+    create_community_fork, create_community_fork_from_snapshot, fork_state_for,
+    is_impersonating_origin_owner, submit_fork_post_overlay, unclaimed_matching_wallet_profile,
+    FORK_MODAL_ORIGIN, FORK_MODAL_SNAPSHOT,
 };
 use crate::components::app::BOARDS;
 use crate::components::icons::Ld;
@@ -97,7 +98,20 @@ pub fn ForkForumModal() -> Element {
         return rsx! {};
     };
 
-    let snapshot_preview = {
+    let snapshot_override = FORK_MODAL_SNAPSHOT.read().clone();
+    let snapshot_preview = if let Some(ref snap) = snapshot_override {
+        if snap.is_private {
+            None
+        } else {
+            Some((
+                snap.board_name.clone(),
+                snap.sections.len(),
+                snap.members.len().max(1),
+                snap.topics.len(),
+                Some(snap.captured_at_ms),
+            ))
+        }
+    } else {
         let boards = BOARDS.read();
         boards.map.get(&origin_vk).and_then(|bd| {
             let cfg = &bd.board_state.configuration.configuration;
@@ -127,11 +141,11 @@ pub fn ForkForumModal() -> Element {
                 .iter()
                 .filter(|e| !merged.board_state.topics.is_hidden(&e.entry.topic_id))
                 .count();
-            Some((name, sections_count, members_count, topics_count))
+            Some((name, sections_count, members_count, topics_count, None))
         })
     };
 
-    let Some((origin_name, sections_count, members_count, topics_count)) = snapshot_preview else {
+    let Some((origin_name, sections_count, members_count, topics_count, snapshot_ts)) = snapshot_preview else {
         return rsx! {};
     };
     let origin_short = short_id_b58(&origin_vk.to_bytes());
@@ -188,6 +202,18 @@ pub fn ForkForumModal() -> Element {
                                     ("topics", &topics_count.to_string()),
                                 ]
                             )}
+                        }
+                        if let Some(ts) = snapshot_ts {
+                            p { class: "text-[11px] font-medium text-amber-500",
+                                {tf(
+                                    "Restoring from frozen local Time Machine snapshot ({date} · {sections} sections, {topics} topics).",
+                                    &[
+                                        ("date", &format_date_short(ts)),
+                                        ("sections", &sections_count.to_string()),
+                                        ("topics", &topics_count.to_string()),
+                                    ],
+                                )}
+                            }
                         }
                         p { class: "text-[11px] text-text-muted",
                             {t("An immutable \"Fork of\" provenance badge stays visible on this forum and in Explore. Existing members can reclaim their identity and pre-fork posts in 1 click.")}
@@ -285,10 +311,25 @@ pub fn ForkForumModal() -> Element {
                             let desc_val = new_description.peek().clone();
                             let nick_val = owner_nickname.peek().clone();
                             let oj = *open_join.peek();
+                            let snap_opt = snapshot_override.clone();
                             busy.set(true);
                             error.set(None);
                             spawn(async move {
-                                match create_community_fork(origin_vk, name_val, desc_val, nick_val, oj).await {
+                                let res = if let Some(snap) = snap_opt {
+                                    create_community_fork_from_snapshot(
+                                        origin_vk,
+                                        snap,
+                                        name_val,
+                                        desc_val,
+                                        nick_val,
+                                        oj,
+                                    )
+                                    .await
+                                } else {
+                                    create_community_fork(origin_vk, name_val, desc_val, nick_val, oj)
+                                        .await
+                                };
+                                match res {
                                     Ok(_) => {
                                         close_fork_modal();
                                         crate::components::app::toasts::show(t(

@@ -49,6 +49,11 @@ pub static FORK_STATES: GlobalSignal<HashMap<KeySetId, ForkStateV1>> = Global::n
 /// Origin board currently open in the Community Fork creation modal.
 pub static FORK_MODAL_ORIGIN: GlobalSignal<Option<KeySetId>> = Global::new(|| None);
 
+/// Optional healthy Time Machine snapshot backing the active Community Fork modal.
+pub static FORK_MODAL_SNAPSHOT: GlobalSignal<
+    Option<crate::components::app::time_machine::BoardTimeMachineSnapshotV1>,
+> = Global::new(|| None);
+
 /// Map from `ForkContract` instance ID back to its `fork_owner` (`KeySetId`)
 /// so `response_handler.rs` can route incoming responses in O(1).
 static INSTANCE_TO_OWNER: LazyLock<Mutex<HashMap<ContractInstanceId, KeySetId>>> =
@@ -64,10 +69,20 @@ static SUBSCRIBED_BOARDS: LazyLock<Mutex<HashSet<KeySetId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub fn open_fork_modal(origin_vk: KeySetId) {
+    *FORK_MODAL_SNAPSHOT.write() = None;
+    *FORK_MODAL_ORIGIN.write() = Some(origin_vk);
+}
+
+pub fn open_fork_modal_from_snapshot(
+    origin_vk: KeySetId,
+    snapshot: crate::components::app::time_machine::BoardTimeMachineSnapshotV1,
+) {
+    *FORK_MODAL_SNAPSHOT.write() = Some(snapshot);
     *FORK_MODAL_ORIGIN.write() = Some(origin_vk);
 }
 
 pub fn close_fork_modal() {
+    *FORK_MODAL_SNAPSHOT.write() = None;
     *FORK_MODAL_ORIGIN.write() = None;
 }
 
@@ -339,6 +354,131 @@ async fn publish_fork_delta(board_vk: KeySetId, delta: &ForkDeltaV1) -> Result<(
     send_client_request(req).await.map_err(|e| e.to_string())
 }
 
+struct PreparedForkSource {
+    origin_vk: KeySetId,
+    origin_name: String,
+    origin_owner_id: MemberId,
+    origin_owner_name: String,
+    origin_sections: Vec<(MessageId, String, String, String, Option<String>)>,
+    inherited_members: Vec<InheritedMemberV1>,
+    raw_topics: Vec<(
+        MessageId,
+        MessageId,
+        MemberId,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        bool,
+        Vec<ArchivedPostV1>,
+    )>,
+}
+
+/// Fork a public forum from a frozen healthy local Time Machine snapshot
+/// (for instance after a rogue owner wiped sections or topics).
+pub async fn create_community_fork_from_snapshot(
+    origin_vk: KeySetId,
+    snapshot: crate::components::app::time_machine::BoardTimeMachineSnapshotV1,
+    new_board_name: String,
+    new_board_description: String,
+    owner_nickname: String,
+    open_join_enabled: bool,
+) -> Result<KeySetId, String> {
+    if snapshot.is_private {
+        return Err("Only public forums can be forked.".to_string());
+    }
+    if let Some(origin) = BOARDS.peek().map.get(&origin_vk) {
+        if origin.board_state.configuration.configuration.privacy_mode != PrivacyMode::Public {
+            return Err("Only public forums can be forked.".to_string());
+        }
+    }
+
+    let origin_sections: Vec<(MessageId, String, String, String, Option<String>)> = snapshot
+        .sections
+        .iter()
+        .take(MAX_INHERITED_SECTIONS)
+        .map(|s| {
+            let name = truncate_utf8(&s.name, MAX_SECTION_NAME_BYTES);
+            let name = if name.trim().is_empty() {
+                "General".to_string()
+            } else {
+                name
+            };
+            (
+                MessageId::from_bytes(s.id),
+                name,
+                truncate_utf8(&s.description, MAX_SECTION_DESC_BYTES),
+                s.color.clone(),
+                s.icon.clone(),
+            )
+        })
+        .collect();
+
+    let inherited_members: Vec<InheritedMemberV1> = snapshot
+        .members
+        .iter()
+        .take(MAX_INHERITED_MEMBERS)
+        .map(|m| InheritedMemberV1 {
+            member_id: m.member_id,
+            nickname: truncate_utf8(&m.nickname, MAX_NICKNAME_BYTES),
+            was_owner: m.was_owner,
+            topic_count: m.topic_count,
+            reply_count: m.reply_count,
+        })
+        .collect();
+
+    let raw_topics: Vec<_> = snapshot
+        .topics
+        .iter()
+        .take(MAX_ARCHIVED_TOPICS)
+        .map(|t| {
+            let replies: Vec<ArchivedPostV1> = t
+                .replies
+                .iter()
+                .take(MAX_ARCHIVED_REPLIES_PER_TOPIC)
+                .map(|r| ArchivedPostV1 {
+                    origin_post_id: r.message_id,
+                    author_id: r.author_id,
+                    author_name: truncate_utf8(&r.author_name, MAX_NICKNAME_BYTES),
+                    created_at_ms: r.created_at,
+                    text: truncate_utf8(&r.content, MAX_REPLY_TEXT_BYTES),
+                    edited: r.edited,
+                })
+                .collect();
+            (
+                MessageId::from_bytes(t.topic_id),
+                MessageId::from_bytes(t.section_id),
+                MemberId::from_bytes(t.author_id),
+                truncate_utf8(&t.author_name, MAX_NICKNAME_BYTES),
+                truncate_utf8(&t.title, MAX_TOPIC_TITLE_BYTES),
+                truncate_utf8(&t.body, MAX_TOPIC_BODY_BYTES),
+                t.created_at,
+                t.last_activity_ms,
+                t.edited,
+                replies,
+            )
+        })
+        .collect();
+
+    finalize_community_fork(
+        PreparedForkSource {
+            origin_vk,
+            origin_name: snapshot.board_name,
+            origin_owner_id: MemberId::from_bytes(snapshot.owner_id),
+            origin_owner_name: snapshot.owner_name,
+            origin_sections,
+            inherited_members,
+            raw_topics,
+        },
+        new_board_name,
+        new_board_description,
+        owner_nickname,
+        open_join_enabled,
+    )
+    .await
+}
+
 /// Snapshot a public forum's members, sections, and loaded topics/replies and
 /// create a brand-new forked public forum with an immutable `ForkContract`.
 pub async fn create_community_fork(
@@ -348,24 +488,15 @@ pub async fn create_community_fork(
     owner_nickname: String,
     open_join_enabled: bool,
 ) -> Result<KeySetId, String> {
-    let new_name = truncate_utf8(new_board_name.trim(), 80);
-    if new_name.is_empty() {
+    if new_board_name.trim().is_empty() {
         return Err("Please enter a name for the forked forum.".to_string());
     }
-    let nick = truncate_utf8(owner_nickname.trim(), MAX_NICKNAME_BYTES);
-    if nick.is_empty() {
+    if owner_nickname.trim().is_empty() {
         return Err("Please enter your nickname for the forked forum.".to_string());
     }
 
     // 1. Capture a complete read-only snapshot from the public origin forum.
-    let (
-        origin_name,
-        origin_owner_id,
-        origin_owner_name,
-        origin_sections,
-        inherited_members,
-        raw_topics,
-    ) = {
+    let source = {
         let boards = BOARDS.peek();
         let origin = boards
             .map
@@ -618,15 +749,51 @@ pub async fn create_community_fork(
             ));
         }
 
-        (
+        PreparedForkSource {
+            origin_vk,
             origin_name,
             origin_owner_id,
             origin_owner_name,
             origin_sections,
             inherited_members,
             raw_topics,
-        )
+        }
     };
+
+    finalize_community_fork(
+        source,
+        new_board_name,
+        new_board_description,
+        owner_nickname,
+        open_join_enabled,
+    )
+    .await
+}
+
+async fn finalize_community_fork(
+    source: PreparedForkSource,
+    new_board_name: String,
+    new_board_description: String,
+    owner_nickname: String,
+    open_join_enabled: bool,
+) -> Result<KeySetId, String> {
+    let new_name = truncate_utf8(new_board_name.trim(), 80);
+    if new_name.is_empty() {
+        return Err("Please enter a name for the forked forum.".to_string());
+    }
+    let nick = truncate_utf8(owner_nickname.trim(), MAX_NICKNAME_BYTES);
+    if nick.is_empty() {
+        return Err("Please enter your nickname for the forked forum.".to_string());
+    }
+    let PreparedForkSource {
+        origin_vk,
+        origin_name,
+        origin_owner_id,
+        origin_owner_name,
+        origin_sections,
+        inherited_members,
+        raw_topics,
+    } = source;
 
     // 2. Create the brand-new public forked board using standard HD owner identity.
     let (owner_sk, owner_hd_index) = crate::util::hd_wallet::derive_next_hd_board_owner();

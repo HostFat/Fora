@@ -33,6 +33,8 @@ pub struct MirrorManifest {
     pub schema: String,
     pub source_ui_version: String,
     pub contracts_container_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contracts_ext_container_id: Option<String>,
     pub web_contract_path: String,
     pub web_contract_sha256: String,
     pub mirror_base_id: String,

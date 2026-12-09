@@ -11,6 +11,7 @@ pub mod attestation_contract;
 pub mod ephemeral_contract;
 pub mod canary_contract;
 pub mod mod_overlay_contract;
+pub mod time_machine;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]

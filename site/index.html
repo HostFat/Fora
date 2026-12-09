@@ -22,6 +22,7 @@
       </a>
       <nav class="header-actions" aria-label="Primary">
         <a class="nav-link" href="#features" data-i18n="nav_features">Features</a>
+        <a class="nav-link" href="#innovations" data-i18n="nav_innovations">Innovations</a>
         <a class="nav-link" href="#start" data-i18n="nav_start">Get Started</a>
         <a class="nav-link" href="#migration" data-i18n="nav_migration">Security &amp; Migration</a>
         <a class="nav-link" href="https://freenet.org/open#raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="nav_chat">Chat (River)</a>
@@ -70,9 +71,6 @@
             Official Chat (River)
           </a>
         </div>
-        <p id="support-note" class="support-note" data-i18n="support_placeholder_note">
-          Support forum link currently opens Explore on web.freenet.org — once the official support board ID is published, this button will link directly to it.
-        </p>
         <div class="contract-bar">
           <span data-i18n="contract_label">Freenet Web Container ID:</span>
           <code id="contract-id-code">BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW</code>
@@ -117,6 +115,47 @@
             <div class="card-icon" aria-hidden="true">&lt;/&gt;</div>
             <h3 data-i18n="feat_6_title">Open source &amp; verifiable</h3>
             <p data-i18n="feat_6_desc">Written in Rust and compiled to WebAssembly. Every state transition is cryptographically verified both by peers and locally in your browser.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="innovations" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="innov_title">Why Fora goes beyond traditional forums</h2>
+          <p data-i18n="innov_sub">Because communities run on deterministic contracts instead of corporate databases, Fora introduces protections impossible on centralized platforms.</p>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">⛨</div>
+            <h3 data-i18n="innov_1_title">Near-indestructible communities (Time Machine + 1-Click Fork)</h3>
+            <p data-i18n="innov_1_desc">Your device automatically saves healthy IndexedDB forum snapshots. If sudden mass deletion occurs — even by a compromised owner or admin — the healthy snapshot freezes so anyone can export it or launch a 1-Click Community Fork with immutable provenance and 1-click identity claim.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">⚖</div>
+            <h3 data-i18n="innov_2_title">User-chosen Mod Filters (Moderators &amp; Teams)</h3>
+            <p data-i18n="innov_2_desc">One shared forum, your own moderation lens. Follow optional solo moderators (1 person) or community Moderation Teams (2+) — strictly separate from official forum staff — to hide spam or endorse high-quality guides without fracturing the community.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">◉</div>
+            <h3 data-i18n="innov_3_title">Owner Canary (Dead-Man's Switch)</h3>
+            <p data-i18n="innov_3_desc">Every forum displays the owner's last cryptographically signed action plus an optional encrypted Canary heartbeat. If an owner goes silent past their chosen interval, the community is notified to evaluate a peaceful Fork.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">✂</div>
+            <h3 data-i18n="innov_4_title">Partial redactions without altering signatures</h3>
+            <p data-i18n="innov_4_desc">Official staff can mask single prohibited words as [redacted] and publish separate signed moderation notes without ever touching or forging the author's cryptographically signed post.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">✓</div>
+            <h3 data-i18n="innov_5_title">Verifiable Thread Proofs &amp; Attestations</h3>
+            <p data-i18n="innov_5_desc">Export standalone cryptographic proofs of any discussion verifiable offline even if a forum disappears, and carry voluntary signed role or reputation attestations across unlinkable forum identities.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">⏳</div>
+            <h3 data-i18n="innov_6_title">Contract-enforced ephemeral rules &amp; 1-Click Mirrors</h3>
+            <p data-i18n="innov_6_desc">WebAssembly-enforced auto-expiring sections and topics (with an optional permanent OP toggle), plus 1-click independent mirrors verified byte-for-byte against source code.</p>
           </article>
         </div>
       </div>
