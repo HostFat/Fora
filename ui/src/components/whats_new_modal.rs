@@ -70,6 +70,15 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Unified Home Feed (#/feed): deterministic local stream across your joined non-muted forums with Unread, Recent (with anti-noise max-3-consecutive balancing), and Active (7d) tabs.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 899,
+        items: &[
+            "Expanded Markdown syntax highlighting (C/C++, Go, Java/Kotlin, SQL, TOML/YAML, HTML/CSS, PowerShell, Diff/Patch, block comments) with language badge and 1-click Copy code button.",
+            "Automatic End-to-End Encrypted Vault sync for personal Bookmarks & notes across devices.",
+            "Export cryptographic thread proof (.json) with original hybrid Ed25519 + ML-DSA-65 signatures and 100% offline verifier in About.",
+            "Improved custom avatar reliability (auto-retry on reconnect, instant self-heal re-PUT for owned avatars, and full local state preservation) and moved the Fork button cleanly into Forum Settings.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

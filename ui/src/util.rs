@@ -34,6 +34,7 @@ pub mod retry;
 pub mod site_mirror;
 pub mod storage;
 pub mod spectator;
+pub mod thread_proof;
 pub mod uploads;
 pub mod viso;
 

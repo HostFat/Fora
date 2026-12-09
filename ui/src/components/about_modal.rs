@@ -122,6 +122,28 @@ pub fn AboutModal() -> Element {
                         span { class: "text-text-muted text-lg", "›" }
                     }
 
+                    // Offline cryptographic proof verifier
+                    button {
+                        r#type: "button",
+                        class: "w-full flex items-center gap-3 rounded-xl border border-border bg-surface/60 p-3 text-left hover:border-accent/60 hover:bg-surface transition-colors",
+                        onclick: move |_| {
+                            *ABOUT_MODAL.write() = false;
+                            crate::components::proof_verifier_modal::open_proof_verifier();
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdShieldCheck,
+                            size: 18,
+                            class: "text-accent",
+                        }
+                        div { class: "flex flex-1 flex-col",
+                            span { class: "text-sm font-medium text-text", {t("Verify cryptographic thread proof")} }
+                            span { class: "text-xs text-text-muted",
+                                {t("Verify exported .json thread proofs offline using hybrid post-quantum signatures.")}
+                            }
+                        }
+                        span { class: "text-text-muted text-lg", "›" }
+                    }
+
                     // The device drawer holds the actions on local data, so
                     // this panel stays a short informational page.
                     button {

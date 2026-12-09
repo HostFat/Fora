@@ -1280,6 +1280,48 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             span { class: "hidden sm:inline", {t("Share")} }
                         }
                     }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
+                        title: t("Export cryptographic proof (.json)"),
+                        aria_label: t("Export cryptographic proof"),
+                        onclick: {
+                            let proof_board = board_data.clone();
+                            let proof_head = head.clone();
+                            let proof_tid_short = short_topic(topic_id_value);
+                            let proof_part = part;
+                            move |_| {
+                                let mut extra_parts = Vec::new();
+                                for p_num in 1..=proof_part {
+                                    if let Some(topic_contract::TopicPartState::Page(page_st)) =
+                                        topic_contract::topic_state(owner, topic_id_value, p_num)
+                                    {
+                                        extra_parts.push((p_num, *page_st));
+                                    }
+                                }
+                                match crate::util::thread_proof::build_thread_proof_json(
+                                    &proof_board,
+                                    owner,
+                                    topic_id_value,
+                                    &proof_head,
+                                    &extra_parts,
+                                ) {
+                                    Ok(json) => {
+                                        let filename = format!("fora-proof-{proof_tid_short}.json");
+                                        match crate::util::thread_proof::download_json_file(&filename, &json) {
+                                            Ok(()) => crate::components::app::toasts::show(t(
+                                                "Cryptographic thread proof exported (.json).",
+                                            )),
+                                            Err(err) => crate::components::app::toasts::show_error(err),
+                                        }
+                                    }
+                                    Err(err) => crate::components::app::toasts::show_error(err),
+                                }
+                            }
+                        },
+                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdShieldCheck, size: 12, class: "text-accent" }
+                        span { class: "hidden sm:inline", {t("Proof")} }
+                    }
                     if can_manage_topic_pow {
                         button {
                             r#type: "button",
@@ -2352,6 +2394,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     saved_at_ms: fora_core::board_state::rate_limit::system_time_ms(
                                                         crate::util::get_current_system_time(),
                                                     ),
+                                                    updated_at_ms: 0,
                                                 },
                                             );
                                             crate::components::app::toasts::show(if added {
@@ -3374,6 +3417,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     saved_at_ms: fora_core::board_state::rate_limit::system_time_ms(
                                                                         crate::util::get_current_system_time(),
                                                                     ),
+                                                                    updated_at_ms: 0,
                                                                 },
                                                             );
                                                             crate::components::app::toasts::show(if added {

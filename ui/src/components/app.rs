@@ -2555,6 +2555,7 @@ pub fn App() -> Element {
                 crate::components::independent_site_modal::IndependentSiteModal {}
                 crate::components::fork_modal::ForkForumModal {}
                 crate::components::bookmarks_modal::BookmarksModal {}
+                crate::components::proof_verifier_modal::ProofVerifierModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
                 crate::components::confirm_modal::ConfirmModal {}

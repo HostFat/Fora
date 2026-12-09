@@ -2032,6 +2032,30 @@ fn merge_local_board_fields(
             }
         }
     }
+    if let Some(ref inc_avatar) = incoming.self_avatar {
+        if inc_avatar.record.member_id == target_member_id {
+            let take = switched_identity
+                || target.self_avatar.as_ref().is_none_or(|cur| {
+                    cur.record.member_id != target_member_id
+                        || inc_avatar.record.version > cur.record.version
+                });
+            if take {
+                target.self_avatar = Some(inc_avatar.clone());
+            }
+        }
+    }
+    if let Some(ref inc_stats) = incoming.self_stats {
+        if inc_stats.record.member_id == target_member_id {
+            let take = switched_identity
+                || target.self_stats.as_ref().is_none_or(|cur| {
+                    cur.record.member_id != target_member_id
+                        || inc_stats.record.version > cur.record.version
+                });
+            if take {
+                target.self_stats = Some(inc_stats.clone());
+            }
+        }
+    }
 
     for (&ver, &secret) in &incoming.secrets {
         target.secrets.entry(ver).or_insert(secret);

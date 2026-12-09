@@ -14,6 +14,29 @@ static AVATAR_CACHE: LazyLock<Mutex<HashMap<MemberId, String>>> =
 static CUSTOM_AVATAR_URL_CACHE: LazyLock<Mutex<HashMap<[u8; 32], String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Tracks per-instance avatar retry `(last_attempt_ms, attempts)` so transient
+/// boot/network failures recover cleanly instead of getting stuck on identicon.
+static AVATAR_RETRY_STATE: LazyLock<Mutex<HashMap<[u8; 32], (i64, u32)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Clear transient avatar failure entries when the Freenet WebSocket connects so
+/// avatars requested during startup immediately re-fetch.
+pub fn retry_failed_avatars_on_connect() {
+    if let Ok(mut retries) = AVATAR_RETRY_STATE.lock() {
+        retries.clear();
+    }
+    crate::util::defer(|| {
+        crate::util::images::IMAGES.with_mut(|images| {
+            images.retain(|_, fetch| match &fetch.status {
+                crate::util::images::ImageStatus::Failed(reason) => {
+                    reason == "retired" || reason == "blocked on this device"
+                }
+                _ => true,
+            });
+        });
+    });
+}
+
 /// Resolve the display avatar URL for `member_id` on `board`:
 /// - Returns the custom `fora-blob` avatar (cached on demand as a safe data URL)
 ///   when the forum owner has enabled `avatars_enabled` and the member has a
@@ -55,14 +78,46 @@ pub fn member_avatar_url(board: &crate::board_data::BoardData, member_id: Member
                 }
                 get_avatar(&member_id)
             }
-            crate::util::images::ImageStatus::Loading
-            | crate::util::images::ImageStatus::Failed(_) => get_avatar(&member_id),
+            crate::util::images::ImageStatus::Loading => get_avatar(&member_id),
+            crate::util::images::ImageStatus::Failed(reason) => {
+                if reason != "retired" && reason != "blocked on this device" {
+                    let instance = img_ref.instance;
+                    let sha256 = img_ref.sha256;
+                    if !crate::util::owned_images::reput_if_owned_avatar(instance, sha256) {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let should_retry = AVATAR_RETRY_STATE
+                            .lock()
+                            .ok()
+                            .is_some_and(|mut map| {
+                                let entry = map.entry(instance).or_insert((0, 0));
+                                let backoff_ms = (5_000i64 << entry.1.min(3)).min(60_000);
+                                if entry.1 < 5 && now_ms.saturating_sub(entry.0) >= backoff_ms {
+                                    entry.0 = now_ms;
+                                    entry.1 += 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        if should_retry {
+                            crate::util::defer(move || {
+                                crate::util::images::request_image(instance, sha256);
+                            });
+                        }
+                    }
+                }
+                get_avatar(&member_id)
+            }
         },
         None => {
             let instance = img_ref.instance;
             let sha256 = img_ref.sha256;
             crate::util::defer(move || {
-                crate::util::images::request_image(instance, sha256);
+                // If this device owns the avatar blob, immediately serve it from local
+                // cache and ensure it stays live on Freenet while also issuing a GET if not owned.
+                if !crate::util::owned_images::reput_if_owned_avatar(instance, sha256) {
+                    crate::util::images::request_image(instance, sha256);
+                }
             });
             get_avatar(&member_id)
         }

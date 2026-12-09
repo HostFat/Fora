@@ -40,6 +40,20 @@ pub fn install_mention_click_interceptor() {
         };
         let mut node = target.dyn_into::<web_sys::Element>().ok();
         while let Some(element) = node {
+            if element.get_attribute("data-copy-code").is_some() {
+                event.prevent_default();
+                event.stop_propagation();
+                if let Some(wrap) = element.closest(".fora-code-wrap").ok().flatten() {
+                    if let Some(code_el) = wrap.query_selector("code").ok().flatten() {
+                        let text = code_el.text_content().unwrap_or_default();
+                        crate::util::copy_to_clipboard(&text);
+                        crate::util::defer(|| {
+                            crate::components::app::toasts::show(crate::i18n::t("Code copied."));
+                        });
+                    }
+                }
+                return;
+            }
             if let Some(id) = element.get_attribute("data-member-id") {
                 if let Ok(member_id) = MemberId::from_str(&id) {
                     event.prevent_default();

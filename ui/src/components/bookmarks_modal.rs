@@ -8,8 +8,12 @@ use dioxus_free_icons::icons::ld_icons::{LdBookmark, LdExternalLink, LdSearch, L
 #[cfg(target_arch = "wasm32")]
 use freenet_stdlib::prelude::serde_json;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
+#[cfg(target_arch = "wasm32")]
 const BOOKMARKS_STORAGE_KEY: &str = "fora_bookmarks_v1";
+#[cfg(target_arch = "wasm32")]
+const REMOVED_BOOKMARKS_STORAGE_KEY: &str = "fora_bookmarks_removed_v1";
 const MAX_BOOKMARKS: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,10 +32,24 @@ pub struct SavedBookmarkV1 {
     pub note: String,
     #[serde(default)]
     pub saved_at_ms: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+impl SavedBookmarkV1 {
+    pub fn effective_updated_ms(&self) -> i64 {
+        self.updated_at_ms.max(self.saved_at_ms)
+    }
 }
 
 pub static BOOKMARKS: GlobalSignal<Vec<SavedBookmarkV1>> = Global::new(load_bookmarks_from_storage);
+pub static REMOVED_BOOKMARKS: GlobalSignal<BTreeMap<String, i64>> =
+    Global::new(load_removed_from_storage);
 pub static BOOKMARKS_MODAL_OPEN: GlobalSignal<bool> = Global::new(|| false);
+
+fn now_ms() -> i64 {
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
 
 pub fn open_bookmarks() {
     *BOOKMARKS_MODAL_OPEN.write() = true;
@@ -52,12 +70,18 @@ pub fn is_bookmarked(id: &str) -> bool {
     BOOKMARKS.read().iter().any(|b| b.id == id)
 }
 
-pub fn toggle_bookmark(bm: SavedBookmarkV1) -> bool {
+pub fn toggle_bookmark(mut bm: SavedBookmarkV1) -> bool {
+    let ts = now_ms();
     let mut added = false;
+    let id_clone = bm.id.clone();
     BOOKMARKS.with_mut(|list| {
         if let Some(pos) = list.iter().position(|existing| existing.id == bm.id) {
             list.remove(pos);
         } else {
+            if bm.saved_at_ms == 0 {
+                bm.saved_at_ms = ts;
+            }
+            bm.updated_at_ms = ts.max(bm.saved_at_ms);
             list.insert(0, bm);
             if list.len() > MAX_BOOKMARKS {
                 list.truncate(MAX_BOOKMARKS);
@@ -66,23 +90,131 @@ pub fn toggle_bookmark(bm: SavedBookmarkV1) -> bool {
         }
         save_bookmarks_to_storage(list);
     });
+    REMOVED_BOOKMARKS.with_mut(|rem| {
+        if added {
+            rem.remove(&id_clone);
+        } else {
+            rem.insert(id_clone, ts);
+            if rem.len() > MAX_BOOKMARKS * 2 {
+                // Keep newest removal tombstones only.
+                let mut pairs: Vec<(String, i64)> = rem.iter().map(|(k, &v)| (k.clone(), v)).collect();
+                pairs.sort_by(|a, b| b.1.cmp(&a.1));
+                pairs.truncate(MAX_BOOKMARKS);
+                *rem = pairs.into_iter().collect();
+            }
+        }
+        save_removed_to_storage(rem);
+    });
+    crate::components::app::vault_contract::schedule_vault_publish();
     added
 }
 
 pub fn remove_bookmark(id: &str) {
+    let ts = now_ms();
     BOOKMARKS.with_mut(|list| {
         list.retain(|b| b.id != id);
         save_bookmarks_to_storage(list);
     });
+    REMOVED_BOOKMARKS.with_mut(|rem| {
+        rem.insert(id.to_string(), ts);
+        save_removed_to_storage(rem);
+    });
+    crate::components::app::vault_contract::schedule_vault_publish();
 }
 
 pub fn update_bookmark_note(id: &str, note: String) {
+    let ts = now_ms();
+    let mut changed = false;
     BOOKMARKS.with_mut(|list| {
         if let Some(item) = list.iter_mut().find(|b| b.id == id) {
-            item.note = note.chars().take(300).collect();
-            save_bookmarks_to_storage(list);
+            let trimmed: String = note.chars().take(300).collect();
+            if item.note != trimmed {
+                item.note = trimmed;
+                item.updated_at_ms = ts;
+                save_bookmarks_to_storage(list);
+                changed = true;
+            }
         }
     });
+    if changed {
+        crate::components::app::vault_contract::schedule_vault_publish();
+    }
+}
+
+/// Snapshot bookmarks and deletion tombstones for inclusion in the Personal Encrypted Vault.
+pub fn snapshot_for_vault() -> (Vec<SavedBookmarkV1>, BTreeMap<String, i64>) {
+    let mut bms = BOOKMARKS.peek().clone();
+    bms.truncate(MAX_BOOKMARKS);
+    let rem = REMOVED_BOOKMARKS.peek().clone();
+    (bms, rem)
+}
+
+/// Pure deterministic CRDT merge of local and Vault bookmarks + removal tombstones.
+pub fn merge_bookmark_sets(
+    local: &[SavedBookmarkV1],
+    local_removed: &BTreeMap<String, i64>,
+    incoming: &[SavedBookmarkV1],
+    incoming_removed: &BTreeMap<String, i64>,
+) -> (Vec<SavedBookmarkV1>, BTreeMap<String, i64>) {
+    let mut merged_removed = local_removed.clone();
+    for (id, &ts) in incoming_removed {
+        let entry = merged_removed.entry(id.clone()).or_insert(ts);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+    let mut by_id: BTreeMap<String, SavedBookmarkV1> = BTreeMap::new();
+    for bm in local.iter().chain(incoming.iter()) {
+        let bm_ts = bm.effective_updated_ms();
+        if merged_removed.get(&bm.id).is_some_and(|&rem_ts| rem_ts >= bm_ts) {
+            continue;
+        }
+        match by_id.get(&bm.id) {
+            Some(cur) if cur.effective_updated_ms() > bm_ts => {}
+            _ => {
+                by_id.insert(bm.id.clone(), bm.clone());
+            }
+        }
+    }
+    let mut merged: Vec<SavedBookmarkV1> = by_id.into_values().collect();
+    merged.sort_by(|a, b| {
+        b.effective_updated_ms()
+            .cmp(&a.effective_updated_ms())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    merged.truncate(MAX_BOOKMARKS);
+    // Drop stale removal tombstones for bookmarks that were re-added later.
+    for bm in &merged {
+        if merged_removed
+            .get(&bm.id)
+            .is_some_and(|&rem_ts| bm.effective_updated_ms() > rem_ts)
+        {
+            merged_removed.remove(&bm.id);
+        }
+    }
+    (merged, merged_removed)
+}
+
+/// Merge bookmarks arriving from the Personal Encrypted Vault into local state.
+pub fn merge_from_vault(
+    incoming: &[SavedBookmarkV1],
+    incoming_removed: &BTreeMap<String, i64>,
+) -> bool {
+    if incoming.is_empty() && incoming_removed.is_empty() {
+        return false;
+    }
+    let cur_bms = BOOKMARKS.peek().clone();
+    let cur_rem = REMOVED_BOOKMARKS.peek().clone();
+    let (next_bms, next_rem) =
+        merge_bookmark_sets(&cur_bms, &cur_rem, incoming, incoming_removed);
+    let changed = next_bms != cur_bms || next_rem != cur_rem;
+    if changed {
+        save_bookmarks_to_storage(&next_bms);
+        save_removed_to_storage(&next_rem);
+        *BOOKMARKS.write() = next_bms;
+        *REMOVED_BOOKMARKS.write() = next_rem;
+    }
+    changed
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -111,6 +243,32 @@ fn save_bookmarks_to_storage(list: &[SavedBookmarkV1]) {
 #[cfg(not(target_arch = "wasm32"))]
 fn save_bookmarks_to_storage(_list: &[SavedBookmarkV1]) {}
 
+#[cfg(target_arch = "wasm32")]
+fn load_removed_from_storage() -> BTreeMap<String, i64> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(REMOVED_BOOKMARKS_STORAGE_KEY).ok().flatten())
+        .and_then(|raw| serde_json::from_str::<BTreeMap<String, i64>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_removed_from_storage() -> BTreeMap<String, i64> {
+    BTreeMap::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_removed_to_storage(rem: &BTreeMap<String, i64>) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        if let Ok(json) = serde_json::to_string(rem) {
+            let _ = storage.set_item(REMOVED_BOOKMARKS_STORAGE_KEY, &json);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_removed_to_storage(_rem: &BTreeMap<String, i64>) {}
+
 #[component]
 pub fn BookmarksModal() -> Element {
     let mut query = use_signal(String::new);
@@ -121,6 +279,10 @@ pub fn BookmarksModal() -> Element {
 
     let q = query.read().trim().to_lowercase();
     let all = BOOKMARKS.read().clone();
+    let vault_synced = crate::util::hd_wallet::HD_STORE
+        .read()
+        .as_ref()
+        .is_some_and(|s| s.vault_sync_enabled);
     let filtered: Vec<SavedBookmarkV1> = all
         .iter()
         .filter(|b| {
@@ -149,8 +311,17 @@ pub fn BookmarksModal() -> Element {
                 div { class: "flex items-center justify-between gap-2 px-5 py-4 border-b border-border bg-surface/60",
                     div { class: "flex items-center gap-2 min-w-0",
                         Ld { icon: LdBookmark, size: 18, class: "text-accent flex-shrink-0" }
-                        h2 { class: "text-base font-semibold text-text truncate",
-                            {tf("Bookmarks ({count})", &[("count", &all.len().to_string())])}
+                        div { class: "min-w-0",
+                            h2 { class: "text-base font-semibold text-text truncate",
+                                {tf("Bookmarks ({count})", &[("count", &all.len().to_string())])}
+                            }
+                            p { class: "text-[11px] text-text-muted truncate",
+                                {if vault_synced {
+                                    t("Synced across devices via your Encrypted Vault.")
+                                } else {
+                                    t("Stored privately on this device.")
+                                }}
+                            }
                         }
                     }
                     button {

@@ -199,6 +199,20 @@ fn highlight_code_blocks(html: &str) -> String {
                     .next()
             })
             .unwrap_or("");
+        let lang_label = lang
+            .trim()
+            .trim_start_matches("language-")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '-' | '_' | '.'))
+            .take(24)
+            .collect::<String>();
+        out.push_str("<div class=\"fora-code-wrap\"><div class=\"fora-code-head\"><span class=\"fora-code-lang\">");
+        if lang_label.is_empty() {
+            out.push_str("code");
+        } else {
+            out.push_str(&lang_label);
+        }
+        out.push_str("</span><button type=\"button\" class=\"fora-code-copy\" data-copy-code=\"1\" aria-label=\"Copy code\">Copy</button></div>");
         out.push_str(&open.replacen("<pre>", "<pre class=\"code-block\">", 1));
         if let Some(highlighted) = crate::util::highlight::highlight_html(lang, &unescape_html(inner))
         {
@@ -207,6 +221,7 @@ fn highlight_code_blocks(html: &str) -> String {
             out.push_str(inner);
         }
         out.push_str(CLOSE);
+        out.push_str("</div>");
         rest = &after[close + CLOSE.len()..];
     }
     out.push_str(rest);

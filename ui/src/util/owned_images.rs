@@ -36,6 +36,8 @@ static LEGACY_OWNED_IMAGES: AtomicBool = AtomicBool::new(false);
 /// deleted images.
 static FORGOTTEN_INSTANCES: LazyLock<Mutex<HashSet<[u8; 32]>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+static AVATAR_REPUT_COOLDOWN: LazyLock<Mutex<std::collections::HashMap<[u8; 32], i64>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 fn record_tombstones(ids: impl IntoIterator<Item = [u8; 32]>) {
     if let Ok(mut set) = FORGOTTEN_INSTANCES.lock() {
@@ -541,6 +543,65 @@ pub fn renew_now(instance: [u8; 32]) {
             renew_one(entry, true).await;
         });
     }
+}
+
+/// Immediately self-heal an owned avatar blob when a network GET fails/NotFound:
+/// hydrates the in-memory `IMAGES` cache from the local copy right away and
+/// silently re-PUTs the blob contract on Freenet (throttled per-instance to 60s).
+pub fn reput_if_owned_avatar(instance: [u8; 32], expected_sha256: [u8; 32]) -> bool {
+    let entry = BOARDS
+        .peek()
+        .owned_images
+        .iter()
+        .find(|entry| entry.image.instance == instance)
+        .cloned();
+    let Some(entry) = entry else {
+        return false;
+    };
+    let now = now_ms();
+    if let Ok(mut cd) = AVATAR_REPUT_COOLDOWN.lock() {
+        if cd.get(&instance).is_some_and(|&t| now - t < 60_000) {
+            return true;
+        }
+        cd.insert(instance, now);
+    }
+    if let Some((bytes, _mime)) = plaintext_for(&instance) {
+        crate::util::images::IMAGES.with_mut(|images| {
+            images.insert(
+                instance,
+                crate::util::images::ImageFetch {
+                    expected: expected_sha256,
+                    status: crate::util::images::ImageStatus::Ready(bytes),
+                },
+            );
+        });
+    }
+    spawn_local(async move {
+        for chunk in &entry.chunks {
+            if let Err(error) = put_raw_blob(&chunk.parameters, &chunk.state).await {
+                warn!("Avatar chunk self-heal PUT failed for {:?}: {error}", entry.image.instance);
+                return;
+            }
+            crate::util::sleep(Duration::from_millis(200)).await;
+        }
+        if let Err(error) = put_raw_blob(&entry.parameters, &entry.state).await {
+            warn!("Avatar blob self-heal PUT failed for {:?}: {error}", entry.image.instance);
+            return;
+        }
+        BOARDS.with_mut(|boards| {
+            if let Some(existing) = boards
+                .owned_images
+                .iter_mut()
+                .find(|owned| owned.image.instance == entry.image.instance)
+            {
+                existing.renewed_at = now_ms();
+            }
+        });
+        OWNED_IMAGES_DIRTY.store(true, Ordering::SeqCst);
+        persist();
+        info!("Self-healed avatar blob {:?} back onto Freenet", entry.image.instance);
+    });
+    true
 }
 
 /// Renew one upload. `announce` is set for the manual action; the automatic

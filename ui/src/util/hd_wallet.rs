@@ -563,6 +563,12 @@ pub struct VaultPayloadV1 {
     pub removed_board_timestamps: BTreeMap<KeySetId, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_backup: Option<Vec<u8>>,
+    /// Personal bookmarks & notes synced end-to-end encrypted inside the Vault.
+    #[serde(default)]
+    pub bookmarks: Vec<crate::components::bookmarks_modal::SavedBookmarkV1>,
+    /// Epoch-ms deletion tombstones for removed bookmarks so deletions win across devices.
+    #[serde(default)]
+    pub removed_bookmarks: BTreeMap<String, i64>,
 }
 
 fn default_payload_version() -> u16 {
@@ -582,6 +588,8 @@ impl Default for VaultPayloadV1 {
             removed_boards: Vec::new(),
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
+            bookmarks: Vec::new(),
+            removed_bookmarks: BTreeMap::new(),
         }
     }
 }
@@ -719,6 +727,13 @@ pub fn build_vault_payload(
     }
 
     let bounded_dm = dm_backup.filter(|b| b.len() <= MAX_VAULT_DM_BACKUP_BYTES);
+    let (bookmarks, removed_bookmarks) = if dioxus::core::Runtime::try_current().is_some()
+        || cfg!(target_arch = "wasm32")
+    {
+        crate::util::with_runtime(crate::components::bookmarks_modal::snapshot_for_vault)
+    } else {
+        (Vec::new(), BTreeMap::new())
+    };
 
     VaultPayloadV1 {
         format_version: VAULT_PAYLOAD_VERSION,
@@ -731,6 +746,8 @@ pub fn build_vault_payload(
         removed_boards: removed_board_timestamps.keys().copied().collect(),
         removed_board_timestamps,
         dm_backup: bounded_dm,
+        bookmarks,
+        removed_bookmarks,
     }
 }
 
@@ -1079,6 +1096,14 @@ pub fn merge_vault_payloads_with_seed(
         .map(|m| m.saturating_add(1))
         .unwrap_or(0);
 
+    let (merged_bookmarks, merged_removed_bookmarks) =
+        crate::components::bookmarks_modal::merge_bookmark_sets(
+            &local.bookmarks,
+            &local.removed_bookmarks,
+            &remote.bookmarks,
+            &remote.removed_bookmarks,
+        );
+
     VaultPayloadV1 {
         format_version: VAULT_PAYLOAD_VERSION,
         next_profile_index: local
@@ -1096,6 +1121,8 @@ pub fn merge_vault_payloads_with_seed(
         removed_boards: removed,
         removed_board_timestamps: surviving_removed_ts,
         dm_backup: local.dm_backup.clone().or_else(|| remote.dm_backup.clone()),
+        bookmarks: merged_bookmarks,
+        removed_bookmarks: merged_removed_bookmarks,
     }
 }
 
@@ -1551,6 +1578,14 @@ fn apply_vault_payload_to_local_inner(
         }
     });
 
+    // Merge E2E-encrypted personal bookmarks & removal tombstones from the Vault.
+    if crate::components::bookmarks_modal::merge_from_vault(
+        &payload.bookmarks,
+        &payload.removed_bookmarks,
+    ) {
+        stats.changed = true;
+    }
+
     if removed_current_board {
         crate::components::app::select_board(None);
     }
@@ -1647,6 +1682,8 @@ mod tests {
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
+            bookmarks: Vec::new(),
+            removed_bookmarks: BTreeMap::new(),
         };
 
         let (nonce, ct) = seal_vault_payload(&master, &payload).expect("seal");
@@ -1770,6 +1807,8 @@ mod tests {
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
+            bookmarks: Vec::new(),
+            removed_bookmarks: BTreeMap::new(),
         };
         let dev_b = VaultPayloadV1 {
             format_version: VAULT_PAYLOAD_VERSION,
@@ -1811,6 +1850,8 @@ mod tests {
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
+            bookmarks: Vec::new(),
+            removed_bookmarks: BTreeMap::new(),
         };
 
         let merged = merge_vault_payloads(&dev_a, &dev_b);

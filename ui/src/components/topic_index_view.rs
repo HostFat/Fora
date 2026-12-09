@@ -1089,21 +1089,6 @@ pub fn TopicIndexView(
                                                     span { class: "hidden sm:inline", {t("New Topic")} }
                                                 }
                                             }
-                                            if board_data.board_state.configuration.configuration.privacy_mode
-                                                == fora_core::board_state::privacy::PrivacyMode::Public
-                                            {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                                    title: t("Fork forum"),
-                                                    aria_label: t("Fork forum"),
-                                                    onclick: move |_| {
-                                                        crate::components::app::fork_contract::open_fork_modal(owner);
-                                                    },
-                                                    Ld { icon: dioxus_free_icons::icons::ld_icons::LdGitFork, size: 14 }
-                                                    span { class: "hidden sm:inline", {t("Fork")} }
-                                                }
-                                            }
                                             if can_reorder {
                                                 button {
                                                     r#type: "button",

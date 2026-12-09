@@ -29,6 +29,7 @@ pub mod moderation_view;
 pub mod notifications_view;
 pub mod open_join_modal;
 pub mod profile_view;
+pub mod proof_verifier_modal;
 pub mod search_view;
 pub mod structure_modal;
 pub mod system_notifications;

@@ -48,6 +48,56 @@ fn keywords(lang: &str) -> Option<&'static [&'static str]> {
             "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "case", "esac",
             "while", "until", "function", "return", "export", "local", "readonly",
         ],
+        "powershell" | "ps1" | "pwsh" => &[
+            "if", "else", "elseif", "switch", "for", "foreach", "while", "do", "function",
+            "param", "return", "try", "catch", "finally", "throw", "in", "true", "false", "null",
+        ],
+        "c" | "cpp" | "c++" | "cc" | "cxx" | "h" | "hpp" => &[
+            "auto", "bool", "break", "case", "catch", "char", "class", "const", "constexpr",
+            "continue", "default", "delete", "do", "double", "else", "enum", "explicit", "extern",
+            "false", "float", "for", "if", "inline", "int", "long", "namespace", "new", "noexcept",
+            "nullptr", "NULL", "operator", "private", "protected", "public", "return", "short",
+            "signed", "sizeof", "static", "struct", "switch", "template", "this", "throw", "true",
+            "try", "typedef", "typename", "union", "unsigned", "using", "virtual", "void",
+            "volatile", "while",
+        ],
+        "go" | "golang" => &[
+            "break", "case", "chan", "const", "continue", "default", "defer", "else",
+            "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map",
+            "package", "range", "return", "select", "struct", "switch", "type", "var", "true",
+            "false", "nil", "iota", "error", "string", "int", "bool", "byte",
+        ],
+        "java" | "kotlin" | "kt" => &[
+            "abstract", "boolean", "break", "byte", "case", "catch", "char", "class", "continue",
+            "data", "default", "do", "double", "else", "enum", "extends", "false", "final",
+            "finally", "float", "for", "fun", "if", "implements", "import", "in", "instanceof",
+            "int", "interface", "is", "long", "new", "null", "object", "override", "package",
+            "private", "protected", "public", "return", "sealed", "short", "static", "super",
+            "suspend", "switch", "this", "throw", "throws", "true", "try", "val", "var", "void",
+            "when", "while",
+        ],
+        "sql" => &[
+            "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
+            "CREATE", "TABLE", "INDEX", "VIEW", "DROP", "ALTER", "ADD", "JOIN", "LEFT", "RIGHT",
+            "INNER", "OUTER", "ON", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "LIKE",
+            "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "UNION", "ALL",
+            "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT", "TRUE", "FALSE", "CASE", "WHEN",
+            "THEN", "ELSE", "END", "COUNT", "SUM", "AVG", "MIN", "MAX",
+            "select", "from", "where", "insert", "into", "values", "update", "set", "delete",
+            "create", "table", "index", "view", "drop", "alter", "add", "join", "left", "right",
+            "inner", "outer", "on", "as", "and", "or", "not", "null", "is", "in", "like",
+            "order", "by", "group", "having", "limit", "offset", "distinct", "union", "all",
+            "primary", "key", "foreign", "references", "default", "true", "false", "case", "when",
+            "then", "else", "end",
+        ],
+        "toml" | "yaml" | "yml" => &["true", "false", "null", "yes", "no"],
+        "css" | "scss" => &[
+            "important", "media", "import", "keyframes", "from", "to", "root", "hover", "focus",
+            "active", "before", "after", "none", "auto", "inherit", "flex", "grid", "block",
+            "inline", "solid", "relative", "absolute", "fixed", "sticky",
+        ],
+        "html" | "xml" | "svg" => &["DOCTYPE", "html", "head", "body", "div", "span", "a", "p", "img", "script", "style", "meta", "link"],
+        "diff" | "patch" => &[],
         "json" => &["true", "false", "null"],
         _ => return None,
     };
@@ -60,7 +110,9 @@ fn comment_start(lang: &str) -> &'static str {
         .trim_start_matches("language-")
         .to_ascii_lowercase();
     match lang.as_str() {
-        "python" | "py" | "shell" | "sh" | "bash" | "zsh" => "#",
+        "python" | "py" | "shell" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml"
+        | "powershell" | "ps1" | "pwsh" => "#",
+        "sql" => "--",
         _ => "//",
     }
 }
@@ -111,7 +163,53 @@ pub fn highlight_html(lang: &str, code: &str) -> Option<String> {
         .trim()
         .trim_start_matches("language-")
         .to_ascii_lowercase();
+    if lang_name == "diff" || lang_name == "patch" {
+        let mut diff_out = String::with_capacity(code.len() + code.len() / 2);
+        for (i, line) in code.split('\n').enumerate() {
+            if i > 0 {
+                diff_out.push('\n');
+            }
+            if line.starts_with("@@") {
+                span(Kind::Function, line, &mut diff_out);
+            } else if line.starts_with('+') && !line.starts_with("+++") {
+                span(Kind::String, line, &mut diff_out);
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                span(Kind::Number, line, &mut diff_out);
+            } else if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") {
+                span(Kind::Keyword, line, &mut diff_out);
+            } else {
+                diff_out.push_str(&escape(line));
+            }
+        }
+        return Some(diff_out);
+    }
     let json = lang_name == "json";
+    let supports_block_comment = matches!(
+        lang_name.as_str(),
+        "rust"
+            | "rs"
+            | "javascript"
+            | "js"
+            | "jsx"
+            | "typescript"
+            | "ts"
+            | "tsx"
+            | "c"
+            | "cpp"
+            | "c++"
+            | "cc"
+            | "cxx"
+            | "h"
+            | "hpp"
+            | "go"
+            | "golang"
+            | "java"
+            | "kotlin"
+            | "kt"
+            | "css"
+            | "scss"
+            | "sql"
+    );
     let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len() + code.len() / 2);
     let mut index = 0usize;
@@ -131,6 +229,17 @@ pub fn highlight_html(lang: &str, code: &str) -> Option<String> {
     while index < bytes.len() {
         let ch = code[index..].chars().next().unwrap();
         let rest = &code[index..];
+
+        if supports_block_comment && rest.starts_with("/*") {
+            let end = rest[2..]
+                .find("*/")
+                .map(|offset| index + 2 + offset + 2)
+                .unwrap_or(code.len());
+            flush(&mut plain, &mut out);
+            span(Kind::Comment, &code[index..end], &mut out);
+            index = end;
+            continue;
+        }
 
         if rest.starts_with(comment) {
             let end = rest.find('\n').map(|offset| index + offset).unwrap_or(code.len());

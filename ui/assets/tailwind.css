@@ -410,12 +410,51 @@ button, a, input, textarea, select, [role="button"] {
 }
 
 /* Fenced code blocks: token colours are emitted by util/highlight.rs. */
-.code-block {
+.fora-code-wrap {
   border: 1px solid var(--color-border, #3a3a3e);
   border-radius: 0.5rem;
+  overflow: hidden;
+  margin: 0.5rem 0;
+  background: rgba(0, 0, 0, 0.25);
+}
+.fora-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.65rem;
+  border-bottom: 1px solid var(--color-border, #3a3a3e);
+  background: color-mix(in srgb, var(--color-surface) 85%, transparent);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.fora-code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-transform: lowercase;
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+.fora-code-copy {
+  cursor: pointer;
+  padding: 0.1rem 0.45rem;
+  border-radius: 0.3rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  transition: color 0.15s, border-color 0.15s;
+}
+.fora-code-copy:hover {
+  color: var(--color-text);
+  border-color: var(--color-accent);
+}
+.code-block {
+  border: none;
+  border-radius: 0;
+  margin: 0;
   padding: 0.75rem 0.9rem;
   overflow-x: auto;
-  background: rgba(0, 0, 0, 0.25);
+  background: transparent;
 }
 .tok-keyword { color: #c792ea; }
 .tok-string { color: #c3e88d; }
@@ -425,9 +464,9 @@ button, a, input, textarea, select, [role="button"] {
 .tok-type { color: #ffcb6b; }
 .tok-punct { color: #89ddff; }
 
-[data-theme="l1"] .code-block,
-[data-theme="l2"] .code-block,
-[data-theme="l3"] .code-block {
+[data-theme="l1"] .fora-code-wrap,
+[data-theme="l2"] .fora-code-wrap,
+[data-theme="l3"] .fora-code-wrap {
   background: color-mix(in srgb, var(--color-surface) 90%, #000000 4%);
 }
 [data-theme="l1"] .tok-keyword,

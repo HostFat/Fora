@@ -536,6 +536,7 @@ impl FreenetSynchronizer {
                                         });
                                     }
                                     crate::components::app::topic_contract::resubscribe_active_topics();
+                                    crate::util::avatar::retry_failed_avatars_on_connect();
                                     if crate::components::app::CURRENT_HASH
                                         .peek()
                                         .starts_with("#/explore")
