@@ -120,13 +120,6 @@ if (process.env.SKIP_DX_BUILD === "1") {
       process.exit(step.status ?? 1);
     }
   }
-  if (existsSync(stylesCss)) {
-    copyFileSync(stylesCss, path.resolve("public", "styles.css"));
-  }
-  const logoSvg = path.resolve("assets", "fora_logo.svg");
-  if (existsSync(logoSvg)) {
-    copyFileSync(logoSvg, path.resolve("public", "fora_logo.svg"));
-  }
 
   const build = spawnSync(
     dx,
