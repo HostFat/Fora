@@ -1054,7 +1054,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         r
     };
     let (body_no_files, op_file_attachments) =
-        crate::components::app::file_contract::extract_file_tokens(&body);
+        crate::components::app::file_contract::extract_file_tokens_with_flags(&body);
     let (body_clean, op_attestations) =
         crate::components::app::attestation_contract::extract_verified_attestation_tokens(
             &body_no_files,
@@ -3183,7 +3183,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 _ => String::new(),
                             };
                             let (content_no_files, post_file_attachments) =
-                                crate::components::app::file_contract::extract_file_tokens(&content);
+                                crate::components::app::file_contract::extract_file_tokens_with_flags(&content);
                             let (content_clean, post_attestations) =
                                 crate::components::app::attestation_contract::extract_verified_attestation_tokens(
                                     &content_no_files,

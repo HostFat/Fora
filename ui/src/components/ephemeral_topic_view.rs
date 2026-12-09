@@ -277,7 +277,7 @@ pub fn EphemeralTopicView(board_id: String, topic_id: String) -> Element {
                                 let raw_body = decode_ephemeral_text(&board_data, &op.body)
                                     .unwrap_or_default();
                                 let (no_files, op_files) =
-                                    crate::components::app::file_contract::extract_file_tokens(&raw_body);
+                                    crate::components::app::file_contract::extract_file_tokens_with_flags(&raw_body);
                                 let (clean, op_atts) =
                                     crate::components::app::attestation_contract::extract_verified_attestation_tokens(&no_files);
                                 let html = mention_dir.render_html(&clean, Some(self_id));
@@ -319,7 +319,7 @@ pub fn EphemeralTopicView(board_id: String, topic_id: String) -> Element {
                                     let raw = decode_ephemeral_text(&board_data, &rep.body)
                                         .unwrap_or_default();
                                     let (no_files, r_files) =
-                                        crate::components::app::file_contract::extract_file_tokens(&raw);
+                                        crate::components::app::file_contract::extract_file_tokens_with_flags(&raw);
                                     let (clean, r_atts) =
                                         crate::components::app::attestation_contract::extract_verified_attestation_tokens(&no_files);
                                     let html = mention_dir.render_html(&clean, Some(self_id));

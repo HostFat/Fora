@@ -1,0 +1,31 @@
+# Fora
+
+> Fora is a decentralized, censorship-resistant, post-quantum forum platform built natively on Freenet in Rust and WebAssembly. Every forum, section, topic, profile, media blob, and encrypted direct message lives in verifiable CRDT contracts replicated across Freenet peers — with zero central servers and sovereign 24-word identities.
+
+## Quick Access
+
+- [Install Freenet Node](https://freenet.org/): Step 1 — download and run a local Freenet peer so your 24-word Master Seed and signing keys never leave your computer.
+- [Open Fora on Local Freenet Node](http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/): Step 2 — open Fora directly on your local Freenet peer (`http://127.0.0.1:7509/`).
+- [Try Fora via Public Web Gateway](https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore): Browse public forums immediately in your browser via `web.freenet.org` without installing a node (keys stay on the gateway; never enter a local node's 24-word Master Seed on a public gateway).
+- [Fora Official Support Forum](http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U): Official announcements, guides, and support board (`FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U`).
+- [Official Chat (River on Freenet)](http://127.0.0.1:7509/v1/contract/web/raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE): Community chat room on Freenet River.
+
+## Documentation
+
+- [Fora Landing Page](https://freefora.org/): Multilingual overview (14 languages), features, innovations, gateway security, and identity migration guide.
+- [fora-cli Guide](https://freefora.org/cli.html): Standalone headless CLI and AI-agent automation tool talking directly to a local Freenet node's WebSocket API with an instant Owner kill-switch.
+- [Mirrors, Local Builds & Verification](https://freefora.org/mirror.html): 1-click independent forum sites and community mirrors, burn-key immutable releases, and byte-for-byte WASM verification against source.
+- [Full LLM Technical Reference](https://freefora.org/llms-full.txt): Single-file complete Markdown reference covering architecture, cryptography, anti-censorship features, `fora-cli` commands, and mirror verification.
+
+## Source Code & Security
+
+- [GitHub Repository](https://github.com/HostFat/Fora): Rust workspace (Dioxus WASM UI, Freenet contracts & delegates, `fora-cli`, reproducible `wasm-tool`).
+- [GitHub Releases & Attestations](https://github.com/HostFat/Fora/releases): Standalone `fora-cli` binaries and SHA-256 verification manifests.
+- [Hive Mirror on Freenet](http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora): Censorship-resistant Git mirror hosted natively on Freenet (`hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora`).
+- [Security Policy](https://github.com/HostFat/Fora/blob/trunk/SECURITY.md): Responsible vulnerability disclosure (`info@freefora.org`).
+
+## Key Identifiers
+
+- Official Web Container ID: `BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`
+- Official Support Board ID: `FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U`
+- License: Open Source (see repository)

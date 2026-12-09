@@ -177,7 +177,7 @@ fn IdentityForumAvatarRow(
                     input {
                         id: "{input_id}",
                         r#type: "file",
-                        accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif",
+                        accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif,image/jxl,image/bmp,image/x-icon,.jxl,.bmp,.ico",
                         disabled: *busy.read(),
                         class: "hidden",
                         onchange: move |_| {

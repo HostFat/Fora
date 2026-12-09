@@ -11,6 +11,7 @@
   <meta property="og:url" content="https://freefora.org/">
   <link rel="icon" type="image/svg+xml" href="./fora_logo.svg">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs overview">
 </head>
 <body>
   <header class="site-header">
@@ -25,11 +26,11 @@
         <a class="nav-link" href="#innovations" data-i18n="nav_innovations">Innovations</a>
         <a class="nav-link" href="#start" data-i18n="nav_start">Get Started</a>
         <a class="nav-link" href="#migration" data-i18n="nav_migration">Security &amp; Migration</a>
-        <a class="nav-link" href="freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" data-i18n="nav_chat">Chat (River)</a>
+        <a class="nav-link" href="http://127.0.0.1:7509/v1/contract/web/raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="nav_chat">Chat (River)</a>
         <a class="nav-link" href="./cli.html">CLI</a>
         <a class="nav-link" href="./mirror.html" data-i18n="nav_mirror">Mirror</a>
         <a class="nav-link" href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a class="nav-link" href="freenet:AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora">Hive (Freenet)</a>
+        <a class="nav-link" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora" target="_blank" rel="noopener noreferrer">Hive (Freenet)</a>
         <select id="lang-select" name="language" class="lang-select" aria-label="Choose language">
           <option value="en">English</option>
           <option value="it">Italiano</option>
@@ -64,18 +65,18 @@
               1) Install Freenet node (freenet.org)
             </a>
             <span class="hero-step-arrow" aria-hidden="true">→</span>
-            <a id="cta-local" class="btn btn-primary" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" data-i18n="cta_local">
-              2) Open Fora directly (freenet:)
+            <a id="cta-local" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer" data-i18n="cta_local">
+              2) Open Fora on local node (127.0.0.1:7509)
             </a>
           </div>
           <div class="cta-row">
             <a id="cta-gateway" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="cta_gateway">
               Try via Web Gateway (web.freenet.org)
             </a>
-            <a id="cta-support" class="btn btn-ghost" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U" data-i18n="cta_support">
+            <a id="cta-support" class="btn btn-ghost" href="http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U" target="_blank" rel="noopener noreferrer" data-i18n="cta_support">
               Fora Support Forum
             </a>
-            <a id="cta-chat" class="btn btn-ghost" href="freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" data-i18n="cta_chat">
+            <a id="cta-chat" class="btn btn-ghost" href="http://127.0.0.1:7509/v1/contract/web/raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="cta_chat">
               Official Chat (River)
             </a>
           </div>
@@ -185,17 +186,17 @@
             <p data-i18n="way_local_desc">Keep your 24-word Master Seed and keys exclusively on your computer. Getting started takes 2 simple steps:</p>
             <ol class="mini-steps">
               <li data-i18n="local_step_1">Install and start the Freenet node from freenet.org on your computer.</li>
-              <li data-i18n="local_step_2">Open Fora using the direct freenet: link below — your local node handles it directly without any web redirect.</li>
+              <li data-i18n="local_step_2">Open Fora using the direct local node link (http://127.0.0.1:7509/...) below — no external web redirect.</li>
             </ol>
             <div class="direct-uri-line">
-              <a id="card-direct-uri" class="inline-link" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/">freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/</a>
+              <a id="card-direct-uri" class="inline-link" href="http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer">http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/</a>
             </div>
             <div class="card-actions">
               <a class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_install">
                 1) Install Freenet (freenet.org)
               </a>
-              <a id="card-local-link" class="btn btn-primary" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" data-i18n="way_local_open">
-                2) Open Fora (freenet:)
+              <a id="card-local-link" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_open">
+                2) Open Fora (127.0.0.1:7509)
               </a>
             </div>
           </article>
@@ -282,12 +283,13 @@
         <span data-i18n="footer_tagline">— Decentralized forums on Freenet</span>
       </div>
       <div class="footer-links">
-        <a href="freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" data-i18n="nav_chat">Chat (River)</a>
+        <a href="http://127.0.0.1:7509/v1/contract/web/raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="nav_chat">Chat (River)</a>
         <a href="./cli.html">CLI</a>
         <a href="./mirror.html" data-i18n="nav_mirror">Mirror</a>
         <a href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="freenet:AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora">Hive (Freenet)</a>
+        <a href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora" target="_blank" rel="noopener noreferrer">Hive (Freenet)</a>
         <a href="https://github.com/HostFat/Fora/blob/trunk/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="footer_security">Security</a>
+        <a href="./llms.txt">llms.txt</a>
         <a href="https://freenet.org/" target="_blank" rel="noopener noreferrer">Freenet</a>
         <a id="footer-gateway-link" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="footer_explore">Explore via Web Gateway (web.freenet.org)</a>
       </div>

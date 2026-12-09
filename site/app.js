@@ -6,16 +6,16 @@
   // Support Forum button opens Explore on web.freenet.org.
   const SUPPORT_BOARD_ID = "FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U";
   const GATEWAY_ORIGIN = "https://web.freenet.org";
-  const FREENET_SCHEME = "freenet:";
+  const LOCAL_NODE_ORIGIN = "http://127.0.0.1:7509";
   const FREENET_SITE_URL = "https://freenet.org/";
   const GHOSTKEY_URL = "https://freenet.org/ghostkey/";
   const STORAGE_KEY = "freefora_site_lang_v1";
   const RTL_LOCALES = new Set(["ar", "fa"]);
 
-  const freenetDirectBase = `${FREENET_SCHEME}${CONTRACT_ID}/`;
+  const localNodeBase = `${LOCAL_NODE_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
   const gatewayBase = `${GATEWAY_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
   const supportUrl = SUPPORT_BOARD_ID
-    ? `${FREENET_SCHEME}${CONTRACT_ID}/?route=/view/${SUPPORT_BOARD_ID}`
+    ? `${localNodeBase}?route=/view/${SUPPORT_BOARD_ID}`
     : `${gatewayBase}#/explore`;
 
   const ctaLocal = document.getElementById("cta-local");
@@ -28,11 +28,11 @@
   const supportNote = document.getElementById("support-note");
   const contractCode = document.getElementById("contract-id-code");
 
-  if (ctaLocal) ctaLocal.href = freenetDirectBase;
-  if (cardLocal) cardLocal.href = freenetDirectBase;
+  if (ctaLocal) ctaLocal.href = localNodeBase;
+  if (cardLocal) cardLocal.href = localNodeBase;
   if (cardDirectUri) {
-    cardDirectUri.href = freenetDirectBase;
-    cardDirectUri.textContent = freenetDirectBase;
+    cardDirectUri.href = localNodeBase;
+    cardDirectUri.textContent = localNodeBase;
   }
   if (ctaGateway) ctaGateway.href = `${gatewayBase}#/explore`;
   if (cardGateway) cardGateway.href = `${gatewayBase}#/explore`;

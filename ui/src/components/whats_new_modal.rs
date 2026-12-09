@@ -103,6 +103,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 911,
+        items: &[
+            "Inline WebM, MP4, M4V, OGV & MOV video support: drag, drop, or attach videos up to 20 MiB with NSFW marking, magic-byte verification, E2E encryption on private forums, and an inline HTML5 player.",
+            "Per-forum video auto-load setting in Forum Settings (accessible to spectators): click-to-load by default, with optional size thresholds (2 / 5 / 10 / 20 MiB) that also respect NSFW rules.",
+            "Expanded safe raster image formats: added JPEG XL (JXL), BMP, and ICO client-side conversion to WebP alongside PNG/APNG, JPEG, WebP (static & animated), GIF, AVIF, and HEIC/HEIF.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

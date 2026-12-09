@@ -230,8 +230,159 @@ async fn get_file_state_bytes(_instance: [u8; 32]) -> Result<Vec<u8>, String> {
     Err("File download requires a connected Freenet node.".to_string())
 }
 
+/// Parsed `[fora-file:...]` token extracted from a post body, including optional
+/// UI-side flags such as `:nsfw`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedFileAttachment {
+    pub att: FileAttachmentRefV1,
+    pub nsfw: bool,
+    pub raw_token: String,
+}
+
+/// File extensions treated as inline HTML5 video attachments (`WebM`, `MP4`, `M4V`, `OGV`, `MOV`).
+pub fn is_video_extension(filename: &str) -> bool {
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "webm" | "mp4" | "m4v" | "ogv" | "mov")
+}
+
+/// True when a file selected for upload is a supported video format (by MIME or extension).
+pub fn is_video_declared(filename: &str, reported_mime: &str) -> bool {
+    let clean = reported_mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        clean.as_str(),
+        "video/webm" | "video/mp4" | "video/ogg" | "video/quicktime"
+    ) {
+        return true;
+    }
+    if clean.starts_with("audio/") {
+        return false;
+    }
+    is_video_extension(filename)
+}
+
+/// Hint before download: returns a safe inline video MIME type when an attachment
+/// looks like a video by filename or stored MIME (`WebM`, `MP4`, `M4V`, `OGV`, `MOV`).
+pub fn inline_video_hint_mime(filename: &str, stored_mime: &str) -> Option<&'static str> {
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "webm" => Some("video/webm"),
+        "mp4" | "m4v" => Some("video/mp4"),
+        "ogv" => Some("video/ogg"),
+        "mov" => Some("video/quicktime"),
+        _ => match stored_mime.trim().to_ascii_lowercase().as_str() {
+            "video/webm" => Some("video/webm"),
+            "video/mp4" => Some("video/mp4"),
+            "video/ogg" => Some("video/ogg"),
+            "video/quicktime" => Some("video/quicktime"),
+            _ => None,
+        },
+    }
+}
+
+/// Short uppercase display badge for an inline video attachment (e.g. `WEBM`, `MP4`).
+pub fn video_format_badge(filename: &str, mime: &str) -> &'static str {
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "webm" => "WEBM",
+        "mp4" => "MP4",
+        "m4v" => "M4V",
+        "ogv" => "OGV",
+        "mov" => "MOV",
+        _ => match mime {
+            "video/webm" => "WEBM",
+            "video/mp4" => "MP4",
+            "video/ogg" => "OGV",
+            "video/quicktime" => "MOV",
+            _ => "VIDEO",
+        },
+    }
+}
+
+/// Verify actual container magic bytes before rendering bytes inside `<video>`.
+/// Rejects spoofed or non-video payloads (such as HTML/SVG/JS renamed to `.mp4`).
+pub fn detect_video_mime_from_bytes(filename: &str, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    // WebM / Matroska EBML header: 1A 45 DF A3
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("video/webm");
+    }
+    // ISO BMFF (MP4 / M4V / QuickTime MOV): box type `ftyp` at offset 4..8
+    if &bytes[4..8] == b"ftyp" {
+        let ext = filename
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let major_brand = &bytes[8..12];
+        if ext == "mov" || major_brand == b"qt  " {
+            return Some("video/quicktime");
+        }
+        return Some("video/mp4");
+    }
+    // Ogg container (`OggS`) when filename indicates Ogg Video (.ogv)
+    if bytes.starts_with(b"OggS") {
+        let ext = filename
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "ogv" {
+            return Some("video/ogg");
+        }
+    }
+    None
+}
+
+/// Create a browser `blob:` URL for verified video bytes (caller must revoke it on cleanup).
+#[cfg(target_arch = "wasm32")]
+pub fn video_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
+    if !matches!(
+        verified_mime,
+        "video/webm" | "video/mp4" | "video/ogg" | "video/quicktime"
+    ) {
+        return None;
+    }
+    let arr = js_sys::Uint8Array::from(bytes);
+    let parts = js_sys::Array::new();
+    parts.push(&arr.buffer());
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(verified_mime);
+    let blob = web_sys::Blob::new_with_buffer_source_sequence_and_options(&parts, &opts).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn video_object_url(_bytes: &[u8], _verified_mime: &str) -> Option<String> {
+    None
+}
+
 /// Normalize browser-reported MIME type to our contract whitelist.
+/// Video containers (`WebM`, `MP4`, `M4V`, `OGV`, `MOV`) are stored under
+/// `application/octet-stream` so `fora-file-contract` stays byte-identical while
+/// the UI verifies magic bytes and renders an inline `<video>` player.
 pub fn normalize_file_mime(filename: &str, reported: &str) -> String {
+    if is_video_declared(filename, reported) {
+        return "application/octet-stream".to_string();
+    }
     let clean = reported
         .split(';')
         .next()
@@ -255,9 +406,9 @@ pub fn normalize_file_mime(filename: &str, reported: &str) -> String {
         "diff" | "patch" => "text/x-diff",
         "mp3" => "audio/mpeg",
         "ogg" | "oga" | "opus" => "audio/ogg",
-        "weba" | "webm" => "audio/webm",
+        "weba" => "audio/webm",
         "wav" => "audio/wav",
-        "m4a" | "mp4" => "audio/mp4",
+        "m4a" => "audio/mp4",
         "flac" => "audio/flac",
         "zip" => "application/zip",
         "gz" | "tgz" => "application/gzip",
@@ -502,12 +653,21 @@ pub async fn download_file_attachment(
 }
 
 pub fn encode_file_token(att: &FileAttachmentRefV1) -> String {
-    let cbor = to_cbor_vec(att);
-    format!("{FILE_TOKEN_PREFIX}{}]", URL_SAFE_NO_PAD.encode(&cbor))
+    encode_file_token_with_nsfw(att, false)
 }
 
-/// Extract `[fora-file:...]` tokens from post text, returning `(cleaned_text, attachments)`.
-pub fn extract_file_tokens(text: &str) -> (String, Vec<FileAttachmentRefV1>) {
+pub fn encode_file_token_with_nsfw(att: &FileAttachmentRefV1, nsfw: bool) -> String {
+    let cbor = to_cbor_vec(att);
+    let b64 = URL_SAFE_NO_PAD.encode(&cbor);
+    if nsfw {
+        format!("{FILE_TOKEN_PREFIX}{b64}:nsfw]")
+    } else {
+        format!("{FILE_TOKEN_PREFIX}{b64}]")
+    }
+}
+
+/// Extract `[fora-file:...]` tokens (including optional `:nsfw` suffix) from post text.
+pub fn extract_file_tokens_with_flags(text: &str) -> (String, Vec<ParsedFileAttachment>) {
     let mut cleaned = String::with_capacity(text.len());
     let mut out = Vec::new();
     let mut rest = text;
@@ -515,11 +675,20 @@ pub fn extract_file_tokens(text: &str) -> (String, Vec<FileAttachmentRefV1>) {
         cleaned.push_str(&rest[..pos]);
         let after = &rest[pos + FILE_TOKEN_PREFIX.len()..];
         if let Some(end) = after.find(']') {
-            let b64 = &after[..end];
+            let inner = &after[..end];
+            let (b64, nsfw) = match inner.strip_suffix(":nsfw") {
+                Some(stripped) => (stripped, true),
+                None => (inner, false),
+            };
             if let Ok(bytes) = URL_SAFE_NO_PAD.decode(b64) {
                 if let Ok(att) = fora_core::cbor_de::decode_slice::<FileAttachmentRefV1>(&bytes) {
+                    let raw_token = format!("{FILE_TOKEN_PREFIX}{inner}]");
                     if out.len() < 16 {
-                        out.push(att);
+                        out.push(ParsedFileAttachment {
+                            att,
+                            nsfw,
+                            raw_token,
+                        });
                     }
                     rest = &after[end + 1..];
                     continue;
@@ -531,6 +700,31 @@ pub fn extract_file_tokens(text: &str) -> (String, Vec<FileAttachmentRefV1>) {
     }
     cleaned.push_str(rest);
     (cleaned, out)
+}
+
+/// Toggle `:nsfw` flag on one exact `[fora-file:...]` token inside composer text.
+pub fn toggle_file_token_nsfw(text: &str, raw_token: &str) -> String {
+    let Some(inner) = raw_token
+        .strip_prefix(FILE_TOKEN_PREFIX)
+        .and_then(|s| s.strip_suffix(']'))
+    else {
+        return text.to_string();
+    };
+    let replacement = if let Some(stripped) = inner.strip_suffix(":nsfw") {
+        format!("{FILE_TOKEN_PREFIX}{stripped}]")
+    } else {
+        format!("{FILE_TOKEN_PREFIX}{inner}:nsfw]")
+    };
+    text.replacen(raw_token, &replacement, 1)
+}
+
+/// Remove one exact `[fora-file:...]` token from composer text, tidying extra blank lines.
+pub fn remove_file_token(text: &str, raw_token: &str) -> String {
+    let removed = text.replacen(raw_token, "", 1);
+    removed
+        .replace("\n\n\n", "\n\n")
+        .trim_end_matches('\n')
+        .to_string()
 }
 
 /// Trigger a safe explicit browser download (never inline HTML/JS execution).
@@ -565,4 +759,75 @@ pub fn trigger_binary_download(filename: &str, mime: &str, bytes: &[u8]) -> Resu
 #[cfg(not(target_arch = "wasm32"))]
 pub fn trigger_binary_download(_filename: &str, _mime: &str, _bytes: &[u8]) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_magic_bytes_and_mime_normalization() {
+        let webm = [
+            0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0xF7, 0x81,
+        ];
+        assert_eq!(detect_video_mime_from_bytes("clip.webm", &webm), Some("video/webm"));
+
+        let mp4 = [
+            0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm',
+        ];
+        assert_eq!(detect_video_mime_from_bytes("demo.mp4", &mp4), Some("video/mp4"));
+
+        let mov = [
+            0x00, 0x00, 0x00, 0x14, b'f', b't', b'y', b'p', b'q', b't', b' ', b' ',
+        ];
+        assert_eq!(detect_video_mime_from_bytes("phone.mov", &mov), Some("video/quicktime"));
+
+        let ogv = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00";
+        assert_eq!(detect_video_mime_from_bytes("sample.ogv", ogv), Some("video/ogg"));
+        assert_eq!(detect_video_mime_from_bytes("audio.ogg", ogv), None);
+
+        // Reject spoofed HTML/SVG renamed to .mp4
+        let html = b"<html><script>alert(1)</script></html>";
+        assert_eq!(detect_video_mime_from_bytes("evil.mp4", html), None);
+
+        // Video uploads normalize to application/octet-stream so fora-file-contract stays compatible
+        assert_eq!(normalize_file_mime("clip.webm", "video/webm"), "application/octet-stream");
+        assert_eq!(normalize_file_mime("clip.mp4", "video/mp4"), "application/octet-stream");
+        assert_eq!(normalize_file_mime("clip.mp4", ""), "application/octet-stream");
+        // Audio extensions keep audio MIME
+        assert_eq!(normalize_file_mime("voice.m4a", "audio/mp4"), "audio/mp4");
+        assert_eq!(normalize_file_mime("voice.weba", "audio/webm"), "audio/webm");
+    }
+
+    #[test]
+    fn file_token_nsfw_flag_roundtrip_and_toggle() {
+        let att = FileAttachmentRefV1 {
+            instance: [7u8; 32],
+            sha256: [9u8; 32],
+            filename: "clip.webm".to_string(),
+            mime: "application/octet-stream".to_string(),
+            total_bytes: 1_500_000,
+            sealed: false,
+        };
+        let plain_tok = encode_file_token(&att);
+        assert!(!plain_tok.contains(":nsfw"));
+        let nsfw_tok = encode_file_token_with_nsfw(&att, true);
+        assert!(nsfw_tok.ends_with(":nsfw]"));
+
+        let body = format!("Hello\n{plain_tok}\n{nsfw_tok}");
+        let (cleaned, parsed) = extract_file_tokens_with_flags(&body);
+        assert_eq!(cleaned.trim(), "Hello");
+        assert_eq!(parsed.len(), 2);
+        assert!(!parsed[0].nsfw);
+        assert!(parsed[1].nsfw);
+
+        let toggled = toggle_file_token_nsfw(&body, &parsed[0].raw_token);
+        let (_, parsed2) = extract_file_tokens_with_flags(&toggled);
+        assert!(parsed2[0].nsfw);
+        assert!(parsed2[1].nsfw);
+
+        let removed = remove_file_token(&toggled, &parsed2[0].raw_token);
+        let (_, parsed3) = extract_file_tokens_with_flags(&removed);
+        assert_eq!(parsed3.len(), 1);
+    }
 }

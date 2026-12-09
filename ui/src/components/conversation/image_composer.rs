@@ -657,6 +657,89 @@ pub fn upload_files(
     }
 }
 
+/// Upload a mixed list of image and video files from the picker or drag-and-drop.
+/// Images use `fora-blob` (`upload_files`); supported videos (`WebM`, `MP4`, `M4V`,
+/// `OGV`, `MOV`) upload via `fora-file-contract` (1 MiB chunks up to 20 MiB) and
+/// append a `[fora-file:...]` token directly into `body_text`.
+fn upload_media_files(
+    files: Vec<web_sys::File>,
+    owner: KeySetId,
+    section_id: Option<MessageId>,
+    mode: ImageMode,
+    attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+    mut body_text: Signal<String>,
+    mut video_progress: Signal<Option<String>>,
+) {
+    let mut image_files = Vec::new();
+    let mut video_files = Vec::new();
+    for file in files {
+        let fname = file.name();
+        let fmime = file.type_();
+        if crate::components::app::file_contract::is_video_declared(&fname, &fmime) {
+            video_files.push(file);
+        } else {
+            image_files.push(file);
+        }
+    }
+    if !image_files.is_empty() {
+        upload_files(image_files, owner, section_id, mode, attachments, next_id);
+    }
+    for file in video_files {
+        let fname = file.name();
+        let fmime = file.type_();
+        video_progress.set(Some(t("Uploading video…")));
+        spawn(async move {
+            match crate::util::image_processing::read_file_bytes(&file).await {
+                Ok(bytes) => {
+                    if crate::components::app::file_contract::detect_video_mime_from_bytes(
+                        &fname, &bytes,
+                    )
+                    .is_none()
+                    {
+                        crate::components::app::toasts::show_error(t(
+                            "Unrecognized or corrupted video file. Supported inline videos: WebM, MP4, M4V, OGV, MOV.",
+                        ));
+                        video_progress.set(None);
+                        return;
+                    }
+                    match crate::components::app::file_contract::upload_file_attachment(
+                        owner,
+                        fname,
+                        fmime,
+                        bytes,
+                        move |done, total| {
+                            video_progress.set(Some(tf(
+                                "Uploading video ({done}/{total})…",
+                                &[("done", &done.to_string()), ("total", &total.to_string())],
+                            )));
+                        },
+                    )
+                    .await
+                    {
+                        Ok(att) => {
+                            let token =
+                                crate::components::app::file_contract::encode_file_token(&att);
+                            body_text.with_mut(|cur| {
+                                if !cur.is_empty() && !cur.ends_with('\n') {
+                                    cur.push('\n');
+                                }
+                                cur.push_str(&token);
+                            });
+                            crate::components::app::toasts::show(t(
+                                "Video attached. Note: videos recorded on phones may retain container metadata.",
+                            ));
+                        }
+                        Err(err) => crate::components::app::toasts::show_error(err),
+                    }
+                }
+                Err(err) => crate::components::app::toasts::show_error(err),
+            }
+            video_progress.set(None);
+        });
+    }
+}
+
 /// Convert a Dioxus dropped `FileData` into a `web_sys::File` for `upload_files`.
 async fn file_from_data(data: &dioxus::html::FileData) -> Option<web_sys::File> {
     let bytes = data.read_bytes().await.ok()?;
@@ -794,6 +877,7 @@ pub fn ImageComposerPanel(
     let mut crop_ratio = use_signal(|| 0.0f64);
     let mut crop_render = use_signal(|| (0.0f64, 0.0f64));
     let mut crop_natural = use_signal(|| (0u32, 0u32));
+    let video_progress = use_signal(|| None::<String>);
 
     use_drop(move || {
         if let Ok(guard) = crop_url.try_peek() {
@@ -836,7 +920,16 @@ pub fn ImageComposerPanel(
                         }
                     }
                     if !web_files.is_empty() {
-                        upload_files(web_files, owner, section_id, mode, attachments, next_id);
+                        upload_media_files(
+                            web_files,
+                            owner,
+                            section_id,
+                            mode,
+                            attachments,
+                            next_id,
+                            body_text,
+                            video_progress,
+                        );
                     }
                 });
             },
@@ -905,25 +998,113 @@ pub fn ImageComposerPanel(
             input {
                 id: "{input_id}",
                 r#type: "file",
-                accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif",
+                accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif,image/jxl,image/bmp,image/x-icon,.jxl,.bmp,.ico,video/webm,video/mp4,video/ogg,video/quicktime,.webm,.mp4,.m4v,.ogv,.mov",
                 multiple: true,
                 class: "hidden",
                 onchange: move |_| {
                     if let Some(files) = selected_files_from(&input_id_change) {
-                        upload_files(
+                        upload_media_files(
                             files,
                             owner,
                             section_id,
                             *image_mode.peek(),
                             attachments,
                             next_id,
+                            body_text,
+                            video_progress,
                         );
                     }
                 },
             }
 
             div { class: "border border-dashed border-border rounded-lg px-3 py-2 text-center text-xs text-text-muted",
-                {tf("Drag images here, or paste them with Ctrl+V. Up to {max} images.", &[("max", &MAX_IMAGES_PER_POST.to_string())])}
+                {tf("Drag images or videos (WebM/MP4) here, or paste images with Ctrl+V. Up to {max} images.", &[("max", &MAX_IMAGES_PER_POST.to_string())])}
+            }
+
+            if let Some(v_status) = video_progress.read().clone() {
+                div { class: "px-3 py-1.5 rounded-lg bg-accent/10 border border-accent/30 text-xs text-accent font-medium",
+                    "{v_status}"
+                }
+            }
+
+            {
+                let attached_videos: Vec<_> =
+                    crate::components::app::file_contract::extract_file_tokens_with_flags(
+                        &body_text.read(),
+                    )
+                    .1
+                    .into_iter()
+                    .filter(|p| {
+                        crate::components::app::file_contract::inline_video_hint_mime(
+                            &p.att.filename,
+                            &p.att.mime,
+                        )
+                        .is_some()
+                    })
+                    .collect();
+                if attached_videos.is_empty() {
+                    rsx! {}
+                } else {
+                    rsx! {
+                        div { class: "space-y-1.5",
+                            for vid in attached_videos {
+                                {
+                                    let raw_for_nsfw = vid.raw_token.clone();
+                                    let raw_for_rm = vid.raw_token.clone();
+                                    let v_key = bs58::encode(vid.att.instance).into_string();
+                                    let v_size = crate::components::file_attachments::format_file_size(
+                                        vid.att.total_bytes,
+                                    );
+                                    let v_name = vid.att.filename.clone();
+                                    let v_nsfw = vid.nsfw;
+                                    rsx! {
+                                        div {
+                                            key: "composer-vid-{v_key}",
+                                            class: "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border bg-surface/70 text-xs",
+                                            div { class: "flex items-center gap-2 min-w-0",
+                                                span { class: "font-medium text-text truncate", title: "{v_name}", "{v_name}" }
+                                                span { class: "text-[11px] text-text-muted flex-shrink-0", "{v_size}" }
+                                            }
+                                            div { class: "flex items-center gap-2 flex-shrink-0",
+                                                label { class: "inline-flex items-center gap-1 cursor-pointer select-none text-[11px] text-text-muted hover:text-text",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        class: "rounded border-border accent-accent",
+                                                        checked: v_nsfw,
+                                                        onchange: move |_| {
+                                                            let cur = body_text.peek().clone();
+                                                            let next = crate::components::app::file_contract::toggle_file_token_nsfw(
+                                                                &cur,
+                                                                &raw_for_nsfw,
+                                                            );
+                                                            body_text.set(next);
+                                                        },
+                                                    }
+                                                    span { "NSFW" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-0.5 rounded hover:bg-red-500/15 text-text-muted hover:text-red-400 transition-colors",
+                                                    title: t("Remove"),
+                                                    aria_label: t("Remove"),
+                                                    onclick: move |_| {
+                                                        let cur = body_text.peek().clone();
+                                                        let next = crate::components::app::file_contract::remove_file_token(
+                                                            &cur,
+                                                            &raw_for_rm,
+                                                        );
+                                                        body_text.set(next);
+                                                    },
+                                                    "✕"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if *show_owned.read() && !owned.is_empty() {

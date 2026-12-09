@@ -1094,6 +1094,8 @@ pub fn BoardSettingsContent(
                     crate::components::app::auto_load_images_enabled_for_board(board_vk);
                 let nsfw_auto_enabled =
                     crate::components::app::auto_load_nsfw_enabled_for_board(board_vk);
+                let video_auto_mb =
+                    crate::components::app::auto_load_video_max_mb_for_board(board_vk);
                 rsx! {
                     div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-3",
                         div { class: "flex items-center justify-between gap-2 flex-wrap",
@@ -1144,6 +1146,33 @@ pub fn BoardSettingsContent(
                                 span { class: "block text-[11px] text-text-muted leading-relaxed",
                                     {t("Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for this forum, a topic, or globally). Retired or blocked images never auto-load.")}
                                 }
+                            }
+                        }
+                        div { class: "pt-1 border-t border-border/50 space-y-1.5",
+                            label {
+                                r#for: "forum-video-autoload-select",
+                                class: "block text-xs font-medium text-text",
+                                {t("Auto-load videos in this forum (WebM / MP4)")}
+                            }
+                            select {
+                                id: "forum-video-autoload-select",
+                                class: "w-full sm:w-auto px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text focus:outline-none focus:border-accent",
+                                value: "{video_auto_mb}",
+                                onchange: move |evt| {
+                                    let parsed = evt.value().parse::<u16>().unwrap_or(0);
+                                    crate::components::app::set_auto_load_video_max_mb_for_board(
+                                        board_vk,
+                                        parsed,
+                                    );
+                                },
+                                option { value: "0", {t("Off (click to load)")} }
+                                option { value: "2", {t("Up to 2 MiB")} }
+                                option { value: "5", {t("Up to 5 MiB")} }
+                                option { value: "10", {t("Up to 10 MiB")} }
+                                option { value: "20", {t("All videos (up to 20 MiB)")} }
+                            }
+                            p { class: "text-[11px] text-text-muted leading-relaxed",
+                                {t("Videos always stay click-to-load by default. Choose a size threshold here to auto-load smaller inline videos in this forum (NSFW videos only auto-load if NSFW auto-load above is also enabled).")}
                             }
                         }
                     }

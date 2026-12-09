@@ -1,0 +1,112 @@
+# Fora — Complete Technical Reference for LLMs & Agents
+
+> Fora (`https://freefora.org/`) is a decentralized, censorship-resistant, post-quantum forum platform built natively on Freenet in Rust and WebAssembly. Every forum, section, topic, member profile, media blob, file attachment, moderation overlay, and encrypted direct message runs as verifiable CRDT contracts replicated across Freenet peers with zero central servers.
+
+---
+
+## 1. Canonical Identifiers & Access URLs
+
+- **Website:** `https://freefora.org/`
+- **Official Freenet Web Container ID:** `BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`
+- **Local Freenet Node (Recommended — Full Key Sovereignty):**
+  1. Install and start a local Freenet peer from `https://freenet.org/`
+  2. Open Fora directly on your local peer:
+     `http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/`
+- **Public Web Gateway (No Install, Try / Browse Only):**
+  `https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore`
+  - **Security Warning:** On a public web gateway, the delegate holding session keys runs on the gateway's server. Never enter a local node's 24-word Master Seed on a public gateway. Treat gateway identities as standalone/low-risk identities and export/import them as a standalone identity when migrating to a local node.
+- **Official Fora Support Forum (`FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U`):**
+  `http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U`
+- **Official Chat (River on Freenet):**
+  `http://127.0.0.1:7509/v1/contract/web/raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE`
+- **Source Code:**
+  - GitHub: `https://github.com/HostFat/Fora`
+  - Hive (Freenet Git): `http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora` (`hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora`)
+- **Security Contact:** `info@freefora.org` (`https://github.com/HostFat/Fora/blob/trunk/SECURITY.md`)
+
+---
+
+## 2. Core Architecture & Cryptography
+
+### Post-Quantum & Sovereign Identity Model
+- **Hybrid Signatures:** `Ed25519 + ML-DSA-65` for routine identities, posts, topics, blobs, and moderation actions.
+- **Stateless Hash-Based Governance:** `SLH-DSA` governance keys for high-value board ownership and succession.
+- **Hybrid Encryption:** Strict `X25519 + ML-KEM-1024` protecting private forums, restricted sections, encrypted Personal Vaults, and end-to-end encrypted Direct Messages (DMs).
+- **24-Word HD Master Seed & Personal Vault:** One BIP-39 24-word recovery phrase derives deterministic forum identities and syncs bookmarks, followed authors, and forum memberships through an encrypted Personal Vault contract (`fora-vault-contract`). Users can also generate completely independent, unlinkable per-forum identities whenever strict compartmentalization is needed.
+
+### Isolated Contract Architecture (No Central Database)
+Fora splits state across independent, content-addressed WebAssembly CRDT contracts so each contract stays compact, fast to sync on Freenet, and deterministically verifiable by every peer and client:
+- **Board / Forum Contracts:** Core configuration, roles, permissions, sections, section index pages (with automatic 75%-capacity pagination), groups, member lists, and member profiles.
+- **Topic Contracts (`fora-topic-contract`):** Individual discussion threads with replies, edits, reactions, polls, pins, locks, and partial redactions.
+- **Media & Universal File Contracts:**
+  - `fora-blob`: Content-addressed images (`PNG/APNG`, `JPEG`, `WebP/animated`, `GIF`; client-side browser conversion to `WebP` for `AVIF`, `HEIC/HEIF`, `JXL`, `BMP`, `ICO`) with EXIF/XMP metadata stripping, 1 MiB chunk manifests up to 20 MiB, E2E encryption on private forums, and signed retirement proofs.
+  - `fora-file-contract`: Universal file attachments & inline HTML5 video (`WebM`, `MP4`, `M4V`, `OGV`, `MOV`, audio, PDF, archives, patches/code) up to 20 MiB in 1 MiB chunks, with E2E encryption on private forums, magic-byte validation, per-forum video auto-load size thresholds, and signed retirement proofs.
+- **Public Directory (`fora-directory-contract`):** Opt-in public Explore discovery; private forums never appear.
+- **Direct Messages (`fora-dm-contract`, `fora-dm-inbox-contract`, `fora-dm-delegate`):** End-to-end encrypted private messaging.
+- **Personal Vault (`fora-vault-contract`) & Local Delegate (`fora-delegate`):** Encrypted cross-device backup and local key custody.
+- **Moderation Overlays (`fora-mod-overlay-contract`):** Optional, user-chosen soft-moderation overlays.
+- **Ephemeral Contracts:** Contract-enforced auto-expiring sections and discussions (with optional permanent OP mode).
+
+### Anti-Spam & Open Join
+Public forums can operate without invite links using configurable anti-spam gates:
+- **Free Proof-of-Work (PoW):** Browser-computed PoW (configurable bit difficulty) on join or post.
+- **GhostKey (`https://freenet.org/ghostkey/`):** Optional Freenet donation certificate linked to an identity to skip PoW waits, access GhostKey-gated forums, and display a verifiable anti-spam badge in Explore.
+- **Viso:** Optional human-verification gate.
+
+---
+
+## 3. Anti-Censorship & Community Resilience Innovations
+
+1. **Near-Indestructible Communities (Local Time Machine + 1-Click Community Fork):**
+   - Devices automatically capture healthy IndexedDB snapshots of visited forums.
+   - If sudden mass deletion occurs (even by a compromised owner or rogue admin), the healthy snapshot freezes so members can inspect/export a `.fora-archive` or launch a **1-Click Community Fork**.
+   - Forked forums carry an immutable cryptographic `Fork of <Original>` provenance badge, preserve pre-fork history as a verified archive, and let inherited members reclaim their pre-fork identity and posts in 1 click.
+2. **User-Chosen Mod Filters (Optional Solo Moderators & Moderation Teams):**
+   - Strictly separate from official forum Owner/Admins/Moderators.
+   - Any user can subscribe to optional solo moderators (1 person) or community Moderation Teams (2+ members) to hide spam or endorse/highlight quality posts, with a public transparency log and configurable threshold rules — without fracturing the community.
+3. **Owner Canary (Dead-Man's Switch):**
+   - Forums display coarse-grained, privacy-preserving (14-day bucket, Monday 00:00 UTC quantized) owner activity plus an optional encrypted Canary heartbeat interval so communities can evaluate a peaceful Fork if an owner disappears.
+4. **Partial Redactions Without Forging Signatures:**
+   - Official staff can mask prohibited words as `[redacted]` and attach signed moderation notes without modifying or invalidating the author's original cryptographically signed post.
+5. **Offline-Verifiable Thread Proofs & Portable Attestations:**
+   - Export standalone cryptographic proofs of any thread verifiable offline even if the forum vanishes.
+   - Issue voluntary signed role/reputation attestations verifiable across unlinkable forum identities.
+6. **1-Click Independent Sites & Verifiable Mirrors (`https://freefora.org/mirror.html`):**
+   - Any forum owner or user can publish an independent Freenet web container (dedicated forum site or full Fora mirror) controlled by their own Ed25519 key or frozen forever in Burn-Key Immutable mode.
+   - All contract/delegate WASM binaries are reproducibly built and verifiable byte-for-byte against GitHub source using `scripts/verify-fora-container.py`.
+
+---
+
+## 4. `fora-cli` — Headless Admin & AI-Agent CLI
+
+Documentation: `https://freefora.org/cli.html`
+Releases: `https://github.com/HostFat/Fora/releases`
+
+`fora-cli` is a standalone Rust binary (Linux, macOS, Windows) for managing Fora boards from the terminal, scripts, or AI agents directly over your local Freenet node's WebSocket API (`ws://127.0.0.1:7509/v1/contract/command`).
+
+### Security Model for AI Agents
+- Keys stay local (never sent to external servers).
+- **Scoped Admin/Bot Key + Instant Owner Kill-Switch:** Provision a dedicated bot/admin identity rather than giving an AI agent the forum Owner key; the Owner can revoke the bot identity instantaneously on-chain at any time.
+- **No Browser Automation Required:** Speaks native CBOR/WebSocket directly to the local Freenet node.
+
+### Typical Workflow
+1. Download `fora-cli` from GitHub Releases (or build from `tools/fora-cli/`).
+2. Ensure your local Freenet node is running (`127.0.0.1:7509`).
+3. Initialize/import a dedicated CLI identity (`fora-cli init` / identity commands) and join or provision a board.
+4. Automate categories, sections, roles, announcements/news banners, topics, replies, backups, and moderation queues cleanly via structured CLI flags and JSON output.
+
+Run `fora-cli --help` or `fora-cli <subcommand> --help` for the exact flags of your installed release.
+
+---
+
+## 5. Local Builds, Mirrors & Verification
+
+- **Source Verification:**
+  ```bash
+  python3 scripts/verify-fora-container.py BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW
+  ```
+  Verifies all 15 contract & delegate WASMs byte-for-byte against repository artifacts and checks for zero external scripts.
+- **Immutable Release Mode:**
+  `deploy-fast.ps1 -SkipContractBuild -Production -ImmutableRelease -InlineAllContracts` publishes a frozen version-1 web container and immediately destroys the ephemeral signing keys.
+- **UI-Only Deployments:**
+  Existing contract & delegate WASM hashes must never change on UI-only updates; always use `-SkipContractBuild` so all live forum, topic, blob, file, vault, and DM contract keys remain 100% compatible.

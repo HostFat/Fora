@@ -512,6 +512,90 @@ const UI_PREF_DIRTY_LAST_SEEN_WEB_VERSION: u32 = 1 << 15;
 const UI_PREF_DIRTY_MOD_OVERLAYS: u32 = 1 << 16;
 const UI_PREF_DIRTY_AUTO_LOAD_NSFW_BOARDS: u32 = 1 << 17;
 const UI_PREF_DIRTY_AUTO_LOAD_IMAGES_BOARDS: u32 = 1 << 18;
+const UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS: u32 = 1 << 19;
+
+pub static AUTO_LOAD_VIDEO_MAX_MB_BOARDS: GlobalSignal<std::collections::BTreeMap<String, u16>> =
+    Global::new(load_auto_load_video_max_mb_boards);
+
+fn normalize_video_auto_load_mb(mb: u16) -> u16 {
+    match mb {
+        0 => 0,
+        1..=2 => 2,
+        3..=5 => 5,
+        6..=10 => 10,
+        _ => 20,
+    }
+}
+
+fn load_auto_load_video_max_mb_boards() -> std::collections::BTreeMap<String, u16> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| {
+                s.get_item("fora-auto-load-video-mb-boards-v1")
+                    .ok()
+                    .flatten()
+            })
+        {
+            if let Ok(parsed) = freenet_stdlib::prelude::serde_json::from_str::<
+                std::collections::BTreeMap<String, u16>,
+            >(&raw)
+            {
+                return parsed
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        let norm = normalize_video_auto_load_mb(v);
+                        (norm > 0).then_some((k, norm))
+                    })
+                    .collect();
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_auto_load_video_max_mb_boards_to_local_storage(
+    map: &std::collections::BTreeMap<String, u16>,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(map) {
+                let _ = storage.set_item("fora-auto-load-video-mb-boards-v1", &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = map;
+    }
+}
+
+/// Per-forum video auto-load size ceiling in MiB (`0` = Off / click-to-load).
+pub fn auto_load_video_max_mb_for_board(owner: KeySetId) -> u16 {
+    AUTO_LOAD_VIDEO_MAX_MB_BOARDS
+        .read()
+        .get(&owner.to_base58())
+        .copied()
+        .unwrap_or(0)
+}
+
+pub fn set_auto_load_video_max_mb_for_board(owner: KeySetId, max_mb: u16) {
+    let key = owner.to_base58();
+    let norm = normalize_video_auto_load_mb(max_mb);
+    let updated = {
+        let mut map = AUTO_LOAD_VIDEO_MAX_MB_BOARDS.write();
+        if norm == 0 {
+            map.remove(&key);
+        } else {
+            map.insert(key, norm);
+        }
+        map.clone()
+    };
+    save_auto_load_video_max_mb_boards_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS);
+}
 
 pub static AUTO_LOAD_IMAGES_BOARDS: GlobalSignal<std::collections::BTreeSet<String>> =
     Global::new(load_auto_load_images_boards);
@@ -1328,6 +1412,8 @@ struct PersistedUiPrefs {
     auto_load_nsfw_boards: Option<std::collections::BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_load_images_boards: Option<std::collections::BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_load_video_max_mb_boards: Option<std::collections::BTreeMap<String, u16>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1352,6 +1438,7 @@ struct UiPrefsSnapshot {
     mod_overlay_prefs: std::collections::BTreeMap<String, BoardModOverlayPrefsV1>,
     auto_load_nsfw_boards: std::collections::BTreeSet<String>,
     auto_load_images_boards: std::collections::BTreeSet<String>,
+    auto_load_video_max_mb_boards: std::collections::BTreeMap<String, u16>,
 }
 
 impl UiPrefsSnapshot {
@@ -1376,6 +1463,7 @@ impl UiPrefsSnapshot {
             && self.mod_overlay_prefs.is_empty()
             && self.auto_load_nsfw_boards.is_empty()
             && self.auto_load_images_boards.is_empty()
+            && self.auto_load_video_max_mb_boards.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1424,6 +1512,11 @@ impl UiPrefsSnapshot {
                 None
             } else {
                 Some(self.auto_load_images_boards.clone())
+            },
+            auto_load_video_max_mb_boards: if self.auto_load_video_max_mb_boards.is_empty() {
+                None
+            } else {
+                Some(self.auto_load_video_max_mb_boards.clone())
             },
         }
     }
@@ -1540,6 +1633,17 @@ fn merge_ui_prefs(
                 merged.auto_load_images_boards = img_boards;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS == 0 {
+            if let Some(vid_boards) = prefs.auto_load_video_max_mb_boards {
+                merged.auto_load_video_max_mb_boards = vid_boards
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        let norm = normalize_video_auto_load_mb(v);
+                        (norm > 0).then_some((k, norm))
+                    })
+                    .collect();
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1630,6 +1734,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         mod_overlay_prefs: MOD_OVERLAY_PREFS.peek().clone(),
         auto_load_nsfw_boards: AUTO_LOAD_NSFW_BOARDS.peek().clone(),
         auto_load_images_boards: AUTO_LOAD_IMAGES_BOARDS.peek().clone(),
+        auto_load_video_max_mb_boards: AUTO_LOAD_VIDEO_MAX_MB_BOARDS.peek().clone(),
     }
 }
 
@@ -1754,6 +1859,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.auto_load_images_boards != current.auto_load_images_boards {
         *AUTO_LOAD_IMAGES_BOARDS.write() = merged.auto_load_images_boards.clone();
         save_auto_load_images_boards_to_local_storage(&merged.auto_load_images_boards);
+    }
+    if merged.auto_load_video_max_mb_boards != current.auto_load_video_max_mb_boards {
+        *AUTO_LOAD_VIDEO_MAX_MB_BOARDS.write() = merged.auto_load_video_max_mb_boards.clone();
+        save_auto_load_video_max_mb_boards_to_local_storage(&merged.auto_load_video_max_mb_boards);
     }
     if !*UI_PREFS_LOADED_SIGNAL.peek() {
         *UI_PREFS_LOADED_SIGNAL.write() = true;
@@ -4355,6 +4464,7 @@ mod ui_prefs_tests {
             mod_overlay_prefs: std::collections::BTreeMap::new(),
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
+            auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
         }
     }
 
@@ -4424,6 +4534,10 @@ mod ui_prefs_tests {
             mod_overlay_prefs: std::collections::BTreeMap::new(),
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
+            auto_load_video_max_mb_boards: std::collections::BTreeMap::from([(
+                "boardA".to_string(),
+                2,
+            )]),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -4455,6 +4569,7 @@ mod ui_prefs_tests {
             mod_overlay_prefs: std::collections::BTreeMap::new(),
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
+            auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -4476,6 +4591,7 @@ mod ui_prefs_tests {
             mod_overlay_prefs: None,
             auto_load_nsfw_boards: None,
             auto_load_images_boards: None,
+            auto_load_video_max_mb_boards: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -4509,6 +4625,7 @@ mod ui_prefs_tests {
             mod_overlay_prefs: None,
             auto_load_nsfw_boards: None,
             auto_load_images_boards: None,
+            auto_load_video_max_mb_boards: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -4542,6 +4659,7 @@ mod ui_prefs_tests {
             mod_overlay_prefs: std::collections::BTreeMap::new(),
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
+            auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

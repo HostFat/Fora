@@ -43,18 +43,48 @@ pub struct PreparedImage {
 pub async fn prepare_image(file: &web_sys::File, mode: ImageMode) -> Result<PreparedImage, String> {
     let declared = file.type_();
     let lower_name = file.name().to_lowercase();
+    let is_svg = declared == "image/svg+xml" || lower_name.ends_with(".svg");
+    if is_svg {
+        return Err(
+            "SVG files are excluded for security. Export the image as PNG or WebP first."
+                .to_string(),
+        );
+    }
     let is_heic = declared == "image/heic"
         || declared == "image/heif"
         || lower_name.ends_with(".heic")
         || lower_name.ends_with(".heif");
     let is_avif = declared == "image/avif" || lower_name.ends_with(".avif");
+    let is_jxl = declared == "image/jxl" || lower_name.ends_with(".jxl");
+    let is_bmp_or_ico = declared == "image/bmp"
+        || declared == "image/x-ms-bmp"
+        || declared == "image/x-icon"
+        || declared == "image/vnd.microsoft.icon"
+        || lower_name.ends_with(".bmp")
+        || lower_name.ends_with(".ico");
     let bytes = read_file_bytes(file).await?;
+    let jxl_magic = bytes.starts_with(&[0xFF, 0x0A])
+        || bytes.starts_with(&[
+            0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87, 0x0A,
+        ]);
+    let bmp_or_ico_magic = bytes.starts_with(b"BM") || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]);
     if is_avif {
         // The browser decodes AVIF; convert it to WebP so the contract stores
         // an allowed type.
         return reencode_webp(file, DEFAULT_MAX_SIDE).await.map_err(|_| {
             "This browser cannot decode AVIF. Export the image as WebP or JPEG."
                 .to_string()
+        });
+    }
+    if is_jxl || jxl_magic {
+        return reencode_webp(file, DEFAULT_MAX_SIDE).await.map_err(|_| {
+            "This browser cannot decode JPEG XL (JXL). Export the image as WebP or JPEG."
+                .to_string()
+        });
+    }
+    if is_bmp_or_ico || bmp_or_ico_magic {
+        return reencode_webp(file, DEFAULT_MAX_SIDE).await.map_err(|_| {
+            "Could not decode this BMP/ICO image. Export it as PNG or WebP first.".to_string()
         });
     }
     if is_heic {
