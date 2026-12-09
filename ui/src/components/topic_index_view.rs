@@ -1480,7 +1480,7 @@ pub fn TopicIndexView(
                                                     }
                                                 }
                                                 if !collapsed && !children.is_empty() {
-                                                    div { class: "ml-3 pl-3 border-l-2 border-border/60 space-y-2.5",
+                                                    div { class: "space-y-2.5",
                                                         for (c_idx, child) in children.iter().enumerate() {
                                                             {
                                                                 let cid = child.section.id;

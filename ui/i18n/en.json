@@ -2334,5 +2334,6 @@
   "Follow author": "Follow author",
   "Auto-load images: On (forum setting)": "Auto-load images: On (forum setting)",
   "Enabled for every topic in this forum. Change this in Forum Settings.": "Enabled for every topic in this forum. Change this in Forum Settings.",
-  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking."
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.",
+  "Confirmed": "Confirmed"
 }

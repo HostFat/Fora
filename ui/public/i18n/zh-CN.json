@@ -2334,5 +2334,6 @@
   "Follow author": "关注作者",
   "Auto-load images: On (forum setting)": "图片自动加载：开启（论坛设置）",
   "Enabled for every topic in this forum. Change this in Forum Settings.": "已为此论坛中的所有主题启用。可在“论坛设置”中更改。",
-  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "默认关闭。无需点击即可自动加载此论坛中所有主题的非 NSFW 图片。"
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "默认关闭。无需点击即可自动加载此论坛中所有主题的非 NSFW 图片。",
+  "Confirmed": "已确认"
 }

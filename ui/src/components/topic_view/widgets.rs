@@ -170,8 +170,6 @@ pub(super) fn ReactionBar(
         return rsx! {};
     }
 
-    const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "🤔", "🎉"];
-
     let read_only = is_own_post || !can_react;
     // GitHub/Discord style: display all reactions that have at least 1 vote
     // (sorted by count descending so votes never disappear), plus a single
@@ -318,50 +316,6 @@ pub(super) fn ReactionBar(
                                 }
                                 div {
                                     style: "{picker_style}",
-                                    class: "space-y-1.5",
-                                    // Curated 6-emoji quick reaction bar (GitHub/Discord style)
-                                    div { class: "flex items-center justify-between gap-1 px-2 py-1.5 rounded-xl border border-border bg-panel shadow-lg",
-                                        for q_emoji in QUICK_REACTIONS {
-                                            {
-                                                let qe = q_emoji.to_string();
-                                                let mine_q = reactions
-                                                    .get(&qe)
-                                                    .is_some_and(|members| members.contains(&self_id));
-                                                rsx! {
-                                                    button {
-                                                        key: "qrx-{qe}",
-                                                        r#type: "button",
-                                                        class: if mine_q {
-                                                            "w-7 h-7 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center text-sm hover:scale-110 transition-transform"
-                                                        } else {
-                                                            "w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-sm hover:scale-110 transition-transform"
-                                                        },
-                                                        title: tf("React with {emoji}", &[("emoji", &qe)]),
-                                                        onclick: move |evt| {
-                                                            evt.stop_propagation();
-                                                            open_picker.set(false);
-                                                            let emoji_send = qe.clone();
-                                                            spawn(async move {
-                                                                if let Err(err) = topic_contract::toggle_reaction(
-                                                                    owner,
-                                                                    topic_id,
-                                                                    part,
-                                                                    target,
-                                                                    emoji_send,
-                                                                    !mine_q,
-                                                                )
-                                                                .await
-                                                                {
-                                                                    crate::components::app::toasts::show_error(err);
-                                                                }
-                                                            });
-                                                        },
-                                                        "{q_emoji}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                     EmojiPicker {
                                         on_select: {
                                             let reactions_for_picker = reactions.clone();

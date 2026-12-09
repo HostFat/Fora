@@ -2334,5 +2334,6 @@
   "Follow author": "Yazarı takip et",
   "Auto-load images: On (forum setting)": "Görselleri otomatik yükle: Açık (forum ayarı)",
   "Enabled for every topic in this forum. Change this in Forum Settings.": "Bu forumdaki tüm konular için etkin. Forum Ayarları'ndan değiştirebilirsiniz.",
-  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Varsayılan olarak kapalı. Bu forumdaki tüm konularda NSFW olmayan görselleri tıklamadan otomatik yükler."
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Varsayılan olarak kapalı. Bu forumdaki tüm konularda NSFW olmayan görselleri tıklamadan otomatik yükler.",
+  "Confirmed": "Onaylandı"
 }

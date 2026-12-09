@@ -2334,5 +2334,6 @@
   "Follow author": "متابعة المؤلف",
   "Auto-load images: On (forum setting)": "التحميل التلقائي للصور: مفعّل (إعداد المنتدى)",
   "Enabled for every topic in this forum. Change this in Forum Settings.": "مفعّل لكل مواضيع هذا المنتدى. يمكنك تغييره من إعدادات المنتدى.",
-  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "معطّل افتراضيًا. يحمّل الصور العادية (غير NSFW) تلقائيًا في كل مواضيع هذا المنتدى دون نقر."
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "معطّل افتراضيًا. يحمّل الصور العادية (غير NSFW) تلقائيًا في كل مواضيع هذا المنتدى دون نقر.",
+  "Confirmed": "مؤكَّد"
 }

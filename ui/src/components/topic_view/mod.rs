@@ -1566,79 +1566,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            // Network delivery confirmation banner for the current topic part
-            {
-                let delivery_cid = topic_contract::topic_instance_id(owner, topic_id_value, part);
-                let delivery = crate::components::app::outbox::delivery_status(delivery_cid);
-                match delivery {
-                    Some(crate::components::app::outbox::DeliveryStatus::Sending { sent_at_ms }) => {
-                        let slow = now_ms.saturating_sub(sent_at_ms) >= 15_000;
-                        rsx! {
-                            div { class: if slow {
-                                    "rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-amber-500"
-                                } else {
-                                    "rounded-lg border border-border/70 bg-surface/70 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-text-muted"
-                                },
-                                div { class: "inline-flex items-center gap-2 min-w-0",
-                                    span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" }
-                                    span { class: "truncate",
-                                        {if slow {
-                                            t("Pending network confirmation…")
-                                        } else {
-                                            t("Sending to Freenet node…")
-                                        }}
-                                    }
-                                }
-                                if slow {
-                                    button {
-                                        r#type: "button",
-                                        class: "px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-500 font-medium flex-shrink-0",
-                                        onclick: move |_| {
-                                            crate::util::safe_spawn_local(async move {
-                                                crate::components::app::outbox::retry_contract_now(delivery_cid).await;
-                                            });
-                                        },
-                                        {t("Retry")}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Some(crate::components::app::outbox::DeliveryStatus::Confirmed { confirmed_at_ms })
-                        if now_ms.saturating_sub(confirmed_at_ms) <= 15_000 =>
-                    {
-                        rsx! {
-                            div { class: "rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 flex items-center gap-2 text-xs text-emerald-500",
-                                span { class: "font-semibold", "✓" }
-                                span { {t("Confirmed on Freenet")} }
-                            }
-                        }
-                    }
-                    Some(crate::components::app::outbox::DeliveryStatus::Failed { reason }) => {
-                        rsx! {
-                            div {
-                                class: "rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-red-400",
-                                title: "{reason}",
-                                span { class: "truncate min-w-0",
-                                    {t("Update not yet confirmed by node — queued for retry.")}
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-red-300 font-medium flex-shrink-0",
-                                    onclick: move |_| {
-                                        crate::util::safe_spawn_local(async move {
-                                            crate::components::app::outbox::retry_contract_now(delivery_cid).await;
-                                        });
-                                    },
-                                    {t("Retry")}
-                                }
-                            }
-                        }
-                    }
-                    _ => rsx! {},
-                }
-            }
-
             // Collapsible Topic PoW control (for OP / moderator on auto-moderated topics)
             if can_manage_topic_pow && *topic_pow_panel_open.read() {
                 div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs",
@@ -1962,6 +1889,70 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         }
                     }
                     div { class: "flex items-center gap-2 flex-shrink-0",
+                        // Compact inline network delivery confirmation pill inside the topic header
+                        {
+                            let delivery_cid = topic_contract::topic_instance_id(owner, topic_id_value, part);
+                            let delivery = crate::components::app::outbox::delivery_status(delivery_cid);
+                            match delivery {
+                                Some(crate::components::app::outbox::DeliveryStatus::Sending { sent_at_ms }) => {
+                                    let slow = now_ms.saturating_sub(sent_at_ms) >= 15_000;
+                                    if slow {
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 text-[10px] font-medium transition-colors",
+                                                title: t("Pending network confirmation…"),
+                                                onclick: move |_| {
+                                                    crate::util::safe_spawn_local(async move {
+                                                        crate::components::app::outbox::retry_contract_now(delivery_cid).await;
+                                                    });
+                                                },
+                                                span { class: "h-2.5 w-2.5 flex-shrink-0 animate-spin rounded-full border border-current border-t-transparent" }
+                                                span { {t("Retry")} }
+                                            }
+                                        }
+                                    } else {
+                                        rsx! {
+                                            span {
+                                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border/70 bg-surface/70 text-text-muted text-[10px] font-normal",
+                                                title: t("Sending to Freenet node…"),
+                                                span { class: "h-2.5 w-2.5 flex-shrink-0 animate-spin rounded-full border border-current border-t-transparent" }
+                                                span { class: "hidden sm:inline", {t("Sending…")} }
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(crate::components::app::outbox::DeliveryStatus::Confirmed { confirmed_at_ms })
+                                    if now_ms.saturating_sub(confirmed_at_ms) <= 15_000 =>
+                                {
+                                    rsx! {
+                                        span {
+                                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-500 text-[10px] font-medium",
+                                            title: t("Confirmed on Freenet"),
+                                            "✓"
+                                            span { class: "hidden sm:inline", {t("Confirmed")} }
+                                        }
+                                    }
+                                }
+                                Some(crate::components::app::outbox::DeliveryStatus::Failed { reason }) => {
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-red-500/45 bg-red-500/15 text-red-400 hover:bg-red-500/25 text-[10px] font-medium transition-colors",
+                                            title: "{reason}",
+                                            onclick: move |_| {
+                                                crate::util::safe_spawn_local(async move {
+                                                    crate::components::app::outbox::retry_contract_now(delivery_cid).await;
+                                                });
+                                            },
+                                            "⚠"
+                                            span { {t("Retry")} }
+                                        }
+                                    }
+                                }
+                                _ => rsx! {},
+                            }
+                        }
                         if initial_unread_cutoff.read().is_some() {
                             button {
                                 r#type: "button",

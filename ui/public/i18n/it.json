@@ -2334,5 +2334,6 @@
   "Follow author": "Segui autore",
   "Auto-load images: On (forum setting)": "Caricamento automatico immagini: Attivo (impostazione forum)",
   "Enabled for every topic in this forum. Change this in Forum Settings.": "Attivo per ogni discussione di questo forum. Puoi modificarlo in Impostazioni forum.",
-  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Disattivata di default. Carica automaticamente tutte le immagini non NSFW in ogni discussione di questo forum senza cliccare."
+  "Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking.": "Disattivata di default. Carica automaticamente tutte le immagini non NSFW in ogni discussione di questo forum senza cliccare.",
+  "Confirmed": "Confermato"
 }
