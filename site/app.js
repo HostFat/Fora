@@ -6,15 +6,16 @@
   // Support Forum button opens Explore on web.freenet.org.
   const SUPPORT_BOARD_ID = "FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U";
   const GATEWAY_ORIGIN = "https://web.freenet.org";
-  const FREENET_OPEN_ORIGIN = "https://freenet.org/open";
+  const FREENET_SCHEME = "freenet:";
+  const FREENET_SITE_URL = "https://freenet.org/";
   const GHOSTKEY_URL = "https://freenet.org/ghostkey/";
   const STORAGE_KEY = "freefora_site_lang_v1";
   const RTL_LOCALES = new Set(["ar", "fa"]);
 
-  const freenetOpenBase = `${FREENET_OPEN_ORIGIN}/#${CONTRACT_ID}/`;
+  const freenetDirectBase = `${FREENET_SCHEME}${CONTRACT_ID}/`;
   const gatewayBase = `${GATEWAY_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
   const supportUrl = SUPPORT_BOARD_ID
-    ? `${FREENET_OPEN_ORIGIN}/#${CONTRACT_ID}/?route=/view/${SUPPORT_BOARD_ID}`
+    ? `${FREENET_SCHEME}${CONTRACT_ID}/?route=/view/${SUPPORT_BOARD_ID}`
     : `${gatewayBase}#/explore`;
 
   const ctaLocal = document.getElementById("cta-local");
@@ -22,12 +23,17 @@
   const ctaSupport = document.getElementById("cta-support");
   const cardGateway = document.getElementById("card-gateway-link");
   const cardLocal = document.getElementById("card-local-link");
+  const cardDirectUri = document.getElementById("card-direct-uri");
   const footerGateway = document.getElementById("footer-gateway-link");
   const supportNote = document.getElementById("support-note");
   const contractCode = document.getElementById("contract-id-code");
 
-  if (ctaLocal) ctaLocal.href = freenetOpenBase;
-  if (cardLocal) cardLocal.href = freenetOpenBase;
+  if (ctaLocal) ctaLocal.href = freenetDirectBase;
+  if (cardLocal) cardLocal.href = freenetDirectBase;
+  if (cardDirectUri) {
+    cardDirectUri.href = freenetDirectBase;
+    cardDirectUri.textContent = freenetDirectBase;
+  }
   if (ctaGateway) ctaGateway.href = `${gatewayBase}#/explore`;
   if (cardGateway) cardGateway.href = `${gatewayBase}#/explore`;
   if (footerGateway) footerGateway.href = `${gatewayBase}#/explore`;
@@ -75,25 +81,36 @@
 
   let activeLocale = "en";
 
-  function setTextWithGhostKeyLinks(el, text) {
-    if (!text.includes("GhostKey") || el.tagName === "A" || el.tagName === "BUTTON") {
+  function setTextWithInlineLinks(el, text) {
+    if (el.tagName === "A" || el.tagName === "BUTTON") {
       el.textContent = text;
       return;
     }
+    const tokenRe = /(GhostKey|(?<![A-Za-z0-9.-])freenet\.org(?!\/open))/g;
+    if (!tokenRe.test(text)) {
+      el.textContent = text;
+      return;
+    }
+    tokenRe.lastIndex = 0;
     el.textContent = "";
-    const parts = text.split(/(GhostKey)/g);
-    for (const part of parts) {
-      if (part === "GhostKey") {
-        const a = document.createElement("a");
-        a.href = GHOSTKEY_URL;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.className = "inline-link";
-        a.textContent = part;
-        el.appendChild(a);
-      } else if (part) {
-        el.appendChild(document.createTextNode(part));
+    let last = 0;
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > last) {
+        el.appendChild(document.createTextNode(text.slice(last, match.index)));
       }
+      const token = match[0];
+      const a = document.createElement("a");
+      a.href = token === "GhostKey" ? GHOSTKEY_URL : FREENET_SITE_URL;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "inline-link";
+      a.textContent = token;
+      el.appendChild(a);
+      last = match.index + token.length;
+    }
+    if (last < text.length) {
+      el.appendChild(document.createTextNode(text.slice(last)));
     }
   }
 
@@ -115,7 +132,7 @@
       const key = el.getAttribute("data-i18n");
       const text = dict[key] ?? fallback[key];
       if (typeof text === "string") {
-        setTextWithGhostKeyLinks(el, text);
+        setTextWithInlineLinks(el, text);
       }
     });
 

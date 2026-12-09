@@ -25,11 +25,11 @@
         <a class="nav-link" href="#innovations" data-i18n="nav_innovations">Innovations</a>
         <a class="nav-link" href="#start" data-i18n="nav_start">Get Started</a>
         <a class="nav-link" href="#migration" data-i18n="nav_migration">Security &amp; Migration</a>
-        <a class="nav-link" href="https://freenet.org/open#raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="nav_chat">Chat (River)</a>
+        <a class="nav-link" href="freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" data-i18n="nav_chat">Chat (River)</a>
         <a class="nav-link" href="./cli.html">CLI</a>
         <a class="nav-link" href="./mirror.html" data-i18n="nav_mirror">Mirror</a>
         <a class="nav-link" href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a class="nav-link" href="https://freenet.org/open/#AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora" target="_blank" rel="noopener noreferrer">Hive (Freenet)</a>
+        <a class="nav-link" href="freenet:AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora">Hive (Freenet)</a>
         <select id="lang-select" name="language" class="lang-select" aria-label="Choose language">
           <option value="en">English</option>
           <option value="it">Italiano</option>
@@ -58,19 +58,27 @@
         <p class="hero-sub" data-i18n="hero_sub">
           Fora lets anyone create public or private encrypted forums backed by verifiable WebAssembly contracts, sovereign 24-word identities, and peer-to-peer synchronization.
         </p>
-        <div class="cta-row">
-          <a id="cta-local" class="btn btn-primary" href="https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer" data-i18n="cta_local">
-            Open Fora on Freenet
-          </a>
-          <a id="cta-gateway" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="cta_gateway">
-            Try via Web Gateway (web.freenet.org)
-          </a>
-          <a id="cta-support" class="btn btn-ghost" href="https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U" target="_blank" rel="noopener noreferrer" data-i18n="cta_support">
-            Fora Support Forum
-          </a>
-          <a id="cta-chat" class="btn btn-ghost" href="https://freenet.org/open#raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="cta_chat">
-            Official Chat (River)
-          </a>
+        <div class="hero-launch">
+          <div class="hero-steps">
+            <a id="cta-install" class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="cta_install">
+              1) Install Freenet node (freenet.org)
+            </a>
+            <span class="hero-step-arrow" aria-hidden="true">→</span>
+            <a id="cta-local" class="btn btn-primary" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" data-i18n="cta_local">
+              2) Open Fora directly (freenet:)
+            </a>
+          </div>
+          <div class="cta-row">
+            <a id="cta-gateway" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="cta_gateway">
+              Try via Web Gateway (web.freenet.org)
+            </a>
+            <a id="cta-support" class="btn btn-ghost" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?route=/view/FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U" data-i18n="cta_support">
+              Fora Support Forum
+            </a>
+            <a id="cta-chat" class="btn btn-ghost" href="freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" data-i18n="cta_chat">
+              Official Chat (River)
+            </a>
+          </div>
         </div>
         <div class="contract-bar">
           <span data-i18n="contract_label">Freenet Web Container ID:</span>
@@ -169,35 +177,37 @@
           <p data-i18n="start_sub">Start immediately in your browser via a public gateway, or run your own local Freenet node for complete key ownership.</p>
         </div>
         <div class="grid-2">
-          <article class="card">
-            <div class="tag-row">
-              <span class="tag" data-i18n="way_gw_badge">No installation</span>
-            </div>
-            <h3 data-i18n="way_gw_title">1. Public Web Gateway (web.freenet.org)</h3>
-            <p data-i18n="way_gw_desc">Ideal for browsing public forums, exploring Fora for the first time, or asking a question in the support forum without installing Freenet yet.</p>
-            <div class="card-actions">
-              <a id="card-gateway-link" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="way_gw_cta">
-                Open on web.freenet.org
-              </a>
-            </div>
-          </article>
           <article class="card card-highlight">
             <div class="tag-row">
               <span class="tag tag-accent" data-i18n="way_local_badge">Recommended · Full sovereignty</span>
             </div>
-            <h3 data-i18n="way_local_title">2. Your own local Freenet node</h3>
-            <p data-i18n="way_local_desc">Keep your 24-word Master Seed and keys exclusively on your computer. Getting started takes 3 simple steps:</p>
+            <h3 data-i18n="way_local_title">1. Your own local Freenet node</h3>
+            <p data-i18n="way_local_desc">Keep your 24-word Master Seed and keys exclusively on your computer. Getting started takes 2 simple steps:</p>
             <ol class="mini-steps">
-              <li data-i18n="local_step_1">Go to freenet.org and download the Freenet node for your system.</li>
-              <li data-i18n="local_step_2">Install and start the Freenet node on your computer.</li>
-              <li data-i18n="local_step_3">Click “Open Fora on Freenet” below (it connects to your local node automatically, regardless of port) or open the Web Container ID on your node.</li>
+              <li data-i18n="local_step_1">Install and start the Freenet node from freenet.org on your computer.</li>
+              <li data-i18n="local_step_2">Open Fora using the direct freenet: link below — your local node handles it directly without any web redirect.</li>
             </ol>
+            <div class="direct-uri-line">
+              <a id="card-direct-uri" class="inline-link" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/">freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/</a>
+            </div>
             <div class="card-actions">
-              <a class="btn btn-primary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_install">
-                Download Freenet (freenet.org)
+              <a class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_install">
+                1) Install Freenet (freenet.org)
               </a>
-              <a id="card-local-link" class="btn btn-secondary" href="https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_open">
-                Open Fora on Freenet
+              <a id="card-local-link" class="btn btn-primary" href="freenet:BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" data-i18n="way_local_open">
+                2) Open Fora (freenet:)
+              </a>
+            </div>
+          </article>
+          <article class="card">
+            <div class="tag-row">
+              <span class="tag" data-i18n="way_gw_badge">Public Gateway · No installation</span>
+            </div>
+            <h3 data-i18n="way_gw_title">2. Public Web Gateway (web.freenet.org)</h3>
+            <p data-i18n="way_gw_desc">Uses the public web.freenet.org gateway — ideal for browsing public forums, exploring Fora for the first time, or asking a question in the support forum without installing Freenet yet.</p>
+            <div class="card-actions">
+              <a id="card-gateway-link" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="way_gw_cta">
+                Open via Web Gateway (web.freenet.org)
               </a>
             </div>
           </article>
@@ -272,14 +282,14 @@
         <span data-i18n="footer_tagline">— Decentralized forums on Freenet</span>
       </div>
       <div class="footer-links">
-        <a href="https://freenet.org/open#raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" target="_blank" rel="noopener noreferrer" data-i18n="nav_chat">Chat (River)</a>
+        <a href="freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE" data-i18n="nav_chat">Chat (River)</a>
         <a href="./cli.html">CLI</a>
         <a href="./mirror.html" data-i18n="nav_mirror">Mirror</a>
         <a href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://freenet.org/open/#AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora" target="_blank" rel="noopener noreferrer">Hive (Freenet)</a>
+        <a href="freenet:AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora">Hive (Freenet)</a>
         <a href="https://github.com/HostFat/Fora/blob/trunk/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="footer_security">Security</a>
         <a href="https://freenet.org/" target="_blank" rel="noopener noreferrer">Freenet</a>
-        <a id="footer-gateway-link" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="footer_explore">Explore on web.freenet.org</a>
+        <a id="footer-gateway-link" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="footer_explore">Explore via Web Gateway (web.freenet.org)</a>
       </div>
     </div>
   </footer>

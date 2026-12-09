@@ -158,6 +158,36 @@ a {
   color: var(--text-muted);
 }
 
+.hero-launch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.hero-steps {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid var(--accent-border);
+}
+
+.hero-step-arrow {
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+.hero-launch .cta-row {
+  margin-bottom: 0;
+}
+
 .cta-row {
   display: flex;
   align-items: center;
@@ -345,6 +375,16 @@ a {
 .mini-steps li::marker {
   color: var(--accent);
   font-weight: 700;
+}
+
+.direct-uri-line {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  word-break: break-all;
 }
 
 .card-actions {
