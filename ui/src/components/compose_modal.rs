@@ -284,6 +284,7 @@ pub fn ComposeTopicModal(
                             }
                         }
                         crate::util::pending_uploads::remove_many(cur_owner, &sent_ids);
+                        crate::util::drafts::clear_topic_draft(&cur_board_id);
                         attachments.set(Vec::new());
                         open.set(false);
                         navigator.push(Route::Topic {
@@ -315,7 +316,14 @@ pub fn ComposeTopicModal(
             .unwrap_or_default();
         if is_open && !*primed.peek() {
             primed.set(true);
-            title.set(String::new());
+            let cur_bid = board_id.peek().clone();
+            let auto_draft = crate::util::drafts::load_topic_draft(&cur_bid);
+            title.set(
+                auto_draft
+                    .as_ref()
+                    .map(|d| d.title.clone())
+                    .unwrap_or_default(),
+            );
             topic_icon.set(String::new());
             let quotes = QUOTE_COLLECTION.read().clone();
             if !quotes.is_empty() {
@@ -326,7 +334,12 @@ pub fn ComposeTopicModal(
                 body.set(quoted_text);
                 QUOTE_COLLECTION.write().clear();
             } else {
-                body.set(String::new());
+                body.set(
+                    auto_draft
+                        .as_ref()
+                        .map(|d| d.body.clone())
+                        .unwrap_or_default(),
+                );
             }
             auto_moderated.set(false);
             initial_post_pow_bits.set(0);
@@ -360,6 +373,19 @@ pub fn ComposeTopicModal(
             pow_cancel.set(None);
             pow_progress.set(None);
         }
+    });
+
+    // Auto-save topic draft locally as the user types so accidental navigation never loses work.
+    use_effect(move || {
+        if !*open.read() || !*primed.read() {
+            return;
+        }
+        let bid = board_id.read().clone();
+        let t_val = title.read().clone();
+        let b_val = body.read().clone();
+        let sec_val = section_value.read().clone();
+        let sec_opt = (!sec_val.is_empty()).then_some(sec_val);
+        crate::util::drafts::save_topic_draft(&bid, &t_val, &b_val, sec_opt);
     });
 
     // Auto-expand Additional Options whenever attachments are added (paste/drop/restore).
@@ -1385,6 +1411,21 @@ pub(crate) fn PollBuilderSection(
                         oninput: move |e| days.set(e.value()),
                     }
                     {t("days (0 = never)")}
+                }
+                div { class: "flex items-center gap-1 flex-wrap",
+                    for (preset_val, preset_label) in [("0", "∞"), ("1", "1d"), ("3", "3d"), ("7", "7d"), ("14", "14d"), ("30", "30d")] {
+                        button {
+                            key: "poll-preset-{preset_val}",
+                            r#type: "button",
+                            class: if *days.read() == preset_val {
+                                "px-2 py-0.5 rounded bg-accent text-white text-[11px] font-medium"
+                            } else {
+                                "px-2 py-0.5 rounded bg-panel border border-border text-text-muted hover:text-text text-[11px]"
+                            },
+                            onclick: move |_| days.set(preset_val.to_string()),
+                            "{preset_label}"
+                        }
+                    }
                 }
                 label { class: "flex items-center gap-1.5",
                     {t("Results")}

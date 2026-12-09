@@ -365,6 +365,28 @@ pub fn TopBar() -> Element {
                             },
                             Ld { icon: LdSearch, size: 16, class: tab_icon_class(search_active) }
                         }
+                        // Bookmarks button (device-local private bookmarks)
+                        {
+                            let bm_count = crate::components::bookmarks_modal::BOOKMARKS.read().len();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    title: t("Bookmarks"),
+                                    aria_label: t("Bookmarks"),
+                                    class: "relative inline-flex items-center justify-center p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-surface-hover transition-colors",
+                                    onclick: move |ev: MouseEvent| {
+                                        ev.prevent_default();
+                                        crate::components::bookmarks_modal::open_bookmarks();
+                                    },
+                                    Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 16 }
+                                    if bm_count > 0 {
+                                        span { class: "absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-accent text-white text-[9px] font-bold flex items-center justify-center leading-none",
+                                            "{bm_count}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // Members button
                         button {
                             r#type: "button",

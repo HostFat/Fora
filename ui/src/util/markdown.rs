@@ -93,8 +93,69 @@ pub fn text_to_html(text: &str) -> String {
     // Colour fenced code blocks whose language is known.
     let html = highlight_code_blocks(&html);
 
+    // Render inline spoilers (`||hidden text||`) outside code blocks and HTML tags.
+    let html = render_spoilers(&html);
+
     // Add target="_blank" and rel="noopener noreferrer" to all links
     make_links_open_in_new_tab(&html)
+}
+
+/// Replace `||spoiler||` spans in text nodes (skipping `<pre>`, `<code>`, and
+/// HTML tag attributes) with pure-CSS click/keyboard-toggleable spoiler chips.
+fn render_spoilers(html: &str) -> String {
+    if !html.contains("||") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    let mut code_depth = 0usize;
+
+    while !rest.is_empty() {
+        if rest.starts_with('<') {
+            if let Some(end) = rest.find('>') {
+                let tag = &rest[..=end];
+                let lower = tag.to_ascii_lowercase();
+                if lower.starts_with("<code") || lower.starts_with("<pre") {
+                    code_depth += 1;
+                } else if lower.starts_with("</code") || lower.starts_with("</pre") {
+                    code_depth = code_depth.saturating_sub(1);
+                }
+                out.push_str(tag);
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        let next_tag = rest.find('<').unwrap_or(rest.len());
+        let text_chunk = &rest[..next_tag];
+        if code_depth > 0 || !text_chunk.contains("||") {
+            out.push_str(text_chunk);
+        } else {
+            let mut cursor = text_chunk;
+            while let Some(open) = cursor.find("||") {
+                out.push_str(&cursor[..open]);
+                let after_open = &cursor[open + 2..];
+                if let Some(close) = after_open.find("||") {
+                    let inner = &after_open[..close];
+                    if !inner.trim().is_empty() {
+                        out.push_str(
+                            "<label class=\"fora-spoiler\"><input type=\"checkbox\" class=\"fora-spoiler-toggle\" /><span class=\"fora-spoiler-body\">",
+                        );
+                        out.push_str(inner);
+                        out.push_str("</span></label>");
+                    } else {
+                        out.push_str("||||");
+                    }
+                    cursor = &after_open[close + 2..];
+                } else {
+                    out.push_str("||");
+                    cursor = after_open;
+                }
+            }
+            out.push_str(cursor);
+        }
+        rest = &rest[next_tag..];
+    }
+    out
 }
 
 fn unescape_html(text: &str) -> String {

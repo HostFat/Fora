@@ -227,6 +227,13 @@ pub fn MarkdownToolbar(textarea_id: String, mut text: Signal<String>) -> Element
                 onclick: wrap("## ", ""),
                 "H"
             }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
+                title: t("Spoiler"),
+                onclick: wrap("||", "||"),
+                {t("Spoiler")}
+            }
         }
     }
 }

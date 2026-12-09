@@ -7,6 +7,7 @@ pub mod backup_nudge;
 pub mod board_list;
 pub mod board_news;
 pub mod board_sync_chip;
+pub mod bookmarks_modal;
 pub mod category_card;
 pub mod lightbox;
 pub mod compose_modal;

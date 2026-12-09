@@ -170,33 +170,23 @@ pub(super) fn ReactionBar(
         return rsx! {};
     }
 
+    const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "🤔", "🎉"];
+
     let read_only = is_own_post || !can_react;
-    let ordered_emojis: Vec<String> = if read_only {
-        // Own posts or read-only/sealed views: display only existing reactions with counts.
-        let mut active: Vec<String> = REACTIONS
-            .iter()
-            .filter(|e| {
-                reactions
-                    .get(**e)
-                    .is_some_and(|members| !members.is_empty())
-            })
-            .map(|e| (*e).to_string())
-            .collect();
-        for (emoji, members) in reactions.iter() {
-            if !members.is_empty() && !active.contains(emoji) {
-                active.push(emoji.clone());
-            }
-        }
-        active
-    } else {
-        let mut all: Vec<String> = REACTIONS.iter().map(|e| (*e).to_string()).collect();
-        for emoji in reactions.keys() {
-            if !all.contains(emoji) {
-                all.push(emoji.clone());
-            }
-        }
-        all
-    };
+    // GitHub/Discord style: display all reactions that have at least 1 vote
+    // (sorted by count descending so votes never disappear), plus a single
+    // quick 👍 shortcut when not yet present and the '+' picker for all 6+ emoji.
+    let mut active_with_counts: Vec<(String, usize)> = reactions
+        .iter()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(emoji, members)| (emoji.clone(), members.len()))
+        .collect();
+    active_with_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut ordered_emojis: Vec<String> = active_with_counts.into_iter().map(|(e, _)| e).collect();
+    if !read_only && !ordered_emojis.iter().any(|e| e == "👍") {
+        ordered_emojis.push("👍".to_string());
+    }
 
     if read_only && ordered_emojis.is_empty() {
         return rsx! {};
@@ -328,6 +318,50 @@ pub(super) fn ReactionBar(
                                 }
                                 div {
                                     style: "{picker_style}",
+                                    class: "space-y-1.5",
+                                    // Curated 6-emoji quick reaction bar (GitHub/Discord style)
+                                    div { class: "flex items-center justify-between gap-1 px-2 py-1.5 rounded-xl border border-border bg-panel shadow-lg",
+                                        for q_emoji in QUICK_REACTIONS {
+                                            {
+                                                let qe = q_emoji.to_string();
+                                                let mine_q = reactions
+                                                    .get(&qe)
+                                                    .is_some_and(|members| members.contains(&self_id));
+                                                rsx! {
+                                                    button {
+                                                        key: "qrx-{qe}",
+                                                        r#type: "button",
+                                                        class: if mine_q {
+                                                            "w-7 h-7 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center text-sm hover:scale-110 transition-transform"
+                                                        } else {
+                                                            "w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-sm hover:scale-110 transition-transform"
+                                                        },
+                                                        title: tf("React with {emoji}", &[("emoji", &qe)]),
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            open_picker.set(false);
+                                                            let emoji_send = qe.clone();
+                                                            spawn(async move {
+                                                                if let Err(err) = topic_contract::toggle_reaction(
+                                                                    owner,
+                                                                    topic_id,
+                                                                    part,
+                                                                    target,
+                                                                    emoji_send,
+                                                                    !mine_q,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    crate::components::app::toasts::show_error(err);
+                                                                }
+                                                            });
+                                                        },
+                                                        "{q_emoji}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     EmojiPicker {
                                         on_select: {
                                             let reactions_for_picker = reactions.clone();

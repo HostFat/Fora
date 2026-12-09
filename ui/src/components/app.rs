@@ -2550,6 +2550,7 @@ pub fn App() -> Element {
                 crate::components::whats_new_modal::WhatsNewModal {}
                 crate::components::independent_site_modal::IndependentSiteModal {}
                 crate::components::fork_modal::ForkForumModal {}
+                crate::components::bookmarks_modal::BookmarksModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
                 crate::components::confirm_modal::ConfirmModal {}

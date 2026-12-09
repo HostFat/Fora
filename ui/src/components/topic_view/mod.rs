@@ -6,8 +6,9 @@ mod reply_composer;
 mod widgets;
 
 use helpers::{
-    author_role_badge, format_blockquote, format_full_time, format_time, insert_quote_into_reply,
-    reactor_names_map, short_id, short_topic, AuthorRoleBadges, AuthorStatsLine,
+    author_role_badge, clear_post_selection, format_blockquote, format_full_time, format_time,
+    insert_quote_into_reply, read_post_selection, reactor_names_map, scroll_to_element_id,
+    short_id, short_topic, AuthorRoleBadges, AuthorStatsLine,
 };
 use reply_composer::ReplyComposerView;
 use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
@@ -40,7 +41,6 @@ use fora_core::board_state::topics::TopicFlagKind;
 use fora_topic_core::TopicPostContentV1;
 use std::collections::{BTreeMap, HashMap};
 
-const REACTIONS: [&str; 2] = ["👍", "❤️"];
 const TOPIC_REPLY_INPUT_ID: &str = "topic-reply-input";
 const TOPIC_IMAGE_INPUT_ID: &str = "topic-image-file-input";
 const EDIT_TOPIC_IMAGE_INPUT_ID: &str = "edit-topic-image-file-input";
@@ -309,6 +309,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut topic_pow_panel_open = use_signal(|| false);
     let mut topic_pow_draft = use_signal(|| 0u8);
     let mut topic_pow_busy = use_signal(|| false);
+    let mut initial_unread_cutoff = use_signal(|| None::<i64>);
+    let mut selection_quote = use_signal(|| None::<(String, String, f64, f64)>);
+    let topic_id_b58_for_draft = bs58::encode(topic_id_value.as_bytes()).into_string();
 
     let mut trigger_send_reply = move || {
         if *busy.peek() {
@@ -354,6 +357,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
         pow_cancel.set(Some(cancel_flag.clone()));
         pow_progress.set(None);
+        let draft_bid_clear = bs58::encode(owner.as_bytes()).into_string();
+        let draft_tid_clear = bs58::encode(topic_id_value.as_bytes()).into_string();
         spawn(async move {
             match topic_contract::send_reply_with_pow(
                 owner,
@@ -368,6 +373,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             {
                 Ok(()) => {
                     crate::util::pending_uploads::remove_many(owner, &sent_ids);
+                    crate::util::drafts::clear_reply_draft(&draft_bid_clear, &draft_tid_clear);
                     reply.set(String::new());
                     attachments.set(Vec::new());
                     compose_open.set(false);
@@ -527,10 +533,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         autoscrolled.set(true);
         #[cfg(target_arch = "wasm32")]
         {
-            spawn(async {
-                crate::util::sleep(std::time::Duration::from_millis(60)).await;
+            let has_unread_target = initial_unread_cutoff.peek().is_some();
+            spawn(async move {
+                crate::util::sleep(std::time::Duration::from_millis(80)).await;
+                if has_unread_target && scroll_to_element_id("topic-unread-divider") {
+                    return;
+                }
                 crate::util::scroll_conversation_to_bottom("message-scroll");
                 crate::util::sleep(std::time::Duration::from_millis(120)).await;
+                if has_unread_target && scroll_to_element_id("topic-unread-divider") {
+                    return;
+                }
                 crate::util::scroll_conversation_to_bottom("message-scroll");
             });
         }
@@ -563,6 +576,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             let at = loaded_latest.map_or(index_at, |ts| index_at.max(ts));
             (owner, last_read, at)
         };
+        if initial_unread_cutoff.peek().is_none() && last_read > 0 && at > last_read {
+            initial_unread_cutoff.set(Some(last_read));
+        }
         if at <= last_read || *marked_read.read() >= at {
             return;
         }
@@ -577,24 +593,46 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         });
     });
 
-    use_effect(move || {
-        if *draft_loaded.peek() {
-            return;
-        }
-        let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
-            return;
-        };
-        let draft = BOARDS
-            .peek()
-            .map
-            .get(&owner)
-            .map(|board| board.topic_draft(&topic_id_value))
-            .unwrap_or_default();
-        if !draft.is_empty() {
-            reply.set(draft);
-        }
-        draft_loaded.set(true);
-    });
+    {
+        let bid_load = board_id.clone();
+        let tid_load = topic_id_b58_for_draft.clone();
+        use_effect(move || {
+            if *draft_loaded.peek() {
+                return;
+            }
+            let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
+                return;
+            };
+            let draft = BOARDS
+                .peek()
+                .map
+                .get(&owner)
+                .map(|board| board.topic_draft(&topic_id_value))
+                .unwrap_or_default();
+            let effective = if !draft.is_empty() {
+                draft
+            } else {
+                crate::util::drafts::load_reply_draft(&bid_load, &tid_load)
+            };
+            if !effective.is_empty() {
+                reply.set(effective);
+            }
+            draft_loaded.set(true);
+        });
+    }
+
+    // Mirror reply draft into localStorage for instant resilience against accidental reloads.
+    {
+        let bid_save = board_id.clone();
+        let tid_save = topic_id_b58_for_draft.clone();
+        use_effect(move || {
+            if !*draft_loaded.read() {
+                return;
+            }
+            let cur = reply.read().clone();
+            crate::util::drafts::save_reply_draft(&bid_save, &tid_save, &cur);
+        });
+    }
 
     use_effect(move || {
         let _ = *load_retry.read();
@@ -1649,8 +1687,38 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
+            // Floating "Quote selection" pill when the user highlights text inside a post
+            if can_participate {
+                if let Some((sel_author, sel_text, sel_x, sel_y)) = selection_quote.read().clone() {
+                    button {
+                        r#type: "button",
+                        class: "fixed z-[60] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent hover:bg-accent/90 text-white text-xs font-medium shadow-lg border border-white/15 transition-transform",
+                        style: "left: {sel_x}px; top: {sel_y}px;",
+                        onmousedown: move |evt| evt.prevent_default(),
+                        onclick: move |_| {
+                            insert_quote_into_reply(reply, &sel_author, &sel_text);
+                            selection_quote.set(None);
+                            clear_post_selection();
+                        },
+                        Ld { icon: LdQuote, size: 12 }
+                        span { {t("Quote selection")} }
+                    }
+                }
+            }
+
             // Unified classic forum thread container (SMF/Bitcointalk 2-col desktop, 1-col mobile)
-            div { class: "border border-border/70 rounded-xl divide-y divide-border/60 bg-panel",
+            div {
+                class: "border border-border/70 rounded-xl divide-y divide-border/60 bg-panel",
+                onmouseup: move |_| {
+                    if can_participate {
+                        selection_quote.set(read_post_selection());
+                    }
+                },
+                onkeyup: move |_| {
+                    if can_participate {
+                        selection_quote.set(read_post_selection());
+                    }
+                },
                 // SMF-style table header strip
                 div { class: "bg-thread-head rounded-t-xl px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-semibold",
                     div { class: "flex items-center gap-3 min-w-0",
@@ -1672,13 +1740,27 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                         }
                     }
-                    span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
-                        {tf("{count} post(s)", &[("count", &total_visible_posts.to_string())])}
+                    div { class: "flex items-center gap-2 flex-shrink-0",
+                        if initial_unread_cutoff.read().is_some() {
+                            button {
+                                r#type: "button",
+                                class: "px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-medium hover:bg-accent/85 transition-colors",
+                                onclick: move |_| {
+                                    let _ = scroll_to_element_id("topic-unread-divider");
+                                },
+                                {t("Jump to unread")}
+                            }
+                        }
+                        span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
+                            {tf("{count} post(s)", &[("count", &total_visible_posts.to_string())])}
+                        }
                     }
                 }
 
                 // Post #1 (Topic OP)
-                article { class: "bg-panel flex flex-col md:flex-row",
+                article {
+                    class: "bg-panel flex flex-col md:flex-row",
+                    "data-quote-author": "{author}",
                     // Mobile compact author strip
                     div { class: "flex md:hidden items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-surface/30 text-xs",
                         div { class: "flex items-center gap-2 min-w-0",
@@ -2136,6 +2218,59 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 target: header.header.id(),
                                 self_id,
                             }
+                            {
+                                let bm_bid = board_id.clone();
+                                let bm_tid = bs58::encode(topic_id_value.as_bytes()).into_string();
+                                let bm_id = crate::components::bookmarks_modal::bookmark_key(&bm_bid, &bm_tid, None);
+                                let saved = crate::components::bookmarks_modal::is_bookmarked(&bm_id);
+                                let bm_board_name = board_data
+                                    .board_state
+                                    .configuration
+                                    .configuration
+                                    .display
+                                    .name
+                                    .as_public_bytes()
+                                    .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| t("Forum"));
+                                let bm_title = title.clone();
+                                let bm_excerpt: String = body.chars().take(160).collect();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: if saved {
+                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
+                                        } else {
+                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
+                                        },
+                                        title: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                        aria_label: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                        onclick: move |_| {
+                                            let added = crate::components::bookmarks_modal::toggle_bookmark(
+                                                crate::components::bookmarks_modal::SavedBookmarkV1 {
+                                                    id: bm_id.clone(),
+                                                    board_id: bm_bid.clone(),
+                                                    board_name: bm_board_name.clone(),
+                                                    topic_id: bm_tid.clone(),
+                                                    post_id: None,
+                                                    title: bm_title.clone(),
+                                                    excerpt: bm_excerpt.clone(),
+                                                    note: String::new(),
+                                                    saved_at_ms: fora_core::board_state::rate_limit::system_time_ms(
+                                                        crate::util::get_current_system_time(),
+                                                    ),
+                                                },
+                                            );
+                                            crate::components::app::toasts::show(if added {
+                                                t("Saved to Bookmarks.")
+                                            } else {
+                                                t("Removed from Bookmarks.")
+                                            });
+                                        },
+                                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
+                                    }
+                                }
+                            }
                             if can_reply_here {
                                 button {
                                     r#type: "button",
@@ -2391,9 +2526,19 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 if paged_posts.is_empty() {
                     div { class: "px-4 py-4 text-xs text-text-muted", {t("No replies yet.")} }
                 } else {
+                    {
+                        let unread_cutoff_val = *initial_unread_cutoff.read();
+                        let first_unread_id = unread_cutoff_val.and_then(|cutoff| {
+                            paged_posts
+                                .iter()
+                                .find(|p| p.post.created_at > cutoff)
+                                .map(|p| p.id())
+                        });
+                        rsx! {
                     for (reply_idx, post) in paged_posts.into_iter().enumerate() {
                         {
                             let post_num = reply_offset + reply_idx + 2;
+                            let show_unread_divider = first_unread_id == Some(post.id());
                             let row_bg = if post_num.is_multiple_of(2) {
                                 "bg-surface/40"
                             } else {
@@ -2510,9 +2655,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let mobile_menu_open = *mobile_post_menu.read() == Some(id);
 
                             rsx! {
-                                article {
+                                div {
                                     key: "{id}",
-                                    class: "{row_bg} flex flex-col md:flex-row",
+                                    class: "contents",
+                                    if show_unread_divider {
+                                        div {
+                                            id: "topic-unread-divider",
+                                            class: "flex items-center gap-2 px-4 py-1.5 bg-accent-soft/60 text-accent text-[11px] font-semibold",
+                                            div { class: "flex-1 h-px bg-accent/40" }
+                                            span { {t("New messages")} }
+                                            div { class: "flex-1 h-px bg-accent/40" }
+                                        }
+                                    }
+                                    article {
+                                        class: "{row_bg} flex flex-col md:flex-row",
+                                        "data-quote-author": "{author}",
 
                                     // Mobile compact top author strip
                                     div { class: "flex md:hidden items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-surface/30 text-xs",
@@ -2952,6 +3109,64 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 target: id,
                                                 self_id,
                                             }
+                                            {
+                                                let bm_bid = board_id.clone();
+                                                let bm_tid = bs58::encode(topic_id_value.as_bytes()).into_string();
+                                                let bm_pid = bs58::encode(id.as_bytes()).into_string();
+                                                let bm_id = crate::components::bookmarks_modal::bookmark_key(
+                                                    &bm_bid,
+                                                    &bm_tid,
+                                                    Some(&bm_pid),
+                                                );
+                                                let saved = crate::components::bookmarks_modal::is_bookmarked(&bm_id);
+                                                let bm_board_name = board_for_reply
+                                                    .board_state
+                                                    .configuration
+                                                    .configuration
+                                                    .display
+                                                    .name
+                                                    .as_public_bytes()
+                                                    .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                                                    .filter(|s| !s.is_empty())
+                                                    .unwrap_or_else(|| t("Forum"));
+                                                let bm_title = format!("Re: {title}");
+                                                let bm_excerpt: String = content.chars().take(160).collect();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if saved {
+                                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
+                                                        } else {
+                                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
+                                                        },
+                                                        title: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                                        aria_label: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                                        onclick: move |_| {
+                                                            let added = crate::components::bookmarks_modal::toggle_bookmark(
+                                                                crate::components::bookmarks_modal::SavedBookmarkV1 {
+                                                                    id: bm_id.clone(),
+                                                                    board_id: bm_bid.clone(),
+                                                                    board_name: bm_board_name.clone(),
+                                                                    topic_id: bm_tid.clone(),
+                                                                    post_id: Some(bm_pid.clone()),
+                                                                    title: bm_title.clone(),
+                                                                    excerpt: bm_excerpt.clone(),
+                                                                    note: String::new(),
+                                                                    saved_at_ms: fora_core::board_state::rate_limit::system_time_ms(
+                                                                        crate::util::get_current_system_time(),
+                                                                    ),
+                                                                },
+                                                            );
+                                                            crate::components::app::toasts::show(if added {
+                                                                t("Saved to Bookmarks.")
+                                                            } else {
+                                                                t("Removed from Bookmarks.")
+                                                            });
+                                                        },
+                                                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
+                                                    }
+                                                }
+                                            }
                                             if can_reply_here && !has_poll {
                                                 button {
                                                     r#type: "button",
@@ -3222,6 +3437,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
                                 }
                             }
+                            }
+                        }
+                    }
                         }
                     }
                 }

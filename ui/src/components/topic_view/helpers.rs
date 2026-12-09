@@ -289,3 +289,97 @@ pub(super) fn focus_quick_reply() {
         }
     }
 }
+
+/// Smoothly scroll a DOM element (such as `#topic-unread-divider`) into view.
+pub(super) fn scroll_to_element_id(id: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(id))
+        {
+            el.scroll_into_view();
+            return true;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+    }
+    false
+}
+
+/// Read the active text selection if it lies inside an `<article data-quote-author="...">`,
+/// returning `(author, selected_text, clamped_x_px, clamped_y_px)` for the floating
+/// "Quote selection" pill.
+pub(super) fn read_post_selection() -> Option<(String, String, f64, f64)> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::prelude::*;
+
+        #[wasm_bindgen(inline_js = "
+            export function fora_read_post_selection() {
+                const sel = window.getSelection();
+                if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+                const text = sel.toString().trim();
+                if (!text || text.length < 2) return null;
+                let node = sel.anchorNode;
+                if (!node) return null;
+                if (node.nodeType === 3) node = node.parentElement;
+                if (!node || typeof node.closest !== 'function') return null;
+                // Ignore selections inside inputs/textareas/code editors
+                if (node.closest('textarea, input, [contenteditable]')) return null;
+                const article = node.closest('article[data-quote-author]');
+                if (!article) return null;
+                const author = article.getAttribute('data-quote-author') || '';
+                if (!author) return null;
+                const range = sel.getRangeAt(0);
+                const rect = range.getBoundingClientRect();
+                if (!rect || (rect.width === 0 && rect.height === 0)) return null;
+                const vw = window.innerWidth || 1024;
+                const x = Math.max(12, Math.min(vw - 170, rect.left + rect.width / 2 - 70));
+                const y = Math.max(56, rect.top - 40);
+                return JSON.stringify([author, text.slice(0, 2000), x, y]);
+            }
+            export function fora_clear_selection() {
+                const sel = window.getSelection();
+                if (sel && typeof sel.removeAllRanges === 'function') {
+                    sel.removeAllRanges();
+                }
+            }
+        ")]
+        extern "C" {
+            fn fora_read_post_selection() -> Option<String>;
+            fn fora_clear_selection();
+        }
+        let _ = fora_clear_selection;
+        let raw = fora_read_post_selection()?;
+        let parsed: (String, String, f64, f64) =
+            freenet_stdlib::prelude::serde_json::from_str(&raw).ok()?;
+        Some(parsed)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+pub(super) fn clear_post_selection() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(win) = web_sys::window() {
+            if let Ok(sel_val) = js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("getSelection")) {
+                if let Some(f) = sel_val.dyn_ref::<js_sys::Function>() {
+                    if let Ok(sel) = f.call0(&win) {
+                        if let Ok(rem) = js_sys::Reflect::get(&sel, &wasm_bindgen::JsValue::from_str("removeAllRanges")) {
+                            if let Some(rf) = rem.dyn_ref::<js_sys::Function>() {
+                                let _ = rf.call0(&sel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

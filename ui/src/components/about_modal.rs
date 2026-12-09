@@ -100,6 +100,28 @@ pub fn AboutModal() -> Element {
                         {t("To check whether this site is current, compare the commit above with the latest commit in the repository.")}
                     }
 
+                    // Changelog & release history (last 15 versions)
+                    button {
+                        r#type: "button",
+                        class: "w-full flex items-center gap-3 rounded-xl border border-border bg-surface/60 p-3 text-left hover:border-accent/60 hover:bg-surface transition-colors",
+                        onclick: move |_| {
+                            *ABOUT_MODAL.write() = false;
+                            crate::components::whats_new_modal::open_changelog();
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdSparkles,
+                            size: 18,
+                            class: "text-accent",
+                        }
+                        div { class: "flex flex-1 flex-col",
+                            span { class: "text-sm font-medium text-text", {t("Changelog & release history")} }
+                            span { class: "text-xs text-text-muted",
+                                {t("View recent updates and improvements across the latest versions.")}
+                            }
+                        }
+                        span { class: "text-text-muted text-lg", "›" }
+                    }
+
                     // The device drawer holds the actions on local data, so
                     // this panel stays a short informational page.
                     button {

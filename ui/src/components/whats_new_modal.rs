@@ -12,9 +12,16 @@ use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdSparkles, LdX};
 
-/// Maximum number of recent release-note versions shown together when a user
-/// jumps across multiple releases.
-const MAX_VERSIONS_SHOWN: usize = 5;
+/// Maximum number of recent release-note versions kept in the changelog view.
+const MAX_VERSIONS_SHOWN: usize = 15;
+const INITIAL_COLLAPSED_VERSIONS: usize = 5;
+
+/// Opens the What's New / Changelog modal on demand (e.g. from the About dialog).
+pub static WHATS_NEW_FORCE_OPEN: GlobalSignal<bool> = Global::new(|| false);
+
+pub fn open_changelog() {
+    *WHATS_NEW_FORCE_OPEN.write() = true;
+}
 
 pub struct ReleaseNoteEntry {
     pub version: u64,
@@ -47,6 +54,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Inherited members can reclaim their identity and control over their pre-fork posts in 1 click on the fork, or continue archived topics without touching the original forum.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 896,
+        items: &[
+            "Quote-on-highlight: select any text inside a post and click 'Quote selection' to insert it straight into Quick Reply.",
+            "Auto-saved local drafts for new topics and replies, unread 'New messages' divider with auto-scroll & Jump to unread.",
+            "Markdown spoilers (||hidden text||) and GFM table styling, GitHub/Discord-style 6-emoji reactions, personal bookmarks with notes, poll expiration presets, multi-forum & DM desktop notifications, and full Changelog history in About.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
@@ -73,7 +88,9 @@ fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static Re
 #[component]
 pub fn WhatsNewModal() -> Element {
     let mut dismissed_for_session = use_signal(|| false);
+    let mut show_all_versions = use_signal(|| false);
 
+    let force_open = *WHATS_NEW_FORCE_OPEN.read();
     let prefs_loaded = *UI_PREFS_LOADED_SIGNAL.read();
     let last_seen = *LAST_SEEN_WEB_VERSION.read();
     let has_existing_user_data = {
@@ -111,36 +128,70 @@ pub fn WhatsNewModal() -> Element {
         }
     });
 
-    if *dismissed_for_session.read() || !prefs_loaded {
-        return rsx! {};
-    }
-    let Some(cur) = current else {
-        return rsx! {};
+    let all_history: Vec<&'static ReleaseNoteEntry> = {
+        let mut list: Vec<_> = RELEASE_NOTES
+            .iter()
+            .filter(|e| !e.items.is_empty())
+            .collect();
+        if list.len() > MAX_VERSIONS_SHOWN {
+            list = list.split_off(list.len() - MAX_VERSIONS_SHOWN);
+        }
+        list.reverse();
+        list
     };
-    if last_seen.is_some_and(|v| v >= cur) {
-        return rsx! {};
-    }
-    if last_seen.is_none() && !has_existing_user_data {
-        return rsx! {};
-    }
 
-    let entries = notes_for_transition(last_seen, cur);
-    if entries.is_empty() {
-        return rsx! {};
-    }
+    let (entries, title, subtitle) = if force_open {
+        let count_str = all_history.len().to_string();
+        (
+            all_history,
+            t("Changelog & release history"),
+            tf("Showing recent Fora releases (up to {count} versions).", &[("count", &count_str)]),
+        )
+    } else {
+        if *dismissed_for_session.read() || !prefs_loaded {
+            return rsx! {};
+        }
+        let Some(cur) = current else {
+            return rsx! {};
+        };
+        if last_seen.is_some_and(|v| v >= cur) {
+            return rsx! {};
+        }
+        if last_seen.is_none() && !has_existing_user_data {
+            return rsx! {};
+        }
+        let matched = notes_for_transition(last_seen, cur);
+        if matched.is_empty() {
+            return rsx! {};
+        }
+        let title = tf("What's new in v{version}", &[("version", &cur.to_string())]);
+        let subtitle = match last_seen {
+            Some(prev) => tf(
+                "Updated from v{from} to v{to}.",
+                &[("from", &prev.to_string()), ("to", &cur.to_string())],
+            ),
+            None => t("Fora has been updated with the latest improvements."),
+        };
+        (matched, title, subtitle)
+    };
+
+    let total_entries = entries.len();
+    let expanded = *show_all_versions.read();
+    let visible_entries: Vec<&'static ReleaseNoteEntry> = if expanded || total_entries <= INITIAL_COLLAPSED_VERSIONS {
+        entries
+    } else {
+        entries.into_iter().take(INITIAL_COLLAPSED_VERSIONS).collect()
+    };
 
     let mut dismiss = move || {
-        dismissed_for_session.set(true);
-        mark_web_version_seen(cur);
-    };
-
-    let title = tf("What's new in v{version}", &[("version", &cur.to_string())]);
-    let subtitle = match last_seen {
-        Some(prev) => tf(
-            "Updated from v{from} to v{to}.",
-            &[("from", &prev.to_string()), ("to", &cur.to_string())],
-        ),
-        None => t("Fora has been updated with the latest improvements."),
+        *WHATS_NEW_FORCE_OPEN.write() = false;
+        show_all_versions.set(false);
+        if !force_open {
+            dismissed_for_session.set(true);
+            if let Some(cur) = current {
+                mark_web_version_seen(cur);
+            }
+        }
     };
 
     rsx! {
@@ -188,7 +239,7 @@ pub fn WhatsNewModal() -> Element {
 
                 // Body
                 div { class: "px-5 py-4 max-h-[65vh] overflow-y-auto space-y-4 bg-panel text-text",
-                    for entry in entries {
+                    for entry in visible_entries {
                         div { key: "rel-{entry.version}", class: "space-y-2.5",
                             div { class: "flex items-center gap-2",
                                 span { class: "text-xs font-mono font-semibold px-2 py-0.5 rounded-md bg-surface border border-border text-accent",
@@ -204,6 +255,20 @@ pub fn WhatsNewModal() -> Element {
                                         }
                                         span { class: "min-w-0 flex-1", {t(item)} }
                                     }
+                                }
+                            }
+                        }
+                    }
+                    if total_entries > INITIAL_COLLAPSED_VERSIONS {
+                        div { class: "pt-1 flex justify-center",
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs font-medium text-accent transition-colors",
+                                onclick: move |_| show_all_versions.set(!expanded),
+                                if expanded {
+                                    {t("Show fewer versions")}
+                                } else {
+                                    {tf("Show all {count} versions", &[("count", &total_entries.to_string())])}
                                 }
                             }
                         }

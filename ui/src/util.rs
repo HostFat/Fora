@@ -3,6 +3,7 @@
 pub mod access;
 pub mod avatar;
 pub mod crop_math;
+pub mod drafts;
 pub mod feedback;
 pub mod hd_wallet;
 pub mod highlight;
