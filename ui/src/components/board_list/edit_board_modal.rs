@@ -1045,6 +1045,34 @@ pub fn BoardSettingsContent(
                 }
             }
 
+            // 4c. Community Fork (public forums only — accessible to members & owners)
+            if config.privacy_mode == fora_core::board_state::privacy::PrivacyMode::Public {
+                div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5",
+                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                        span { class: "text-sm font-semibold text-text",
+                            {t("Community Fork")}
+                        }
+                        span { class: "text-[11px] text-accent",
+                            {t("1-click · Censorship-resistant")}
+                        }
+                    }
+                    p { class: "text-xs text-text-muted leading-relaxed",
+                        {t("Create an independent copy of this public forum with a frozen pre-fork archive of its topics and members. The original forum is never modified, and existing members can reclaim their identity and pre-fork posts in 1 click.")}
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text rounded-lg transition-colors text-xs font-medium inline-flex items-center gap-1.5",
+                        onclick: move |_| {
+                            if is_modal {
+                                EDIT_BOARD_MODAL.write().board = None;
+                            }
+                            crate::components::app::fork_contract::open_fork_modal(board_vk);
+                        },
+                        {t("Fork this forum…")}
+                    }
+                }
+            }
+
             // 5. Danger Zone & Technical details (collapsed by default)
             details { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                 summary { class: "text-sm font-semibold text-text-muted cursor-pointer hover:text-text select-none",

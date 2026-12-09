@@ -33,12 +33,13 @@ pub enum WasmAsset {
     SecretContract,
     DirectoryContract,
     VaultContract,
+    ForkContract,
     ChatDelegate,
     DmDelegate,
 }
 
 impl WasmAsset {
-    pub const ALL: [WasmAsset; 15] = [
+    pub const ALL: [WasmAsset; 16] = [
         Self::BoardContract,
         Self::BlobContract,
         Self::DmContract,
@@ -52,6 +53,7 @@ impl WasmAsset {
         Self::SecretContract,
         Self::DirectoryContract,
         Self::VaultContract,
+        Self::ForkContract,
         Self::ChatDelegate,
         Self::DmDelegate,
     ];
@@ -71,6 +73,7 @@ impl WasmAsset {
             Self::SecretContract => "fora_secret_contract.wasm",
             Self::DirectoryContract => "fora_directory_contract.wasm",
             Self::VaultContract => "fora_vault_contract.wasm",
+            Self::ForkContract => "fora_fork_contract.wasm",
             Self::ChatDelegate => "fora_delegate.wasm",
             Self::DmDelegate => "fora_dm_delegate.wasm",
         }
@@ -91,6 +94,7 @@ impl WasmAsset {
             Self::SecretContract => SECRET_CONTRACT_CODE_HASH,
             Self::DirectoryContract => DIRECTORY_CONTRACT_CODE_HASH,
             Self::VaultContract => VAULT_CONTRACT_CODE_HASH,
+            Self::ForkContract => FORK_CONTRACT_CODE_HASH,
             Self::ChatDelegate => CHAT_DELEGATE_CODE_HASH,
             Self::DmDelegate => DM_DELEGATE_CODE_HASH,
         }

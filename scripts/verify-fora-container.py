@@ -46,6 +46,7 @@ CONTRACT_WASMS = [
     "fora_secret_contract.wasm",
     "fora_directory_contract.wasm",
     "fora_vault_contract.wasm",
+    "fora_fork_contract.wasm",
 ]
 
 ALL_WASMS = DELEGATE_WASMS + CONTRACT_WASMS

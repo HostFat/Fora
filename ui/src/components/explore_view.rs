@@ -319,6 +319,19 @@ fn DirectoryBoardCard(
     let entry = &item.entry;
     let owner_bytes = entry.listing.board_owner;
     let owner_key = KeySetId::from_bytes(owner_bytes);
+    use_effect(move || {
+        crate::components::app::fork_contract::ensure_fork_loaded(owner_key);
+    });
+    let fork_origin_label = crate::components::app::fork_contract::fork_state_for(&owner_key)
+        .and_then(|fs| fs.genesis)
+        .map(|g| {
+            let sid: String = bs58::encode(&g.genesis.origin_board_id)
+                .into_string()
+                .chars()
+                .take(8)
+                .collect();
+            (g.genesis.origin_board_name, sid)
+        });
     let board_id_b58 = bs58::encode(owner_bytes).into_string();
     let short_id = short_board_id(&board_id_b58);
     let initials = board_initials(&entry.listing.name);
@@ -375,6 +388,13 @@ fn DirectoryBoardCard(
                                     class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold",
                                     title: t("Verified GhostKey attestation"),
                                     "🛡 ${usd}"
+                                }
+                            }
+                            if let Some((ref orig_name, ref orig_sid)) = fork_origin_label {
+                                span {
+                                    class: "px-2 py-0.5 rounded-full bg-accent-soft border border-accent/30 text-accent text-[10px] font-semibold",
+                                    title: tf("Fork of {name} ({id}…)", &[("name", orig_name), ("id", orig_sid)]),
+                                    {tf("Fork of {name}", &[("name", orig_name)])}
                                 }
                             }
                             if is_new {

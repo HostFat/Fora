@@ -146,6 +146,15 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::fork_contract::is_fork_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::fork_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
                 if crate::components::app::vault_contract::is_vault_contract_response(
                     &contract_response,
                 ) {

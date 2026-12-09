@@ -283,6 +283,7 @@ fn generate_wasm_hashes() {
         ("SECRET_CONTRACT_CODE_HASH", "fora_secret_contract.wasm"),
         ("DIRECTORY_CONTRACT_CODE_HASH", "fora_directory_contract.wasm"),
         ("VAULT_CONTRACT_CODE_HASH", "fora_vault_contract.wasm"),
+        ("FORK_CONTRACT_CODE_HASH", "fora_fork_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),
     ];
@@ -361,6 +362,7 @@ fn generate_legacy_contracts() {
         ("dm", "LEGACY_DM_CONTRACTS"),
         ("dm_inbox", "LEGACY_DM_INBOX_CONTRACTS"),
         ("directory", "LEGACY_DIRECTORY_CONTRACTS"),
+        ("fork", "LEGACY_FORK_CONTRACTS"),
     ];
 
     let mut by_kind: std::collections::BTreeMap<String, Vec<(String, [u8; 32])>> =
@@ -434,7 +436,7 @@ fn generate_legacy_contracts() {
 
     for (kind, const_name) in kinds {
         out.push_str(&format!(
-            "pub const {const_name}: &[LegacyContractGen] = &[\n"
+            "#[allow(dead_code)]\npub const {const_name}: &[LegacyContractGen] = &[\n"
         ));
         if let Some(entries) = by_kind.get(*kind) {
             for (ver, hash) in entries {

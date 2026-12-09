@@ -4,6 +4,7 @@ pub mod chat_delegate;
 pub mod contract_migration;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod directory_contract;
+pub mod fork_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
@@ -2548,6 +2549,7 @@ pub fn App() -> Element {
                 crate::components::identity_guide_modal::IdentityGuideModal {}
                 crate::components::whats_new_modal::WhatsNewModal {}
                 crate::components::independent_site_modal::IndependentSiteModal {}
+                crate::components::fork_modal::ForkForumModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
                 crate::components::confirm_modal::ConfirmModal {}

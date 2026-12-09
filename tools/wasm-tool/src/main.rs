@@ -41,6 +41,7 @@ const TRACKED_CONTRACTS: &[(&str, &str)] = &[
     ("dm", "ui/public/contracts/fora_dm_contract.wasm"),
     ("dm_inbox", "ui/public/contracts/fora_dm_inbox_contract.wasm"),
     ("directory", "ui/public/contracts/fora_directory_contract.wasm"),
+    ("fork", "ui/public/contracts/fora_fork_contract.wasm"),
 ];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -459,6 +460,13 @@ const WASM_TARGETS: &[WasmTarget] = &[
         wasm_file: "fora_vault_contract.wasm",
         destinations: &["ui/public/contracts/fora_vault_contract.wasm"],
         watch_paths: &["vault-contract", "vault-core"],
+    },
+    WasmTarget {
+        package: "fora-fork-contract",
+        manifest_dir: "fork-contract",
+        wasm_file: "fora_fork_contract.wasm",
+        destinations: &["ui/public/contracts/fora_fork_contract.wasm"],
+        watch_paths: &["fork-contract", "fork-core"],
     },
 ];
 

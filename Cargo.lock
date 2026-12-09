@@ -1611,6 +1611,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-fork-core"
+version = "0.1.3"
+dependencies = [
+ "blake3",
+ "bs58",
+ "ciborium",
+ "freenet-crypto",
+ "getrandom 0.2.17",
+ "rand 0.8.8",
+ "serde",
+]
+
+[[package]]
 name = "fora-topic-core"
 version = "0.1.3"
 dependencies = [
@@ -1646,6 +1659,7 @@ dependencies = [
  "fora-core",
  "fora-directory-core",
  "fora-dm-core",
+ "fora-fork-core",
  "fora-topic-core",
  "fora-vault-core",
  "freenet-crypto",

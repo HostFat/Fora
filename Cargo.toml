@@ -6,6 +6,7 @@ members = [
     "topic-core",
     "directory-core",
     "vault-core",
+    "fork-core",
     "ui",
 ]
 exclude = [
@@ -24,6 +25,7 @@ exclude = [
     "secret-contract",
     "directory-contract",
     "vault-contract",
+    "fork-contract",
     "tools/wasm-tool",
     "tools/fora-cli",
 ]
@@ -62,6 +64,7 @@ fora-dm-core = { path = "dm-core", package = "fora-dm-core" }
 fora-topic-core = { path = "topic-core", package = "fora-topic-core" }
 fora-directory-core = { path = "directory-core", package = "fora-directory-core" }
 fora-vault-core = { path = "vault-core", package = "fora-vault-core" }
+fora-fork-core = { path = "fork-core", package = "fora-fork-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

@@ -1538,6 +1538,78 @@ pub fn MembersView() -> Element {
                     }
                 }
             }
+            {
+                let cur_board_vk = CURRENT_BOARD.read().owner_key;
+                let fork_snapshot = cur_board_vk.and_then(|vk| {
+                    crate::components::app::fork_contract::fork_state_for(&vk)
+                        .and_then(|fs| fs.genesis.clone().map(|g| (fs, g.genesis)))
+                });
+                if let Some((fork_state, genesis)) = fork_snapshot {
+                    let claimed_count = fork_state.claims.len();
+                    let inherited_total = genesis.inherited_members.len();
+                    rsx! {
+                        div { class: "{width_class} pb-4 space-y-2.5",
+                            div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                    div { class: "flex items-center gap-2 text-sm font-semibold text-text",
+                                        span { {t("Inherited pre-fork members")} }
+                                        span { class: "text-xs font-normal text-text-muted",
+                                            {tf(
+                                                "Claimed in fork: {claimed} · Snapshot total: {total}",
+                                                &[
+                                                    ("claimed", &claimed_count.to_string()),
+                                                    ("total", &inherited_total.to_string()),
+                                                ]
+                                            )}
+                                        }
+                                    }
+                                    span { class: "text-[11px] text-text-muted",
+                                        {tf("From {name}", &[("name", &genesis.origin_board_name)])}
+                                    }
+                                }
+                                div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+                                    for inh in genesis.inherited_members.iter() {
+                                        {
+                                            let is_claimed = fork_state.has_claimed(&inh.member_id);
+                                            let short_mid: String = bs58::encode(&inh.member_id)
+                                                .into_string()
+                                                .chars()
+                                                .take(10)
+                                                .collect();
+                                            rsx! {
+                                                div {
+                                                    key: "inh-{short_mid}",
+                                                    class: "flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-border/70 bg-surface/60 text-xs",
+                                                    div { class: "min-w-0 flex items-center gap-1.5 flex-wrap",
+                                                        span { class: "font-medium text-text truncate", "{inh.nickname}" }
+                                                        span { class: "font-mono text-[10px] text-text-muted", "({short_mid}…)" }
+                                                        if inh.was_owner {
+                                                            span { class: "px-1.5 py-0.5 rounded bg-panel border border-border text-[10px] text-text-muted",
+                                                                {t("Original Founder")}
+                                                            }
+                                                        }
+                                                    }
+                                                    if is_claimed {
+                                                        span { class: "px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-semibold flex-shrink-0",
+                                                            {t("Claimed")}
+                                                        }
+                                                    } else {
+                                                        span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[10px] flex-shrink-0",
+                                                            {t("Pre-fork archive")}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    rsx! {}
+                }
+            }
             if !retired_identities.is_empty() {
                 div { class: "{width_class} pb-4 text-xs text-text-muted",
                     {t("Deactivated identities: ")}

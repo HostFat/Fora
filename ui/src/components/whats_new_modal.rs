@@ -40,6 +40,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Zero-valued Topics and Replies counters are now hidden under avatars and in member profiles.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 895,
+        items: &[
+            "1-click Community Fork for public forums: create an independent forum with a censorship-resistant pre-fork archive, immutable 'Fork of' provenance badge, and anti-impersonation warnings.",
+            "Inherited members can reclaim their identity and control over their pre-fork posts in 1 click on the fork, or continue archived topics without touching the original forum.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
