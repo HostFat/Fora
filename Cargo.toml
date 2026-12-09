@@ -8,6 +8,9 @@ members = [
     "vault-core",
     "fork-core",
     "topic-meta-core",
+    "file-core",
+    "attestation-core",
+    "ephemeral-core",
     "ui",
 ]
 exclude = [
@@ -28,6 +31,9 @@ exclude = [
     "vault-contract",
     "fork-contract",
     "topic-meta-contract",
+    "file-contract",
+    "attestation-contract",
+    "ephemeral-contract",
     "tools/wasm-tool",
     "tools/fora-cli",
 ]
@@ -68,6 +74,9 @@ fora-directory-core = { path = "directory-core", package = "fora-directory-core"
 fora-vault-core = { path = "vault-core", package = "fora-vault-core" }
 fora-fork-core = { path = "fork-core", package = "fora-fork-core" }
 fora-topic-meta-core = { path = "topic-meta-core", package = "fora-topic-meta-core" }
+fora-file-core = { path = "file-core", package = "fora-file-core" }
+fora-attestation-core = { path = "attestation-core", package = "fora-attestation-core" }
+fora-ephemeral-core = { path = "ephemeral-core", package = "fora-ephemeral-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

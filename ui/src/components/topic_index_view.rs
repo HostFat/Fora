@@ -316,6 +316,7 @@ pub fn TopicIndexView(
         crate::components::app::search_index::record_board_topics(&board_data);
         let owner = board_data.owner_vk;
         topic_meta_contract::ensure_meta_loaded(owner);
+        crate::components::app::ephemeral_contract::ensure_board_ephemeral_loaded(owner);
         let authors: Vec<fora_core::board_state::member::MemberId> = board_data
             .board_state
             .topics
@@ -1879,6 +1880,74 @@ pub fn TopicIndexView(
                                 }
                             }
                         }
+                    }
+                }
+
+                // --- CONTRACT-ENFORCED EPHEMERAL DISCUSSIONS ---
+                {
+                    let eph_topics = crate::components::app::ephemeral_contract::active_ephemeral_topics(
+                        owner,
+                        active_filter,
+                    );
+                    let now_eph = fora_core::board_state::rate_limit::system_time_ms(
+                        crate::util::get_current_system_time(),
+                    );
+                    if !eph_topics.is_empty() {
+                        rsx! {
+                            div { class: "flex flex-col gap-2",
+                                for eph in eph_topics {
+                                    {
+                                        let eph_tid = bs58::encode(eph.topic_id).into_string();
+                                        let eph_title = crate::components::app::ephemeral_contract::decode_ephemeral_text(
+                                            &board_data,
+                                            &eph.title,
+                                        )
+                                        .unwrap_or_else(|| t("Untitled"));
+                                        let eph_exp = match eph.mode {
+                                            fora_ephemeral_core::EphemeralModeV1::TopicFromCreation => {
+                                                eph.created_at_ms.saturating_add(eph.ttl_ms)
+                                            }
+                                            _ => eph.last_activity_ms.saturating_add(eph.ttl_ms),
+                                        };
+                                        let rem = crate::components::app::ephemeral_contract::format_remaining_ttl(
+                                            eph_exp,
+                                            now_eph,
+                                        );
+                                        let bid_eph = board_id.clone();
+                                        let nav_eph = navigator;
+                                        rsx! {
+                                            div {
+                                                key: "eph-row-{eph_tid}",
+                                                class: "bg-panel border border-amber-500/40 rounded-xl px-4 py-3 hover:border-amber-500/70 hover:bg-surface/30 transition-colors cursor-pointer flex items-center justify-between gap-3",
+                                                onclick: move |_| {
+                                                    nav_eph.push(Route::EphemeralTopic {
+                                                        board_id: bid_eph.clone(),
+                                                        topic_id: eph_tid.clone(),
+                                                    });
+                                                },
+                                                div { class: "min-w-0 flex items-center gap-2 flex-wrap",
+                                                    span { class: "text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/35 font-semibold flex-shrink-0",
+                                                        "⏱ " {t("Ephemeral")}
+                                                    }
+                                                    span { class: "text-sm sm:text-base font-semibold text-text truncate min-w-0",
+                                                        "{eph_title}"
+                                                    }
+                                                }
+                                                span { class: "text-[11px] font-mono text-amber-500 flex-shrink-0",
+                                                    if eph.keep_op_forever && eph.mode == fora_ephemeral_core::EphemeralModeV1::PerMessage {
+                                                        {t("OP fixed")}
+                                                    } else {
+                                                        "{rem}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        rsx! {}
                     }
                 }
 

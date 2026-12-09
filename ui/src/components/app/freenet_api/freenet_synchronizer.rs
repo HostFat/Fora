@@ -309,6 +309,8 @@ impl FreenetSynchronizer {
                         crate::components::app::directory_contract::reset_sync_state_on_disconnect();
                         crate::components::app::fork_contract::reset_sync_state_on_disconnect();
                         crate::components::app::topic_meta_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::attestation_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::ephemeral_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();
                         crate::components::app::vault_contract::reset_sync_state_on_disconnect();

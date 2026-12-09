@@ -1030,10 +1030,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     let mention_dir = mention_dir_memo.read();
 
-    let body_html = if body.trim().is_empty() {
+    let (body_no_files, op_file_attachments) =
+        crate::components::app::file_contract::extract_file_tokens(&body);
+    let (body_clean, op_attestations) =
+        crate::components::app::attestation_contract::extract_verified_attestation_tokens(
+            &body_no_files,
+        );
+    let body_html = if body_clean.trim().is_empty() {
         String::new()
     } else {
-        mention_dir.render_html(&body, Some(self_id))
+        mention_dir.render_html(&body_clean, Some(self_id))
     };
 
     let mut posts: Vec<_> = state.posts().values().cloned().collect();
@@ -2227,6 +2233,23 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     auto_load,
                                 }
                             }
+                            if !op_file_attachments.is_empty() {
+                                crate::components::file_attachments::FileAttachmentCards {
+                                    owner,
+                                    attachments: op_file_attachments.clone(),
+                                }
+                            }
+                            if !op_attestations.is_empty() {
+                                div { class: "mt-2 flex flex-col gap-1.5",
+                                    for (a_idx, att) in op_attestations.iter().enumerate() {
+                                        div { key: "op-att-{a_idx}",
+                                            crate::components::file_attachments::AttestationCard {
+                                                payload: att.clone(),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if can_see_edit_history && header_versions.len() > 1 {
                                 details { class: "mt-3 text-xs text-text-muted",
                                     summary { class: "cursor-pointer hover:text-text select-none",
@@ -2776,10 +2799,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 Some(TopicPostContentV1::Text(text)) => text.clone(),
                                 _ => String::new(),
                             };
-                            let content_html = if content.trim().is_empty() {
+                            let (content_no_files, post_file_attachments) =
+                                crate::components::app::file_contract::extract_file_tokens(&content);
+                            let (content_clean, post_attestations) =
+                                crate::components::app::attestation_contract::extract_verified_attestation_tokens(
+                                    &content_no_files,
+                                );
+                            let content_html = if content_clean.trim().is_empty() {
                                 String::new()
                             } else {
-                                mention_dir.render_html(&content, Some(self_id))
+                                mention_dir.render_html(&content_clean, Some(self_id))
                             };
                             let poll = match &decoded {
                                 Some(TopicPostContentV1::Poll(poll)) => Some(poll.clone()),
@@ -3244,6 +3273,23 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     html: content_html,
                                                     images: post_images,
                                                     auto_load,
+                                                }
+                                            }
+                                            if !post_file_attachments.is_empty() {
+                                                crate::components::file_attachments::FileAttachmentCards {
+                                                    owner,
+                                                    attachments: post_file_attachments.clone(),
+                                                }
+                                            }
+                                            if !post_attestations.is_empty() {
+                                                div { class: "mt-2 flex flex-col gap-1.5",
+                                                    for (a_idx, att) in post_attestations.iter().enumerate() {
+                                                        div { key: "post-att-{id}-{a_idx}",
+                                                            crate::components::file_attachments::AttestationCard {
+                                                                payload: att.clone(),
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if can_see_edit_history && post_versions.len() > 1 {

@@ -309,6 +309,19 @@ pub fn ReplyComposerView(
                                         span { {t("Image")} }
                                     }
                                 }
+                                crate::components::file_attachments::AttachFileButton {
+                                    owner,
+                                    input_id: "topic-reply-file-input".to_string(),
+                                    on_attached: move |token: String| {
+                                        let mut cur = reply.peek().clone();
+                                        if !cur.is_empty() && !cur.ends_with('\n') {
+                                            cur.push('\n');
+                                        }
+                                        cur.push_str(&token);
+                                        cur.push('\n');
+                                        reply.set(cur);
+                                    },
+                                }
                             }
                             button {
                                 r#type: "button",

@@ -6,6 +6,9 @@ pub mod contract_migration;
 pub mod directory_contract;
 pub mod fork_contract;
 pub mod topic_meta_contract;
+pub mod file_contract;
+pub mod attestation_contract;
+pub mod ephemeral_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
@@ -129,6 +132,8 @@ pub enum Route {
     Post { board_id: String, post_id: String },
     #[route("/forum/:board_id/topic/:topic_id")]
     Topic { board_id: String, topic_id: String },
+    #[route("/forum/:board_id/ephemeral/:topic_id")]
+    EphemeralTopic { board_id: String, topic_id: String },
     #[route("/forum/:board_id/category/:category_id")]
     PostsInCategory { board_id: String, category_id: String },
     #[route("/forum/:board_id/conversation")]
@@ -2556,6 +2561,7 @@ pub fn App() -> Element {
                 crate::components::fork_modal::ForkForumModal {}
                 crate::components::bookmarks_modal::BookmarksModal {}
                 crate::components::proof_verifier_modal::ProofVerifierModal {}
+                crate::components::attestation_modal::AttestationModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
                 crate::components::confirm_modal::ConfirmModal {}
@@ -3683,6 +3689,16 @@ fn Topic(board_id: String, topic_id: String) -> Element {
         BoardGate {
             board_id: board_id.clone(),
             crate::components::topic_view::TopicView { board_id, topic_id }
+        }
+    }
+}
+
+#[component]
+fn EphemeralTopic(board_id: String, topic_id: String) -> Element {
+    rsx! {
+        BoardGate {
+            board_id: board_id.clone(),
+            crate::components::ephemeral_topic_view::EphemeralTopicView { board_id, topic_id }
         }
     }
 }

@@ -18,6 +18,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
         let (Some(owner), Some(target)) = (CURRENT_BOARD.read().owner_key, member_id) else {
             return;
         };
+        crate::components::app::attestation_contract::ensure_attestations_loaded(owner);
         crate::util::safe_spawn_local(async move {
             crate::components::app::member_contract::load_member_shards_for(owner, [target]).await;
             crate::components::app::profile_contract::load_profile_shards_for(owner, [target])
@@ -263,6 +264,73 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                             owner: owner_vk,
                             target_member: target,
                             is_spectator: viewer_is_spectator,
+                        }
+                        {
+                            let pinned_atts =
+                                crate::components::app::attestation_contract::active_attestations_for(
+                                    owner_vk,
+                                    target,
+                                );
+                            if !pinned_atts.is_empty() || (is_self_profile && !viewer_is_spectator) {
+                                rsx! {
+                                    div { class: "mt-3 mb-2 space-y-2",
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            span { class: "text-xs font-semibold text-text-muted",
+                                                {t("Cryptographic attestations")}
+                                            }
+                                            if is_self_profile && !viewer_is_spectator {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-2.5 py-1 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs text-accent font-medium transition-colors",
+                                                    onclick: move |_| {
+                                                        crate::components::attestation_modal::open_attestation_modal();
+                                                    },
+                                                    {t("Create / Pin attestation")}
+                                                }
+                                            }
+                                        }
+                                        for rec in pinned_atts {
+                                            if let Some(payload) = rec.payload.clone() {
+                                                {
+                                                    let rec_id = rec.attestation_id;
+                                                    let rec_key = bs58::encode(rec_id).into_string();
+                                                    rsx! {
+                                                        div { key: "prof-att-{rec_key}", class: "space-y-1",
+                                                            crate::components::file_attachments::AttestationCard {
+                                                                payload,
+                                                            }
+                                                            if is_self_profile && !viewer_is_spectator {
+                                                                div { class: "flex justify-end",
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "text-[11px] text-red-400 hover:underline",
+                                                                        onclick: move |_| {
+                                                                            spawn(async move {
+                                                                                match crate::components::app::attestation_contract::revoke_attestation_on_board(
+                                                                                    owner_vk,
+                                                                                    rec_id,
+                                                                                )
+                                                                                .await
+                                                                                {
+                                                                                    Ok(()) => crate::components::app::toasts::show(t("Attestation revoked.")),
+                                                                                    Err(err) => crate::components::app::toasts::show_error(err),
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                        {t("Revoke attestation")}
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
                         }
                         p { class: "text-sm text-text", {tf("Member {member}", &[("member", &target.to_string())])} }
                         if !roles.is_empty() {

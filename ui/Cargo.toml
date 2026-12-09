@@ -17,6 +17,9 @@ fora-directory-core.workspace = true
 fora-vault-core.workspace = true
 fora-fork-core.workspace = true
 fora-topic-meta-core.workspace = true
+fora-file-core.workspace = true
+fora-attestation-core.workspace = true
+fora-ephemeral-core.workspace = true
 # Cryptography
 curve25519-dalek.workspace = true
 x25519-dalek.workspace = true

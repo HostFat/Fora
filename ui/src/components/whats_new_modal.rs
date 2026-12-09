@@ -79,6 +79,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Improved custom avatar reliability (auto-retry on reconnect, instant self-heal re-PUT for owned avatars, and full local state preservation) and moved the Fork button cleanly into Forum Settings.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 900,
+        items: &[
+            "Universal File Attachments (PDF, audio with inline player, zip, text/code patches up to 20 MiB in 1 MiB chunks, E2E-encrypted on private forums) via the new isolated fora-file-contract.",
+            "Voluntary Cross-Identity Attestations: dual-signed links between separate forum identities and signed role/reputation proofs, usable both as portable tokens in posts and pinned/revocable on member profiles.",
+            "Contract-Enforced Ephemeral Forums, Sections & Topics: deterministic expiration by topic creation, inactivity, or per-reply TTL (with optional 'Keep OP permanently' toggle) via the new isolated fora-ephemeral-contract.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

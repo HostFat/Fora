@@ -48,6 +48,9 @@ CONTRACT_WASMS = [
     "fora_vault_contract.wasm",
     "fora_fork_contract.wasm",
     "fora_topic_meta_contract.wasm",
+    "fora_file_contract.wasm",
+    "fora_attestation_contract.wasm",
+    "fora_ephemeral_contract.wasm",
 ]
 
 ALL_WASMS = DELEGATE_WASMS + CONTRACT_WASMS

@@ -83,6 +83,9 @@ pub fn ComposeTopicModal(
     let mut title = use_signal(String::new);
     let mut topic_icon = use_signal(String::new);
     let mut tags_input = use_signal(String::new);
+    let mut ephemeral_ttl_ms = use_signal(|| 0i64);
+    let mut ephemeral_mode = use_signal(|| fora_ephemeral_core::EphemeralModeV1::TopicFromCreation);
+    let mut ephemeral_keep_op = use_signal(|| false);
     let mut body = use_signal(String::new);
     let mut section_value = use_signal(String::new);
     let mut auto_moderated = use_signal(|| false);
@@ -205,6 +208,9 @@ pub fn ComposeTopicModal(
             };
             let body_text = body.peek().clone();
             let parsed_tags = fora_topic_meta_core::parse_tags_input(&tags_input.peek());
+            let chosen_ephemeral_ttl = *ephemeral_ttl_ms.peek();
+            let chosen_ephemeral_mode = *ephemeral_mode.peek();
+            let chosen_ephemeral_keep_op = *ephemeral_keep_op.peek();
             let ready_images: Vec<ImageRef> = attachments
                 .peek()
                 .iter()
@@ -253,6 +259,34 @@ pub fn ComposeTopicModal(
                         }
                     }
                 };
+                if chosen_ephemeral_ttl > 0 {
+                    match crate::components::app::ephemeral_contract::create_ephemeral_topic(
+                        cur_owner,
+                        Some(target_section),
+                        title_text.clone(),
+                        body_text,
+                        chosen_ephemeral_ttl,
+                        chosen_ephemeral_mode,
+                        chosen_ephemeral_keep_op,
+                    )
+                    .await
+                    {
+                        Ok(topic_id) => {
+                            crate::util::drafts::clear_topic_draft(&cur_board_id);
+                            attachments.set(Vec::new());
+                            open.set(false);
+                            navigator.push(Route::EphemeralTopic {
+                                board_id: cur_board_id,
+                                topic_id: bs58::encode(topic_id.as_bytes()).into_string(),
+                            });
+                        }
+                        Err(message) => error.set(Some(message)),
+                    }
+                    pow_progress.set(None);
+                    pow_cancel.set(None);
+                    busy.set(false);
+                    return;
+                }
                 match topic_contract::create_topic_with_pow(
                     cur_owner,
                     title_text.clone(),
@@ -340,6 +374,26 @@ pub fn ComposeTopicModal(
             );
             topic_icon.set(String::new());
             tags_input.set(String::new());
+            crate::components::app::ephemeral_contract::ensure_board_ephemeral_loaded(cur_owner);
+            let default_pol = BOARDS
+                .peek()
+                .map
+                .get(&cur_owner)
+                .and_then(|bd| {
+                    crate::components::app::ephemeral_contract::effective_policy(
+                        bd,
+                        decode_id(&starting_section),
+                    )
+                });
+            if let Some(pol) = default_pol {
+                ephemeral_ttl_ms.set(pol.default_ttl_ms.unwrap_or(0));
+                ephemeral_mode.set(pol.mode);
+                ephemeral_keep_op.set(pol.keep_op_forever);
+            } else {
+                ephemeral_ttl_ms.set(0);
+                ephemeral_mode.set(fora_ephemeral_core::EphemeralModeV1::TopicFromCreation);
+                ephemeral_keep_op.set(false);
+            }
             let quotes = QUOTE_COLLECTION.read().clone();
             if !quotes.is_empty() {
                 let mut quoted_text = String::new();
@@ -803,6 +857,83 @@ pub fn ComposeTopicModal(
                         }
                     }
 
+                    // Contract-enforced ephemeral expiration (optional per-topic or section/forum policy)
+                    {
+                        let sec_pol = board.as_ref().and_then(|bd| {
+                            crate::components::app::ephemeral_contract::effective_policy(
+                                bd,
+                                selected_section,
+                            )
+                        });
+                        let max_cap = sec_pol.as_ref().and_then(|p| p.max_ttl_ms);
+                        let allow_opt_in = sec_pol
+                            .as_ref()
+                            .map(|p| p.allow_author_opt_in || p.enabled)
+                            .unwrap_or(true);
+                        let cur_ttl = *ephemeral_ttl_ms.read();
+                        let cur_mode = *ephemeral_mode.read();
+                        if allow_opt_in {
+                            rsx! {
+                                div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-start gap-1.5 sm:gap-3",
+                                    label {
+                                        r#for: "compose-topic-ephemeral",
+                                        class: "text-xs font-semibold text-text-muted pt-1.5",
+                                        {t("Expiration:")}
+                                    }
+                                    div { class: "flex flex-col gap-2",
+                                        div { class: "flex items-center gap-2 flex-wrap",
+                                            select {
+                                                id: "compose-topic-ephemeral",
+                                                class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
+                                                value: "{cur_ttl}",
+                                                onchange: move |evt| {
+                                                    if let Ok(v) = evt.value().parse::<i64>() {
+                                                        ephemeral_ttl_ms.set(v);
+                                                    }
+                                                },
+                                                for (ms, lbl) in crate::components::ephemeral_topic_view::EPHEMERAL_TTL_PRESETS.iter() {
+                                                    if *ms == 0 {
+                                                        if max_cap.is_none() {
+                                                            option { key: "ce-ttl-{ms}", value: "0", {t(lbl)} }
+                                                        }
+                                                    } else if max_cap.is_none_or(|cap| *ms <= cap) {
+                                                        option { key: "ce-ttl-{ms}", value: "{ms}", {t(lbl)} }
+                                                    }
+                                                }
+                                            }
+                                            if cur_ttl > 0 {
+                                                select {
+                                                    class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
+                                                    value: "{crate::components::ephemeral_topic_view::mode_to_str(cur_mode)}",
+                                                    onchange: move |evt| {
+                                                        ephemeral_mode.set(
+                                                            crate::components::ephemeral_topic_view::str_to_mode(&evt.value()),
+                                                        );
+                                                    },
+                                                    option { value: "creation", {t("Whole topic expires after creation")} }
+                                                    option { value: "inactivity", {t("Whole topic expires after inactivity")} }
+                                                    option { value: "per_message", {t("Each reply expires after TTL")} }
+                                                }
+                                            }
+                                        }
+                                        if cur_ttl > 0 && cur_mode == fora_ephemeral_core::EphemeralModeV1::PerMessage {
+                                            label { class: "inline-flex items-center gap-2 text-xs text-text cursor-pointer select-none",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: *ephemeral_keep_op.read(),
+                                                    onchange: move |evt| ephemeral_keep_op.set(evt.checked()),
+                                                }
+                                                span { {t("Keep original post (OP) permanently — only replies expire")} }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            rsx! {}
+                        }
+                    }
+
                     // Single-row scrollable toolbar on mobile, wraps cleanly on desktop
                     div { class: "flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap pb-0.5",
                         div { class: "flex items-center gap-1 flex-shrink-0",
@@ -848,6 +979,19 @@ pub fn ComposeTopicModal(
                                 } else {
                                     span { {t("Image")} }
                                 }
+                            }
+                            crate::components::file_attachments::AttachFileButton {
+                                owner,
+                                input_id: "compose-topic-file-input".to_string(),
+                                on_attached: move |token: String| {
+                                    let mut cur = body.peek().clone();
+                                    if !cur.is_empty() && !cur.ends_with('\n') {
+                                        cur.push('\n');
+                                    }
+                                    cur.push_str(&token);
+                                    cur.push('\n');
+                                    body.set(cur);
+                                },
                             }
                         }
                         div {

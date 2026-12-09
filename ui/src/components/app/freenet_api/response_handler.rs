@@ -164,6 +164,32 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::file_contract::is_file_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::file_contract::handle_contract_response(
+                        &contract_response,
+                    );
+                    return Ok(flags);
+                }
+                if crate::components::app::attestation_contract::is_attestation_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::attestation_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
+                if crate::components::app::ephemeral_contract::is_ephemeral_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::ephemeral_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
                 if crate::components::app::vault_contract::is_vault_contract_response(
                     &contract_response,
                 ) {

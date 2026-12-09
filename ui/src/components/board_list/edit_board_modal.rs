@@ -1073,6 +1073,12 @@ pub fn BoardSettingsContent(
                 }
             }
 
+            if is_owner {
+                crate::components::ephemeral_topic_view::EphemeralPolicySettingsPanel {
+                    board_vk,
+                }
+            }
+
             // 5. Danger Zone & Technical details (collapsed by default)
             details { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                 summary { class: "text-sm font-semibold text-text-muted cursor-pointer hover:text-text select-none",

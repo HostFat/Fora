@@ -43,6 +43,9 @@ const TRACKED_CONTRACTS: &[(&str, &str)] = &[
     ("directory", "ui/public/contracts/fora_directory_contract.wasm"),
     ("fork", "ui/public/contracts/fora_fork_contract.wasm"),
     ("topic_meta", "ui/public/contracts/fora_topic_meta_contract.wasm"),
+    ("file", "ui/public/contracts/fora_file_contract.wasm"),
+    ("attestation", "ui/public/contracts/fora_attestation_contract.wasm"),
+    ("ephemeral", "ui/public/contracts/fora_ephemeral_contract.wasm"),
 ];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -475,6 +478,27 @@ const WASM_TARGETS: &[WasmTarget] = &[
         wasm_file: "fora_topic_meta_contract.wasm",
         destinations: &["ui/public/contracts/fora_topic_meta_contract.wasm"],
         watch_paths: &["topic-meta-contract", "topic-meta-core"],
+    },
+    WasmTarget {
+        package: "fora-file-contract",
+        manifest_dir: "file-contract",
+        wasm_file: "fora_file_contract.wasm",
+        destinations: &["ui/public/contracts/fora_file_contract.wasm"],
+        watch_paths: &["file-contract", "file-core"],
+    },
+    WasmTarget {
+        package: "fora-attestation-contract",
+        manifest_dir: "attestation-contract",
+        wasm_file: "fora_attestation_contract.wasm",
+        destinations: &["ui/public/contracts/fora_attestation_contract.wasm"],
+        watch_paths: &["attestation-contract", "attestation-core"],
+    },
+    WasmTarget {
+        package: "fora-ephemeral-contract",
+        manifest_dir: "ephemeral-contract",
+        wasm_file: "fora_ephemeral_contract.wasm",
+        destinations: &["ui/public/contracts/fora_ephemeral_contract.wasm"],
+        watch_paths: &["ephemeral-contract", "ephemeral-core"],
     },
 ];
 
