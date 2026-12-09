@@ -643,9 +643,15 @@ a {
   color: var(--text-muted);
 }
 
-.info-note a {
+.info-note a,
+.inline-link {
   color: #6ee7b7;
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inline-link:hover {
+  color: var(--text);
 }
 
 @media (max-width: 860px) {

@@ -7,6 +7,7 @@
   const SUPPORT_BOARD_ID = "FBoNXa93Gus8utvZ4Fu15XFZNe9oF5A12LdLJuSeLP5U";
   const GATEWAY_ORIGIN = "https://web.freenet.org";
   const FREENET_OPEN_ORIGIN = "https://freenet.org/open";
+  const GHOSTKEY_URL = "https://freenet.org/ghostkey/";
   const STORAGE_KEY = "freefora_site_lang_v1";
   const RTL_LOCALES = new Set(["ar", "fa"]);
 
@@ -74,6 +75,28 @@
 
   let activeLocale = "en";
 
+  function setTextWithGhostKeyLinks(el, text) {
+    if (!text.includes("GhostKey") || el.tagName === "A" || el.tagName === "BUTTON") {
+      el.textContent = text;
+      return;
+    }
+    el.textContent = "";
+    const parts = text.split(/(GhostKey)/g);
+    for (const part of parts) {
+      if (part === "GhostKey") {
+        const a = document.createElement("a");
+        a.href = GHOSTKEY_URL;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = "inline-link";
+        a.textContent = part;
+        el.appendChild(a);
+      } else if (part) {
+        el.appendChild(document.createTextNode(part));
+      }
+    }
+  }
+
   function applyLocale(locale) {
     const code = hasCatalog(locale) ? locale : "en";
     activeLocale = code;
@@ -92,7 +115,7 @@
       const key = el.getAttribute("data-i18n");
       const text = dict[key] ?? fallback[key];
       if (typeof text === "string") {
-        el.textContent = text;
+        setTextWithGhostKeyLinks(el, text);
       }
     });
 

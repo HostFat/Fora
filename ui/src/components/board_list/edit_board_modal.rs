@@ -316,7 +316,7 @@ pub fn BoardSettingsContent(
     let wrapper_class = if is_modal {
         "p-6"
     } else {
-        "max-w-2xl bg-panel border border-border/70 rounded-xl p-5 sm:p-6"
+        "w-full bg-panel border border-border/70 rounded-xl p-5 sm:p-6"
     };
     let id_prefix = if is_modal {
         "edit-board-modal"
