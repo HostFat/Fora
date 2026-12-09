@@ -13,7 +13,7 @@ use helpers::{
 use reply_composer::ReplyComposerView;
 use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
 
-use crate::components::app::topic_contract;
+use crate::components::app::{topic_contract, topic_meta_contract};
 use crate::components::app::{
     Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
     SCROLL_TO_GROUP,
@@ -311,6 +311,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut topic_pow_busy = use_signal(|| false);
     let mut initial_unread_cutoff = use_signal(|| None::<i64>);
     let mut selection_quote = use_signal(|| None::<(String, String, f64, f64)>);
+    let mut editing_tags = use_signal(|| false);
+    let mut tags_draft = use_signal(String::new);
+    let mut meta_busy = use_signal(|| false);
     let topic_id_b58_for_draft = bs58::encode(topic_id_value.as_bytes()).into_string();
 
     let mut trigger_send_reply = move || {
@@ -739,6 +742,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
+        topic_meta_contract::ensure_meta_loaded(owner);
         let part = (*loaded_part.read()).unwrap_or(0);
         let mut ids: Vec<MemberId> = Vec::new();
         if let Some(head) = topic_contract::topic_head(owner, topic_id_value) {
@@ -1011,6 +1015,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     });
     let topic_for_flags = topic_id_value;
     let owner_for_flags = board_data.owner_vk;
+    let topic_meta = topic_meta_contract::effective_topic_meta(&board_data, topic_id_value);
+    let can_edit_meta = topic_meta_contract::can_edit_topic_meta(&board_data, topic_id_value);
 
     let images_allowed = head
         .section
@@ -1757,6 +1763,93 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     }
                 }
 
+                // Topic Tags & Solved status bar
+                if !topic_meta.tags.is_empty() || topic_meta.accepted_answer.is_some() || can_edit_meta {
+                    div { class: "px-3 sm:px-4 py-2 bg-surface/35 flex items-center justify-between gap-2 flex-wrap text-xs",
+                        div { class: "flex items-center gap-1.5 flex-wrap",
+                            if topic_meta.accepted_answer.is_some() {
+                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[11px] font-semibold",
+                                    "✓ " {t("Solved")}
+                                }
+                            }
+                            for tg in topic_meta.tags.iter() {
+                                span {
+                                    key: "topic-meta-tag-{tg}",
+                                    class: "px-2 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/25 text-[11px]",
+                                    "#{tg}"
+                                }
+                            }
+                            if topic_meta.tags.is_empty() && can_edit_meta && !*editing_tags.read() {
+                                span { class: "text-[11px] text-text-muted", {t("No tags yet")} }
+                            }
+                        }
+                        if can_edit_meta {
+                            if *editing_tags.read() {
+                                div { class: "flex items-center gap-1.5 flex-wrap w-full sm:w-auto",
+                                    input {
+                                        class: "flex-1 sm:w-60 px-2.5 py-1 rounded-md bg-panel border border-border text-xs text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
+                                        placeholder: t("Tags, comma-separated (max 5)"),
+                                        value: "{tags_draft}",
+                                        oninput: move |evt| tags_draft.set(evt.value()),
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        disabled: *meta_busy.read(),
+                                        class: "px-2.5 py-1 rounded-md bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium",
+                                        onclick: {
+                                            let cur_ans = topic_meta.accepted_answer;
+                                            move |_| {
+                                                if *meta_busy.peek() {
+                                                    return;
+                                                }
+                                                let parsed = fora_topic_meta_core::parse_tags_input(&tags_draft.peek());
+                                                meta_busy.set(true);
+                                                spawn(async move {
+                                                    match topic_meta_contract::update_topic_meta(
+                                                        owner,
+                                                        topic_id_value,
+                                                        parsed,
+                                                        cur_ans,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(()) => {
+                                                            editing_tags.set(false);
+                                                            crate::components::app::toasts::show(t("Topic tags updated."));
+                                                        }
+                                                        Err(err) => crate::components::app::toasts::show_error(err),
+                                                    }
+                                                    meta_busy.set(false);
+                                                });
+                                            }
+                                        },
+                                        {if *meta_busy.read() { t("Saving…") } else { t("Save") }}
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2 py-1 rounded-md border border-border bg-panel hover:bg-surface text-xs text-text-muted",
+                                        onclick: move |_| editing_tags.set(false),
+                                        {t("Cancel")}
+                                    }
+                                }
+                            } else {
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded-md border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
+                                    onclick: {
+                                        let joined = topic_meta.tags.join(", ");
+                                        move |_| {
+                                            tags_draft.set(joined.clone());
+                                            editing_tags.set(true);
+                                        }
+                                    },
+                                    {t("Edit tags")}
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Post #1 (Topic OP)
                 article {
                     class: "bg-panel flex flex-col md:flex-row",
@@ -2416,6 +2509,62 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     }
                 }
 
+                // Pinned Q&A Accepted Solution callout right under the OP
+                if let Some(ans_id) = topic_meta.accepted_answer {
+                    {
+                        let ans_b58 = bs58::encode(ans_id.as_bytes()).into_string();
+                        let ans_dom_id = format!("post-{ans_b58}");
+                        let ans_post = state.posts().get(&ans_id).cloned();
+                        let ans_author = ans_post
+                            .as_ref()
+                            .map(|p| {
+                                board_data
+                                    .display_nickname(p.post.author)
+                                    .unwrap_or_else(|| short_id(p.post.author))
+                            });
+                        let ans_excerpt: Option<String> = ans_post.as_ref().and_then(|_| {
+                            let sealed = topic_contract::effective_post_content(&board_data, &state, ans_id)?;
+                            match topic_contract::read_post_content(&board_data, &sealed)? {
+                                TopicPostContentV1::Text(text) => {
+                                    let cleaned = crate::util::mentions::readable_mentions(&text);
+                                    let trimmed = cleaned.trim();
+                                    if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(trimmed.chars().take(240).collect())
+                                    }
+                                }
+                                _ => None,
+                            }
+                        });
+                        rsx! {
+                            div { class: "px-3 sm:px-4 py-3 bg-emerald-500/10 border-l-4 border-l-emerald-500 flex flex-col gap-1.5",
+                                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                    div { class: "flex items-center gap-2 text-xs font-semibold text-emerald-500",
+                                        span { "✓ " {t("Accepted solution")} }
+                                        if let Some(ref who) = ans_author {
+                                            span { class: "text-text-muted font-normal",
+                                                {tf("by {author}", &[("author", who)])}
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium transition-colors",
+                                        onclick: move |_| {
+                                            let _ = scroll_to_element_id(&ans_dom_id);
+                                        },
+                                        {t("Jump to solution")}
+                                    }
+                                }
+                                if let Some(ref snippet) = ans_excerpt {
+                                    p { class: "text-xs text-text line-clamp-3 break-words", "{snippet}" }
+                                }
+                            }
+                        }
+                    }
+                }
+
             for previous in earlier_parts.read().iter().copied().filter(|&p| p < part) {
                 if let Some(previous_state) =
                     topic_contract::topic_state(owner, topic_id_value, previous)
@@ -2546,6 +2695,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             };
                             let post_value = post.post.clone();
                             let id = post.id();
+                            let post_dom_id = format!("post-{}", bs58::encode(id.as_bytes()).into_string());
+                            let is_accepted_solution = topic_meta.accepted_answer == Some(id);
+                            let article_class = if is_accepted_solution {
+                                format!("{row_bg} flex flex-col md:flex-row border-l-4 border-l-emerald-500")
+                            } else {
+                                format!("{row_bg} flex flex-col md:flex-row")
+                            };
                             let post_author_id = post_value.author;
                             let is_op_author = post_author_id == op_author_id;
                             let post_nickname = board_for_reply.display_nickname(post_value.author);
@@ -2668,7 +2824,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         }
                                     }
                                     article {
-                                        class: "{row_bg} flex flex-col md:flex-row",
+                                        id: "{post_dom_id}",
+                                        class: "{article_class}",
                                         "data-quote-author": "{author}",
 
                                     // Mobile compact top author strip
@@ -2716,6 +2873,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     }
                                                     if is_op_author {
                                                         span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
+                                                    }
+                                                    if is_accepted_solution {
+                                                        span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold", "✓ " {t("Solution")} }
                                                     }
                                                     if pending {
                                                         span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Pending")} }
@@ -2834,9 +2994,68 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 if pending {
                                                     span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", {t("Pending approval")} }
                                                 }
+                                                if is_accepted_solution {
+                                                    span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold", "✓ " {t("Accepted solution")} }
+                                                }
                                             }
                                             div { class: "flex items-center gap-1.5 flex-shrink-0",
-                                                if can_reply_here && !has_poll {
+                                                if can_edit_meta && !has_poll {
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: *meta_busy.read(),
+                                                    class: if is_accepted_solution {
+                                                        "inline-flex items-center gap-1 h-6 px-2 rounded-full border border-emerald-500/50 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-[11px] font-medium transition-colors"
+                                                    } else {
+                                                        "inline-flex items-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-emerald-500/50 hover:text-emerald-500 text-[11px] transition-colors"
+                                                    },
+                                                    title: if is_accepted_solution {
+                                                        t("Remove accepted solution mark")
+                                                    } else {
+                                                        t("Mark this reply as the accepted solution")
+                                                    },
+                                                    onclick: {
+                                                        let cur_tags = topic_meta.tags.clone();
+                                                        let next_ans = if is_accepted_solution { None } else { Some(id) };
+                                                        move |_| {
+                                                            if *meta_busy.peek() {
+                                                                return;
+                                                            }
+                                                            let tags_to_keep = cur_tags.clone();
+                                                            meta_busy.set(true);
+                                                            spawn(async move {
+                                                                match topic_meta_contract::update_topic_meta(
+                                                                    owner,
+                                                                    topic_id_value,
+                                                                    tags_to_keep,
+                                                                    next_ans,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    Ok(()) => {
+                                                                        crate::components::app::toasts::show(
+                                                                            if next_ans.is_some() {
+                                                                                t("Marked as accepted solution.")
+                                                                            } else {
+                                                                                t("Removed accepted solution mark.")
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                    Err(err) => {
+                                                                        crate::components::app::toasts::show_error(err);
+                                                                    }
+                                                                }
+                                                                meta_busy.set(false);
+                                                            });
+                                                        }
+                                                    },
+                                                    if is_accepted_solution {
+                                                        "✓ " {t("Solution")}
+                                                    } else {
+                                                        "✓ " {t("Mark as solution")}
+                                                    }
+                                                }
+                                            }
+                                            if can_reply_here && !has_poll {
                                                     button {
                                                         r#type: "button",
                                                         class: if post_is_quoted {
@@ -3164,6 +3383,62 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             });
                                                         },
                                                         Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
+                                                    }
+                                                }
+                                            }
+                                            if can_edit_meta && !has_poll {
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: *meta_busy.read(),
+                                                    class: if is_accepted_solution {
+                                                        "inline-flex items-center gap-1 h-6 px-2 rounded-full border border-emerald-500/50 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-[11px] font-medium transition-colors"
+                                                    } else {
+                                                        "inline-flex items-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-emerald-500/50 hover:text-emerald-500 text-[11px] transition-colors"
+                                                    },
+                                                    title: if is_accepted_solution {
+                                                        t("Remove accepted solution mark")
+                                                    } else {
+                                                        t("Mark this reply as the accepted solution")
+                                                    },
+                                                    onclick: {
+                                                        let cur_tags = topic_meta.tags.clone();
+                                                        let next_ans = if is_accepted_solution { None } else { Some(id) };
+                                                        move |_| {
+                                                            if *meta_busy.peek() {
+                                                                return;
+                                                            }
+                                                            let tags_to_keep = cur_tags.clone();
+                                                            meta_busy.set(true);
+                                                            spawn(async move {
+                                                                match topic_meta_contract::update_topic_meta(
+                                                                    owner,
+                                                                    topic_id_value,
+                                                                    tags_to_keep,
+                                                                    next_ans,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    Ok(()) => {
+                                                                        crate::components::app::toasts::show(
+                                                                            if next_ans.is_some() {
+                                                                                t("Marked as accepted solution.")
+                                                                            } else {
+                                                                                t("Removed accepted solution mark.")
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                    Err(err) => {
+                                                                        crate::components::app::toasts::show_error(err);
+                                                                    }
+                                                                }
+                                                                meta_busy.set(false);
+                                                            });
+                                                        }
+                                                    },
+                                                    if is_accepted_solution {
+                                                        "✓ " {t("Solution")}
+                                                    } else {
+                                                        "✓ " {t("Mark as solution")}
                                                     }
                                                 }
                                             }

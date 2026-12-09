@@ -284,6 +284,7 @@ fn generate_wasm_hashes() {
         ("DIRECTORY_CONTRACT_CODE_HASH", "fora_directory_contract.wasm"),
         ("VAULT_CONTRACT_CODE_HASH", "fora_vault_contract.wasm"),
         ("FORK_CONTRACT_CODE_HASH", "fora_fork_contract.wasm"),
+        ("TOPIC_META_CONTRACT_CODE_HASH", "fora_topic_meta_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),
     ];
@@ -363,6 +364,7 @@ fn generate_legacy_contracts() {
         ("dm_inbox", "LEGACY_DM_INBOX_CONTRACTS"),
         ("directory", "LEGACY_DIRECTORY_CONTRACTS"),
         ("fork", "LEGACY_FORK_CONTRACTS"),
+        ("topic_meta", "LEGACY_TOPIC_META_CONTRACTS"),
     ];
 
     let mut by_kind: std::collections::BTreeMap<String, Vec<(String, [u8; 32])>> =

@@ -160,6 +160,19 @@ pub fn TopBar() -> Element {
                                 Ld { icon: LdGlobe, size: 15, class: "text-accent" }
                                 span { class: "hidden lg:inline", {t("Explore")} }
                             }
+                            button {
+                                r#type: "button",
+                                title: t("Unified Feed"),
+                                aria_label: t("Feed"),
+                                class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
+                                onclick: move |_| {
+                                    if let Some(win) = web_sys::window() {
+                                        let _ = win.location().set_hash("/feed");
+                                    }
+                                },
+                                Ld { icon: dioxus_free_icons::icons::ld_icons::LdRss, size: 15, class: "text-accent" }
+                                span { class: "hidden lg:inline", {t("Feed")} }
+                            }
                         }
                     }
                 }
@@ -364,6 +377,20 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdSearch, size: 16, class: tab_icon_class(search_active) }
+                        }
+                        // Unified Feed button (across all joined non-muted forums)
+                        button {
+                            r#type: "button",
+                            title: t("Unified Feed"),
+                            aria_label: t("Feed"),
+                            class: "inline-flex items-center justify-center p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-surface-hover transition-colors",
+                            onclick: move |ev: MouseEvent| {
+                                ev.prevent_default();
+                                if let Some(win) = web_sys::window() {
+                                    let _ = win.location().set_hash("/feed");
+                                }
+                            },
+                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdRss, size: 16 }
                         }
                         // Bookmarks button (device-local private bookmarks)
                         {

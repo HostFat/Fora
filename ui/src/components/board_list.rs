@@ -1080,6 +1080,47 @@ pub fn BoardList() -> Element {
                                             },
                                             Ld { icon: LdSearch, size: 16, class: tab_icon_class(search_active) }
                                         }
+                                        // Unified Feed button (across all joined non-muted forums)
+                                        button {
+                                            r#type: "button",
+                                            class: tab_class(active_hash.starts_with("/feed")),
+                                            title: t("Unified Feed"),
+                                            aria_label: t("Feed"),
+                                            onclick: move |ev: MouseEvent| {
+                                                ev.prevent_default();
+                                                is_open.set(false);
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash("/feed");
+                                                }
+                                            },
+                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdRss, size: 16, class: tab_icon_class(active_hash.starts_with("/feed")) }
+                                        }
+                                        // Bookmarks button (device-local private bookmarks)
+                                        {
+                                            let bm_count = crate::components::bookmarks_modal::BOOKMARKS.read().len();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: tab_class(false),
+                                                    title: t("Bookmarks"),
+                                                    aria_label: t("Bookmarks"),
+                                                    onclick: move |ev: MouseEvent| {
+                                                        ev.prevent_default();
+                                                        is_open.set(false);
+                                                        crate::components::bookmarks_modal::open_bookmarks();
+                                                    },
+                                                    span { class: "relative inline-flex items-center",
+                                                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 16, class: tab_icon_class(false) }
+                                                        if bm_count > 0 {
+                                                            span {
+                                                                class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center",
+                                                                "{bm_count}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         button {
                                             r#type: "button",
                                             class: tab_class(members_active),
@@ -1255,6 +1296,29 @@ pub fn BoardList() -> Element {
                                             },
                                             Ld { icon: LdSearch, size: 16, class: "text-accent" }
                                             span { {t("Search")} }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
+                                            onclick: move |_| {
+                                                user_menu_open.set(false);
+                                                crate::components::device_drawer::close();
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash("/feed");
+                                                }
+                                            },
+                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdRss, size: 16, class: "text-accent" }
+                                            span { {t("Unified Feed")} }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "flex items-center gap-3 px-4 py-2.5 text-sm text-text hover:bg-surface transition-colors w-full text-start",
+                                            onclick: move |_| {
+                                                user_menu_open.set(false);
+                                                crate::components::bookmarks_modal::open_bookmarks();
+                                            },
+                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 16, class: "text-accent" }
+                                            span { {t("Bookmarks")} }
                                         }
                                         button {
                                             r#type: "button",

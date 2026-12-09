@@ -15,6 +15,7 @@ pub mod confirm_modal;
 pub mod conversation;
 pub mod device_drawer;
 pub mod explore_view;
+pub mod feed_view;
 pub mod fork_modal;
 pub mod icons;
 pub mod identity_guide_modal;

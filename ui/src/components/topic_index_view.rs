@@ -3,7 +3,7 @@
 
 use fora_core::sort::CompactSort;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
-use crate::components::app::topic_contract;
+use crate::components::app::{topic_contract, topic_meta_contract};
 use crate::components::app::{
     QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
     SCROLL_TO_GROUP,
@@ -168,6 +168,8 @@ pub fn TopicIndexView(
     let mut draft_children = use_signal(HashMap::<Option<MessageId>, Vec<MessageId>>::new);
     let mut drag_item = use_signal(|| None::<ReorderDragItem>);
     let mut drag_over = use_signal(|| None::<ReorderDropTarget>);
+    let mut selected_tag = use_signal(|| None::<String>);
+    let mut only_solved = use_signal(|| false);
     let navigator = navigator();
 
     let mut last_initial_section = use_signal(move || initial_section_id.peek().clone());
@@ -299,6 +301,8 @@ pub fn TopicIndexView(
             reorder_mode.set(false);
             drag_item.set(None);
             drag_over.set(None);
+            selected_tag.set(None);
+            only_solved.set(false);
             QUOTE_COLLECTION.write().clear();
         }
     });
@@ -311,6 +315,7 @@ pub fn TopicIndexView(
         };
         crate::components::app::search_index::record_board_topics(&board_data);
         let owner = board_data.owner_vk;
+        topic_meta_contract::ensure_meta_loaded(owner);
         let authors: Vec<fora_core::board_state::member::MemberId> = board_data
             .board_state
             .topics
@@ -615,6 +620,10 @@ pub fn TopicIndexView(
         .cloned()
         .collect();
 
+    let active_tag_filter = selected_tag.read().clone();
+    let filter_solved_only = *only_solved.read();
+    let board_tags = topic_meta_contract::all_board_tags(&board_data);
+
     let mut topics: Vec<_> = all_topics
         .iter()
         .filter(|entry| match active_filter {
@@ -629,6 +638,27 @@ pub fn TopicIndexView(
         })
         .cloned()
         .collect();
+
+    let any_solved = topics.iter().any(|entry| {
+        topic_meta_contract::effective_topic_meta(&board_data, entry.entry.topic_id)
+            .accepted_answer
+            .is_some()
+    });
+
+    if active_tag_filter.is_some() || filter_solved_only {
+        topics.retain(|entry| {
+            let meta = topic_meta_contract::effective_topic_meta(&board_data, entry.entry.topic_id);
+            if filter_solved_only && meta.accepted_answer.is_none() {
+                return false;
+            }
+            if let Some(ref tag) = active_tag_filter {
+                if !meta.tags.iter().any(|t| t == tag) {
+                    return false;
+                }
+            }
+            true
+        });
+    }
 
     let current_sort = *sort_mode.read();
     topics.compact_sort_by(|left, right| {
@@ -1804,6 +1834,67 @@ pub fn TopicIndexView(
                             }
                         }
                     }
+                    if !board_tags.is_empty() || any_solved || active_tag_filter.is_some() || filter_solved_only {
+                        div { class: "flex items-center gap-1.5 flex-wrap text-xs",
+                            button {
+                                r#type: "button",
+                                class: if active_tag_filter.is_none() && !filter_solved_only {
+                                    "px-2 py-0.5 rounded-full bg-accent text-white font-medium"
+                                } else {
+                                    "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted hover:text-text"
+                                },
+                                onclick: move |_| {
+                                    selected_tag.set(None);
+                                    only_solved.set(false);
+                                    page.set(0);
+                                },
+                                {t("All")}
+                            }
+                            if any_solved || filter_solved_only {
+                                button {
+                                    r#type: "button",
+                                    class: if filter_solved_only {
+                                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white font-medium"
+                                    } else {
+                                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 hover:bg-emerald-500/20 font-medium"
+                                    },
+                                    onclick: move |_| {
+                                        let next = !*only_solved.peek();
+                                        only_solved.set(next);
+                                        page.set(0);
+                                    },
+                                    "✓ " {t("Solved")}
+                                }
+                            }
+                            for tg in board_tags.iter() {
+                                {
+                                    let is_selected = active_tag_filter.as_deref() == Some(tg.as_str());
+                                    let tg_click = tg.clone();
+                                    rsx! {
+                                        button {
+                                            key: "filter-tag-{tg}",
+                                            r#type: "button",
+                                            class: if is_selected {
+                                                "px-2 py-0.5 rounded-full bg-accent text-white font-medium"
+                                            } else {
+                                                "px-2 py-0.5 rounded-full bg-accent/10 border border-accent/25 text-accent hover:bg-accent/20"
+                                            },
+                                            onclick: move |_| {
+                                                let cur = selected_tag.peek().clone();
+                                                if cur.as_deref() == Some(tg_click.as_str()) {
+                                                    selected_tag.set(None);
+                                                } else {
+                                                    selected_tag.set(Some(tg_click.clone()));
+                                                }
+                                                page.set(0);
+                                            },
+                                            "#{tg}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // --- FORUM-STYLE TOPIC ROWS (PostRow) ---
@@ -1875,6 +1966,7 @@ pub fn TopicIndexView(
                                     .map(|activity| activity.activity.last_activity)
                                     .unwrap_or(entry_value.created_at);
                                 let unread = last_at > board_data.topic_last_read(&tid_val);
+                                let topic_meta = topic_meta_contract::effective_topic_meta(&board_data, tid_val);
                                 let topic_id_str = bs58::encode(tid_val.as_bytes()).into_string();
                                 let is_quoted = QUOTE_COLLECTION
                                     .read()
@@ -1959,6 +2051,29 @@ pub fn TopicIndexView(
                                                         if let Some(sec_name) = section_label.as_ref() {
                                                             span { class: "text-[10px] px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted",
                                                                 "{sec_name}"
+                                                            }
+                                                        }
+                                                    }
+                                                    if topic_meta.accepted_answer.is_some() {
+                                                        span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold",
+                                                            "✓ " {t("Solved")}
+                                                        }
+                                                    }
+                                                    for tg in topic_meta.tags.iter() {
+                                                        {
+                                                            let tg_click = tg.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    key: "row-tag-{topic_id_str}-{tg}",
+                                                                    r#type: "button",
+                                                                    class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20 hover:bg-accent/20 transition-colors",
+                                                                    onclick: move |evt| {
+                                                                        evt.stop_propagation();
+                                                                        selected_tag.set(Some(tg_click.clone()));
+                                                                        page.set(0);
+                                                                    },
+                                                                    "#{tg}"
+                                                                }
                                                             }
                                                         }
                                                     }

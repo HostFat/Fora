@@ -6,7 +6,7 @@
 //! visibility, Saved Drafts, Moderate replies).
 
 use crate::components::app::chat_delegate::save_boards_to_delegate;
-use crate::components::app::topic_contract;
+use crate::components::app::{topic_contract, topic_meta_contract};
 use crate::components::app::{Route, BOARDS, QUOTE_COLLECTION, READING_WIDTH};
 use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::components::conversation::image_composer::{
@@ -82,6 +82,7 @@ pub fn ComposeTopicModal(
 ) -> Element {
     let mut title = use_signal(String::new);
     let mut topic_icon = use_signal(String::new);
+    let mut tags_input = use_signal(String::new);
     let mut body = use_signal(String::new);
     let mut section_value = use_signal(String::new);
     let mut auto_moderated = use_signal(|| false);
@@ -203,6 +204,7 @@ pub fn ComposeTopicModal(
                 0
             };
             let body_text = body.peek().clone();
+            let parsed_tags = fora_topic_meta_core::parse_tags_input(&tags_input.peek());
             let ready_images: Vec<ImageRef> = attachments
                 .peek()
                 .iter()
@@ -283,6 +285,18 @@ pub fn ComposeTopicModal(
                                 crate::components::app::toasts::show_error(err);
                             }
                         }
+                        if !parsed_tags.is_empty() {
+                            if let Err(err) = topic_meta_contract::update_topic_meta(
+                                cur_owner,
+                                topic_id,
+                                parsed_tags,
+                                None,
+                            )
+                            .await
+                            {
+                                crate::components::app::toasts::show_error(err);
+                            }
+                        }
                         crate::util::pending_uploads::remove_many(cur_owner, &sent_ids);
                         crate::util::drafts::clear_topic_draft(&cur_board_id);
                         attachments.set(Vec::new());
@@ -325,6 +339,7 @@ pub fn ComposeTopicModal(
                     .unwrap_or_default(),
             );
             topic_icon.set(String::new());
+            tags_input.set(String::new());
             let quotes = QUOTE_COLLECTION.read().clone();
             if !quotes.is_empty() {
                 let mut quoted_text = String::new();
@@ -746,6 +761,43 @@ pub fn ComposeTopicModal(
                                 span {
                                     class: "inline-flex items-center justify-center w-7 h-7 rounded-md bg-surface border border-border text-base",
                                     "{topic_icon}"
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional topic tags (up to 5, comma-separated; E2E-encrypted on private forums)
+                    div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
+                        label {
+                            r#for: "compose-topic-tags",
+                            class: "text-xs font-semibold text-text-muted",
+                            {t("Tags:")}
+                        }
+                        div { class: "flex flex-col gap-1",
+                            input {
+                                id: "compose-topic-tags",
+                                name: "topic_tags",
+                                class: "w-full sm:max-w-md px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
+                                placeholder: t("Optional tags, comma-separated (up to 5, e.g. help, guide)"),
+                                value: "{tags_input}",
+                                oninput: move |event| tags_input.set(event.value()),
+                            }
+                            {
+                                let preview_tags = fora_topic_meta_core::parse_tags_input(&tags_input.read());
+                                if !preview_tags.is_empty() {
+                                    rsx! {
+                                        div { class: "flex items-center gap-1 flex-wrap",
+                                            for tg in preview_tags {
+                                                span {
+                                                    key: "compose-tag-{tg}",
+                                                    class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/25",
+                                                    "#{tg}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    rsx! {}
                                 }
                             }
                         }

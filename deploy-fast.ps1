@@ -431,7 +431,8 @@ if (-not $SkipContractBuild) {
         @{ Dest = 'fora_blob.wasm'; Package = 'fora-blob'; IsDelegate = $false },
         @{ Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; IsDelegate = $false },
         @{ Dest = 'fora_vault_contract.wasm'; Package = 'fora-vault-contract'; IsDelegate = $false },
-        @{ Dest = 'fora_fork_contract.wasm'; Package = 'fora-fork-contract'; IsDelegate = $false }
+        @{ Dest = 'fora_fork_contract.wasm'; Package = 'fora-fork-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_topic_meta_contract.wasm'; Package = 'fora-topic-meta-contract'; IsDelegate = $false }
     )
     $allowedPackages = @()
     foreach ($artifact in $wasmArtifacts) {

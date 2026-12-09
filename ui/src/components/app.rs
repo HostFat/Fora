@@ -5,6 +5,7 @@ pub mod contract_migration;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod directory_contract;
 pub mod fork_contract;
+pub mod topic_meta_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
@@ -95,6 +96,8 @@ pub enum Route {
     Home,
     #[route("/explore")]
     Explore,
+    #[route("/feed")]
+    Feed,
     #[route("/invite/:invite_code")]
     Invite { invite_code: String },
     #[route("/join/:token")]
@@ -2199,6 +2202,7 @@ pub fn App() -> Element {
                         || hash.starts_with("#/view/")
                         || hash.starts_with("#/invite/")
                         || hash.starts_with("#/explore")
+                        || hash.starts_with("#/feed")
                         || hash.starts_with("#/dm/join/")
                         || (cfg!(any(debug_assertions, feature = "example-data"))
                             && hash.starts_with("#/test-reset"));
@@ -3097,6 +3101,13 @@ fn Home() -> Element {
 fn Explore() -> Element {
     rsx! {
         crate::components::explore_view::ExploreView {}
+    }
+}
+
+#[component]
+fn Feed() -> Element {
+    rsx! {
+        crate::components::feed_view::FeedView {}
     }
 }
 

@@ -62,6 +62,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Markdown spoilers (||hidden text||) and GFM table styling, GitHub/Discord-style 6-emoji reactions, personal bookmarks with notes, poll expiration presets, multi-forum & DM desktop notifications, and full Changelog history in About.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 897,
+        items: &[
+            "Topic Tags (up to 5 per topic, automatically E2E-encrypted on private forums) with instant tag filtering on every forum.",
+            "Q&A 'Mark as solution' (Accepted Answer): topic authors, owners, and admins can mark a reply as the solved answer with a pinned callout box under the OP and a Solved filter.",
+            "Unified Home Feed (#/feed): deterministic local stream across your joined non-muted forums with Unread, Recent (with anti-noise max-3-consecutive balancing), and Active (7d) tabs.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
