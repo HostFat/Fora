@@ -861,6 +861,41 @@ pub fn collect_open_join_members_by_bucket(
                     full_ids.insert(entry.member_id());
                 }
             }
+            for gf_id in &shard.state.grandfathered_ids {
+                oj_ids.insert(*gf_id);
+            }
+        }
+    }
+    // Also include unpromoted open-join authors/participants from loaded section
+    // pages and topics so existing contributors stay grandfathered even if a
+    // shard purged them during an earlier policy change.
+    for sec in crate::components::app::section_contract::SECTION_BOARDS
+        .peek()
+        .values()
+        .filter(|s| s.params.owner == owner)
+    {
+        for m in &sec.state.authors {
+            let id = m.member.id();
+            if crate::util::open_join::is_self_open_join_member(m) {
+                oj_ids.insert(id);
+            } else {
+                full_ids.insert(id);
+            }
+        }
+    }
+    for conv in crate::components::app::topic_contract::TOPIC_CACHE
+        .peek()
+        .values()
+        .filter(|c| c.params.board_owner == owner)
+    {
+        for p in conv.state.participants() {
+            let m = &p.record.certificate.member;
+            let id = m.member.id();
+            if crate::util::open_join::is_self_open_join_member(m) {
+                oj_ids.insert(id);
+            } else {
+                full_ids.insert(id);
+            }
         }
     }
     let mut by_bucket: std::collections::BTreeMap<u16, Vec<MemberId>> =

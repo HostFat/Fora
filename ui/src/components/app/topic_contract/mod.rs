@@ -351,7 +351,7 @@ pub fn resubscribe_active_topics() {
                 }
                 if send_contract_request(ContractRequest::Get {
                     key: contract_id,
-                    return_contract_code: false,
+                    return_contract_code: true,
                     subscribe: true,
                     blocking_subscribe: false,
                 })
@@ -673,7 +673,7 @@ pub async fn load_topic(
         if !recently_fetched {
             let res = send_contract_request(ContractRequest::Get {
                 key: contract_id,
-                return_contract_code: false,
+                return_contract_code: true,
                 subscribe: true,
                 blocking_subscribe: false,
             })
@@ -1399,12 +1399,18 @@ pub async fn create_topic_with_pow<F>(
     initial_post_pow_bits: u8,
     images: Vec<fora_core::board_state::images::ImageRef>,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<MessageId, String>
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
     let section_id = section.ok_or("choose a section for the topic")?;
+    crate::util::open_join::ensure_self_open_join_meets_policy(
+        owner,
+        cancel.clone(),
+        &mut on_progress,
+    )
+    .await?;
     crate::components::app::section_contract::ensure_section_loaded(owner, section_id).await?;
     let published_images = images.clone();
     let prepared = prepare_topic(
@@ -1479,6 +1485,10 @@ where
             prepared.topic_id,
             error
         );
+        crate::components::app::toasts::show_error(crate::i18n::tf(
+            "Topic created, but could not be listed in the section: {error}",
+            &[("error", &error)],
+        ));
     }
     crate::util::owned_images::mark_published(&published_images);
     let read_at = prepared
@@ -1540,11 +1550,17 @@ pub async fn send_reply_with_pow<F>(
     text: String,
     images: Vec<fora_core::board_state::images::ImageRef>,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<(), String>
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
+    crate::util::open_join::ensure_self_open_join_meets_policy(
+        owner,
+        cancel.clone(),
+        &mut on_progress,
+    )
+    .await?;
     let published_images = images.clone();
     let part = ensure_part_for_new_post(owner, topic_id, part).await?;
     let prepared = prepare_reply(
@@ -1600,11 +1616,17 @@ pub async fn send_poll_reply_with_pow<F>(
     closes_at: Option<i64>,
     results_visibility: PollResultsVisibility,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<(), String>
 where
     F: FnMut(crate::util::pow_miner::PowProgress),
 {
+    crate::util::open_join::ensure_self_open_join_meets_policy(
+        owner,
+        cancel.clone(),
+        &mut on_progress,
+    )
+    .await?;
     let options: Vec<String> = options
         .into_iter()
         .map(|option| option.trim().to_string())
@@ -2167,13 +2189,23 @@ where
     }
     let mut now = system_time_ms(get_current_system_time());
     let loaded_head = topic_head_peek(owner, topic_id);
-    // Ensure reply timestamp never predates the topic header (anti-backdating check).
+    // Ensure reply timestamp never predates the topic header or continuation
+    // page header (anti-backdating check).
     if let Some(head_ts) = loaded_head
         .as_ref()
         .and_then(|h| h.header.as_ref().map(|hdr| hdr.header.created_at))
     {
         if now < head_ts {
             now = head_ts;
+        }
+    }
+    if let Some(page_ts) = conversation
+        .state
+        .as_page()
+        .and_then(|p| p.header.as_ref().map(|hdr| hdr.header.created_at))
+    {
+        if now < page_ts {
+            now = page_ts;
         }
     }
     // Also ensure reply timestamp is >= latest SetPostPow action so we mine against
@@ -2225,12 +2257,12 @@ where
     let authorized = fora_topic_core::AuthorizedTopicPostV1::new(post, &board.self_sk);
     let post_id = authorized.id();
     let mut participants = Vec::new();
-    if !conversation
+    let existing_participant = conversation
         .state
         .participants()
         .iter()
-        .any(|entry| entry.record.member_id == author)
-    {
+        .find(|entry| entry.record.member_id == author);
+    if existing_participant.is_none() {
         if author == board.current_owner_id() || author == MemberId::from(&owner) {
             // The owner is implicit and never appears in the participant list.
         } else if let Some(participant) = participant_for(&board, author) {
@@ -2238,11 +2270,40 @@ where
         } else {
             return Err("the active identity is not a member of this board".to_string());
         }
+    } else if let Some(existing) = existing_participant {
+        // If our existing participant record in this topic is a stale open-join
+        // record that fails the topic's active source_configuration, replace it
+        // with our upgraded credential using `joined_at = existing.joined_at - 1`
+        // so `topic-core::merge_participant` deterministically adopts it.
+        if let Some(src_cfg) = conversation.state.authority().source_configuration.as_ref() {
+            let existing_m = &existing.record.certificate.member;
+            let stale_existing = crate::util::open_join::is_self_open_join_member(existing_m)
+                && existing_m.member.open_join.as_ref().is_some_and(|oj| {
+                    oj.verify_open_join_admission(
+                        &owner,
+                        &author,
+                        &src_cfg.configuration,
+                        existing.record.certificate.grandfathered_proof.as_ref(),
+                    )
+                    .is_err()
+                });
+            if stale_existing {
+                if let Some(mut upgraded) = participant_for(&board, author) {
+                    upgraded.record.joined_at = existing.record.joined_at.saturating_sub(1);
+                    participants.push(AuthorizedParticipantV1::new(
+                        upgraded.record,
+                        &board.self_sk,
+                    ));
+                }
+            }
+        }
     }
     // When a participant joins a topic/page for the first time (e.g. a
     // token-joined member whose role was created after the topic), bundle any
     // newer board authority (role definitions, root/proofs) in the same delta
     // so the reply verifies atomically without racing on-demand authority sync.
+    // Always strip `source_configuration` if it would retroactively invalidate
+    // an older open-join participant already stored in the topic.
     let bundled_authority = if !participants.is_empty() {
         let mut member_ids: HashSet<MemberId> = conversation
             .state
@@ -2253,6 +2314,14 @@ where
         member_ids.insert(author);
         authority_from_board(&board, board.is_current_owner(), &member_ids)
             .ok()
+            .map(|mut generated| {
+                moderation::sanitize_authority_for_existing_participants(
+                    owner,
+                    conversation.state.participants(),
+                    &mut generated,
+                );
+                generated
+            })
             .filter(|generated| {
                 conversation.state.authority().merged_with(generated)
                     != *conversation.state.authority()
@@ -2350,15 +2419,30 @@ fn participant_for(
         .self_authorized_member
         .as_ref()
         .filter(|member| member.member.id() == member_id);
-    let member = board
+    let gf_proof_lookup =
+        crate::components::app::member_contract::grandfathered_proof_for(board.owner_vk, member_id);
+    let mut candidates = Vec::new();
+    if let Some(m) = board
         .board_state
         .members
         .members
         .iter()
         .find(|member| member.member.id() == member_id)
-        .cloned()
-        .or_else(|| shard_entry.as_ref().map(|entry| entry.member.clone()))
-        .or_else(|| self_entry.cloned())?;
+    {
+        candidates.push(m.clone());
+    }
+    if let Some(entry) = shard_entry.as_ref() {
+        candidates.push(entry.member.clone());
+    }
+    if let Some(m) = self_entry {
+        candidates.push(m.clone());
+    }
+    let member = crate::util::open_join::pick_best_member_record(
+        board.owner_vk,
+        &board.board_state.configuration.configuration,
+        gf_proof_lookup.as_ref(),
+        candidates,
+    )?;
     let owner_id = MemberId::from(&board.owner_vk);
     let current_owner = board.current_owner_id();
     let mut chain: Vec<AuthorizedMember> = if let Some(entry) = &shard_entry {
@@ -3277,6 +3361,70 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         _ => {}
     }
     Ok(())
+}
+
+/// Handle a node-level `HostError` / `ClientError` string mentioning a known
+/// topic contract ID. If the local node lost cached contract parameters/code
+/// (`missing contract parameters` / `not found`) while we hold an unsynced
+/// loaded state, automatically re-PUT the topic contract so the user's reply
+/// sticks; otherwise surface a clear error toast instead of swallowing it.
+pub fn handle_contract_error(err_str: &str) -> bool {
+    let matched = TOPIC_CACHE
+        .peek()
+        .iter()
+        .find(|(id, _)| err_str.contains(&id.to_string()))
+        .map(|(id, conv)| {
+            (
+                *id,
+                conv.params.clone(),
+                conv.state.clone(),
+                conv.synced,
+            )
+        });
+    let Some((contract_id, params, state, synced)) = matched else {
+        return false;
+    };
+    let lower = err_str.to_ascii_lowercase();
+    let missing_params = lower.contains("missing contract parameters")
+        || lower.contains("not found")
+        || lower.contains("contract not cached");
+    if missing_params && !synced && state.is_loaded() {
+        dioxus::logger::tracing::warn!(
+            "Topic contract {} failed update with missing params/cache; re-PUTting loaded state",
+            contract_id
+        );
+        crate::util::safe_spawn_local(async move {
+            #[cfg(feature = "no-sync")]
+            let _ = (&params, &state);
+            #[cfg(not(feature = "no-sync"))]
+            if let Ok(code) = load_contract_code(WasmAsset::TopicContract).await {
+                let state_bytes = match &state {
+                    TopicPartState::Head(head) => to_cbor_vec(head.as_ref()),
+                    TopicPartState::Page(page) => to_cbor_vec(page.as_ref()),
+                };
+                let contract = ContractContainer::from(ContractWasmAPIVersion::V1(
+                    WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
+                ));
+                let _ = send_contract_request(ContractRequest::Put {
+                    contract,
+                    state: WrappedState::new(state_bytes),
+                    related_contracts: Default::default(),
+                    subscribe: true,
+                    blocking_subscribe: false,
+                })
+                .await;
+            }
+        });
+        return true;
+    }
+    if !synced {
+        let short = err_str.chars().take(240).collect::<String>();
+        crate::components::app::toasts::show_error(crate::i18n::tf(
+            "Topic update rejected by node: {error}",
+            &[("error", &short)],
+        ));
+    }
+    true
 }
 
 async fn send_contract_request(request: ContractRequest<'static>) -> Result<(), String> {

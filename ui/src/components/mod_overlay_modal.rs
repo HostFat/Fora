@@ -338,11 +338,11 @@ pub fn ModOverlayModal() -> Element {
                     if active_tab == OverlayTab::Browse {
                         // Quorum + stub hiding + subscribe by ID
                         div { class: "rounded-xl border border-border bg-surface/50 p-3 space-y-2.5",
-                            div { class: "flex flex-wrap items-center justify-between gap-3",
-                                label { class: "inline-flex items-center gap-2 text-xs text-text",
+                            div { class: "flex flex-col gap-2.5",
+                                label { class: "flex flex-col gap-1.5 w-full min-w-0 text-xs text-text",
                                     span { class: "font-medium", {t("Hide posts when:")} }
                                     select {
-                                        class: "px-2 py-1 rounded-lg bg-panel border border-border text-xs text-text",
+                                        class: "w-full max-w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-panel border border-border text-xs text-text",
                                         value: "{prefs.quorum}",
                                         onchange: {
                                             let bid = board_id_b58.clone();
@@ -373,7 +373,7 @@ pub fn ModOverlayModal() -> Element {
                             // Subscribe directly by ID (always works even when owner hides directory)
                             div { class: "flex items-center gap-2 flex-wrap pt-1 border-t border-border/60",
                                 input {
-                                    class: "flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg bg-panel border border-border text-xs text-text placeholder:text-text-muted font-mono",
+                                    class: "flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-panel border border-border text-xs text-text placeholder:text-text-muted font-mono",
                                     value: "{custom_id_input}",
                                     placeholder: t("Subscribe directly by Moderator/Team ID (base58)…"),
                                     oninput: move |e| custom_id_input.set(e.value()),

@@ -932,6 +932,20 @@ impl FreenetSynchronizer {
                                                 "Contract ID {} not found on Freenet; failed pending Viso persona GET",
                                                 contract_id
                                             );
+                                        } else if crate::components::app::topic_contract::handle_contract_error(
+                                            &err_str,
+                                        ) {
+                                            info!(
+                                                "Handled topic contract not-found error for {}",
+                                                contract_id
+                                            );
+                                        } else if crate::components::app::section_contract::handle_contract_error(
+                                            &err_str,
+                                        ) {
+                                            info!(
+                                                "Handled section contract not-found error for {}",
+                                                contract_id
+                                            );
                                         } else {
                                             info!(
                                                 "Contract ID {} not found in any of our boards",
@@ -968,6 +982,12 @@ impl FreenetSynchronizer {
                                                 );
                                             }
                                         });
+                                    } else if !crate::components::app::topic_contract::handle_contract_error(
+                                        &err_str,
+                                    ) {
+                                        let _ = crate::components::app::section_contract::handle_contract_error(
+                                            &err_str,
+                                        );
                                     }
                                 }
                             }

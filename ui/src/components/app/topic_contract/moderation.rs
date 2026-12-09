@@ -1242,6 +1242,43 @@ pub fn mark_authority_seen(owner: KeySetId, hash: i64) -> bool {
 
 /// Send the current board authority to one topic when it differs from the
 /// topic's merged authority.
+/// Guard against retroactively poisoning an existing topic/page whose
+/// `participants` list already contains an older open-join member who does not
+/// satisfy a newer `source_configuration` (e.g. after the forum raised
+/// `min_identity_pow_bits` from 16 to 18 without grandfathering).
+///
+/// Leaving `source_configuration = None` keeps existing participants verifiable
+/// against their own `certificate.board_config`, while new participants carry
+/// the latest `board_config` in their own certificate.
+pub(super) fn sanitize_authority_for_existing_participants(
+    owner: KeySetId,
+    existing_participants: &[AuthorizedParticipantV1],
+    authority: &mut TopicAuthorityV1,
+) {
+    let Some(ref src_cfg) = authority.source_configuration else {
+        return;
+    };
+    let incompatible = existing_participants.iter().any(|p| {
+        let m = &p.record.certificate.member;
+        if !crate::util::open_join::is_self_open_join_member(m) {
+            return false;
+        }
+        let Some(ref oj) = m.member.open_join else {
+            return false;
+        };
+        oj.verify_open_join_admission(
+            &owner,
+            &p.record.member_id,
+            &src_cfg.configuration,
+            p.record.certificate.grandfathered_proof.as_ref(),
+        )
+        .is_err()
+    });
+    if incompatible {
+        authority.source_configuration = None;
+    }
+}
+
 pub async fn sync_topic_authority(
     owner: KeySetId,
     topic_id: MessageId,
@@ -1290,8 +1327,13 @@ pub async fn sync_topic_authority(
     for trust in conversation.state.trust() {
         member_ids.insert(trust.trust.signed_by);
     }
-    let generated =
+    let mut generated =
         authority_from_board(&board, board.is_current_owner(), &member_ids)?;
+    sanitize_authority_for_existing_participants(
+        owner,
+        conversation.state.participants(),
+        &mut generated,
+    );
     let current_authority = conversation.state.authority();
     if current_authority.merged_with(&generated) == *current_authority {
         return Ok(false);

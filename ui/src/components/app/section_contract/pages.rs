@@ -489,7 +489,7 @@ pub async fn load_section_page(
     }
     if let Err(error) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
         key: contract_id,
-        return_contract_code: false,
+        return_contract_code: true,
         subscribe: true,
         blocking_subscribe: false,
     }))

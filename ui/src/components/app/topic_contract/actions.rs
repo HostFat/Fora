@@ -77,6 +77,8 @@ pub async fn toggle_reaction(
     emoji: String,
     add: bool,
 ) -> Result<(), String> {
+    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
+    crate::util::open_join::ensure_self_open_join_meets_policy(owner, cancel, |_| {}).await?;
     let board = board_for_peek(owner)?;
     let target_part = if target == topic_id { 0 } else { part };
     let conversation = conversation_for_peek(owner, topic_id, target_part)?;
@@ -225,6 +227,8 @@ pub async fn vote(
     poll_id: MessageId,
     options: Vec<u16>,
 ) -> Result<(), String> {
+    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
+    crate::util::open_join::ensure_self_open_join_meets_policy(owner, cancel, |_| {}).await?;
     let board = board_for_peek(owner)?;
     let conversation = conversation_for_peek(owner, topic_id, part)?;
     let content = effective_post_content(&board, &conversation.state, poll_id)
@@ -577,14 +581,23 @@ pub fn topic_has_unpurged_edit_history(owner: KeySetId, topic_id: MessageId) -> 
     false
 }
 
-fn authority_carrying_board_config(board: &BoardData) -> Option<TopicAuthorityV1> {
+fn authority_carrying_board_config(
+    board: &BoardData,
+    conversation: &TopicConversation,
+) -> Option<TopicAuthorityV1> {
     if board.board_state.configuration.configuration.edit_history_policy
         == fora_core::board_state::configuration::EditHistoryPolicy::PurgedOnNetwork
     {
-        Some(TopicAuthorityV1 {
+        let mut auth = TopicAuthorityV1 {
             source_configuration: Some(board.board_state.configuration.clone()),
             ..Default::default()
-        })
+        };
+        moderation::sanitize_authority_for_existing_participants(
+            board.owner_vk,
+            conversation.state.participants(),
+            &mut auth,
+        );
+        auth.source_configuration.is_some().then_some(auth)
     } else {
         None
     }
@@ -619,7 +632,16 @@ pub async fn purge_topic_edit_history(owner: KeySetId, topic_id: MessageId) -> R
         if !conv.state.is_loaded() {
             continue;
         }
-        publish_part_authority(&conv, authority.clone()).await?;
+        let mut part_auth = authority.clone();
+        moderation::sanitize_authority_for_existing_participants(
+            owner,
+            conv.state.participants(),
+            &mut part_auth,
+        );
+        if part_auth.source_configuration.is_none() {
+            continue;
+        }
+        publish_part_authority(&conv, part_auth).await?;
         updated += 1;
     }
     if updated == 0 {
@@ -713,7 +735,7 @@ pub async fn edit_topic(
     };
     let authorized =
         fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
-    let authority = authority_carrying_board_config(&board);
+    let authority = authority_carrying_board_config(&board, &conversation);
     publish_topic_delta(
         *conversation.key.id(),
         TopicDeltaV1 {
@@ -805,7 +827,7 @@ pub async fn edit_post(
     if matches!(&conversation.state, TopicPartState::Page(_)) {
         authorized = authorized.with_signer_key(signer_sk.verifying_key());
     }
-    let authority = authority_carrying_board_config(&board);
+    let authority = authority_carrying_board_config(&board, &conversation);
     publish_part_action_with_authority(&conversation, authorized, authority).await
 }
 

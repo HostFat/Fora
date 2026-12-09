@@ -8,8 +8,8 @@ test.describe("v901 features: Owner Canary, Official Partial Redactions & Modera
 
     await openBoard(page, "Your Private Forum");
 
-    // 1. Passive signed owner activity badge is visible on the board
-    await expect(page.getByText(/Last signed owner action:/)).toBeVisible();
+    // 1. Passive coarse owner activity badge is visible on the board (privacy-preserving window)
+    await expect(page.getByText(/Owner activity:/)).toBeVisible();
 
     // 2. Open Manage -> Forum Settings, configure Owner Canary, save & renew
     await page.getByRole("button", { name: /Manage/ }).click();

@@ -29,8 +29,30 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 const DAY_MS: i64 = 86_400_000;
-const AUTO_HEARTBEAT_MIN_SPACING_MS: i64 = 24 * 60 * 60 * 1000;
+const WEEK_MS: i64 = 7 * DAY_MS;
+/// Unix epoch (1970-01-01) was Thursday; shifting by +3 days aligns floor division to Monday 00:00 UTC.
+const MONDAY_OFFSET_MS: i64 = 3 * DAY_MS;
+const AUTO_HEARTBEAT_MIN_SPACING_MS: i64 = WEEK_MS;
 const EXPIRING_SOON_WINDOW_MS: i64 = 7 * DAY_MS;
+
+/// Quantize a Unix millisecond timestamp down to Monday 00:00:00 UTC so raw
+/// canary contract bytes never expose the owner's hour, timezone, or weekday.
+pub fn quantize_utc_week_ms(ms: i64) -> i64 {
+    let aligned = (ms.saturating_add(MONDAY_OFFSET_MS)).div_euclid(WEEK_MS) * WEEK_MS
+        - MONDAY_OFFSET_MS;
+    aligned.max(0)
+}
+
+fn quantized_canary_timestamps(now: i64, existing: Option<&CanaryRecordV1>) -> (i64, i64) {
+    let week_start = quantize_utc_week_ms(now);
+    let prev_updated = existing.map(|r| r.payload.updated_at).unwrap_or(0);
+    let updated_at = if prev_updated >= week_start {
+        prev_updated.saturating_add(1)
+    } else {
+        week_start
+    };
+    (week_start, updated_at)
+}
 
 pub static CANARY_STATES: GlobalSignal<HashMap<KeySetId, CanaryStateV1>> =
     Global::new(HashMap::new);
@@ -329,16 +351,20 @@ pub async fn save_canary_config(
         (owner_sk, stmt)
     };
 
+    let existing = CANARY_STATES
+        .peek()
+        .get(&owner)
+        .and_then(|s| s.record.clone());
     let hsk = hybrid_sk(&owner_sk)?;
-    let now = now_ms();
+    let (heartbeat_ms, updated_at) = quantized_canary_timestamps(now_ms(), existing.as_ref());
     let payload = CanaryPayloadV1 {
         board_owner: owner.to_bytes(),
         enabled,
         interval_days: clamped_days,
         mode,
         statement: sealed_stmt,
-        heartbeat_ms: now,
-        updated_at: now,
+        heartbeat_ms,
+        updated_at,
     };
     let rec = CanaryRecordV1::sign(payload, &hsk)?;
     push_canary_state(owner, CanaryStateV1 { record: Some(rec) }).await
@@ -360,7 +386,7 @@ pub async fn renew_canary_now(owner: KeySetId) -> Result<(), String> {
     };
 
     let hsk = hybrid_sk(&owner_sk)?;
-    let now = now_ms();
+    let (heartbeat_ms, updated_at) = quantized_canary_timestamps(now_ms(), existing.as_ref());
     let payload = match existing {
         Some(prev) => CanaryPayloadV1 {
             board_owner: owner.to_bytes(),
@@ -368,8 +394,8 @@ pub async fn renew_canary_now(owner: KeySetId) -> Result<(), String> {
             interval_days: prev.payload.interval_days,
             mode: prev.payload.mode,
             statement: prev.payload.statement,
-            heartbeat_ms: now,
-            updated_at: now,
+            heartbeat_ms,
+            updated_at,
         },
         None => CanaryPayloadV1 {
             board_owner: owner.to_bytes(),
@@ -377,8 +403,8 @@ pub async fn renew_canary_now(owner: KeySetId) -> Result<(), String> {
             interval_days: 90,
             mode: CanaryModeV1::AutoOnOpen,
             statement: None,
-            heartbeat_ms: now,
-            updated_at: now,
+            heartbeat_ms,
+            updated_at,
         },
     };
     let rec = CanaryRecordV1::sign(payload, &hsk)?;
@@ -386,7 +412,7 @@ pub async fn renew_canary_now(owner: KeySetId) -> Result<(), String> {
 }
 
 /// If the logged-in user holds the root `owner_sk`, the canary is enabled with
-/// `AutoOnOpen`, and more than 24h elapsed since the last heartbeat, quietly
+/// `AutoOnOpen`, and we have moved into a new UTC week (>= 7d spacing), quietly
 /// refresh the signed heartbeat in the background.
 pub fn maybe_auto_heartbeat(owner: KeySetId) {
     let Some(rec) = CANARY_STATES
@@ -408,7 +434,9 @@ pub fn maybe_auto_heartbeat(owner: KeySetId) {
         return;
     }
     let now = now_ms();
-    if now.saturating_sub(rec.payload.heartbeat_ms) < AUTO_HEARTBEAT_MIN_SPACING_MS {
+    if quantize_utc_week_ms(now) <= quantize_utc_week_ms(rec.payload.heartbeat_ms)
+        || now.saturating_sub(rec.payload.heartbeat_ms) < AUTO_HEARTBEAT_MIN_SPACING_MS
+    {
         return;
     }
     if let Ok(mut m) = AUTO_BEAT_IN_FLIGHT.lock() {
@@ -545,13 +573,21 @@ pub fn passive_last_owner_activity_ms(board_data: &BoardData) -> Option<i64> {
     best
 }
 
-pub fn format_days_or_hours(ms: i64) -> String {
-    let secs = ms.max(0) / 1000;
-    let days = secs / 86_400;
-    if days >= 1 {
-        format!("{days}d")
-    } else {
-        let hours = (secs / 3_600).max(1);
-        format!("{hours}h")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_week_quantization_hides_time_and_weekday() {
+        // 1970-01-05 00:00:00 UTC was Monday (day 4 since epoch).
+        let mon_start = 4 * DAY_MS;
+        let wed_afternoon = 6 * DAY_MS + 15 * 3_600_000 + 123_456;
+        let sun_night = 10 * DAY_MS + 23 * 3_600_000 + 59 * 60_000;
+        let next_mon = 11 * DAY_MS;
+
+        assert_eq!(quantize_utc_week_ms(mon_start), mon_start);
+        assert_eq!(quantize_utc_week_ms(wed_afternoon), mon_start);
+        assert_eq!(quantize_utc_week_ms(sun_night), mon_start);
+        assert_eq!(quantize_utc_week_ms(next_mon), next_mon);
     }
 }

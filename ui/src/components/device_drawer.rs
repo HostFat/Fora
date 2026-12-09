@@ -924,6 +924,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                 });
                                                                                 persist_profiles();
                                                                                 crate::components::app::vault_contract::schedule_vault_publish();
+                                                                                crate::util::open_join::refresh_open_join_memberships_for_profile(&id).await;
                                                                                 crate::components::app::toasts::show(tf(
                                                                                     "GhostKey linked (${amount}, fp {fp}).",
                                                                                     &[
@@ -1183,6 +1184,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                         raising_pow_profile.set(None);
                                                                                         if upgraded {
                                                                                             persist_profiles();
+                                                                                            crate::util::open_join::refresh_open_join_memberships_for_profile(&id).await;
                                                                                             crate::components::app::toasts::show(tf(
                                                                                                 "Identity PoW raised to {bits} bits.",
                                                                                                 &[("bits", &bits.to_string())],

@@ -2,7 +2,7 @@
 
 use crate::board_data::BoardData;
 use crate::components::app::canary_contract::{
-    decode_canary_text, evaluate_canary_status, format_days_or_hours, maybe_auto_heartbeat,
+    decode_canary_text, evaluate_canary_status, maybe_auto_heartbeat,
     passive_last_owner_activity_ms, renew_canary_now, save_canary_config, CanaryUiStatus,
     CANARY_STATES,
 };
@@ -16,13 +16,22 @@ use fora_canary_core::CanaryModeV1;
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::crypto::KeySetId;
 
-fn format_date_utc(ms: i64) -> String {
-    if ms <= 0 {
-        return String::new();
+const DAY_MS: i64 = 86_400_000;
+
+/// Coarse privacy-preserving activity bucket (never exposes hours, timezone, or exact date).
+fn format_coarse_activity_window(age_ms: i64) -> String {
+    let days = age_ms.max(0) / DAY_MS;
+    if days < 14 {
+        t("within the last 2 weeks")
+    } else if days < 30 {
+        t("within the last month")
+    } else if days < 90 {
+        t("1–3 months ago")
+    } else if days < 180 {
+        t("3–6 months ago")
+    } else {
+        t("over 6 months ago")
     }
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-        .unwrap_or(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
-    dt.format("%Y-%m-%d").to_string()
 }
 
 /// Top banner shown when an opt-in Owner Canary is expired (to all forum users)
@@ -51,14 +60,11 @@ pub fn OwnerCanaryBanner(owner: KeySetId) -> Element {
 
     match status {
         CanaryUiStatus::Expired {
-            overdue_ms,
             heartbeat_ms,
             statement,
             ..
         } => {
-            let ago = format_days_or_hours(now.saturating_sub(heartbeat_ms));
-            let overdue = format_days_or_hours(overdue_ms);
-            let date_str = format_date_utc(heartbeat_ms);
+            let window = format_coarse_activity_window(now.saturating_sub(heartbeat_ms));
             rsx! {
                 div {
                     class: "rounded-xl border border-amber-500/50 bg-amber-500/12 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
@@ -67,15 +73,12 @@ pub fn OwnerCanaryBanner(owner: KeySetId) -> Element {
                         Ld { icon: LdShieldAlert, size: 18, class: "text-amber-500 flex-shrink-0 mt-0.5" }
                         div { class: "space-y-1 min-w-0",
                             p { class: "text-xs sm:text-sm font-semibold text-amber-500",
-                                {tf(
-                                    "Owner canary expired ({overdue} overdue)",
-                                    &[("overdue", &overdue)],
-                                )}
+                                {t("Owner canary expired")}
                             }
                             p { class: "text-xs text-text leading-relaxed",
                                 {tf(
-                                    "The forum owner has not renewed their signed canary for {ago} (last signed check-in: {date}). If the owner is gone or keys are compromised, the community may evaluate a fork.",
-                                    &[("ago", &ago), ("date", &date_str)],
+                                    "The forum owner's signed canary has expired (last check-in: {window}). If the owner is gone or keys are compromised, the community may evaluate a fork.",
+                                    &[("window", &window)],
                                 )}
                             }
                             if let Some(stmt) = statement {
@@ -121,11 +124,9 @@ pub fn OwnerCanaryBanner(owner: KeySetId) -> Element {
             }
         }
         CanaryUiStatus::ExpiringSoon {
-            remaining_ms,
             statement,
             ..
         } if is_owner => {
-            let rem = format_days_or_hours(remaining_ms);
             rsx! {
                 div {
                     class: "rounded-xl border border-amber-500/35 bg-amber-500/8 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
@@ -133,10 +134,7 @@ pub fn OwnerCanaryBanner(owner: KeySetId) -> Element {
                         Ld { icon: LdShieldAlert, size: 16, class: "text-amber-500 flex-shrink-0 mt-0.5" }
                         div { class: "min-w-0",
                             p { class: "text-xs font-semibold text-amber-500",
-                                {tf(
-                                    "Your owner canary expires in {remaining}",
-                                    &[("remaining", &rem)],
-                                )}
+                                {t("Your owner canary expires soon")}
                             }
                             if let Some(stmt) = statement {
                                 p { class: "text-[11px] text-text-muted truncate",
@@ -183,28 +181,19 @@ pub fn PassiveOwnerActivityBadge(board_data: BoardData) -> Element {
     let last_ms = passive_last_owner_activity_ms(&board_data);
     let label = match last_ms {
         Some(ms) => {
-            let age = format_days_or_hours(now.saturating_sub(ms));
-            tf(
-                "Last signed owner action: {age} ago ({date})",
-                &[("age", &age), ("date", &format_date_utc(ms))],
-            )
+            let window = format_coarse_activity_window(now.saturating_sub(ms));
+            tf("Owner activity: {window}", &[("window", &window)])
         }
-        None => t("Last signed owner action: none recorded"),
+        None => t("Owner activity: none recorded"),
     };
     let canary_badge = match evaluate_canary_status(&board_data, now) {
-        CanaryUiStatus::Healthy { remaining_ms, .. } => Some((
+        CanaryUiStatus::Healthy { .. } => Some((
             "text-emerald-500 border-emerald-500/30 bg-emerald-500/10",
-            tf(
-                "Canary active ({remaining})",
-                &[("remaining", &format_days_or_hours(remaining_ms))],
-            ),
+            t("Canary active"),
         )),
-        CanaryUiStatus::ExpiringSoon { remaining_ms, .. } => Some((
+        CanaryUiStatus::ExpiringSoon { .. } => Some((
             "text-amber-500 border-amber-500/35 bg-amber-500/10",
-            tf(
-                "Canary expiring ({remaining})",
-                &[("remaining", &format_days_or_hours(remaining_ms))],
-            ),
+            t("Canary expiring soon"),
         )),
         CanaryUiStatus::Expired { .. } => Some((
             "text-red-400 border-red-500/35 bg-red-500/10",

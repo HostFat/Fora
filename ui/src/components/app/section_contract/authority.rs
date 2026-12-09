@@ -22,6 +22,7 @@ pub(super) fn collect_members_with_ancestors(
         .map(|m| (m.member.id(), m))
         .collect();
 
+    let cfg = &parent.configuration.configuration;
     let mut added = Vec::new();
     let mut added_ids: HashSet<MemberId> = HashSet::new();
     let mut stack: Vec<MemberId> = ids.iter().copied().collect();
@@ -30,44 +31,52 @@ pub(super) fn collect_members_with_ancestors(
         if id == owner_id || known.contains(&id) || !added_ids.insert(id) {
             continue;
         }
+        let shard_entry = crate::components::app::member_contract::find_member_entry(owner, id);
+        let local_self = crate::components::app::BOARDS
+            .peek()
+            .map
+            .get(&owner)
+            .and_then(|board| {
+                board
+                    .self_authorized_member
+                    .as_ref()
+                    .filter(|member| member.member.id() == id)
+                    .map(|member| (member.clone(), board.invite_chain.clone()))
+            });
+        let gf_proof = crate::components::app::member_contract::grandfathered_proof_for(owner, id);
+        let mut candidates = Vec::new();
         if let Some(member) = by_id.get(&id) {
-            if member.member.join_proof.is_none()
-                && member.member.invited_by != owner_id
-                && member.member.invited_by != id
-            {
-                stack.push(member.member.invited_by);
-            }
-            added.push(member.clone());
+            candidates.push(member.clone());
         }
-        if let Some(entry) = crate::components::app::member_contract::find_member_entry(owner, id) {
-            if !by_id.contains_key(&id) {
-                added.push(entry.member);
+        if let Some(ref entry) = shard_entry {
+            candidates.push(entry.member.clone());
+        }
+        if let Some((ref member, _)) = local_self {
+            candidates.push(member.clone());
+        }
+        if let Some(chosen) =
+            crate::util::open_join::pick_best_member_record(owner, cfg, gf_proof.as_ref(), candidates)
+        {
+            if chosen.member.join_proof.is_none()
+                && chosen.member.invited_by != owner_id
+                && chosen.member.invited_by != id
+            {
+                stack.push(chosen.member.invited_by);
             }
+            added.push(chosen);
+        }
+        if let Some(entry) = shard_entry {
             for ancestor in entry.invite_chain {
                 let anc_id = ancestor.member.id();
                 if anc_id != owner_id && !known.contains(&anc_id) && added_ids.insert(anc_id) {
                     added.push(ancestor);
                 }
             }
-        } else if !by_id.contains_key(&id) {
-            let local = crate::components::app::BOARDS
-                .read()
-                .map
-                .get(&owner)
-                .and_then(|board| {
-                    board
-                        .self_authorized_member
-                        .as_ref()
-                        .filter(|member| member.member.id() == id)
-                        .map(|member| (member.clone(), board.invite_chain.clone()))
-                });
-            if let Some((member, chain)) = local {
-                added.push(member);
-                for ancestor in chain {
-                    let anc_id = ancestor.member.id();
-                    if anc_id != owner_id && !known.contains(&anc_id) && added_ids.insert(anc_id) {
-                        added.push(ancestor);
-                    }
+        } else if let Some((_, chain)) = local_self {
+            for ancestor in chain {
+                let anc_id = ancestor.member.id();
+                if anc_id != owner_id && !known.contains(&anc_id) && added_ids.insert(anc_id) {
+                    added.push(ancestor);
                 }
             }
         }
@@ -492,7 +501,7 @@ pub(super) fn build_compact_page_delta(
                 < parent.configuration.configuration.configuration_version
         });
 
-    for m in &authors {
+    for m in authors.iter().chain(page_state.authors.iter()) {
         if m.member.invited_by == m.member.id()
             && m.member.join_proof.is_none()
             && m.member.open_join.is_some()
@@ -508,10 +517,37 @@ pub(super) fn build_compact_page_delta(
         }
     }
 
+    // Never upgrade `board_config` on an unsealed section page if doing so
+    // would retroactively invalidate an existing open-join author already in
+    // `page_state.authors` (which would fail `SectionPageStateV1::verify()` on
+    // peers and break sync for the whole section page).
+    let existing_authors_compatible_with_new_cfg = page_state.authors.iter().all(|m| {
+        if m.member.invited_by != m.member.id() || m.member.join_proof.is_some() {
+            return true;
+        }
+        let Some(cred) = &m.member.open_join else {
+            return true;
+        };
+        let mid = m.member.id();
+        let proof = delta
+            .grandfathered_proofs
+            .get(&mid)
+            .or_else(|| page_state.grandfathered_proofs.get(&mid));
+        cred.verify_open_join_admission(
+            &owner,
+            &mid,
+            &parent.configuration.configuration,
+            proof,
+        )
+        .is_ok()
+    });
+    let safe_to_push_board_config =
+        needs_board_config && (page_state.board_config.is_none() || existing_authors_compatible_with_new_cfg);
+
     delta.admin = collect_missing_admins(owner_id, parent, page_state, &needed_admin_ids);
     delta.authors = authors;
     delta.invites = invites;
-    if needs_board_config {
+    if safe_to_push_board_config {
         delta.board_config = Some(parent.configuration.clone());
     }
     delta.roles = new_roles;

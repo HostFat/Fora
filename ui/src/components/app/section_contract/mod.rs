@@ -1028,3 +1028,56 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     }
     Ok(())
 }
+
+/// Handle a node-level `HostError` / `ClientError` string that mentions a
+/// known section-page contract ID. If the local node lost the cached contract
+/// parameters/code (`missing contract parameters` / `not found`) and we hold
+/// the initialized page state, re-PUT it so pending topic index entries stick;
+/// otherwise surface the error toast instead of swallowing it silently.
+pub fn handle_contract_error(err_str: &str) -> bool {
+    let matched = SECTION_BOARDS
+        .peek()
+        .iter()
+        .find(|(id, _)| err_str.contains(&id.to_string()))
+        .map(|(id, board)| (*id, board.params.clone(), board.state.clone(), board.is_initialized(), board.dirty));
+    let Some((contract_id, params, state, initialized, dirty)) = matched else {
+        return false;
+    };
+    let lower = err_str.to_ascii_lowercase();
+    let missing_params = lower.contains("missing contract parameters")
+        || lower.contains("not found")
+        || lower.contains("contract not cached");
+    if missing_params && initialized && dirty {
+        dioxus::logger::tracing::warn!(
+            "Section contract {} failed update with missing params/cache; re-PUTting initialized state",
+            contract_id
+        );
+        crate::util::safe_spawn_local(async move {
+            #[cfg(feature = "no-sync")]
+            let _ = (&params, &state);
+            #[cfg(not(feature = "no-sync"))]
+            if let Ok(code) = load_contract_code(WasmAsset::SectionContract).await {
+                let contract = ContractContainer::from(ContractWasmAPIVersion::V1(
+                    WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
+                ));
+                let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                    contract,
+                    state: WrappedState::new(to_cbor_vec(&state)),
+                    related_contracts: Default::default(),
+                    subscribe: true,
+                    blocking_subscribe: false,
+                }))
+                .await;
+            }
+        });
+        return true;
+    }
+    if dirty {
+        let short = err_str.chars().take(240).collect::<String>();
+        crate::components::app::toasts::show_error(crate::i18n::tf(
+            "Section update rejected by node: {error}",
+            &[("error", &short)],
+        ));
+    }
+    true
+}

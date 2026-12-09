@@ -907,6 +907,37 @@ pub fn BoardEntryPolicyField(
                                         crate::util::safe_spawn_local(async move {
                                             let res = crate::util::open_join::apply_open_join_governance_action(
                                                 board_vk,
+                                                crate::util::open_join::OpenJoinGovernanceAction::GrandfatherAndSetPow {
+                                                    min_identity_pow_bits: None,
+                                                },
+                                            )
+                                            .await;
+                                            oj_action_busy.set(false);
+                                            match res {
+                                                Ok((kept, shards)) => {
+                                                    crate::components::app::toasts::show(tf(
+                                                        "Grandfathered {kept} existing open-join member(s) across {shards} shard(s).",
+                                                        &[
+                                                            ("kept", &kept.to_string()),
+                                                            ("shards", &shards.to_string()),
+                                                        ],
+                                                    ));
+                                                }
+                                                Err(err) => crate::components::app::toasts::show_error(err),
+                                            }
+                                        });
+                                    },
+                                    {t("Grandfather existing members")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    disabled: *oj_action_busy.read(),
+                                    class: "px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors disabled:opacity-50",
+                                    onclick: move |_| {
+                                        oj_action_busy.set(true);
+                                        crate::util::safe_spawn_local(async move {
+                                            let res = crate::util::open_join::apply_open_join_governance_action(
+                                                board_vk,
                                                 crate::util::open_join::OpenJoinGovernanceAction::RotateAndClean {
                                                     keep_contributors: true,
                                                     keep_open_join_enabled: open_join_enabled,
@@ -1029,14 +1060,40 @@ pub fn BoardEntryPolicyField(
                         onchange: move |evt| {
                             if let Ok(bits) = evt.value().parse::<u8>() {
                                 let clamped = bits.min(MAX_IDENTITY_POW_BITS);
-                                apply_config_change(
-                                    board_vk,
-                                    cfg_id_pow.clone(),
-                                    is_owner,
-                                    move |c| {
-                                        c.min_identity_pow_bits = clamped;
-                                    },
-                                );
+                                if is_owner && open_join_enabled && clamped > min_identity_pow_bits {
+                                    oj_action_busy.set(true);
+                                    crate::util::safe_spawn_local(async move {
+                                        let res = crate::util::open_join::apply_open_join_governance_action(
+                                            board_vk,
+                                            crate::util::open_join::OpenJoinGovernanceAction::GrandfatherAndSetPow {
+                                                min_identity_pow_bits: Some(clamped),
+                                            },
+                                        )
+                                        .await;
+                                        oj_action_busy.set(false);
+                                        match res {
+                                            Ok((kept, _shards)) => {
+                                                crate::components::app::toasts::show(tf(
+                                                    "Minimum PoW raised to {bits} bits; {kept} existing member(s) grandfathered.",
+                                                    &[
+                                                        ("bits", &clamped.to_string()),
+                                                        ("kept", &kept.to_string()),
+                                                    ],
+                                                ));
+                                            }
+                                            Err(err) => crate::components::app::toasts::show_error(err),
+                                        }
+                                    });
+                                } else {
+                                    apply_config_change(
+                                        board_vk,
+                                        cfg_id_pow.clone(),
+                                        is_owner,
+                                        move |c| {
+                                            c.min_identity_pow_bits = clamped;
+                                        },
+                                    );
+                                }
                             }
                         },
                         for preset in IDENTITY_POW_PRESETS.iter() {

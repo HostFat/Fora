@@ -221,6 +221,13 @@ pub enum OpenJoinGovernanceAction {
         keep_contributors: bool,
         keep_open_join_enabled: bool,
     },
+    /// Snapshot and grandfather all currently known unpromoted open-join
+    /// members (across shards, inline state, and loaded section pages),
+    /// optionally raising `min_identity_pow_bits` in the same signed config
+    /// update so existing members are never locked out.
+    GrandfatherAndSetPow {
+        min_identity_pow_bits: Option<u8>,
+    },
 }
 
 /// Apply an owner-signed Open-Join close or anti-attack cleanup action and push
@@ -296,7 +303,8 @@ pub async fn apply_open_join_governance_action(
     }
 
     let grandfathered_by_bucket: std::collections::BTreeMap<u16, Vec<MemberId>> = match action {
-        OpenJoinGovernanceAction::CloseKeepExisting { .. } => all_oj_by_bucket,
+        OpenJoinGovernanceAction::CloseKeepExisting { .. }
+        | OpenJoinGovernanceAction::GrandfatherAndSetPow { .. } => all_oj_by_bucket,
         OpenJoinGovernanceAction::CloseBlockUnpromoted { .. } => std::collections::BTreeMap::new(),
         OpenJoinGovernanceAction::RotateAndClean {
             keep_contributors, ..
@@ -360,6 +368,14 @@ pub async fn apply_open_join_governance_action(
             let mut nonce = [0u8; 16];
             let _ = getrandom::getrandom(&mut nonce);
             new_cfg.open_join_epoch_nonce = Some(nonce);
+        }
+        OpenJoinGovernanceAction::GrandfatherAndSetPow {
+            min_identity_pow_bits,
+        } => {
+            if let Some(bits) = min_identity_pow_bits {
+                new_cfg.min_identity_pow_bits =
+                    bits.min(fora_core::board_state::identity_proof::MAX_IDENTITY_POW_BITS);
+            }
         }
     }
 
@@ -503,4 +519,504 @@ pub async fn promote_open_join_member(
         crate::components::app::member_contract::record_member(owner_vk, entry).await?;
     }
     Ok(())
+}
+
+/// True when `member` is a self-signed open-join membership record (not
+/// owner/member-invited and not token-joined).
+pub fn is_self_open_join_member(member: &AuthorizedMember) -> bool {
+    member.member.invited_by == member.member.id()
+        && member.member.join_proof.is_none()
+        && member.member.open_join.is_some()
+}
+
+/// Choose the strongest / most-valid `AuthorizedMember` record among local,
+/// inline, and shard candidates for a single `MemberId` under `cfg`.
+///
+/// Precedence:
+/// 1. Any promoted / invited / token-joined full member beats self-open-join.
+/// 2. Among self-open-join records, one that passes `verify_open_join_admission`
+///    against the board's current `cfg` (+ optional `grandfathered_proof`) beats
+///    stale records (e.g. an upgraded 18-bit record beats a stale 16-bit record).
+/// 3. Tie-breakers: valid GhostKey > higher effective PoW bits > newer `joined_at`.
+pub fn pick_best_member_record(
+    owner_vk: KeySetId,
+    cfg: &fora_core::board_state::configuration::Configuration,
+    grandfathered_proof: Option<&fora_core::board_state::identity_proof::OpenJoinMerkleProofV1>,
+    candidates: impl IntoIterator<Item = AuthorizedMember>,
+) -> Option<AuthorizedMember> {
+    let score = |m: &AuthorizedMember| -> (u8, bool, u8, i64) {
+        if !is_self_open_join_member(m) {
+            return (2, true, u8::MAX, i64::MAX);
+        }
+        let Some(oj) = &m.member.open_join else {
+            return (0, false, 0, 0);
+        };
+        let member_id = m.member.id();
+        let valid_now = oj
+            .verify_open_join_admission(&owner_vk, &member_id, cfg, grandfathered_proof)
+            .is_ok();
+        let tier = if valid_now { 1 } else { 0 };
+        let has_gk = oj.ghostkey_fingerprint_if_valid().is_some();
+        let native_bits = oj
+            .pow
+            .as_ref()
+            .map(|p| fora_core::board_state::identity_proof::identity_pow_bits(&member_id, p.nonce))
+            .unwrap_or(0);
+        let viso_bits = oj
+            .viso
+            .as_ref()
+            .and_then(|v| v.verify(&member_id).ok().flatten())
+            .unwrap_or(0);
+        let eff_bits = native_bits.max(viso_bits);
+        (tier, has_gk, eff_bits, oj.joined_at)
+    };
+    candidates.into_iter().max_by_key(score)
+}
+
+fn shard_entry_tie(
+    e: &fora_core::board_state::member_shards::MemberShardEntryV1,
+) -> (u8, [u8; 32], [u8; 32]) {
+    let priority = if e.is_self_open_join() { 1u8 } else { 0u8 };
+    let sig = fora_core::crypto::sig_tie_hash(&e.member.signature);
+    let mut bytes = Vec::new();
+    let _ = ciborium::ser::into_writer(e, &mut bytes);
+    (priority, sig, *blake3::hash(&bytes).as_bytes())
+}
+
+/// Sign an upgraded open-join `AuthorizedMember` with the member's existing
+/// `self_sk`, nudging `joined_at` by +1ms if needed so its `member_shard`
+/// `entry_tie` strictly beats any stale self-open-join entry already in the
+/// shard (guaranteeing deterministic replacement without contract changes).
+fn sign_upgraded_open_join_member(
+    board: &crate::board_data::BoardData,
+    mut credential: fora_core::board_state::identity_proof::OpenJoinCredentialV1,
+) -> AuthorizedMember {
+    let member_vk = board.self_sk.verifying_key();
+    let member_id = MemberId::from(&member_vk);
+    let owner_id = MemberId::from(&board.owner_vk);
+    let existing_shard_tie = crate::components::app::member_contract::cached_member_entry(
+        board.owner_vk,
+        member_id,
+    )
+    .filter(|e| e.is_self_open_join())
+    .map(|e| shard_entry_tie(&e));
+
+    let mut chosen = AuthorizedMember::new(
+        Member {
+            owner_member_id: owner_id,
+            invited_by: member_id,
+            member_vk: member_vk.clone(),
+            join_proof: None,
+            open_join: Some(credential.clone()),
+        },
+        &board.self_sk,
+    );
+
+    if let Some(old_tie) = existing_shard_tie {
+        for attempt in 0..64i64 {
+            if attempt > 0 {
+                credential.joined_at = credential.joined_at.saturating_add(1);
+                chosen = AuthorizedMember::new(
+                    Member {
+                        owner_member_id: owner_id,
+                        invited_by: member_id,
+                        member_vk: member_vk.clone(),
+                        join_proof: None,
+                        open_join: Some(credential.clone()),
+                    },
+                    &board.self_sk,
+                );
+            }
+            let candidate_entry = crate::components::app::member_contract::build_member_shard_entry(
+                board,
+                chosen.clone(),
+            );
+            if shard_entry_tie(&candidate_entry) < old_tie {
+                break;
+            }
+        }
+    }
+    chosen
+}
+
+/// Ensure the active user's self-signed open-join membership record on
+/// `owner_vk` meets the board's current `Configuration` (e.g. if the owner
+/// raised `min_identity_pow_bits` from 16 to 18 after the user joined).
+///
+/// If the existing record fails `verify_open_join_admission`, this seamlessly:
+/// 1. Adopts any promoted full-member record from shards/board if available.
+/// 2. Reuses any qualifying GhostKey / Viso / stronger Identity PoW already on
+///    the user's `IdentityProfile`.
+/// 3. Automatically mines the required native (or epoch-bound) Identity PoW
+///    without changing keys (`MemberId` stays identical), saves it to the
+///    profile, re-signs `board.self_authorized_member`, persists locally, and
+///    publishes the upgraded entry to `member_contract`.
+pub async fn ensure_self_open_join_meets_policy<F>(
+    owner_vk: KeySetId,
+    cancel: std::rc::Rc<std::cell::Cell<bool>>,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(crate::util::pow_miner::PowProgress),
+{
+    let (board, matched_profile) = {
+        let boards = BOARDS.peek();
+        let Some(board) = boards.map.get(&owner_vk).cloned() else {
+            return Ok(());
+        };
+        if board.spectator || board.is_current_owner() {
+            return Ok(());
+        }
+        let self_id = board.self_sk.member_id();
+        let profile = board
+            .profile_id
+            .as_ref()
+            .and_then(|pid| boards.profiles.iter().find(|p| p.id == *pid))
+            .or_else(|| {
+                boards
+                    .profiles
+                    .iter()
+                    .find(|p| p.signing_key.member_id() == self_id)
+            })
+            .cloned();
+        (board, profile)
+    };
+
+    let self_id = board.self_sk.member_id();
+    let cfg = &board.board_state.configuration.configuration;
+    if cfg.privacy_mode != PrivacyMode::Public {
+        return Ok(());
+    }
+
+    let gf_proof =
+        crate::components::app::member_contract::grandfathered_proof_for(owner_vk, self_id);
+
+    // Collect all known records for self_id (inline, shard, local self_authorized_member).
+    let mut candidates = Vec::new();
+    if let Some(m) = board
+        .board_state
+        .members
+        .members
+        .iter()
+        .find(|m| m.member.id() == self_id)
+    {
+        candidates.push(m.clone());
+    }
+    if let Some(entry) =
+        crate::components::app::member_contract::cached_member_entry(owner_vk, self_id)
+    {
+        candidates.push(entry.member);
+    }
+    if let Some(m) = board
+        .self_authorized_member
+        .as_ref()
+        .filter(|m| m.member.id() == self_id)
+    {
+        candidates.push(m.clone());
+    }
+
+    let Some(best) = pick_best_member_record(owner_vk, cfg, gf_proof.as_ref(), candidates) else {
+        return Ok(());
+    };
+
+    // Promoted / invited / token-joined full members are never subject to open-join tightening.
+    if !is_self_open_join_member(&best) {
+        if board
+            .self_authorized_member
+            .as_ref()
+            .is_none_or(is_self_open_join_member)
+        {
+            BOARDS.with_mut(|boards| {
+                if let Some(b) = boards.map.get_mut(&owner_vk) {
+                    b.self_authorized_member = Some(best);
+                }
+            });
+        }
+        return Ok(());
+    }
+
+    // Already passes current board admission (or valid grandfathered Merkle proof)!
+    if let Some(oj) = &best.member.open_join {
+        if oj
+            .verify_open_join_admission(&owner_vk, &self_id, cfg, gf_proof.as_ref())
+            .is_ok()
+        {
+            if board.self_authorized_member.as_ref() != Some(&best) {
+                BOARDS.with_mut(|boards| {
+                    if let Some(b) = boards.map.get_mut(&owner_vk) {
+                        b.self_authorized_member = Some(best);
+                    }
+                });
+            }
+            return Ok(());
+        }
+    }
+
+    // Open-join was disabled completely and this member was not grandfathered or promoted.
+    if !cfg.open_join_enabled {
+        return Err(crate::i18n::t(
+            "Open join has been closed on this forum. Ask the forum owner or a member for an invite link or promotion to continue posting.",
+        ));
+    }
+
+    // Build an upgraded credential keeping the exact same self_sk (MemberId) and
+    // preserving the strongest PoW / GhostKey / Viso proofs from both the profile
+    // and the existing membership record.
+    let now = system_time_ms(get_current_system_time());
+    let existing_oj = best.member.open_join.clone();
+    let mut credential = if let Some(ref prof) = matched_profile {
+        prof.build_open_join_credential(
+            prof.ghostkey_proof.is_some(),
+            prof.viso_proof.is_some(),
+            now,
+        )
+    } else {
+        fora_core::board_state::identity_proof::OpenJoinCredentialV1 {
+            pow: existing_oj.as_ref().and_then(|o| o.pow.clone()),
+            viso: existing_oj.as_ref().and_then(|o| o.viso.clone()),
+            ghostkey: existing_oj.as_ref().and_then(|o| o.ghostkey.clone()),
+            joined_at: now,
+            open_join_epoch: 0,
+            open_join_epoch_nonce: None,
+            epoch_pow_nonce: None,
+        }
+    };
+    // Preserve any GhostKey / Viso / higher PoW already attached to the existing member record.
+    if let Some(ref old) = existing_oj {
+        if credential.ghostkey.is_none() && old.ghostkey.is_some() {
+            credential.ghostkey = old.ghostkey.clone();
+        }
+        if credential.viso.is_none() && old.viso.is_some() {
+            credential.viso = old.viso.clone();
+        }
+        let old_bits = old
+            .pow
+            .as_ref()
+            .map(|p| fora_core::board_state::identity_proof::identity_pow_bits(&self_id, p.nonce))
+            .unwrap_or(0);
+        let cur_bits = credential
+            .pow
+            .as_ref()
+            .map(|p| fora_core::board_state::identity_proof::identity_pow_bits(&self_id, p.nonce))
+            .unwrap_or(0);
+        if old_bits > cur_bits {
+            credential.pow = old.pow.clone();
+        }
+    }
+
+    let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+    let has_valid_gk = credential
+        .ghostkey
+        .as_ref()
+        .is_some_and(|gk| gk.verify(&self_id).is_ok_and(|v| v.amount_usd >= min_usd));
+    let gk_bypass_ok =
+        cfg.ghostkey_bypass_min_usd.is_some_and(|u| u >= 1) && has_valid_gk;
+
+    if cfg.ghostkey_only_join && !has_valid_gk {
+        return Err(crate::i18n::tf(
+            "This forum now requires a GhostKey certificate >= ${usd}. Link a GhostKey in Device & Identities to continue posting.",
+            &[("usd", &min_usd.to_string())],
+        ));
+    }
+
+    let mut mined_new_native_pow: Option<fora_core::board_state::identity_proof::IdentityPowV1> =
+        None;
+
+    if cfg.open_join_epoch > 0 {
+        let epoch_nonce = cfg
+            .open_join_epoch_nonce
+            .ok_or_else(|| "Forum open-join epoch is missing its signed nonce.".to_string())?;
+        credential.open_join_epoch = cfg.open_join_epoch;
+        credential.open_join_epoch_nonce = Some(epoch_nonce);
+        if cfg.min_identity_pow_bits > 0 && !cfg.ghostkey_only_join && !gk_bypass_ok {
+            let mut cursor = 0u64;
+            let found_nonce = loop {
+                if cancel.get() {
+                    return Err("Cancelled.".to_string());
+                }
+                if let Some((found, _)) =
+                    fora_core::board_state::identity_proof::grind_open_join_epoch_pow_chunk(
+                        &owner_vk,
+                        &self_id,
+                        cfg.open_join_epoch,
+                        &epoch_nonce,
+                        cfg.min_identity_pow_bits,
+                        cursor,
+                        16_384,
+                    )
+                {
+                    break found;
+                }
+                cursor = cursor.wrapping_add(16_384);
+                on_progress(crate::util::pow_miner::PowProgress {
+                    hashes_done: cursor,
+                    target_bits: cfg.min_identity_pow_bits,
+                });
+                crate::util::sleep(std::time::Duration::from_millis(0)).await;
+            };
+            credential.epoch_pow_nonce = Some(found_nonce);
+        }
+    } else if cfg.min_identity_pow_bits > 0 && !cfg.ghostkey_only_join && !gk_bypass_ok {
+        let native_bits = credential
+            .pow
+            .as_ref()
+            .map(|p| fora_core::board_state::identity_proof::identity_pow_bits(&self_id, p.nonce))
+            .unwrap_or(0);
+        let viso_bits = credential
+            .viso
+            .as_ref()
+            .and_then(|v| v.verify(&self_id).ok().flatten())
+            .unwrap_or(0);
+        if native_bits.max(viso_bits) < cfg.min_identity_pow_bits {
+            let (pow, _bits) = crate::util::pow_miner::mine_identity_pow(
+                self_id,
+                cfg.min_identity_pow_bits,
+                cancel,
+                on_progress,
+            )
+            .await?;
+            credential.pow = Some(pow.clone());
+            mined_new_native_pow = Some(pow);
+        }
+    }
+
+    credential.verify_open_join_admission(&owner_vk, &self_id, cfg, None)?;
+
+    let upgraded = sign_upgraded_open_join_member(&board, credential);
+
+    BOARDS.with_mut(|boards| {
+        if let Some(ref new_pow) = mined_new_native_pow {
+            if let Some(p) = boards
+                .profiles
+                .iter_mut()
+                .find(|p| p.signing_key.member_id() == self_id)
+            {
+                p.identity_pow = Some(new_pow.clone());
+            }
+        }
+        if let Some(b) = boards.map.get_mut(&owner_vk) {
+            b.self_authorized_member = Some(upgraded.clone());
+            if let Some(slot) = b
+                .board_state
+                .members
+                .members
+                .iter_mut()
+                .find(|m| m.member.id() == self_id && is_self_open_join_member(m))
+            {
+                *slot = upgraded.clone();
+            }
+        }
+    });
+
+    let _ = save_boards_and_wait().await;
+    let shard_entry = BOARDS.peek().map.get(&owner_vk).map(|b| {
+        crate::components::app::member_contract::build_member_shard_entry(b, upgraded)
+    });
+    if let Some(entry) = shard_entry {
+        crate::util::safe_spawn_local(async move {
+            let _ = crate::components::app::member_contract::record_member(owner_vk, entry).await;
+        });
+    }
+    crate::components::app::toasts::show(crate::i18n::t(
+        "Forum membership proof upgraded to match current anti-spam settings.",
+    ));
+    Ok(())
+}
+
+/// Re-sign `self_authorized_member` on every joined public open-join forum
+/// backed by `profile_id` after the user manually raises their Identity PoW or
+/// links a GhostKey in Device & Identities.
+pub async fn refresh_open_join_memberships_for_profile(profile_id: &str) {
+    let targets: Vec<KeySetId> = {
+        let boards = BOARDS.peek();
+        let Some(prof) = boards.profiles.iter().find(|p| p.id == profile_id) else {
+            return;
+        };
+        let member_id = prof.signing_key.member_id();
+        boards
+            .map
+            .iter()
+            .filter_map(|(owner_vk, b)| {
+                if b.spectator || b.is_current_owner() || b.self_sk.member_id() != member_id {
+                    return None;
+                }
+                if b.board_state.configuration.configuration.privacy_mode != PrivacyMode::Public {
+                    return None;
+                }
+                let is_oj = b
+                    .self_authorized_member
+                    .as_ref()
+                    .is_some_and(is_self_open_join_member);
+                is_oj.then_some(*owner_vk)
+            })
+            .collect()
+    };
+
+    if targets.is_empty() {
+        return;
+    }
+
+    let mut updated_any = false;
+    let mut shard_pushes = Vec::new();
+    let now = system_time_ms(get_current_system_time());
+
+    for owner_vk in targets {
+        let snap = {
+            let boards = BOARDS.peek();
+            let prof = boards.profiles.iter().find(|p| p.id == profile_id).cloned();
+            let b = boards.map.get(&owner_vk).cloned();
+            match (prof, b) {
+                (Some(p), Some(b)) => (p, b),
+                _ => continue,
+            }
+        };
+        let (prof, board) = snap;
+        let cfg = &board.board_state.configuration.configuration;
+        if !cfg.open_join_enabled || cfg.open_join_epoch > 0 {
+            continue;
+        }
+        let self_id = board.self_sk.member_id();
+        let cred = prof.build_open_join_credential(
+            prof.ghostkey_proof.is_some(),
+            prof.viso_proof.is_some(),
+            now,
+        );
+        if cred
+            .verify_open_join_admission(&owner_vk, &self_id, cfg, None)
+            .is_err()
+        {
+            continue;
+        }
+        let upgraded = sign_upgraded_open_join_member(&board, cred);
+        let entry = crate::components::app::member_contract::build_member_shard_entry(
+            &board,
+            upgraded.clone(),
+        );
+        BOARDS.with_mut(|boards| {
+            if let Some(b) = boards.map.get_mut(&owner_vk) {
+                b.self_authorized_member = Some(upgraded.clone());
+                if let Some(slot) = b
+                    .board_state
+                    .members
+                    .members
+                    .iter_mut()
+                    .find(|m| m.member.id() == self_id && is_self_open_join_member(m))
+                {
+                    *slot = upgraded;
+                }
+            }
+        });
+        shard_pushes.push((owner_vk, entry));
+        updated_any = true;
+    }
+
+    if updated_any {
+        let _ = save_boards_and_wait().await;
+        for (owner_vk, entry) in shard_pushes {
+            crate::util::safe_spawn_local(async move {
+                let _ =
+                    crate::components::app::member_contract::record_member(owner_vk, entry).await;
+            });
+        }
+    }
 }
