@@ -41,3 +41,13 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
 Use the workspace skills in `.agents/skills/` when performing these workflows:
 - `fora-ui-deploy`: Check, test, rebuild CSS, deploy UI-only updates without touching WASM contracts, and verify live version.
 - `fora-new-contract`: Add a new isolated Freenet contract crate with reproducible `wasm-tool` builds and lazy UI asset loading.
+
+## 6. Hive Mirror Sync (Freenet Git Remote)
+
+- The repository maintains a secondary Freenet Git remote named `hive` (`hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora`) powered by `git-remote-hive.exe` in `C:\Users\hostf\AppData\Local\Programs\hive` using this machine's paired device key (`C:\Users\hostf\AppData\Roaming\hive\device.key`).
+- **Automatic post-GitHub mirror (non-blocking):** After every `git push origin trunk`, immediately mirror to Hive:
+  ```powershell
+  $env:PATH = "C:\Users\hostf\AppData\Local\Programs\hive;$env:PATH"; git push hive trunk
+  ```
+  If the local Freenet node is offline or Hive push fails transiently, report a clear warning without blocking or reverting the GitHub push.
+- **Never commit or expose any Hive identity private key** in scripts, environment variables, or CI workflows.

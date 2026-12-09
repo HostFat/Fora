@@ -2268,5 +2268,8 @@
   "Snapshot will be recorded after viewing the forum home.": "Snapshot will be recorded after viewing the forum home.",
   "Local Time Machine anti-destruction protection: automatically stores healthy IndexedDB forum snapshots and freezes the last healthy state if sudden mass deletion occurs, with 1-Click Fork (public forums) and healthy snapshot export.": "Local Time Machine anti-destruction protection: automatically stores healthy IndexedDB forum snapshots and freezes the last healthy state if sudden mass deletion occurs, with 1-Click Fork (public forums) and healthy snapshot export.",
   "Clearer user-chosen moderation button ('Mod Filters · Off / N') so community-chosen moderators & teams are immediately distinct from official forum staff.": "Clearer user-chosen moderation button ('Mod Filters · Off / N') so community-chosen moderators & teams are immediately distinct from official forum staff.",
-  "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks."
+  "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.",
+  "Hive (Freenet)": "Hive (Freenet)",
+  "Hive clone:": "Hive clone:",
+  "Hive clone command copied.": "Hive clone command copied."
 }

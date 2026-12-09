@@ -2268,5 +2268,8 @@
   "Snapshot will be recorded after viewing the forum home.": "浏览论坛主页后将自动记录快照。",
   "Local Time Machine anti-destruction protection: automatically stores healthy IndexedDB forum snapshots and freezes the last healthy state if sudden mass deletion occurs, with 1-Click Fork (public forums) and healthy snapshot export.": "本地时光机防破坏保护：自动在 IndexedDB 中保存健康快照，发生突发性大规模删除时冻结最后健康状态，支持一键分叉和快照导出。",
   "Clearer user-chosen moderation button ('Mod Filters · Off / N') so community-chosen moderators & teams are immediately distinct from official forum staff.": "更清晰的用户自选版主按钮（“版主筛选 · 关闭 / N”），一眼区分社区自选版主与官方管理员。",
-  "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "更快的 Freenet 加载与更轻量的容器：核心/扩展合约容器拆分（各约 750 KB）以及 5 个并发加载的 UI WASM 分块。"
+  "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "更快的 Freenet 加载与更轻量的容器：核心/扩展合约容器拆分（各约 750 KB）以及 5 个并发加载的 UI WASM 分块。",
+  "Hive (Freenet)": "Hive (Freenet)",
+  "Hive clone:": "Hive 克隆：",
+  "Hive clone command copied.": "已复制 Hive 克隆命令。"
 }

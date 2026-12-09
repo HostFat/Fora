@@ -231,33 +231,79 @@ pub fn AboutModal() -> Element {
                             }
                         }
                     }
-                    div { class: "text-xs space-y-1",
-                        p {
-                            {t("Source code:")} " "
-                            a {
-                                href: "https://github.com/HostFat/Fora",
-                                target: "_blank",
-                                rel: "noopener noreferrer",
-                                class: "text-accent hover:underline break-all",
-                                "github.com/HostFat/Fora"
+                    {
+                        let hive_href = {
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                let path = web_sys::window()
+                                    .and_then(|w| w.location().pathname().ok())
+                                    .unwrap_or_default();
+                                if path.starts_with("/v1/contract/web/") || path.starts_with("/v2/contract/web/") {
+                                    "/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora"
+                                } else {
+                                    "https://freenet.org/open/#AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora"
+                                }
                             }
-                        }
-                        p {
-                            {t("Maintainer & contact:")} " "
-                            a {
-                                href: "https://github.com/HostFat",
-                                target: "_blank",
-                                rel: "noopener noreferrer",
-                                class: "text-accent hover:underline",
-                                "@HostFat"
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                "https://freenet.org/open/#AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora"
                             }
-                            " · "
-                            a {
-                                href: "https://github.com/HostFat/Fora/issues",
-                                target: "_blank",
-                                rel: "noopener noreferrer",
-                                class: "text-accent hover:underline",
-                                {t("Report an issue")}
+                        };
+                        rsx! {
+                            div { class: "text-xs space-y-1.5",
+                                p {
+                                    {t("Source code:")} " "
+                                    a {
+                                        href: "https://github.com/HostFat/Fora",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline break-all",
+                                        "github.com/HostFat/Fora"
+                                    }
+                                    " · "
+                                    a {
+                                        href: "{hive_href}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline break-all",
+                                        {t("Hive (Freenet)")}
+                                    }
+                                }
+                                div { class: "flex items-center gap-1.5 flex-wrap text-text-muted",
+                                    span { {t("Hive clone:")} }
+                                    code { class: "font-mono text-[11px] bg-surface px-1.5 py-0.5 rounded border border-border break-all text-text",
+                                        "hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-[11px] text-text transition-colors",
+                                        onclick: move |_| {
+                                            crate::util::copy_to_clipboard(
+                                                "git clone hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/fora",
+                                            );
+                                            crate::components::app::toasts::show(t("Hive clone command copied."));
+                                        },
+                                        {t("Copy")}
+                                    }
+                                }
+                                p {
+                                    {t("Maintainer & contact:")} " "
+                                    a {
+                                        href: "https://github.com/HostFat",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline",
+                                        "@HostFat"
+                                    }
+                                    " · "
+                                    a {
+                                        href: "https://github.com/HostFat/Fora/issues",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline",
+                                        {t("Report an issue")}
+                                    }
+                                }
                             }
                         }
                     }
