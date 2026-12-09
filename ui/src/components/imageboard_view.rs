@@ -24,7 +24,8 @@ use crate::components::app::imageboard_contract::{
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
 };
-use crate::components::app::{AppFooter, Route, READING_WIDTH};
+use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
+use crate::components::app::{AppFooter, Route, READING_WIDTH, SYNC_STATUS, WEB_API};
 use crate::components::file_attachments::format_file_size;
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
@@ -447,9 +448,14 @@ pub fn ImageboardsBetaView() -> Element {
     let mut alias_draft = use_signal(String::new);
 
     use_effect(move || {
-        spawn(async {
-            fetch_beta_directory().await;
-        });
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            spawn(async {
+                fetch_beta_directory().await;
+            });
+        }
     });
 
     let width_class = READING_WIDTH.read().container_class();
@@ -1067,11 +1073,16 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
 
     let board_bytes = parse_32_b58(&board_id);
     use_effect(move || {
-        if let Some(inst) = board_bytes {
-            spawn(async move {
-                fetch_beta_directory().await;
-                let _ = get_ib_contract(inst, true).await;
-            });
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            if let Some(inst) = board_bytes {
+                spawn(async move {
+                    fetch_beta_directory().await;
+                    let _ = get_ib_contract(inst, true).await;
+                });
+            }
         }
     });
 
@@ -1765,21 +1776,26 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let thread_bytes = parse_32_b58(&thread_id);
 
     use_effect(move || {
-        if let (Some(b_inst), Some(tid)) = (board_bytes, thread_bytes) {
-            let b_b58 = bs58::encode(b_inst).into_string();
-            spawn(async move {
-                let _ = get_ib_contract(b_inst, true).await;
-                if let Some(rec) = IB_PREFS.peek().known_boards.get(&b_b58).cloned() {
-                    let t_params = ImageboardParamsV1::Thread {
-                        protocol_version: PROTOCOL_VERSION,
-                        board_instance: b_inst,
-                        owner_founding: rec.owner_founding,
-                        thread_id: tid,
-                    };
-                    let t_inst = ib_instance_bytes(&t_params);
-                    let _ = get_ib_contract(t_inst, true).await;
-                }
-            });
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            if let (Some(b_inst), Some(tid)) = (board_bytes, thread_bytes) {
+                let b_b58 = bs58::encode(b_inst).into_string();
+                spawn(async move {
+                    let _ = get_ib_contract(b_inst, true).await;
+                    if let Some(rec) = IB_PREFS.peek().known_boards.get(&b_b58).cloned() {
+                        let t_params = ImageboardParamsV1::Thread {
+                            protocol_version: PROTOCOL_VERSION,
+                            board_instance: b_inst,
+                            owner_founding: rec.owner_founding,
+                            thread_id: tid,
+                        };
+                        let t_inst = ib_instance_bytes(&t_params);
+                        let _ = get_ib_contract(t_inst, true).await;
+                    }
+                });
+            }
         }
     });
 

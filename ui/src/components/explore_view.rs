@@ -10,11 +10,13 @@
 use fora_core::sort::CompactSort;
 use crate::components::app::{
     directory_contract::{
-        self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
+        self, DIRECTORY_LAST_FETCH_MS, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
     },
+    freenet_api::freenet_synchronizer::SynchronizerStatus,
     hide_directory_board, parse_board_id_for_blacklist, set_directory_filter_prefs,
     unhide_directory_board, BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT,
     DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL,
+    SYNC_STATUS, WEB_API,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
@@ -509,9 +511,14 @@ pub fn ExploreView() -> Element {
     let mut blacklist_error = use_signal(|| None::<String>);
 
     use_effect(move || {
-        spawn(async {
-            let _ = directory_contract::load_directory(false).await;
-        });
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            spawn(async {
+                let _ = directory_contract::load_directory(false).await;
+            });
+        }
     });
 
     // Memoize the expensive cryptographic evaluation (BLAKE3 PoW + Ed25519
@@ -596,6 +603,9 @@ pub fn ExploreView() -> Element {
     let weighted_ranking = filter_prefs.weighted_ranking;
     let synced = *DIRECTORY_SYNCED.read();
     let loading = *DIRECTORY_LOADING.read();
+    let last_fetch_ms = *DIRECTORY_LAST_FETCH_MS.read();
+    let api_ready = cfg!(feature = "no-sync")
+        || (*SYNC_STATUS.read() == SynchronizerStatus::Connected && WEB_API.read().is_some());
 
     let snapshot_guard = evaluated_snapshot.read();
     let (
@@ -932,7 +942,7 @@ pub fn ExploreView() -> Element {
                     }
 
                     // Empty / loading states
-                    if !synced && loading && total_raw == 0 {
+                    if !synced && (loading || !api_ready || last_fetch_ms == 0) && total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center text-sm text-text-muted",
                             {t("Loading public forums from Freenet…")}
                         }
