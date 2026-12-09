@@ -1477,6 +1477,46 @@ pub fn MembersView() -> Element {
                                                         }
                                                     }
                                                     if selectable {
+                                                        {
+                                                            let fol_bid = fav_bid.clone();
+                                                            let fol_mid = member_id.to_string();
+                                                            let fol_id = crate::components::bookmarks_modal::follow_author_key(&fol_bid, &fol_mid);
+                                                            let fol_active = crate::components::bookmarks_modal::is_followed(&fol_id);
+                                                            let fol_name = roles_nick.clone();
+                                                            let fol_board_name = crate::components::app::CURRENT_BOARD
+                                                                .peek()
+                                                                .owner_key
+                                                                .and_then(|ok| crate::components::app::BOARDS.peek().map.get(&ok).map(|b| b.display_name()))
+                                                                .unwrap_or_else(|| t("Forum"));
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                                    onclick: move |_| {
+                                                                        open_row_menu.set(None);
+                                                                        let added = crate::components::bookmarks_modal::toggle_follow(
+                                                                            crate::components::bookmarks_modal::SavedFollowV1 {
+                                                                                id: fol_id.clone(),
+                                                                                kind: crate::components::bookmarks_modal::FollowKindV1::Author,
+                                                                                target: fol_mid.clone(),
+                                                                                board_id: Some(fol_bid.clone()),
+                                                                                board_name: fol_board_name.clone(),
+                                                                                label: fol_name.clone(),
+                                                                                saved_at_ms: 0,
+                                                                                updated_at_ms: 0,
+                                                                            },
+                                                                        );
+                                                                        crate::components::app::toasts::show(if added {
+                                                                            tf("Following {author}.", &[("author", &fol_name)])
+                                                                        } else {
+                                                                            tf("Unfollowed {author}.", &[("author", &fol_name)])
+                                                                        });
+                                                                    },
+                                                                    Ld { icon: dioxus_free_icons::icons::ld_icons::LdBell, size: 15, class: if fol_active { "text-accent" } else { "text-text-muted" } }
+                                                                    span { {if fol_active { t("Unfollow") } else { t("Follow") }} }
+                                                                }
+                                                            }
+                                                        }
                                                         button {
                                                             r#type: "button",
                                                             class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",

@@ -299,6 +299,10 @@ pub fn count_for(owner: KeySetId) -> usize {
         .unwrap_or(0)
 }
 
+pub fn count_all() -> usize {
+    SEARCH_INDEX.read().values().map(HashMap::len).sum()
+}
+
 pub fn clear_memory() {
     SEARCH_INDEX.write().clear();
 }

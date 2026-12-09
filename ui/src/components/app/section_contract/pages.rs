@@ -38,7 +38,9 @@ pub(super) fn resolve_section_page_signer(
             }),
         ));
     }
-    Err("only the board owner or an active admin can add or seal a section page".to_string())
+    Err(crate::i18n::t(
+        "This section page is full. Waiting for the forum owner or an admin to open the next page automatically.",
+    ))
 }
 
 fn populate_ownership_on_delta(
@@ -434,6 +436,73 @@ pub async fn active_page(owner: KeySetId, section: SectionId) -> Result<u32, Str
         }
     }
     create_section_page(owner, section).await
+}
+
+static AUTO_PAGE_IN_FLIGHT: std::sync::LazyLock<
+    std::sync::Mutex<HashSet<(KeySetId, SectionId, u32)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+/// Automatically pre-create the next section page in the background when the
+/// active tail page reaches 75% capacity (e.g. 60/80 topics) and the current
+/// user is the forum owner or an active admin, so normal members never hit a
+/// full section page.
+pub fn maybe_precreate_next_section_page(owner: KeySetId, section: SectionId) {
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = (owner, section);
+        return;
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let can_manage = crate::components::app::BOARDS
+            .peek()
+            .map
+            .get(&owner)
+            .is_some_and(|b| !b.spectator && (b.is_active_owner() || b.is_active_admin()));
+        if !can_manage {
+            return;
+        }
+        let pages = pages_for_peek(owner, section);
+        let Some(&last_page) = pages.last() else {
+            return;
+        };
+        let limit =
+            page_size_for_peek(owner, section).unwrap_or_else(current_topic_page_size) as usize;
+        let threshold = ((limit * 3) / 4).max(1);
+        let tail_key = section_page_key(owner, section, last_page);
+        let should_precreate = SECTION_BOARDS
+            .peek()
+            .get(tail_key.id())
+            .is_some_and(|b| {
+                b.synced && b.is_initialized() && !b.is_sealed() && b.entry_count() >= threshold
+            });
+        if !should_precreate {
+            return;
+        }
+        let guard_key = (owner, section, last_page);
+        if let Ok(mut in_flight) = AUTO_PAGE_IN_FLIGHT.lock() {
+            if !in_flight.insert(guard_key) {
+                return;
+            }
+        }
+        dioxus::logger::tracing::info!(
+            "Auto-creating next section page for section {} (page {} reached >=75% of {} topics)",
+            section,
+            last_page,
+            limit
+        );
+        crate::util::safe_spawn_local(async move {
+            if let Err(err) = create_section_page(owner, section).await {
+                dioxus::logger::tracing::warn!(
+                    "Background auto section page creation failed for {}: {err}",
+                    section
+                );
+                if let Ok(mut in_flight) = AUTO_PAGE_IN_FLIGHT.lock() {
+                    in_flight.remove(&guard_key);
+                }
+            }
+        });
+    }
 }
 
 /// Fetch and subscribe to the section manifest (page 0). Safe to call on every

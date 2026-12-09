@@ -321,6 +321,7 @@ pub fn resubscribe_active_topics() {
         }
         crate::util::safe_spawn_local(async move {
             retry_pending_topic_deltas().await;
+            crate::components::app::outbox::retry_due_outbox(true).await;
             for contract_id in ids {
                 let still_unsynced = TOPIC_CACHE
                     .peek()
@@ -2743,6 +2744,19 @@ async fn send_topic_delta_bytes(
 
     #[cfg(not(feature = "no-sync"))]
     {
+    if let Some((tid, part)) = TOPIC_CACHE
+        .peek()
+        .get(&contract_id)
+        .map(|c| (MessageId::from_bytes(c.params.topic_id), c.params.part))
+    {
+        crate::components::app::outbox::record_topic_sending(
+            owner,
+            tid,
+            part,
+            contract_id,
+            bytes.clone(),
+        );
+    }
     let retry_key = key;
     let retry_bytes = bytes.clone();
     match send_contract_request(ContractRequest::Update {
@@ -2938,6 +2952,7 @@ static RETRY_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Drop any queued topic deltas belonging to a board removed from this device.
 pub fn discard_pending_deltas_for_board(owner: KeySetId) {
+    crate::components::app::outbox::discard_for_board(owner);
     PENDING_TOPIC_DELTAS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -3009,6 +3024,7 @@ pub fn start_topic_outbox() {
         loop {
             crate::util::sleep(std::time::Duration::from_secs(20)).await;
             retry_pending_topic_deltas().await;
+            crate::components::app::outbox::retry_due_outbox(false).await;
         }
     });
 }
@@ -3310,6 +3326,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);
+            crate::components::app::outbox::mark_confirmed(*key.id());
             if let Err(err) = send_contract_request(ContractRequest::Subscribe {
                 key: *key.id(),
                 summary: None,
@@ -3324,6 +3341,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::UpdateResponse { key, .. } => {
             mark_synced(&key);
+            crate::components::app::outbox::mark_confirmed(*key.id());
         }
         ContractResponse::UpdateNotification { key, update } => {
             if is_known_topic(key.id()) && !apply_topic_update_notification(key.id(), update) {
@@ -3419,6 +3437,7 @@ pub fn handle_contract_error(err_str: &str) -> bool {
     }
     if !synced {
         let short = err_str.chars().take(240).collect::<String>();
+        crate::components::app::outbox::mark_failed(contract_id, short.clone());
         crate::components::app::toasts::show_error(crate::i18n::tf(
             "Topic update rejected by node: {error}",
             &[("error", &short)],

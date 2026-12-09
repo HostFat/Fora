@@ -18,6 +18,8 @@ fn TopicSearchView() -> Element {
     let navigator = navigator();
     let mut query = use_signal(String::new);
     let mut author = use_signal(String::new);
+    let mut tag_filter = use_signal(String::new);
+    let mut global_scope = use_signal(|| false);
     let mut section_index = use_signal(|| 0usize);
     let mut from_date = use_signal(String::new);
     let mut to_date = use_signal(String::new);
@@ -33,10 +35,13 @@ fn TopicSearchView() -> Element {
         if *last_board.peek() != current {
             last_board.set(current);
             section_index.set(0);
-            query.set(String::new());
-            author.set(String::new());
-            from_date.set(String::new());
-            to_date.set(String::new());
+            if !*global_scope.peek() {
+                query.set(String::new());
+                author.set(String::new());
+                tag_filter.set(String::new());
+                from_date.set(String::new());
+                to_date.set(String::new());
+            }
         }
     });
 
@@ -120,7 +125,12 @@ fn TopicSearchView() -> Element {
         return rsx! {};
     };
     let owner = board_data.owner_vk;
-    let archived_count = crate::components::app::search_index::count_for(owner);
+    let is_global = *global_scope.read();
+    let archived_count = if is_global {
+        crate::components::app::search_index::count_all()
+    } else {
+        crate::components::app::search_index::count_for(owner)
+    };
 
     let mut section_entries: Vec<_> = board_data
         .board_state
@@ -142,146 +152,217 @@ fn TopicSearchView() -> Element {
 
     let needle = query.read().trim().to_lowercase();
     let author_needle = author.read().trim().to_lowercase();
+    let tag_needle = tag_filter
+        .read()
+        .trim()
+        .trim_start_matches('#')
+        .to_lowercase();
     let selected_section = *section_index.read();
-    let section_target = selected_section
-        .checked_sub(1)
-        .and_then(|index| sections.get(index).map(|(id, _)| *id));
+    let section_target = if is_global {
+        None
+    } else {
+        selected_section
+            .checked_sub(1)
+            .and_then(|index| sections.get(index).map(|(id, _)| *id))
+    };
     let from = from_date.read().clone();
     let to = to_date.read().clone();
 
     let has_active_filter = !needle.is_empty()
         || !author_needle.is_empty()
+        || !tag_needle.is_empty()
         || section_target.is_some()
         || !from.is_empty()
         || !to.is_empty();
 
-    let mut hits: Vec<_> = if !has_active_filter {
+    struct SearchHit {
+        board_id: String,
+        board_name: String,
+        topic_id: fora_core::board_state::message::MessageId,
+        title: String,
+        preview: String,
+        author_name: String,
+        last_at: i64,
+        section_name: Option<String>,
+        tags: Vec<String>,
+    }
+
+    let search_boards: Vec<crate::board_data::BoardData> = if is_global {
+        BOARDS
+            .read()
+            .map
+            .values()
+            .map(|b| b.clone().with_merged_topics())
+            .collect()
+    } else {
+        vec![board_data.clone()]
+    };
+    let searched_forums_count = search_boards.len();
+
+    let mut hits: Vec<SearchHit> = if !has_active_filter {
         Vec::new()
     } else {
-        let mut seen_ids = std::collections::HashSet::new();
-        let mut combined: Vec<_> = board_data
-            .board_state
-            .topics
-            .entries
-            .iter()
-            .filter(|entry| {
-                !board_data.board_state.topics.is_hidden(&entry.entry.topic_id)
-                    && board_data
+        let mut combined: Vec<SearchHit> = Vec::new();
+        for sb in &search_boards {
+            let sb_owner = sb.owner_vk;
+            let sb_board_id = bs58::encode(sb_owner.as_bytes()).into_string();
+            let sb_board_name = sb.display_name();
+            let mut seen_ids = std::collections::HashSet::new();
+
+            for entry in sb.board_state.topics.entries.iter().filter(|entry| {
+                !sb.board_state.topics.is_hidden(&entry.entry.topic_id)
+                    && sb
                         .board_state
                         .topics
                         .merged_into(&entry.entry.topic_id)
                         .is_none()
-            })
-            .filter_map(|entry| {
+            }) {
                 let topic_id = entry.entry.topic_id;
                 seen_ids.insert(topic_id);
-                let (section, chain) = board_data.board_state.topics.section_of(&topic_id);
+                let (section, chain) = sb.board_state.topics.section_of(&topic_id);
                 if let Some(target_sec) = section_target {
                     if section != Some(target_sec) && !chain.contains(&target_sec) {
-                        return None;
+                        continue;
                     }
                 }
-                let title = topic_contract::read_text(&board_data, &entry.entry.title)
+                let title = topic_contract::read_text(sb, &entry.entry.title)
                     .unwrap_or_else(|| t("Untitled"));
-                let preview = topic_contract::read_text(&board_data, &entry.entry.preview)
+                let preview = topic_contract::read_text(sb, &entry.entry.preview)
                     .map(|raw| crate::util::mentions::readable_mentions(&raw))
                     .unwrap_or_default();
-                let author_name = board_data
+                let author_name = sb
                     .display_nickname(entry.entry.author)
                     .unwrap_or_else(|| entry.entry.author.to_string());
+                let meta = crate::components::app::topic_meta_contract::effective_topic_meta(
+                    sb,
+                    topic_id,
+                );
+                if !tag_needle.is_empty()
+                    && !meta
+                        .tags
+                        .iter()
+                        .any(|tg| tg.to_lowercase().contains(&tag_needle))
+                {
+                    continue;
+                }
                 if !needle.is_empty()
                     && !title.to_lowercase().contains(&needle)
                     && !preview.to_lowercase().contains(&needle)
+                    && !meta
+                        .tags
+                        .iter()
+                        .any(|tg| tg.to_lowercase().contains(&needle))
                 {
-                    return None;
+                    continue;
                 }
                 if !author_needle.is_empty()
                     && !author_name.to_lowercase().contains(&author_needle)
                     && !entry.entry.author.to_string().to_lowercase().contains(&author_needle)
                 {
-                    return None;
+                    continue;
                 }
-                let date = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(entry.entry.created_at)
-                    .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
-                    .unwrap_or_default();
+                let date =
+                    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(entry.entry.created_at)
+                        .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
                 if !from.is_empty() && date < from {
-                    return None;
+                    continue;
                 }
                 if !to.is_empty() && date > to {
-                    return None;
+                    continue;
                 }
-                let section_name = section.and_then(|id| {
-                    topic_contract::section_name(&board_data, &id)
-                });
-                let last_at = board_data
+                let section_name = section.and_then(|id| topic_contract::section_name(sb, &id));
+                let last_at = sb
                     .board_state
                     .topics
                     .activity_for(&topic_id)
                     .map(|activity| activity.activity.last_activity)
                     .unwrap_or(entry.entry.created_at);
-                Some((
+                combined.push(SearchHit {
+                    board_id: sb_board_id.clone(),
+                    board_name: sb_board_name.clone(),
                     topic_id,
                     title,
                     preview,
                     author_name,
                     last_at,
                     section_name,
-                    entry.entry.author,
-                ))
-            })
-            .collect();
-        // Also search persisted archive entries for evicted or previously
-        // indexed older section pages stored in the encrypted delegate.
-        for archived in crate::components::app::search_index::entries_for(owner) {
-            if archived.hidden || archived.merged || !seen_ids.insert(archived.topic_id) {
-                continue;
+                    tags: meta.tags,
+                });
             }
-            if section_target.is_some() && archived.section != section_target {
-                continue;
+
+            // Also search persisted archive entries for evicted or previously
+            // indexed older section pages stored in the encrypted delegate.
+            for archived in crate::components::app::search_index::entries_for(sb_owner) {
+                if archived.hidden || archived.merged || !seen_ids.insert(archived.topic_id) {
+                    continue;
+                }
+                if section_target.is_some() && archived.section != section_target {
+                    continue;
+                }
+                let author_name = sb
+                    .display_nickname(archived.author)
+                    .unwrap_or_else(|| archived.author.to_string());
+                let meta = crate::components::app::topic_meta_contract::effective_topic_meta(
+                    sb,
+                    archived.topic_id,
+                );
+                if !tag_needle.is_empty()
+                    && !meta
+                        .tags
+                        .iter()
+                        .any(|tg| tg.to_lowercase().contains(&tag_needle))
+                {
+                    continue;
+                }
+                if !needle.is_empty()
+                    && !archived.title.to_lowercase().contains(&needle)
+                    && !archived.preview.to_lowercase().contains(&needle)
+                    && !meta
+                        .tags
+                        .iter()
+                        .any(|tg| tg.to_lowercase().contains(&needle))
+                {
+                    continue;
+                }
+                if !author_needle.is_empty()
+                    && !author_name.to_lowercase().contains(&author_needle)
+                    && !archived.author.to_string().to_lowercase().contains(&author_needle)
+                {
+                    continue;
+                }
+                let date =
+                    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(archived.created_at)
+                        .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
+                if !from.is_empty() && date < from {
+                    continue;
+                }
+                if !to.is_empty() && date > to {
+                    continue;
+                }
+                let section_name = archived
+                    .section
+                    .and_then(|id| topic_contract::section_name(sb, &id));
+                combined.push(SearchHit {
+                    board_id: sb_board_id.clone(),
+                    board_name: sb_board_name.clone(),
+                    topic_id: archived.topic_id,
+                    title: archived.title,
+                    preview: archived.preview,
+                    author_name,
+                    last_at: archived.last_activity,
+                    section_name,
+                    tags: meta.tags,
+                });
             }
-            let author_name = board_data
-                .display_nickname(archived.author)
-                .unwrap_or_else(|| archived.author.to_string());
-            if !needle.is_empty()
-                && !archived.title.to_lowercase().contains(&needle)
-                && !archived.preview.to_lowercase().contains(&needle)
-            {
-                continue;
-            }
-            if !author_needle.is_empty()
-                && !author_name.to_lowercase().contains(&author_needle)
-                && !archived.author.to_string().to_lowercase().contains(&author_needle)
-            {
-                continue;
-            }
-            let date = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(archived.created_at)
-                .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
-                .unwrap_or_default();
-            if !from.is_empty() && date < from {
-                continue;
-            }
-            if !to.is_empty() && date > to {
-                continue;
-            }
-            let section_name = archived
-                .section
-                .and_then(|id| topic_contract::section_name(&board_data, &id));
-            combined.push((
-                archived.topic_id,
-                archived.title,
-                archived.preview,
-                author_name,
-                archived.last_activity,
-                section_name,
-                archived.author,
-            ));
         }
         combined
     };
     if *oldest_first.read() {
-        hits.compact_sort_by_key(|hit| hit.4);
+        hits.compact_sort_by_key(|hit| hit.last_at);
     } else {
-        hits.compact_sort_by_key(|hit| std::cmp::Reverse(hit.4));
+        hits.compact_sort_by_key(|hit| std::cmp::Reverse(hit.last_at));
     }
     hits.truncate(100);
 
@@ -320,7 +401,31 @@ fn TopicSearchView() -> Element {
             }
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 sm:py-6 flex-1",
-                    div { class: "flex flex-wrap gap-2 mb-4",
+                    // Scope toggle: This forum vs All my forums
+                    div { class: "inline-flex items-center rounded-lg border border-border bg-surface p-0.5 mb-3 text-xs",
+                        button {
+                            r#type: "button",
+                            class: if !is_global {
+                                "px-3 py-1 rounded-md bg-accent text-white font-medium transition-colors"
+                            } else {
+                                "px-3 py-1 rounded-md text-text-muted hover:text-text transition-colors"
+                            },
+                            onclick: move |_| global_scope.set(false),
+                            {t("This forum")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: if is_global {
+                                "px-3 py-1 rounded-md bg-accent text-white font-medium transition-colors"
+                            } else {
+                                "px-3 py-1 rounded-md text-text-muted hover:text-text transition-colors"
+                            },
+                            onclick: move |_| global_scope.set(true),
+                            {t("All my forums")}
+                        }
+                    }
+
+                    div { class: "flex flex-wrap gap-2 mb-3",
                         input {
                             id: "search-query-input",
                             name: "search_query",
@@ -334,25 +439,36 @@ fn TopicSearchView() -> Element {
                             id: "search-author-input",
                             name: "search_author",
                             aria_label: t("Author"),
-                            class: "w-44 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
+                            class: "w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
                             placeholder: t("Author"),
                             value: "{author}",
                             oninput: move |evt| author.set(evt.value()),
                         }
+                        input {
+                            id: "search-tag-input",
+                            name: "search_tag",
+                            aria_label: t("#tag"),
+                            class: "w-36 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
+                            placeholder: t("#tag"),
+                            value: "{tag_filter}",
+                            oninput: move |evt| tag_filter.set(evt.value()),
+                        }
                     }
                     div { class: "flex flex-wrap items-center gap-2 mb-4 text-xs",
-                        select {
-                            id: "search-section-select",
-                            name: "search_section",
-                            aria_label: t("All sections"),
-                            class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
-                            value: "{section_index}",
-                            onchange: move |evt| {
-                                section_index.set(evt.value().parse::<usize>().unwrap_or(0));
-                            },
-                            option { value: "0", {t("All sections")} }
-                            for (index, (_, name)) in sections.iter().enumerate() {
-                                option { value: "{index + 1}", "{name}" }
+                        if !is_global {
+                            select {
+                                id: "search-section-select",
+                                name: "search_section",
+                                aria_label: t("All sections"),
+                                class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
+                                value: "{section_index}",
+                                onchange: move |evt| {
+                                    section_index.set(evt.value().parse::<usize>().unwrap_or(0));
+                                },
+                                option { value: "0", {t("All sections")} }
+                                for (index, (_, name)) in sections.iter().enumerate() {
+                                    option { value: "{index + 1}", "{name}" }
+                                }
                             }
                         }
                         label { class: "flex items-center gap-1 text-text-muted",
@@ -390,9 +506,19 @@ fn TopicSearchView() -> Element {
 
                     div { class: "flex flex-wrap items-center gap-3 mb-3",
                         p { class: "text-[11px] text-text-muted",
-                            {tf("Searches loaded topics and local archive ({archived_count} indexed). Open a topic to search its full text.", &[("archived_count", &archived_count.to_string())])}
+                            if is_global {
+                                {tf(
+                                    "Searches your joined and visited forums locally ({forums} forum(s), {archived_count} indexed topics) — zero extra network requests.",
+                                    &[
+                                        ("forums", &searched_forums_count.to_string()),
+                                        ("archived_count", &archived_count.to_string()),
+                                    ],
+                                )}
+                            } else {
+                                {tf("Searches loaded topics and local archive ({archived_count} indexed). Open a topic to search its full text.", &[("archived_count", &archived_count.to_string())])}
+                            }
                         }
-                        if has_more_pages {
+                        if !is_global && has_more_pages {
                             button {
                                 r#type: "button",
                                 disabled: *loading_pages.read() || *indexing_archive.read(),
@@ -450,14 +576,15 @@ fn TopicSearchView() -> Element {
                     } else {
                         p { class: "text-xs text-text-muted mb-2", {tf("{count} result(s)", &[("count", &hits.len().to_string())])} }
                         div { class: "space-y-2",
-                            for (topic_id, title, preview, author_name, last_at, section_name, _) in hits {
+                            for hit in hits {
                                 {
-                                    let topic = bs58::encode(topic_id.as_bytes()).into_string();
+                                    let topic = bs58::encode(hit.topic_id.as_bytes()).into_string();
                                     let nav = navigator;
-                                    let nav_board = board_id.clone();
+                                    let nav_board = hit.board_id.clone();
+                                    let key_str = format!("{}:{topic}", hit.board_id);
                                     rsx! {
                                         button {
-                                            key: "{topic}",
+                                            key: "{key_str}",
                                             r#type: "button",
                                             class: "w-full text-left bg-panel border border-border rounded-lg px-4 py-3 hover:border-accent/50 transition-colors",
                                             onclick: move |_| {
@@ -467,15 +594,29 @@ fn TopicSearchView() -> Element {
                                                 });
                                             },
                                             div { class: "flex items-baseline gap-2 flex-wrap",
-                                                span { class: "text-base font-semibold text-text", "{title}" }
-                                                span { class: "text-xs text-text-muted", {tf("by {author}", &[("author", &author_name)])} }
-                                                span { class: "text-xs text-text-muted", "· {format_utc_as_local_time(last_at)}" }
-                                                if let Some(section) = section_name {
+                                                if is_global {
+                                                    span { class: "text-[10px] font-semibold px-1.5 py-0.5 rounded bg-accent/15 text-accent border border-accent/30",
+                                                        "{hit.board_name}"
+                                                    }
+                                                }
+                                                span { class: "text-base font-semibold text-text break-words", "{hit.title}" }
+                                                span { class: "text-xs text-text-muted", {tf("by {author}", &[("author", &hit.author_name)])} }
+                                                span { class: "text-xs text-text-muted", "· {format_utc_as_local_time(hit.last_at)}" }
+                                                if let Some(section) = hit.section_name {
                                                     span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted", "{section}" }
                                                 }
                                             }
-                                            if !preview.is_empty() {
-                                                p { class: "text-xs text-text-muted mt-1 line-clamp-2", "{preview}" }
+                                            if !hit.tags.is_empty() {
+                                                div { class: "flex flex-wrap gap-1 mt-1",
+                                                    for tg in hit.tags.iter().take(6) {
+                                                        span { class: "text-[10px] px-1.5 py-0.5 rounded-full bg-surface border border-border/70 text-text-muted",
+                                                            "#{tg}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !hit.preview.is_empty() {
+                                                p { class: "text-xs text-text-muted mt-1 line-clamp-2", "{hit.preview}" }
                                             }
                                         }
                                     }

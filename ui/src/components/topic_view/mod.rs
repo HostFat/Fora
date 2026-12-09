@@ -1536,6 +1536,79 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
+            // Network delivery confirmation banner for the current topic part
+            {
+                let delivery_cid = topic_contract::topic_instance_id(owner, topic_id_value, part);
+                let delivery = crate::components::app::outbox::delivery_status(delivery_cid);
+                match delivery {
+                    Some(crate::components::app::outbox::DeliveryStatus::Sending { sent_at_ms }) => {
+                        let slow = now_ms.saturating_sub(sent_at_ms) >= 15_000;
+                        rsx! {
+                            div { class: if slow {
+                                    "rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-amber-500"
+                                } else {
+                                    "rounded-lg border border-border/70 bg-surface/70 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-text-muted"
+                                },
+                                div { class: "inline-flex items-center gap-2 min-w-0",
+                                    span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" }
+                                    span { class: "truncate",
+                                        {if slow {
+                                            t("Pending network confirmation…")
+                                        } else {
+                                            t("Sending to Freenet node…")
+                                        }}
+                                    }
+                                }
+                                if slow {
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-500 font-medium flex-shrink-0",
+                                        onclick: move |_| {
+                                            crate::util::safe_spawn_local(async move {
+                                                crate::components::app::outbox::retry_contract_now(delivery_cid).await;
+                                            });
+                                        },
+                                        {t("Retry")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(crate::components::app::outbox::DeliveryStatus::Confirmed { confirmed_at_ms })
+                        if now_ms.saturating_sub(confirmed_at_ms) <= 15_000 =>
+                    {
+                        rsx! {
+                            div { class: "rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 flex items-center gap-2 text-xs text-emerald-500",
+                                span { class: "font-semibold", "✓" }
+                                span { {t("Confirmed on Freenet")} }
+                            }
+                        }
+                    }
+                    Some(crate::components::app::outbox::DeliveryStatus::Failed { reason }) => {
+                        rsx! {
+                            div {
+                                class: "rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-red-400",
+                                title: "{reason}",
+                                span { class: "truncate min-w-0",
+                                    {t("Update not yet confirmed by node — queued for retry.")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-red-300 font-medium flex-shrink-0",
+                                    onclick: move |_| {
+                                        crate::util::safe_spawn_local(async move {
+                                            crate::components::app::outbox::retry_contract_now(delivery_cid).await;
+                                        });
+                                    },
+                                    {t("Retry")}
+                                }
+                            }
+                        }
+                    }
+                    _ => rsx! {},
+                }
+            }
+
             // Collapsible Topic PoW control (for OP / moderator on auto-moderated topics)
             if can_manage_topic_pow && *topic_pow_panel_open.read() {
                 div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs",
@@ -1885,10 +1958,48 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             }
                             for tg in topic_meta.tags.iter() {
-                                span {
-                                    key: "topic-meta-tag-{tg}",
-                                    class: "px-2 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/25 text-[11px]",
-                                    "#{tg}"
+                                {
+                                    let tg_key = crate::components::bookmarks_modal::follow_tag_key(tg);
+                                    let tg_followed = crate::components::bookmarks_modal::is_followed(&tg_key);
+                                    let tg_norm = tg.trim().trim_start_matches('#').to_lowercase();
+                                    let tg_label = tg.clone();
+                                    rsx! {
+                                        button {
+                                            key: "topic-meta-tag-{tg}",
+                                            r#type: "button",
+                                            class: if tg_followed {
+                                                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent/20 text-accent border border-accent/60 text-[11px] font-medium transition-colors"
+                                            } else {
+                                                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/25 hover:border-accent/60 text-[11px] transition-colors"
+                                            },
+                                            title: if tg_followed {
+                                                tf("Unfollow #{tag}", &[("tag", &tg_label)])
+                                            } else {
+                                                tf("Follow #{tag}", &[("tag", &tg_label)])
+                                            },
+                                            onclick: move |_| {
+                                                let added = crate::components::bookmarks_modal::toggle_follow(
+                                                    crate::components::bookmarks_modal::SavedFollowV1 {
+                                                        id: tg_key.clone(),
+                                                        kind: crate::components::bookmarks_modal::FollowKindV1::Tag,
+                                                        target: tg_norm.clone(),
+                                                        board_id: None,
+                                                        board_name: String::new(),
+                                                        label: tg_label.clone(),
+                                                        saved_at_ms: 0,
+                                                        updated_at_ms: 0,
+                                                    },
+                                                );
+                                                crate::components::app::toasts::show(if added {
+                                                    tf("Following #{tag}.", &[("tag", &tg_label)])
+                                                } else {
+                                                    tf("Unfollowed #{tag}.", &[("tag", &tg_label)])
+                                                });
+                                            },
+                                            if tg_followed { "★ " }
+                                            "#{tg}"
+                                        }
+                                    }
                                 }
                             }
                             if topic_meta.tags.is_empty() && can_edit_meta && !*editing_tags.read() {
@@ -2585,6 +2696,99 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             });
                                         },
                                         Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
+                                    }
+                                }
+                            }
+                            {
+                                let ft_bid = board_id.clone();
+                                let ft_tid = bs58::encode(topic_id_value.as_bytes()).into_string();
+                                let ft_id = crate::components::bookmarks_modal::follow_topic_key(&ft_bid, &ft_tid);
+                                let ft_followed = crate::components::bookmarks_modal::is_followed(&ft_id);
+                                let ft_board_name = board_data.display_name();
+                                let ft_title = title.clone();
+                                let fa_bid = board_id.clone();
+                                let fa_mid = header.header.author.to_string();
+                                let fa_id = crate::components::bookmarks_modal::follow_author_key(&fa_bid, &fa_mid);
+                                let fa_followed = crate::components::bookmarks_modal::is_followed(&fa_id);
+                                let fa_board_name = ft_board_name.clone();
+                                let fa_name = author.clone();
+                                let show_follow_author = header.header.author != self_id;
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: if ft_followed {
+                                            "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
+                                        } else {
+                                            "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
+                                        },
+                                        title: if ft_followed { t("Unfollow topic") } else { t("Follow topic") },
+                                        aria_label: if ft_followed { t("Unfollow topic") } else { t("Follow topic") },
+                                        onclick: move |_| {
+                                            let added = crate::components::bookmarks_modal::toggle_follow(
+                                                crate::components::bookmarks_modal::SavedFollowV1 {
+                                                    id: ft_id.clone(),
+                                                    kind: crate::components::bookmarks_modal::FollowKindV1::Topic,
+                                                    target: ft_tid.clone(),
+                                                    board_id: Some(ft_bid.clone()),
+                                                    board_name: ft_board_name.clone(),
+                                                    label: ft_title.clone(),
+                                                    saved_at_ms: 0,
+                                                    updated_at_ms: 0,
+                                                },
+                                            );
+                                            crate::components::app::toasts::show(if added {
+                                                t("Following this topic.")
+                                            } else {
+                                                t("Unfollowed this topic.")
+                                            });
+                                        },
+                                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdBell, size: 12 }
+                                        span { class: "hidden sm:inline",
+                                            {if ft_followed { t("Following") } else { t("Follow") }}
+                                        }
+                                    }
+                                    if show_follow_author {
+                                        button {
+                                            r#type: "button",
+                                            class: if fa_followed {
+                                                "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
+                                            } else {
+                                                "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
+                                            },
+                                            title: if fa_followed {
+                                                tf("Unfollow {author}", &[("author", &fa_name)])
+                                            } else {
+                                                tf("Follow {author}", &[("author", &fa_name)])
+                                            },
+                                            aria_label: if fa_followed {
+                                                tf("Unfollow {author}", &[("author", &fa_name)])
+                                            } else {
+                                                tf("Follow {author}", &[("author", &fa_name)])
+                                            },
+                                            onclick: move |_| {
+                                                let added = crate::components::bookmarks_modal::toggle_follow(
+                                                    crate::components::bookmarks_modal::SavedFollowV1 {
+                                                        id: fa_id.clone(),
+                                                        kind: crate::components::bookmarks_modal::FollowKindV1::Author,
+                                                        target: fa_mid.clone(),
+                                                        board_id: Some(fa_bid.clone()),
+                                                        board_name: fa_board_name.clone(),
+                                                        label: fa_name.clone(),
+                                                        saved_at_ms: 0,
+                                                        updated_at_ms: 0,
+                                                    },
+                                                );
+                                                crate::components::app::toasts::show(if added {
+                                                    tf("Following {author}.", &[("author", &fa_name)])
+                                                } else {
+                                                    tf("Unfollowed {author}.", &[("author", &fa_name)])
+                                                });
+                                            },
+                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdUserPlus, size: 12 }
+                                            span { class: "hidden md:inline",
+                                                {if fa_followed { t("Following author") } else { t("Follow author") }}
+                                            }
+                                        }
                                     }
                                 }
                             }

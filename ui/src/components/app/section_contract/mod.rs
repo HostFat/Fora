@@ -694,6 +694,13 @@ pub async fn apply_section_delta(
     {
         schedule_section_save();
         let bytes = to_cbor_vec(&page_delta);
+        crate::components::app::outbox::record_section_sending(
+            owner,
+            section,
+            page,
+            contract_id,
+            bytes.clone(),
+        );
         send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
             key,
             data: UpdateData::Delta(bytes.into()),
@@ -859,8 +866,10 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
             });
             schedule_section_save();
+            pages::maybe_precreate_next_section_page(section_params.owner, section_params.section);
         }
         ContractResponse::PutResponse { key } => {
+            crate::components::app::outbox::mark_confirmed(*key.id());
             SECTION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.synced = true;
@@ -887,6 +896,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::UpdateResponse { key, .. } => {
+            crate::components::app::outbox::mark_confirmed(*key.id());
             SECTION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.synced = true;
@@ -984,6 +994,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
             });
             schedule_section_save();
+            pages::maybe_precreate_next_section_page(section_params.owner, section_params.section);
         }
         ContractResponse::NotFound { instance_id } => {
             dioxus::logger::tracing::debug!(
@@ -1074,6 +1085,7 @@ pub fn handle_contract_error(err_str: &str) -> bool {
     }
     if dirty {
         let short = err_str.chars().take(240).collect::<String>();
+        crate::components::app::outbox::mark_failed(contract_id, short.clone());
         crate::components::app::toasts::show_error(crate::i18n::tf(
             "Section update rejected by node: {error}",
             &[("error", &short)],

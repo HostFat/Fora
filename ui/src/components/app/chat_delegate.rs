@@ -30,6 +30,7 @@ pub const SIGNING_KEYS_VAULT_STORAGE_KEY: &[u8] = b"signing_keys_vault_v1";
 pub const OWNED_IMAGES_STORAGE_KEY: &[u8] = b"owned_images_data";
 pub const SECTION_BOARDS_STORAGE_KEY: &[u8] = b"section_boards_data";
 pub const SEARCH_INDEX_STORAGE_KEY: &[u8] = b"search_index_data";
+pub const PENDING_DELTAS_STORAGE_KEY: &[u8] = b"pending_deltas_v1";
 
 /// Image uploads waiting in the composer, kept apart from the board map for
 /// the same reason: the queued file bytes can reach 24 MiB.

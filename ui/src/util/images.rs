@@ -60,7 +60,13 @@ pub fn auto_load_for(topic: &str) -> bool {
         .read()
         .get(topic)
         .copied()
-        .unwrap_or_else(|| *AUTO_LOAD_IMAGES.read())
+        .unwrap_or_else(|| {
+            *AUTO_LOAD_IMAGES.read()
+                || crate::components::app::CURRENT_BOARD
+                    .read()
+                    .owner_key
+                    .is_some_and(crate::components::app::auto_load_images_enabled_for_board)
+        })
 }
 
 pub fn image_sha256(bytes: &[u8]) -> [u8; 32] {

@@ -1088,18 +1088,41 @@ pub fn BoardSettingsContent(
                 }
             }
 
-            // Device-local media preference (accessible to every user including spectators)
+            // Device-local media preferences (accessible to every user including spectators)
             {
+                let imgs_auto_enabled =
+                    crate::components::app::auto_load_images_enabled_for_board(board_vk);
                 let nsfw_auto_enabled =
                     crate::components::app::auto_load_nsfw_enabled_for_board(board_vk);
                 rsx! {
-                    div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5",
+                    div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-3",
                         div { class: "flex items-center justify-between gap-2 flex-wrap",
                             span { class: "text-sm font-semibold text-text",
                                 {t("Media & Images (this device)")}
                             }
                             span { class: "text-[11px] text-text-muted",
                                 {t("Local preference")}
+                            }
+                        }
+                        label { class: "flex items-start gap-2.5 cursor-pointer select-none",
+                            input {
+                                r#type: "checkbox",
+                                class: "mt-0.5 rounded border-border accent-accent",
+                                checked: imgs_auto_enabled,
+                                onchange: move |evt| {
+                                    crate::components::app::set_auto_load_images_for_board(
+                                        board_vk,
+                                        evt.checked(),
+                                    );
+                                },
+                            }
+                            div { class: "space-y-0.5 min-w-0",
+                                span { class: "block text-xs font-medium text-text",
+                                    {t("Auto-load images in this forum")}
+                                }
+                                span { class: "block text-[11px] text-text-muted leading-relaxed",
+                                    {t("Off by default. Automatically loads non-NSFW images across every topic in this forum without clicking (can still be overridden per topic).")}
+                                }
                             }
                         }
                         label { class: "flex items-start gap-2.5 cursor-pointer select-none",
@@ -1119,7 +1142,7 @@ pub fn BoardSettingsContent(
                                     {t("Auto-load NSFW images in this forum")}
                                 }
                                 span { class: "block text-[11px] text-text-muted leading-relaxed",
-                                    {t("Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for a topic or globally). Retired or blocked images never auto-load.")}
+                                    {t("Off by default. When enabled, NSFW images in this forum also load automatically whenever image auto-load is active (for this forum, a topic, or globally). Retired or blocked images never auto-load.")}
                                 }
                             }
                         }
