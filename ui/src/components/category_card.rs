@@ -191,6 +191,166 @@ pub fn color_preset_label(hex: &str) -> String {
     }
 }
 
+/// Reusable section accent color picker: "No color line" (`"none"`), 10 muted presets,
+/// native full-spectrum `<input type="color">` (mouse drag), and `#rrggbb` hex text field.
+#[component]
+pub fn SectionColorPicker(mut color: Signal<String>) -> Element {
+    let mut hex_draft = use_signal(|| {
+        topic_contract::section_accent_hex(&color.peek()).unwrap_or_default()
+    });
+    let mut last_hex = use_signal(|| {
+        topic_contract::section_accent_hex(&color.peek()).unwrap_or_else(|| "#5c6ac4".to_string())
+    });
+
+    use_effect(move || {
+        let current = color.read().clone();
+        if let Some(valid_hex) = topic_contract::section_accent_hex(&current) {
+            if *last_hex.peek() != valid_hex {
+                last_hex.set(valid_hex.clone());
+            }
+            if topic_contract::section_accent_hex(&hex_draft.peek()).as_deref()
+                != Some(valid_hex.as_str())
+            {
+                hex_draft.set(valid_hex);
+            }
+        } else if current.trim().eq_ignore_ascii_case(topic_contract::SECTION_COLOR_NONE)
+            && !hex_draft.peek().is_empty()
+        {
+            hex_draft.set(String::new());
+        }
+    });
+
+    let current_val = color.read().clone();
+    let active_hex = topic_contract::section_accent_hex(&current_val);
+    let is_none = active_hex.is_none();
+    let picker_hex = active_hex
+        .clone()
+        .unwrap_or_else(|| last_hex.read().clone());
+    let draft_val = hex_draft.read().clone();
+    let draft_invalid = !draft_val.trim().is_empty()
+        && topic_contract::normalize_section_color(&draft_val).is_none();
+
+    rsx! {
+        div { class: "space-y-2",
+            div { class: "flex flex-wrap items-center gap-2",
+                // "None" (no colored top bar) swatch
+                button {
+                    r#type: "button",
+                    title: t("No color line"),
+                    aria_label: t("No color line"),
+                    class: if is_none {
+                        "w-7 h-7 rounded-full border border-border bg-surface text-text-muted flex items-center justify-center ring-2 ring-offset-2 ring-offset-panel ring-text"
+                    } else {
+                        "w-7 h-7 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:scale-110 transition-transform flex items-center justify-center"
+                    },
+                    onclick: move |_| {
+                        color.set(topic_contract::SECTION_COLOR_NONE.to_string());
+                        hex_draft.set(String::new());
+                    },
+                    svg {
+                        class: "w-4 h-4",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        circle { cx: "12", cy: "12", r: "8" }
+                        line { x1: "6.3", y1: "17.7", x2: "17.7", y2: "6.3" }
+                    }
+                }
+                for (hex, _label) in COLOR_PRESETS.iter() {
+                    {
+                        let hex = *hex;
+                        let is_selected = active_hex
+                            .as_deref()
+                            .is_some_and(|cur| cur.eq_ignore_ascii_case(hex));
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                key: "{hex}",
+                                class: if is_selected {
+                                    "w-7 h-7 rounded-full ring-2 ring-offset-2 ring-offset-panel ring-text"
+                                } else {
+                                    "w-7 h-7 rounded-full hover:scale-110 transition-transform"
+                                },
+                                style: "background-color: {hex};",
+                                title: color_preset_label(hex),
+                                aria_label: color_preset_label(hex),
+                                onclick: move |_| {
+                                    color.set(hex.to_string());
+                                    hex_draft.set(hex.to_string());
+                                    last_hex.set(hex.to_string());
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "flex flex-wrap items-center gap-2",
+                label {
+                    class: "inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-surface border border-border hover:border-accent/60 text-xs text-text-muted hover:text-text cursor-pointer transition-colors",
+                    title: t("Pick custom color"),
+                    input {
+                        r#type: "color",
+                        class: if is_none {
+                            "w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0 opacity-50"
+                        } else {
+                            "w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        },
+                        aria_label: t("Pick custom color"),
+                        value: "{picker_hex}",
+                        oninput: move |e| {
+                            if let Some(norm) = topic_contract::section_accent_hex(&e.value()) {
+                                color.set(norm.clone());
+                                hex_draft.set(norm.clone());
+                                last_hex.set(norm);
+                            }
+                        },
+                        onchange: move |e| {
+                            if let Some(norm) = topic_contract::section_accent_hex(&e.value()) {
+                                color.set(norm.clone());
+                                hex_draft.set(norm.clone());
+                                last_hex.set(norm);
+                            }
+                        },
+                    }
+                    span { {t("Custom")} }
+                }
+                input {
+                    r#type: "text",
+                    class: if draft_invalid {
+                        "w-28 px-2 py-1 rounded-md bg-surface border border-icon-danger text-xs font-mono text-text focus:outline-none"
+                    } else {
+                        "w-28 px-2 py-1 rounded-md bg-surface border border-border focus:border-accent text-xs font-mono text-text focus:outline-none"
+                    },
+                    placeholder: "#5c6ac4",
+                    maxlength: 7,
+                    aria_label: t("Hex color code"),
+                    value: "{draft_val}",
+                    oninput: move |e| {
+                        let raw = e.value();
+                        hex_draft.set(raw.clone());
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            color.set(topic_contract::SECTION_COLOR_NONE.to_string());
+                        } else if let Some(norm) = topic_contract::normalize_section_color(trimmed) {
+                            if norm != topic_contract::SECTION_COLOR_NONE {
+                                last_hex.set(norm.clone());
+                            }
+                            color.set(norm);
+                        }
+                    },
+                }
+                if is_none {
+                    span { class: "text-[11px] text-text-muted",
+                        {t("No color line")}
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn CategoryCard(
     owner: KeySetId,
@@ -216,16 +376,19 @@ pub fn CategoryCard(
     let mut menu_open = use_signal(|| false);
     let mut is_editing = use_signal(|| false);
     let mut busy = use_signal(|| false);
+    let mut apply_all_busy = use_signal(|| false);
+    let mut apply_all_status = use_signal(|| None::<String>);
     let mut error_msg = use_signal(|| None::<String>);
 
     let mut edit_name = use_signal(String::new);
     let mut edit_description = use_signal(String::new);
     let mut edit_icon = use_signal(String::new);
-    let mut edit_color = use_signal(|| "#5c6ac4".to_string());
+    let mut edit_color = use_signal(|| topic_contract::SECTION_COLOR_NONE.to_string());
     let mut edit_group = use_signal(|| None::<MessageId>);
     let mut edit_auto_mode = use_signal(|| "inherit".to_string());
     let mut edit_images_allowed = use_signal(|| true);
 
+    let show_section_colors = *crate::components::app::SHOW_SECTION_COLORS.read();
     let section_id = section.id;
     let is_group = section.is_group;
     let images_allowed = section.images_allowed;
@@ -236,11 +399,8 @@ pub fn CategoryCard(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("📁")
         .to_string();
-    let color = if section.color.trim().is_empty() {
-        "#5c6ac4".to_string()
-    } else {
-        section.color.clone()
-    };
+    let color = topic_contract::normalize_section_color(&section.color)
+        .unwrap_or_else(|| topic_contract::SECTION_COLOR_NONE.to_string());
     let description = section
         .description
         .as_deref()
@@ -270,11 +430,19 @@ pub fn CategoryCard(
             edit_auto_mode.set(auto.to_string());
             edit_images_allowed.set(imgs);
             error_msg.set(None);
+            apply_all_status.set(None);
             is_editing.set(true);
         }
     };
 
     let current_parent = section.parent;
+    let active_bar_hex = if *is_editing.read() {
+        topic_contract::section_accent_hex(&edit_color.read())
+    } else if show_section_colors {
+        topic_contract::section_accent_hex(&color)
+    } else {
+        None
+    };
 
     rsx! {
         div {
@@ -301,15 +469,13 @@ pub fn CategoryCard(
                 }
             },
 
-            // Color accent bar at top (sections only) — subtle 4px muted strip
+            // Color accent bar at top (sections only) — subtle 4px muted strip, omitted when "none" or hidden locally
             if !is_group {
-                div {
-                    class: "h-1 rounded-t-xl opacity-75",
-                    style: if *is_editing.read() {
-                        format!("background-color: {};", edit_color.read())
-                    } else {
-                        format!("background-color: {};", color)
-                    },
+                if let Some(ref bar_hex) = active_bar_hex {
+                    div {
+                        class: "h-1 rounded-t-xl opacity-75",
+                        style: "background-color: {bar_hex};",
+                    }
                 }
             }
 
@@ -668,26 +834,39 @@ pub fn CategoryCard(
                             }
                             div {
                                 label { class: "block text-xs font-medium text-text-muted mb-1", {t("Color")} }
-                                div { class: "flex flex-wrap gap-2",
-                                    for (hex, _label) in COLOR_PRESETS.iter() {
-                                        {
-                                            let hex = *hex;
-                                            let is_selected = edit_color.read().eq_ignore_ascii_case(hex);
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    key: "{hex}",
-                                                    class: if is_selected {
-                                                        "w-7 h-7 rounded-full ring-2 ring-offset-2 ring-offset-panel ring-text"
-                                                    } else {
-                                                        "w-7 h-7 rounded-full hover:scale-110 transition-transform"
-                                                    },
-                                                    style: "background-color: {hex};",
-                                                    title: color_preset_label(hex),
-                                                    onclick: move |_| edit_color.set(hex.to_string()),
-                                                }
+                                SectionColorPicker { color: edit_color }
+                                div { class: "mt-2 flex flex-wrap items-center gap-2",
+                                    button {
+                                        r#type: "button",
+                                        class: "text-[11px] text-text-muted hover:text-accent underline disabled:opacity-50 transition-colors",
+                                        disabled: *busy.read() || *apply_all_busy.read(),
+                                        onclick: move |_| {
+                                            if *busy.read() || *apply_all_busy.read() {
+                                                return;
                                             }
-                                        }
+                                            let chosen = edit_color.read().clone();
+                                            apply_all_busy.set(true);
+                                            apply_all_status.set(None);
+                                            error_msg.set(None);
+                                            spawn(async move {
+                                                match topic_contract::apply_color_to_all_sections(owner, &chosen).await {
+                                                    Ok(0) => apply_all_status.set(Some(t("All sections already use this setting."))),
+                                                    Ok(1) => apply_all_status.set(Some(t("Applied to 1 section."))),
+                                                    Ok(n) => apply_all_status.set(Some(tf("Applied to {n} sections.", &[("n", &n.to_string())]))),
+                                                    Err(err) => error_msg.set(Some(err)),
+                                                }
+                                                apply_all_busy.set(false);
+                                            });
+                                        },
+                                        {if *apply_all_busy.read() { t("Applying…") } else { t("Apply to all sections") }}
+                                    }
+                                    if let Some(ref status) = *apply_all_status.read() {
+                                        span { class: "text-[11px] text-accent", "{status}" }
+                                    }
+                                }
+                                if !show_section_colors {
+                                    p { class: "mt-1 text-[11px] text-text-muted",
+                                        {t("Section color lines are turned off on this device (Display preferences). Preview shown above.")}
                                     }
                                 }
                             }

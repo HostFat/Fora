@@ -2736,5 +2736,18 @@
   "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號",
   "★ Recommended": "★ 推薦",
   "⚑ Reported": "⚑ 已檢舉",
-  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})"
+  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})",
+  "No color line": "無顏色線條",
+  "Pick custom color": "選擇自訂顏色",
+  "Hex color code": "十六進位顏色代碼",
+  "Apply to all sections": "套用至所有板塊",
+  "Applying…": "正在套用…",
+  "All sections already use this setting.": "所有板塊皆已使用此設定。",
+  "Applied to 1 section.": "已套用至 1 個板塊。",
+  "Applied to {n} sections.": "已套用至 {n} 個板塊。",
+  "Section color lines are turned off on this device (Display preferences). Preview shown above.": "此裝置已關閉板塊顏色線條（顯示偏好）。上方為預覽效果。",
+  "Forum section color lines": "論壇板塊顏色線條",
+  "Show colored top lines on forum section cards on this device.": "在此裝置上顯示論壇板塊卡片頂部的顏色線條。",
+  "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "論壇板塊顏色選擇器現已支援完整自訂顏色（色譜 + #hex 輸入）、「無顏色線條」選項（新板塊預設），以及面向論壇擁有者的一鍵「套用至所有板塊」操作。",
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "在「此裝置 → 顯示偏好」中新增本機開關「論壇板塊顏色線條」，讀者可在所有論壇隱藏板塊頂部的彩色線條。"
 }

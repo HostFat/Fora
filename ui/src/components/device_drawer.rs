@@ -1918,6 +1918,35 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         }
                                     }
                                 }
+                                {
+                                    let show_section_colors = *crate::components::app::SHOW_SECTION_COLORS.read();
+                                    rsx! {
+                                        div { class: "pt-2 border-t border-border/60",
+                                            label {
+                                                r#for: "device-show-section-colors",
+                                                class: "flex items-start gap-2.5 cursor-pointer select-none",
+                                                input {
+                                                    id: "device-show-section-colors",
+                                                    name: "show-section-colors",
+                                                    r#type: "checkbox",
+                                                    class: "mt-0.5 rounded border-border accent-accent",
+                                                    checked: show_section_colors,
+                                                    onchange: move |evt| {
+                                                        crate::components::app::set_show_section_colors(evt.checked());
+                                                    },
+                                                }
+                                                div { class: "min-w-0",
+                                                    span { class: "block text-xs font-medium text-text",
+                                                        {t("Forum section color lines")}
+                                                    }
+                                                    span { class: "block text-[11px] text-text-muted",
+                                                        {t("Show colored top lines on forum section cards on this device.")}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Advanced settings (Public Directory activity + Independent Fora mirror), collapsed by default

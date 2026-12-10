@@ -230,6 +230,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed Imageboard per-thread colored IDs (deterministic high-contrast colored pills and persistent per-thread local ID continuity across reloads/tabs), fixed favorite/hidden/delisted board persistence across Vault sync and v1→v2 migration, and fixed desktop forum header nickname truncation.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 929,
+        items: &[
+            "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.",
+            "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

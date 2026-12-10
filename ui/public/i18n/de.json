@@ -2736,5 +2736,18 @@
   "≥ 5 matching pings": "≥ 5 passende Pings",
   "★ Recommended": "★ Empfohlen",
   "⚑ Reported": "⚑ Gemeldet",
-  "⚑ Reported ({n})": "⚑ Gemeldet ({n})"
+  "⚑ Reported ({n})": "⚑ Gemeldet ({n})",
+  "No color line": "Keine Farblinie",
+  "Pick custom color": "Eigene Farbe wählen",
+  "Hex color code": "Hex-Farbcode",
+  "Apply to all sections": "Auf alle Bereiche anwenden",
+  "Applying…": "Wird angewendet…",
+  "All sections already use this setting.": "Alle Bereiche nutzen diese Einstellung bereits.",
+  "Applied to 1 section.": "Auf 1 Bereich angewendet.",
+  "Applied to {n} sections.": "Auf {n} Bereiche angewendet.",
+  "Section color lines are turned off on this device (Display preferences). Preview shown above.": "Farblinien der Bereiche sind auf diesem Gerät deaktiviert (Anzeigeeinstellungen). Vorschau oben.",
+  "Forum section color lines": "Farblinien für Forenbereiche",
+  "Show colored top lines on forum section cards on this device.": "Farbige obere Linien auf Forenbereichskarten auf diesem Gerät anzeigen.",
+  "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "Die Farbauswahl für Forenbereiche unterstützt jetzt beliebige Farben (Farbspektrum + #hex-Eingabe), die Option „Keine Farblinie“ (Standard für neue Bereiche) sowie eine 1-Klick-Aktion „Auf alle Bereiche anwenden“ für Forenbesitzer.",
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "Ein lokaler Schalter „Farblinien für Forenbereiche“ unter Dieses Gerät → Anzeigeeinstellungen ermöglicht es jedem Leser, Farblinien in allen Foren auszublenden."
 }

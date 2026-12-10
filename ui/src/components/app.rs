@@ -523,6 +523,7 @@ const UI_PREF_DIRTY_AUTO_LOAD_NSFW_BOARDS: u32 = 1 << 17;
 const UI_PREF_DIRTY_AUTO_LOAD_IMAGES_BOARDS: u32 = 1 << 18;
 const UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS: u32 = 1 << 19;
 const UI_PREF_DIRTY_GATEWAY_BANNER_DISMISSED: u32 = 1 << 20;
+const UI_PREF_DIRTY_SHOW_SECTION_COLORS: u32 = 1 << 21;
 
 pub static AUTO_LOAD_VIDEO_MAX_MB_BOARDS: GlobalSignal<std::collections::BTreeMap<String, u16>> =
     Global::new(load_auto_load_video_max_mb_boards);
@@ -1238,6 +1239,44 @@ pub fn set_share_directory_activity(enabled: bool) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_ACTIVITY);
 }
 
+fn load_show_section_colors() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                if let Ok(Some(val)) = storage.get_item("fora-show-section-colors") {
+                    return val != "0" && val != "false";
+                }
+            }
+        }
+    }
+    true
+}
+
+fn save_show_section_colors_to_local_storage(enabled: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                let _ = storage.set_item(
+                    "fora-show-section-colors",
+                    if enabled { "1" } else { "0" },
+                );
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = enabled;
+    }
+}
+
+pub fn set_show_section_colors(enabled: bool) {
+    *SHOW_SECTION_COLORS.write() = enabled;
+    save_show_section_colors_to_local_storage(enabled);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_SHOW_SECTION_COLORS);
+}
+
 pub fn share_directory_activity_override(owner: &KeySetId) -> Option<bool> {
     let key = owner.to_base58();
     DIRECTORY_ACTIVITY_BOARD_OVERRIDES.read().get(&key).copied()
@@ -1426,6 +1465,8 @@ struct PersistedUiPrefs {
     auto_load_images_boards: Option<std::collections::BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_load_video_max_mb_boards: Option<std::collections::BTreeMap<String, u16>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    show_section_colors: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1452,6 +1493,7 @@ struct UiPrefsSnapshot {
     auto_load_nsfw_boards: std::collections::BTreeSet<String>,
     auto_load_images_boards: std::collections::BTreeSet<String>,
     auto_load_video_max_mb_boards: std::collections::BTreeMap<String, u16>,
+    show_section_colors: bool,
 }
 
 impl UiPrefsSnapshot {
@@ -1478,6 +1520,7 @@ impl UiPrefsSnapshot {
             && self.auto_load_nsfw_boards.is_empty()
             && self.auto_load_images_boards.is_empty()
             && self.auto_load_video_max_mb_boards.is_empty()
+            && self.show_section_colors
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1536,6 +1579,11 @@ impl UiPrefsSnapshot {
                 None
             } else {
                 Some(self.auto_load_video_max_mb_boards.clone())
+            },
+            show_section_colors: if self.show_section_colors {
+                None
+            } else {
+                Some(false)
             },
         }
     }
@@ -1668,6 +1716,11 @@ fn merge_ui_prefs(
                     .collect();
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_SHOW_SECTION_COLORS == 0 {
+            if let Some(val) = prefs.show_section_colors {
+                merged.show_section_colors = val;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1760,6 +1813,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         auto_load_nsfw_boards: AUTO_LOAD_NSFW_BOARDS.peek().clone(),
         auto_load_images_boards: AUTO_LOAD_IMAGES_BOARDS.peek().clone(),
         auto_load_video_max_mb_boards: AUTO_LOAD_VIDEO_MAX_MB_BOARDS.peek().clone(),
+        show_section_colors: *SHOW_SECTION_COLORS.peek(),
     }
 }
 
@@ -1892,6 +1946,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.auto_load_video_max_mb_boards != current.auto_load_video_max_mb_boards {
         *AUTO_LOAD_VIDEO_MAX_MB_BOARDS.write() = merged.auto_load_video_max_mb_boards.clone();
         save_auto_load_video_max_mb_boards_to_local_storage(&merged.auto_load_video_max_mb_boards);
+    }
+    if merged.show_section_colors != current.show_section_colors {
+        *SHOW_SECTION_COLORS.write() = merged.show_section_colors;
+        save_show_section_colors_to_local_storage(merged.show_section_colors);
     }
     if !*UI_PREFS_LOADED_SIGNAL.peek() {
         *UI_PREFS_LOADED_SIGNAL.write() = true;
@@ -2170,6 +2228,7 @@ pub static REPLIES_PER_PAGE: GlobalSignal<usize> =
     Global::new(|| load_page_size("fora-replies-per-page", 20));
 pub static SHARE_DIRECTORY_ACTIVITY: GlobalSignal<bool> =
     Global::new(load_share_directory_activity);
+pub static SHOW_SECTION_COLORS: GlobalSignal<bool> = Global::new(load_show_section_colors);
 pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
     std::collections::BTreeMap<String, bool>,
 > = Global::new(load_directory_activity_board_overrides);
@@ -4514,6 +4573,7 @@ mod ui_prefs_tests {
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
+            show_section_colors: true,
         }
     }
 
@@ -4588,6 +4648,7 @@ mod ui_prefs_tests {
                 "boardA".to_string(),
                 2,
             )]),
+            show_section_colors: false,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -4621,6 +4682,7 @@ mod ui_prefs_tests {
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
+            show_section_colors: true,
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -4644,6 +4706,7 @@ mod ui_prefs_tests {
             auto_load_nsfw_boards: None,
             auto_load_images_boards: None,
             auto_load_video_max_mb_boards: None,
+            show_section_colors: Some(false),
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -4652,6 +4715,7 @@ mod ui_prefs_tests {
         assert_eq!(merged.topics_per_page, 50);
         assert_eq!(merged.replies_per_page, 10);
         assert!(!merged.share_directory_activity);
+        assert!(!merged.show_section_colors);
         assert!(should_persist);
     }
 
@@ -4679,6 +4743,7 @@ mod ui_prefs_tests {
             auto_load_nsfw_boards: None,
             auto_load_images_boards: None,
             auto_load_video_max_mb_boards: None,
+            show_section_colors: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -4686,6 +4751,7 @@ mod ui_prefs_tests {
         assert_eq!(merged.topics_per_page, 20);
         assert_eq!(merged.replies_per_page, 20);
         assert!(merged.share_directory_activity);
+        assert!(merged.show_section_colors);
         assert!(merged.directory_activity_board_overrides.is_empty());
         assert!(merged.directory_hidden_boards.is_empty());
         assert!(!should_persist);
@@ -4714,6 +4780,7 @@ mod ui_prefs_tests {
             auto_load_nsfw_boards: std::collections::BTreeSet::new(),
             auto_load_images_boards: std::collections::BTreeSet::new(),
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
+            show_section_colors: true,
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

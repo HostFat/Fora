@@ -4,7 +4,7 @@
 use fora_core::sort::CompactSort;
 use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
-use crate::components::category_card::{color_preset_label, SectionIconPicker, COLOR_PRESETS};
+use crate::components::category_card::{SectionColorPicker, SectionIconPicker};
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use fora_core::board_state::message::MessageId;
@@ -27,7 +27,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
     let mut name = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut icon = use_signal(String::new);
-    let mut color = use_signal(|| "#5c6ac4".to_string());
+    let mut color = use_signal(|| topic_contract::SECTION_COLOR_NONE.to_string());
     let mut group_choice = use_signal(String::new);
     let mut auto_mode = use_signal(|| "inherit".to_string());
     let mut images_allowed = use_signal(|| true);
@@ -45,7 +45,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                 name.set(String::new());
                 description.set(String::new());
                 icon.set(String::new());
-                color.set("#5c6ac4".to_string());
+                color.set(topic_contract::SECTION_COLOR_NONE.to_string());
                 let initial_group = if !req.is_group && req.parent_is_group {
                     req.parent
                         .map(|id| bs58::encode(id.as_bytes()).into_string())
@@ -267,23 +267,8 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                     }
                     if !request.is_group {
                         div {
-                            p { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
-                            div { class: "flex flex-wrap gap-2",
-                                for (hex, _color_name) in COLOR_PRESETS.iter() {
-                                    button {
-                                        key: "{hex}",
-                                        r#type: "button",
-                                        title: color_preset_label(hex),
-                                        class: if color.read().eq_ignore_ascii_case(hex) {
-                                            "w-8 h-8 rounded-full ring-2 ring-offset-2 ring-accent ring-offset-panel"
-                                        } else {
-                                            "w-8 h-8 rounded-full hover:scale-110 transition-transform"
-                                        },
-                                        style: "background-color: {hex};",
-                                        onclick: move |_| color.set((*hex).to_string()),
-                                    }
-                                }
-                            }
+                            p { class: "block text-sm font-medium text-text mb-2", {t("Color")} }
+                            SectionColorPicker { color }
                         }
                     }
                     if !request.is_group && !roles.is_empty() {
@@ -381,7 +366,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                                 description: Some(description.read().clone()),
                                 icon: if request.is_group { None } else { Some(icon.read().clone()) },
                                 color: if request.is_group {
-                                    "#6366f1".to_string()
+                                    topic_contract::SECTION_COLOR_NONE.to_string()
                                 } else {
                                     color.read().clone()
                                 },

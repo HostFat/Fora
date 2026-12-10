@@ -2736,5 +2736,18 @@
   "≥ 5 matching pings": "≥ 5 pings valides",
   "★ Recommended": "★ Recommandé",
   "⚑ Reported": "⚑ Signalé",
-  "⚑ Reported ({n})": "⚑ Signalé ({n})"
+  "⚑ Reported ({n})": "⚑ Signalé ({n})",
+  "No color line": "Aucune ligne de couleur",
+  "Pick custom color": "Choisir une couleur personnalisée",
+  "Hex color code": "Code couleur hexadécimal",
+  "Apply to all sections": "Appliquer à toutes les sections",
+  "Applying…": "Application…",
+  "All sections already use this setting.": "Toutes les sections utilisent déjà ce réglage.",
+  "Applied to 1 section.": "Appliqué à 1 section.",
+  "Applied to {n} sections.": "Appliqué à {n} sections.",
+  "Section color lines are turned off on this device (Display preferences). Preview shown above.": "Les lignes de couleur des sections sont désactivées sur cet appareil (Préférences d'affichage). Aperçu affiché ci-dessus.",
+  "Forum section color lines": "Lignes de couleur des sections du forum",
+  "Show colored top lines on forum section cards on this device.": "Afficher les lignes supérieures colorées sur les cartes de section du forum sur cet appareil.",
+  "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "Le sélecteur de couleur des sections du forum prend désormais en charge toutes les couleurs personnalisées (spectre + code #hex), une option « Aucune ligne de couleur » (par défaut pour les nouvelles sections) et l'action en 1 clic « Appliquer à toutes les sections » pour les propriétaires.",
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "Ajout d'une option locale « Lignes de couleur des sections du forum » dans Cet appareil → Préférences d'affichage afin que chaque lecteur puisse masquer les lignes colorées sur tous les forums."
 }

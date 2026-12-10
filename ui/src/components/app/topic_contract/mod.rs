@@ -19,9 +19,11 @@ pub use actions::{
 };
 use moderation::{authority_from_board};
 pub use moderation::{
-    authority_hash, create_section_with_options, delete_section, mark_authority_seen, merge_topic,
-    move_topic, propagate_authority, reorder_sections, report_body, report_post, resolve_report,
-    section_name, split_reply, sync_topic_authority, update_section, NewSection, SectionUpdate,
+    apply_color_to_all_sections, authority_hash, create_section_with_options, delete_section,
+    mark_authority_seen, merge_topic, move_topic, normalize_section_color, propagate_authority,
+    reorder_sections, report_body, report_post, resolve_report, section_accent_hex, section_name,
+    split_reply, sync_topic_authority, update_section, NewSection, SectionUpdate,
+    SECTION_COLOR_NONE,
 };
 use crate::board_data::BoardData;
 use crate::components::app::{mark_needs_sync, mark_needs_sync_later, BOARDS};

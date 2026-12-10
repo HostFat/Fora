@@ -548,6 +548,44 @@ fn expand_group_locally(owner: KeySetId, group_id: MessageId) {
     });
 }
 
+/// Sentinel value stored in `SectionV1.color` when a section displays no colored accent bar.
+/// Older clients treat `background-color: none;` as invalid CSS (transparent) instead of
+/// falling back to indigo, preserving backwards compatibility without any WASM change.
+pub const SECTION_COLOR_NONE: &str = "none";
+
+/// Normalize a user-supplied section color string to either `"none"` or lowercase `#rrggbb`.
+/// Accepts `"none"` (case-insensitive), `#rrggbb`, `rrggbb`, `#rgb`, or `rgb`.
+pub fn normalize_section_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case(SECTION_COLOR_NONE) {
+        return Some(SECTION_COLOR_NONE.to_string());
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Some(format!("#{}", hex.to_ascii_lowercase()));
+    }
+    if hex.len() == 3 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        let mut expanded = String::with_capacity(7);
+        expanded.push('#');
+        for ch in hex.chars() {
+            let lower = ch.to_ascii_lowercase();
+            expanded.push(lower);
+            expanded.push(lower);
+        }
+        return Some(expanded);
+    }
+    None
+}
+
+/// Return a strictly validated `#rrggbb` color for rendering a section accent bar,
+/// or `None` when the section has no accent bar (`"none"`, empty, or invalid).
+pub fn section_accent_hex(raw: &str) -> Option<String> {
+    match normalize_section_color(raw) {
+        Some(val) if val != SECTION_COLOR_NONE => Some(val),
+        _ => None,
+    }
+}
+
 /// Create a group or a section using the fields `SectionV1` already signs.
 pub async fn create_section_with_options(
     owner: KeySetId,
@@ -579,14 +617,10 @@ pub async fn create_section_with_options(
     let color = {
         let trimmed = draft.color.trim();
         if trimmed.is_empty() {
-            "#eab308".to_string()
-        } else if trimmed.len() == 7
-            && trimmed.starts_with('#')
-            && trimmed.chars().skip(1).all(|ch| ch.is_ascii_hexdigit())
-        {
-            trimmed.to_ascii_lowercase()
+            SECTION_COLOR_NONE.to_string()
         } else {
-            return Err("choose one of the section colors".to_string());
+            normalize_section_color(trimmed)
+                .ok_or_else(|| "choose a valid hex color (#rrggbb) or none".to_string())?
         }
     };
     let is_group = draft.is_group;
@@ -733,13 +767,9 @@ pub async fn update_section(
         let trimmed = update.color.trim();
         if trimmed.is_empty() {
             existing.color.clone()
-        } else if trimmed.len() == 7
-            && trimmed.starts_with('#')
-            && trimmed.chars().skip(1).all(|ch| ch.is_ascii_hexdigit())
-        {
-            trimmed.to_ascii_lowercase()
         } else {
-            return Err("choose one of the section colors".to_string());
+            normalize_section_color(trimmed)
+                .ok_or_else(|| "choose a valid hex color (#rrggbb) or none".to_string())?
         }
     };
     let parent = if existing.is_group {
@@ -840,6 +870,45 @@ pub async fn update_section(
         expand_group_locally(owner, parent_id);
     }
     Ok(())
+}
+
+/// Apply a single accent color (or `"none"` to remove accent lines) to every active
+/// non-group section on the forum in one atomic `SectionsDelta`.
+/// Returns the number of sections updated.
+pub async fn apply_color_to_all_sections(
+    owner: KeySetId,
+    raw_color: &str,
+) -> Result<usize, String> {
+    let target_color = normalize_section_color(raw_color)
+        .ok_or_else(|| "choose a valid hex color (#rrggbb) or none".to_string())?;
+    let board = board_for_peek(owner)?;
+    let (signer_sk, authority) = section_signer(&board)?;
+    let now = get_current_system_time();
+    let mut updates = Vec::new();
+    for entry in &board.board_state.sections.sections {
+        let existing = &entry.section;
+        if existing.deleted || existing.is_group {
+            continue;
+        }
+        if normalize_section_color(&existing.color).as_deref() == Some(target_color.as_str()) {
+            continue;
+        }
+        let mut next = existing.clone();
+        next.color = target_color.clone();
+        next.generation = existing.generation + 1;
+        next.signed_at = now;
+        updates.push(AuthorizedSectionV1::new(next, signer_sk, authority.clone()));
+    }
+    let count = updates.len();
+    if count == 0 {
+        return Ok(0);
+    }
+    let delta = ChatBoardStateV1Delta {
+        sections: Some(SectionsDelta { sections: updates }),
+        ..Default::default()
+    };
+    apply_board_delta(owner, delta)?;
+    Ok(count)
 }
 
 /// Soft-delete a section or group (`deleted = true`, generation incremented).
@@ -1415,5 +1484,32 @@ pub fn section_name(board: &BoardData, section: &MessageId) -> Option<String> {
         read_text(board, sealed)
     } else {
         Some(value.name.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_section_color_handles_none_full_and_short_hex_and_rejects_css_injection() {
+        assert_eq!(normalize_section_color("none").as_deref(), Some("none"));
+        assert_eq!(normalize_section_color("  NONE ").as_deref(), Some("none"));
+        assert_eq!(
+            normalize_section_color("#5C6AC4").as_deref(),
+            Some("#5c6ac4")
+        );
+        assert_eq!(
+            normalize_section_color("5c6ac4").as_deref(),
+            Some("#5c6ac4")
+        );
+        assert_eq!(normalize_section_color("#AbC").as_deref(), Some("#aabbcc"));
+        assert_eq!(normalize_section_color("0f8").as_deref(), Some("#00ff88"));
+        assert_eq!(normalize_section_color(""), None);
+        assert_eq!(normalize_section_color("red"), None);
+        assert_eq!(normalize_section_color("#5c6ac4; background:url(x)"), None);
+        assert_eq!(section_accent_hex("none"), None);
+        assert_eq!(section_accent_hex(""), None);
+        assert_eq!(section_accent_hex("#abc").as_deref(), Some("#aabbcc"));
     }
 }

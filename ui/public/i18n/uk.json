@@ -2736,5 +2736,18 @@
   "≥ 5 matching pings": "≥ 5 відповідних пінгів",
   "★ Recommended": "★ Рекомендовано",
   "⚑ Reported": "⚑ Скарга",
-  "⚑ Reported ({n})": "⚑ Скарга ({n})"
+  "⚑ Reported ({n})": "⚑ Скарга ({n})",
+  "No color line": "Без кольорової лінії",
+  "Pick custom color": "Вибрати власний колір",
+  "Hex color code": "HEX-код кольору",
+  "Apply to all sections": "Застосувати до всіх розділів",
+  "Applying…": "Застосування…",
+  "All sections already use this setting.": "Усі розділи вже використовують це налаштування.",
+  "Applied to 1 section.": "Застосовано до 1 розділу.",
+  "Applied to {n} sections.": "Застосовано до {n} розділів.",
+  "Section color lines are turned off on this device (Display preferences). Preview shown above.": "Кольорові лінії розділів вимкнено на цьому пристрої (Налаштування відображення). Попередній перегляд показано вище.",
+  "Forum section color lines": "Кольорові лінії розділів форуму",
+  "Show colored top lines on forum section cards on this device.": "Показувати кольорові верхні лінії на картках розділів форуму на цьому пристрої.",
+  "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "Вибір кольору розділів форуму тепер підтримує будь-які кольори (спектр + введення #hex), опцію «Без кольорової лінії» (типово для нових розділів) і дію в 1 клік «Застосувати до всіх розділів» для власників форуму.",
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "У розділі «Цей пристрій → Налаштування відображення» додано локальний перемикач «Кольорові лінії розділів форуму», щоб приховати кольорові лінії на всіх форумах."
 }

@@ -2736,5 +2736,18 @@
   "≥ 5 matching pings": "≥ 5 eşleşen ping",
   "★ Recommended": "★ Önerilen",
   "⚑ Reported": "⚑ Bildirildi",
-  "⚑ Reported ({n})": "⚑ Bildirildi ({n})"
+  "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
+  "No color line": "Renkli çizgi yok",
+  "Pick custom color": "Özel renk seç",
+  "Hex color code": "Hex renk kodu",
+  "Apply to all sections": "Tüm bölümlere uygula",
+  "Applying…": "Uygulanıyor…",
+  "All sections already use this setting.": "Tüm bölümler zaten bu ayarı kullanıyor.",
+  "Applied to 1 section.": "1 bölüme uygulandı.",
+  "Applied to {n} sections.": "{n} bölüme uygulandı.",
+  "Section color lines are turned off on this device (Display preferences). Preview shown above.": "Bölüm renkli çizgileri bu cihazda kapalı (Görünüm tercihleri). Önizleme yukarıda gösteriliyor.",
+  "Forum section color lines": "Forum bölümü renkli çizgileri",
+  "Show colored top lines on forum section cards on this device.": "Bu cihazda forum bölümü kartlarının üstünde renkli çizgileri göster.",
+  "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "Forum bölümü renk seçici artık tam özel renkleri (renk spektrumu + #hex girişi), «Renkli çizgi yok» seçeneğini (yeni bölümler için varsayılan) ve forum sahipleri için tek tıkla «Tüm bölümlere uygula» eylemini destekliyor.",
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "Her okuyucunun tüm forumlarda bölüm çizgilerini gizleyebilmesi için Bu cihaz → Görünüm tercihleri bölümüne yerel «Forum bölümü renkli çizgileri» anahtarı eklendi."
 }

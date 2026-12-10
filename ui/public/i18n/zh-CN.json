@@ -2736,5 +2736,18 @@
   "≥ 5 matching pings": "≥ 5 条符合条件的活动信号",
   "★ Recommended": "★ 推荐",
   "⚑ Reported": "⚑ 已举报",
-  "⚑ Reported ({n})": "⚑ 已举报 ({n})"
+  "⚑ Reported ({n})": "⚑ 已举报 ({n})",
+  "No color line": "无颜色线条",
+  "Pick custom color": "选择自定义颜色",
+  "Hex color code": "十六进制颜色代码",
+  "Apply to all sections": "应用到所有板块",
+  "Applying…": "正在应用…",
+  "All sections already use this setting.": "所有板块均已使用此设置。",
+  "Applied to 1 section.": "已应用到 1 个板块。",
+  "Applied to {n} sections.": "已应用到 {n} 个板块。",
+  "Section color lines are turned off on this device (Display preferences). Preview shown above.": "此设备已关闭板块颜色线条（显示偏好）。上方为预览效果。",
+  "Forum section color lines": "论坛板块颜色线条",
+  "Show colored top lines on forum section cards on this device.": "在此设备上显示论坛板块卡片顶部的颜色线条。",
+  "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "论坛板块颜色选择器现已支持完整自定义颜色（色谱 + #hex 输入）、「无颜色线条」选项（新板块默认），以及面向版主的一键「应用到所有板块」操作。",
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "在「此设备 → 显示偏好」中新增本地开关「论坛板块颜色线条」，读者可在所有论坛隐藏板块顶部的彩色线条。"
 }

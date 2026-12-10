@@ -237,7 +237,7 @@ pub fn ComposeTopicModal(
                                 name: "General".to_string(),
                                 description: None,
                                 icon: Some("💬".to_string()),
-                                color: "#6366f1".to_string(),
+                                color: topic_contract::SECTION_COLOR_NONE.to_string(),
                                 parent: None,
                                 is_group: false,
                                 allowed_roles: Vec::new(),
