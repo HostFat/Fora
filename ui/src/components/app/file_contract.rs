@@ -503,18 +503,23 @@ pub async fn generate_video_thumbnail_webp(
         video.load();
 
         // Phase 1: wait up to 6s for metadata (`readyState >= 1`) and dimensions.
-        for _ in 0..120 {
+        // Note: per HTML5 spec, `video.load()` synchronously emits `emptied` with
+        // `networkState == NETWORK_NO_SOURCE (3)` for a brief moment before the
+        // `blob:` resource begins loading. Do NOT abort on step 0 — only treat
+        // `networkState == 3` with `readyState == 0` as a real failure once
+        // the browser has had >= 1.5s to open the blob.
+        for step in 0..120 {
+            crate::util::sleep(std::time::Duration::from_millis(50)).await;
             if video.ready_state() >= 1 && video.video_width() > 0 && video.video_height() > 0 {
                 break;
             }
-            if video.network_state() == 3 {
+            if step >= 30 && video.ready_state() == 0 && video.network_state() == 3 {
                 tracing::warn!(
-                    "Video thumbnail aborted: NETWORK_NO_SOURCE (mime={verified_mime}, ready={})",
+                    "Video thumbnail aborted: NETWORK_NO_SOURCE after 1.5s (mime={verified_mime}, ready={})",
                     video.ready_state()
                 );
                 return None;
             }
-            crate::util::sleep(std::time::Duration::from_millis(50)).await;
         }
         let vw = video.video_width();
         let vh = video.video_height();

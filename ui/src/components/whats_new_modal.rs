@@ -149,6 +149,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Local SHA-256 duplicate media detection across all known Forums and Imageboards: shows non-blocking links to where an image or video was already posted, and automatically reuses the existing Freenet file (0-byte instant upload) when posting in the same board or forum.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 918,
+        items: &[
+            "Fixed premature NETWORK_NO_SOURCE abort on HTML5 video load (`emptied` transient) so WebP video thumbnails now generate reliably across all supported video formats (MP4, WebM, M4V, OGV, MOV) in both Forums and Imageboards.",
+            "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

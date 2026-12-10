@@ -1627,9 +1627,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 button {
                                     r#type: "button",
                                     class: if is_fav {
-                                        "p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400"
+                                        "h-8 w-8 inline-flex items-center justify-center rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400"
                                     } else {
-                                        "p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted"
+                                        "h-8 w-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted"
                                     },
                                     title: t("Toggle favorite"),
                                     aria_label: t("Toggle favorite"),
@@ -1638,7 +1638,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text",
+                                    class: "h-8 w-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text",
                                     title: t("Copy board link"),
                                     aria_label: t("Copy board link"),
                                     onclick: move |_| {
@@ -1650,7 +1650,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                    class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
                                     title: t("Fork this imageboard"),
                                     aria_label: t("Fork this imageboard"),
                                     onclick: move |_| {
@@ -1666,7 +1666,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 if can_presidio {
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-accent/50 text-xs text-accent font-medium",
+                                        class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-accent/50 text-xs text-accent font-medium",
                                         title: t("Presidio"),
                                         aria_label: t("Presidio"),
                                         onclick: move |_| {
@@ -1682,7 +1682,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold",
+                                    class: "h-8 inline-flex items-center gap-1 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold",
                                     onclick: move |_| {
                                         let cur = *show_new_thread.peek();
                                         show_new_thread.set(!cur);

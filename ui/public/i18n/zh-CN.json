@@ -2533,5 +2533,7 @@
   "Reused existing file on Freenet (instant, no re-upload).": "已复用 Freenet 上已有文件（瞬间完成，无需重复上传）。",
   "Note: this file was already posted in {where}.": "提示：此文件已发布于 {where}。",
   "Fixed Chromium/Brave video thumbnail decoding (temporary offscreen mount + seek/play nudge) and Imageboard image thumbnail URL handling, plus live composer thumbnail previews and Forum cold-boot thumbnail retry.": "修复了 Chromium/Brave 视频缩略图解码及贴图版图片缩略图 URL 处理，并新增编辑器实时缩略图预览与论坛冷启动自动重试。",
-  "Local SHA-256 duplicate media detection across all known Forums and Imageboards: shows non-blocking links to where an image or video was already posted, and automatically reuses the existing Freenet file (0-byte instant upload) when posting in the same board or forum.": "跨所有已知论坛和贴图版的本地 SHA-256 重复媒体检测：非阻塞式显示文件已发布位置的链接，并在同一版块或论坛中自动复用 Freenet 上已有文件（0 字节秒传）。"
+  "Local SHA-256 duplicate media detection across all known Forums and Imageboards: shows non-blocking links to where an image or video was already posted, and automatically reuses the existing Freenet file (0-byte instant upload) when posting in the same board or forum.": "跨所有已知论坛和贴图版的本地 SHA-256 重复媒体检测：非阻塞式显示文件已发布位置的链接，并在同一版块或论坛中自动复用 Freenet 上已有文件（0 字节秒传）。",
+  "Fixed premature NETWORK_NO_SOURCE abort on HTML5 video load (`emptied` transient) so WebP video thumbnails now generate reliably across all supported video formats (MP4, WebM, M4V, OGV, MOV) in both Forums and Imageboards.": "修复了 HTML5 视频加载时过早触发 NETWORK_NO_SOURCE 中断的问题，论坛与贴图版中所有受支持格式（MP4、WebM、M4V、OGV、MOV）现均可可靠生成 WebP 缩略图。",
+  "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.": "统一了贴图版操作栏按钮（收藏、复制链接、Fork、Presidio 和 + 新主题）的紧凑高度。"
 }
