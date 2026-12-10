@@ -243,6 +243,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed Imageboard per-thread colored IDs inside Freenet's sandboxed iframe: the same poster now consistently keeps the same ID and color across the OP, replies, and reloads within a thread while staying completely unlinkable across different threads.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 931,
+        items: &[
+            "Made entire thread cards clickable across all Imageboard display modes (Catalog including preview thumbnails, Feed, and Classic) for faster desktop & mobile navigation, while keeping media expand/lightbox, inline quick replies, action buttons, and drag/long-press text selection unaffected.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

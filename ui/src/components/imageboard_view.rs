@@ -85,6 +85,50 @@ fn is_canary_expired(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool
     now.saturating_sub(last_heartbeat_ms) > window_ms
 }
 
+/// Returns true when the user currently has a non-empty text selection on the page,
+/// so dragging to select / copy text inside a clickable thread card does not navigate.
+fn has_active_text_selection() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(win) = web_sys::window() {
+            if let Ok(get_sel) =
+                js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("getSelection"))
+            {
+                if let Some(f) = get_sel.dyn_ref::<js_sys::Function>() {
+                    if let Ok(sel) = f.call0(&win) {
+                        if !sel.is_null() && !sel.is_undefined() {
+                            if let Ok(collapsed) = js_sys::Reflect::get(
+                                &sel,
+                                &wasm_bindgen::JsValue::from_str("isCollapsed"),
+                            ) {
+                                if collapsed.as_bool() == Some(false) {
+                                    return true;
+                                }
+                            }
+                            if let Ok(to_str) = js_sys::Reflect::get(
+                                &sel,
+                                &wasm_bindgen::JsValue::from_str("toString"),
+                            ) {
+                                if let Some(tf) = to_str.dyn_ref::<js_sys::Function>() {
+                                    if let Ok(val) = tf.call0(&sel) {
+                                        if let Some(text) = val.as_string() {
+                                            if !text.trim().is_empty() {
+                                                return true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Deterministic high-contrast colored pill style derived from the 6-hex-char
 /// per-thread anonymous author tag so each poster is visually distinct within a thread.
 fn per_thread_id_pill_style(tag: &str) -> String {
@@ -1032,8 +1076,62 @@ fn IbMediaCard(
         "mb-2 max-w-full"
     };
 
+    // In Catalog view (Option 1), clicking anywhere on the tile — including its
+    // preview thumbnail — opens the thread directly instead of expanding media inline.
+    if layout == IbMediaLayout::CatalogTile {
+        return rsx! {
+            div { class: "w-full",
+                if let Some(poster_url) = thumb_data_url {
+                    div {
+                        title: "{tooltip}",
+                        class: "relative block w-full aspect-[4/3] rounded-lg overflow-hidden bg-black/80 border border-border/60",
+                        img {
+                            src: "{poster_url}",
+                            alt: "{filename}",
+                            class: if media.nsfw {
+                                "w-full h-full object-cover blur-xl opacity-50 block"
+                            } else {
+                                "w-full h-full object-cover group-hover:opacity-90 transition-opacity block"
+                            },
+                        }
+                        if media.nsfw {
+                            div { class: "absolute inset-0 flex items-center justify-center bg-black/30",
+                                span { class: "px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold shadow",
+                                    "NSFW"
+                                }
+                            }
+                        } else if is_vid {
+                            div { class: "absolute inset-0 flex items-center justify-center bg-black/15 group-hover:bg-black/30 transition-colors",
+                                div { class: "w-10 h-10 rounded-full bg-black/65 text-white flex items-center justify-center shadow-lg",
+                                    Ld { icon: LdPlay, size: 17, class: "translate-x-0.5" }
+                                }
+                            }
+                        }
+                        span {
+                            class: "absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white/95 font-mono text-[9px] sm:text-[10px] leading-none pointer-events-none",
+                            "{badge} · {size_label}"
+                        }
+                    }
+                } else {
+                    div {
+                        title: "{tooltip}",
+                        class: "w-full aspect-[4/3] rounded-lg border border-border bg-surface group-hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted group-hover:text-text transition-colors",
+                        if is_vid {
+                            Ld { icon: LdPlay, size: 16, class: "text-accent flex-shrink-0" }
+                        } else {
+                            Ld { icon: LdImage, size: 16, class: "text-accent flex-shrink-0" }
+                        }
+                        span { class: "font-mono text-[10px] truncate max-w-[140px]", "{badge} · {size_label}" }
+                    }
+                }
+            }
+        };
+    }
+
     rsx! {
-        div { class: "{outer_class}",
+        div {
+            class: "{outer_class}",
+            onclick: move |evt| evt.stop_propagation(),
             // 1. Collapsed or downloading thumbnail (clean Calliope-style, zero wasted box!)
             if !is_ready_shown && !is_failed {
                 if let Some(poster_url) = thumb_data_url {
@@ -2555,7 +2653,9 @@ fn IbHiddenByReportBar(
     };
 
     rsx! {
-        div { class: "{wrapper_class}",
+        div {
+            class: "{wrapper_class} cursor-default",
+            onclick: move |evt| evt.stop_propagation(),
             span {
                 if let Some(ref pfx) = prefix {
                     "{pfx} · "
@@ -4314,11 +4414,20 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             div {
                                                 key: "cat-{tid_b58}",
                                                 class: if cat_rep_count > 0 {
-                                                    "rounded-xl border border-red-500/50 bg-panel hover:border-red-400 p-2.5 flex flex-col gap-2 transition-colors"
+                                                    "group rounded-xl border border-red-500/50 bg-panel hover:border-red-400 p-2.5 flex flex-col gap-2 transition-colors cursor-pointer"
                                                 } else if is_pinned {
-                                                    "rounded-xl border border-accent/45 bg-panel hover:border-accent/70 p-2.5 flex flex-col gap-2 transition-colors"
+                                                    "group rounded-xl border border-accent/45 bg-panel hover:border-accent/70 p-2.5 flex flex-col gap-2 transition-colors cursor-pointer"
                                                 } else {
-                                                    "rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 flex flex-col gap-2 transition-colors"
+                                                    "group rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 flex flex-col gap-2 transition-colors cursor-pointer"
+                                                },
+                                                onclick: move |_| {
+                                                    if has_active_text_selection() {
+                                                        return;
+                                                    }
+                                                    navigator().push(Route::ImageboardThread {
+                                                        board_id: nav_b.clone(),
+                                                        thread_id: nav_t.clone(),
+                                                    });
                                                 },
                                                 if let Some(m) = thr.op.media.clone() {
                                                     IbMediaCard {
@@ -4332,7 +4441,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 }
                                                 div { class: "flex items-center justify-between gap-1 text-[11px] font-mono text-text-muted",
                                                     span { "R: {thr.reply_count} / I: {thr.media_count}" }
-                                                    div { class: "flex items-center gap-1 flex-shrink-0",
+                                                    div {
+                                                        class: "flex items-center gap-1 flex-shrink-0",
+                                                        onclick: move |evt| evt.stop_propagation(),
                                                         if is_pinned {
                                                             span { class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-accent/12 border border-accent/30 text-accent font-sans text-[10px] font-semibold",
                                                                 Ld { icon: LdPin, size: 9 }
@@ -4389,17 +4500,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         }
                                                     }
                                                 }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "text-left space-y-1 min-w-0",
-                                                    onclick: move |_| {
-                                                        navigator().push(Route::ImageboardThread {
-                                                            board_id: nav_b.clone(),
-                                                            thread_id: nav_t.clone(),
-                                                        });
-                                                    },
+                                                div { class: "text-left space-y-1 min-w-0 flex-1",
                                                     if !thr.op.subject.is_empty() {
-                                                        div { class: "text-xs font-bold text-text line-clamp-2 break-words", "{thr.op.subject}" }
+                                                        div { class: "text-xs font-bold text-text group-hover:text-accent transition-colors line-clamp-2 break-words", "{thr.op.subject}" }
                                                     }
                                                     p { class: "text-xs text-text-muted line-clamp-3 break-words", "{thr.op.body}" }
                                                 }
@@ -4468,11 +4571,20 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             div {
                                                 key: "feed-{tid_b58}",
                                                 class: if feed_rep_count > 0 {
-                                                    "rounded-xl border border-red-500/50 bg-panel hover:border-red-400 p-2.5 sm:p-3 transition-colors space-y-2"
+                                                    "group rounded-xl border border-red-500/50 bg-panel hover:border-red-400 p-2.5 sm:p-3 transition-colors space-y-2 cursor-pointer"
                                                 } else if is_pinned {
-                                                    "rounded-xl border border-accent/45 bg-panel hover:border-accent/70 p-2.5 sm:p-3 transition-colors space-y-2"
+                                                    "group rounded-xl border border-accent/45 bg-panel hover:border-accent/70 p-2.5 sm:p-3 transition-colors space-y-2 cursor-pointer"
                                                 } else {
-                                                    "rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 sm:p-3 transition-colors space-y-2"
+                                                    "group rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 sm:p-3 transition-colors space-y-2 cursor-pointer"
+                                                },
+                                                onclick: move |_| {
+                                                    if has_active_text_selection() {
+                                                        return;
+                                                    }
+                                                    navigator().push(Route::ImageboardThread {
+                                                        board_id: nav_b.clone(),
+                                                        thread_id: nav_t.clone(),
+                                                    });
                                                 },
                                                 div { class: "flex flex-wrap items-start gap-2.5 sm:gap-3.5",
                                                     if let Some(m) = thr.op.media.clone() {
@@ -4487,15 +4599,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     }
                                                     div { class: "flex-1 min-w-[180px] space-y-1.5",
                                                         div { class: "flex items-start justify-between gap-2",
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "text-left min-w-0 flex-1 space-y-0.5",
-                                                                onclick: move |_| {
-                                                                    navigator().push(Route::ImageboardThread {
-                                                                        board_id: nav_b.clone(),
-                                                                        thread_id: nav_t.clone(),
-                                                                    });
-                                                                },
+                                                            div { class: "text-left min-w-0 flex-1 space-y-0.5",
                                                                 div { class: "flex items-center gap-1.5 flex-wrap",
                                                                     if is_pinned {
                                                                         span { class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-accent/12 border border-accent/30 text-accent text-[10px] font-semibold",
@@ -4503,7 +4607,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                             span { {t("Pinned")} }
                                                                         }
                                                                     }
-                                                                    h3 { class: "text-sm font-bold text-text hover:text-accent break-words",
+                                                                    h3 { class: "text-sm font-bold text-text group-hover:text-accent transition-colors break-words",
                                                                         {if thr.op.subject.is_empty() { short_id_b58(&tid) } else { thr.op.subject.clone() }}
                                                                     }
                                                                     if feed_rep_count > 0 {
@@ -4519,7 +4623,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 }
                                                                 p { class: "text-xs text-text-muted line-clamp-2 break-words", "{thr.op.body}" }
                                                             }
-                                                            div { class: "flex items-center gap-1 flex-shrink-0",
+                                                            div {
+                                                                class: "flex items-center gap-1 flex-shrink-0",
+                                                                onclick: move |evt| evt.stop_propagation(),
                                                                 if let (Some((fvk, _, _, _, _)), Some(seed)) = (primary_writable.clone(), my_mod_seed) {
                                                                     {
                                                                         let vk_h = fvk.clone();
@@ -4655,7 +4761,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     }
                                                 }
                                                 if is_replying_here {
-                                                    div { class: "rounded-lg border border-accent/40 bg-surface/60 p-2.5 space-y-2 text-xs",
+                                                    div {
+                                                        class: "rounded-lg border border-accent/40 bg-surface/60 p-2.5 space-y-2 text-xs cursor-default",
+                                                        onclick: move |evt| evt.stop_propagation(),
                                                         textarea {
                                                             rows: 3,
                                                             class: "w-full p-2 rounded-lg bg-panel border border-border text-text",
@@ -4818,6 +4926,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     } else {
                                         let nav_b = cur_board_id.clone();
                                         let nav_t = tid_b58.clone();
+                                        let nav_b_card = cur_board_id.clone();
+                                        let nav_t_card = tid_b58.clone();
                                         let q_op = (is_frozen || is_quarantined || canary_expired) && thr.op.media_epoch == cur_epoch;
                                         let b_op = thr.op.media.as_ref().is_some_and(|m| board.presidio.blocked_media_hashes.contains(&m.sha256));
                                         let op_tag = per_thread_author_tag(&tid, &thr.op.author_ephemeral_id);
@@ -4832,11 +4942,20 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             article {
                                                 key: "classic-{tid_b58}",
                                                 class: if classic_rep_count > 0 {
-                                                    "rounded-xl border border-red-500/50 border-l-4 border-l-red-500 bg-panel p-2.5 sm:p-3.5 space-y-2"
+                                                    "group rounded-xl border border-red-500/50 border-l-4 border-l-red-500 bg-panel hover:border-red-400 p-2.5 sm:p-3.5 space-y-2 transition-colors cursor-pointer"
                                                 } else if is_pinned {
-                                                    "rounded-xl border border-accent/45 border-l-4 border-l-accent bg-panel p-2.5 sm:p-3.5 space-y-2"
+                                                    "group rounded-xl border border-accent/45 border-l-4 border-l-accent bg-panel hover:border-accent/70 p-2.5 sm:p-3.5 space-y-2 transition-colors cursor-pointer"
                                                 } else {
-                                                    "rounded-xl border border-border border-l-4 border-l-accent bg-panel p-2.5 sm:p-3.5 space-y-2"
+                                                    "group rounded-xl border border-border border-l-4 border-l-accent bg-panel hover:border-accent/60 p-2.5 sm:p-3.5 space-y-2 transition-colors cursor-pointer"
+                                                },
+                                                onclick: move |_| {
+                                                    if has_active_text_selection() {
+                                                        return;
+                                                    }
+                                                    navigator().push(Route::ImageboardThread {
+                                                        board_id: nav_b_card.clone(),
+                                                        thread_id: nav_t_card.clone(),
+                                                    });
                                                 },
                                                 // Compact OP Header + Reply + Open thread actions
                                                 div { class: "flex flex-wrap items-center justify-between gap-1.5 text-xs",
@@ -4849,7 +4968,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             }
                                                         }
                                                         if !thr.op.subject.is_empty() {
-                                                            strong { class: "text-sm text-text break-words", "{thr.op.subject}" }
+                                                            strong { class: "text-sm text-text group-hover:text-accent transition-colors break-words", "{thr.op.subject}" }
                                                         }
                                                         if classic_rep_count > 0 {
                                                             span { class: "px-1.5 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 text-[10px] font-semibold",
@@ -4888,7 +5007,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         }
                                                         span { class: "text-text-muted text-[11px] whitespace-nowrap", "{format_age_short(thr.op.created_at_ms, now)}" }
                                                     }
-                                                    div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                    div {
+                                                        class: "flex items-center gap-1.5 flex-shrink-0",
+                                                        onclick: move |evt| evt.stop_propagation(),
                                                         if let (Some((fvk, _, _, _, _)), Some(seed)) = (primary_writable.clone(), my_mod_seed) {
                                                             {
                                                                 let vk_h = fvk.clone();
@@ -5016,7 +5137,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 }
 
                                                 if omitted > 0 {
-                                                    p { class: "text-[11px] text-text-muted",
+                                                    p { class: "text-[11px] font-medium text-accent hover:underline",
                                                         {tf("{n} earlier replies omitted — open thread to read all.", &[("n", &omitted.to_string())])}
                                                     }
                                                 }
@@ -5052,7 +5173,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     rsx! {
                                                                         div {
                                                                             key: "prev-hid-{bs58::encode(rpid).into_string()}",
-                                                                            class: "rounded-lg border border-border/50 bg-surface/40 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-text-muted",
+                                                                            class: "rounded-lg border border-border/50 bg-surface/40 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-text-muted cursor-default",
+                                                                            onclick: move |evt| evt.stop_propagation(),
                                                                             span { {tf("Hidden by Mod Filters ({names})", &[("names", &names)])} }
                                                                             button {
                                                                                 r#type: "button",
@@ -5126,7 +5248,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                     class: "h-6 w-6 inline-flex items-center justify-center rounded text-text-muted hover:text-red-400 hover:bg-panel transition-colors flex-shrink-0",
                                                                                     title: t("Report illegal or abusive content"),
                                                                                     aria_label: t("Report"),
-                                                                                    onclick: move |_| {
+                                                                                    onclick: move |evt| {
+                                                                                        evt.stop_propagation();
                                                                                         pending_report.set(Some(PendingIbReport {
                                                                                             board_inst,
                                                                                             thread_id: tid,
@@ -5161,7 +5284,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
 
                                                 // Inline Quick Reply Composer (reply right here without leaving the board!)
                                                 if is_replying_here {
-                                                    div { class: "rounded-lg border border-accent/40 bg-surface/60 p-2.5 space-y-2 text-xs",
+                                                    div {
+                                                        class: "rounded-lg border border-accent/40 bg-surface/60 p-2.5 space-y-2 text-xs cursor-default",
+                                                        onclick: move |evt| evt.stop_propagation(),
                                                         div { class: "flex items-center justify-between gap-2 flex-wrap text-[11px] text-text-muted",
                                                             span { class: "font-semibold text-text", {t("Quick Anonymous Reply")} }
                                                             div { class: "flex items-center gap-2",
