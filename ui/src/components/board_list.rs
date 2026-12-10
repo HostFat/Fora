@@ -32,13 +32,50 @@ use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdBell, LdCheck, LdChevronDown, LdCrown, LdDownload,
-    LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdKeyRound, LdMessageSquare,
-    LdMessagesSquare, LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdSlidersHorizontal,
-    LdTrash2, LdUsers, LdX,
+    LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdImage, LdInfo, LdKeyRound,
+    LdMessageSquare, LdMessagesSquare, LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings,
+    LdSlidersHorizontal, LdTrash2, LdUsers, LdX,
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::crypto::KeySetId;
 use web_sys::window;
+
+/// Collect the user's favorite Imageboards (board_id_b58, compact display label)
+/// for quick 1-click chips inside the top switcher dropdown and desktop sidebar.
+pub(super) fn collect_favorite_imageboards() -> Vec<(String, String)> {
+    let prefs = crate::components::app::imageboard_contract::IB_PREFS.read();
+    if prefs.favorites.is_empty() {
+        return Vec::new();
+    }
+    let boards = crate::components::app::imageboard_contract::IB_BOARDS.read();
+    let dir = crate::components::app::imageboard_contract::IB_DIRECTORY.read();
+    prefs
+        .favorites
+        .iter()
+        .map(|fav_id| {
+            let label = prefs
+                .aliases
+                .get(fav_id)
+                .filter(|a| !a.trim().is_empty())
+                .cloned()
+                .or_else(|| {
+                    let bytes: [u8; 32] = bs58::decode(fav_id).into_vec().ok()?.try_into().ok()?;
+                    boards
+                        .get(&bytes)
+                        .map(|b| format!("/{}/", b.config.slug))
+                        .or_else(|| dir.entries.get(&bytes).map(|e| format!("/{}/", e.slug)))
+                })
+                .unwrap_or_else(|| {
+                    if fav_id.len() > 8 {
+                        format!("#{}…", &fav_id[..6])
+                    } else {
+                        fav_id.clone()
+                    }
+                });
+            (fav_id.clone(), label)
+        })
+        .collect()
+}
 
 /// Deterministic palette for per-board monogram badges so even identically
 /// named boards are visually distinct at a glance.
@@ -1914,7 +1951,7 @@ pub fn BoardList() -> Element {
                             }
                         }
 
-                        // Compact footer actions (Explore, Create, Import)
+                        // Compact footer actions (Explore, Imageboards Beta + favorites, Create, Import)
                         div { class: "border-t border-border bg-surface/35 divide-y divide-border/60",
                             button {
                                 r#type: "button",
@@ -1928,6 +1965,52 @@ pub fn BoardList() -> Element {
                                 },
                                 Ld { size: 18, icon: LdGlobe, class: "text-accent flex-shrink-0" }
                                 span { {t("Explore Public Forums")} }
+                            }
+                            div {
+                                button {
+                                    r#type: "button",
+                                    class: "w-full flex items-center justify-between gap-2 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                                    onclick: move |_| {
+                                        is_open.set(false);
+                                        crate::components::device_drawer::close();
+                                        if let Some(win) = window() {
+                                            let _ = win.location().set_hash("/ib");
+                                        }
+                                    },
+                                    span { class: "inline-flex items-center gap-3 min-w-0",
+                                        Ld { size: 18, icon: LdImage, class: "text-accent flex-shrink-0" }
+                                        span { class: "truncate", {t("Imageboards")} }
+                                    }
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold flex-shrink-0",
+                                        {t("Beta")}
+                                    }
+                                }
+                                {
+                                    let fav_ibs = collect_favorite_imageboards();
+                                    if fav_ibs.is_empty() {
+                                        rsx! {}
+                                    } else {
+                                        rsx! {
+                                            div { class: "px-4 pb-2.5 pt-0.5 flex items-center gap-1.5 flex-wrap",
+                                                for (fav_id, fav_label) in fav_ibs {
+                                                    button {
+                                                        key: "dd-fav-ib-{fav_id}",
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-panel hover:bg-surface-hover border border-accent/40 text-[11px] font-medium text-text transition-colors",
+                                                        onclick: move |_| {
+                                                            is_open.set(false);
+                                                            crate::components::device_drawer::close();
+                                                            if let Some(win) = window() {
+                                                                let _ = win.location().set_hash(&format!("/ib/{fav_id}"));
+                                                            }
+                                                        },
+                                                        "⭐ {fav_label}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             button {
                                 r#type: "button",

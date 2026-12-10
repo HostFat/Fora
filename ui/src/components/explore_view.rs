@@ -26,8 +26,8 @@ use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdGlobe, LdInfo, LdLink, LdRefreshCw, LdSearch, LdSettings,
-    LdSparkles, LdUsers, LdX,
+    LdClock, LdEyeOff, LdFlame, LdGlobe, LdImage, LdInfo, LdLink, LdRefreshCw, LdSearch,
+    LdSettings, LdSparkles, LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{
@@ -751,6 +751,38 @@ pub fn ExploreView() -> Element {
             // Main scrollable body
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 space-y-4 flex-1",
+                    // Twin homepage tabs: Forums | Imageboards (Beta)
+                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                        div {
+                            class: "inline-flex items-center p-1 rounded-xl bg-surface border border-border gap-1",
+                            role: "tablist",
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                aria_selected: "true",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors",
+                                Ld { icon: LdGlobe, size: 14 }
+                                span { {t("Forums")} }
+                            }
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                aria_selected: "false",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors",
+                                title: t("Imageboards (Beta)"),
+                                aria_label: t("Imageboards (Beta)"),
+                                onclick: move |_| {
+                                    navigator().push(crate::components::app::Route::ImageboardsBeta);
+                                },
+                                Ld { icon: LdImage, size: 14, class: "text-accent" }
+                                span { {t("Imageboards")} }
+                                span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none",
+                                    {t("Beta")}
+                                }
+                            }
+                        }
+                    }
+
                     // Search + New filter + Tag chips
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",
@@ -851,19 +883,6 @@ pub fn ExploreView() -> Element {
                                     class: if loading { "animate-spin text-accent" } else { "text-accent" },
                                 }
                                 span { class: "hidden sm:inline", {t("Refresh")} }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 rounded-full bg-surface hover:bg-surface-hover border border-accent/45 text-xs font-medium text-text transition-colors flex-shrink-0",
-                                title: t("Imageboards (Beta)"),
-                                aria_label: t("Imageboards (Beta)"),
-                                onclick: move |_| {
-                                    navigator().push(crate::components::app::Route::ImageboardsBeta);
-                                },
-                                span { {t("Imageboards")} }
-                                span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none",
-                                    {t("Beta")}
-                                }
                             }
                         }
 

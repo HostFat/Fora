@@ -411,6 +411,38 @@ pub fn detect_video_mime_from_bytes(filename: &str, bytes: &[u8]) -> Option<&'st
     None
 }
 
+/// Attempt to start playback on a mounted `<video>` element by DOM id.
+/// Tries with audio first (works immediately when the user click gesture is still
+/// active); if the browser's autoplay policy rejects unmuted playback after a longer
+/// Freenet download, automatically falls back to muted playback so the video starts.
+#[cfg(target_arch = "wasm32")]
+pub fn autoplay_video_by_id(dom_id: &str) {
+    use wasm_bindgen::JsCast;
+    let id = dom_id.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(&id))
+        else {
+            return;
+        };
+        let Ok(video) = el.dyn_into::<web_sys::HtmlVideoElement>() else {
+            return;
+        };
+        if let Ok(p) = video.play() {
+            if wasm_bindgen_futures::JsFuture::from(p).await.is_err() {
+                video.set_muted(true);
+                if let Ok(p2) = video.play() {
+                    let _ = wasm_bindgen_futures::JsFuture::from(p2).await;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn autoplay_video_by_id(_dom_id: &str) {}
+
 /// Create a browser `blob:` URL for verified media bytes (caller must revoke it on cleanup).
 #[cfg(target_arch = "wasm32")]
 pub fn blob_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {

@@ -156,6 +156,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 919,
+        items: &[
+            "Autoplay on video thumbnail click in both Forums and Imageboards (only on explicit user click, with automatic muted fallback if the browser's autoplay policy blocks unmuted playback after download).",
+            "Twin 'Forums | Imageboards (Beta)' homepage tabs in Explore & Imageboards, plus an 'Imageboards (Beta)' entry with 1-click favorite board chips inside the top dropdown menu and desktop sidebar.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

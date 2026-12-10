@@ -3,10 +3,10 @@
 //! and compare both layouts on desktop.
 
 use super::{
-    board_drop_index_from_y, bump_signal_u64, collect_board_entries, filter_board_entries,
-    finish_board_drag, navigate_to_board, set_board_archived, ArchiveBoxIcon, BoardAliasEditor,
-    BoardMonogram, BoardRowMeta, BoardSearchInput, FilteredBoardEntries, RestoreBoxIcon,
-    SettingsGearIcon, TrashIcon, BOARD_FILTER_THRESHOLD,
+    board_drop_index_from_y, bump_signal_u64, collect_board_entries, collect_favorite_imageboards,
+    filter_board_entries, finish_board_drag, navigate_to_board, set_board_archived, ArchiveBoxIcon,
+    BoardAliasEditor, BoardMonogram, BoardRowMeta, BoardSearchInput, FilteredBoardEntries,
+    RestoreBoxIcon, SettingsGearIcon, TrashIcon, BOARD_FILTER_THRESHOLD,
 };
 use crate::components::app::{
     set_board_switcher_layout, BoardSwitcherLayout, BOARDS_LOADED, CREATE_BOARD_MODAL,
@@ -17,7 +17,7 @@ use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdGlobe, LdGripVertical,
-    LdPanelTop, LdPencil, LdPlus, LdX,
+    LdImage, LdPanelTop, LdPencil, LdPlus, LdX,
 };
 use fora_core::crypto::KeySetId;
 use web_sys::window;
@@ -131,6 +131,19 @@ pub fn BoardSidebar() -> Element {
                             }
                         },
                         Ld { icon: LdGlobe, size: 17 }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
+                        title: t("Imageboards (Beta)"),
+                        aria_label: t("Imageboards (Beta)"),
+                        onclick: move |_| {
+                            crate::components::device_drawer::close();
+                            if let Some(win) = window() {
+                                let _ = win.location().set_hash("/ib");
+                            }
+                        },
+                        Ld { icon: LdImage, size: 17 }
                     }
                     button {
                         r#type: "button",
@@ -577,6 +590,48 @@ pub fn BoardSidebar() -> Element {
                     },
                     Ld { icon: LdGlobe, size: 15, class: "text-accent flex-shrink-0" }
                     span { class: "truncate", {t("Explore Public Forums")} }
+                }
+                button {
+                    r#type: "button",
+                    class: "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                    onclick: move |_| {
+                        crate::components::device_drawer::close();
+                        if let Some(win) = window() {
+                            let _ = win.location().set_hash("/ib");
+                        }
+                    },
+                    span { class: "inline-flex items-center gap-2.5 min-w-0",
+                        Ld { icon: LdImage, size: 15, class: "text-accent flex-shrink-0" }
+                        span { class: "truncate", {t("Imageboards")} }
+                    }
+                    span { class: "px-1.5 py-0.2 rounded-full bg-accent/15 text-accent text-[9px] font-semibold flex-shrink-0",
+                        {t("Beta")}
+                    }
+                }
+                {
+                    let fav_ibs = collect_favorite_imageboards();
+                    if fav_ibs.is_empty() {
+                        rsx! {}
+                    } else {
+                        rsx! {
+                            div { class: "px-2 pb-1 flex items-center gap-1 flex-wrap",
+                                for (fav_id, fav_label) in fav_ibs {
+                                    button {
+                                        key: "sb-fav-ib-{fav_id}",
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-accent/40 text-[10px] font-medium text-text transition-colors",
+                                        onclick: move |_| {
+                                            crate::components::device_drawer::close();
+                                            if let Some(win) = window() {
+                                                let _ = win.location().set_hash(&format!("/ib/{fav_id}"));
+                                            }
+                                        },
+                                        "⭐ {fav_label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 button {
                     r#type: "button",

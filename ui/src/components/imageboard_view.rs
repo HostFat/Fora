@@ -12,8 +12,8 @@
 //!   (click-to-load), anonymous PoW reports, and Owner/Safety Mod physical retire.
 
 use crate::components::app::file_contract::{
-    detect_video_mime_from_bytes, generate_image_thumbnail_webp, generate_video_thumbnail_webp,
-    is_video_declared, trigger_binary_download, video_format_badge,
+    autoplay_video_by_id, detect_video_mime_from_bytes, generate_image_thumbnail_webp,
+    generate_video_thumbnail_webp, is_video_declared, trigger_binary_download, video_format_badge,
 };
 use crate::components::app::imageboard_contract::{
     add_safety_mod_to_board, board_color_hex, create_imageboard, delist_or_step_down_imageboard,
@@ -36,8 +36,8 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowLeft, LdDownload, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdImage, LdInfo, LdLink,
-    LdMessageSquare, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdStar, LdTrash2, LdX,
+    LdArrowLeft, LdDownload, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdGlobe, LdImage, LdInfo,
+    LdLink, LdMessageSquare, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdStar, LdTrash2, LdX,
 };
 use fora_imageboard_core::{
     derive_tripcode, per_thread_author_tag, AnonymityMode, BoardConfigV1, IbPostV1,
@@ -330,6 +330,7 @@ fn IbMediaCard(
     compact: bool,
 ) -> Element {
     let mut revealed = use_signal(|| false);
+    let mut autoplay_requested = use_signal(|| false);
     let mut blob_url = use_signal(|| None::<String>);
     let mut blob_for_inst = use_signal(|| None::<[u8; 32]>);
     let mut repairing = use_signal(|| false);
@@ -437,7 +438,10 @@ fn IbMediaCard(
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text text-[11px]",
-                                onclick: move |_| revealed.set(false),
+                                onclick: move |_| {
+                                    revealed.set(false);
+                                    autoplay_requested.set(false);
+                                },
                                 Ld { icon: LdEyeOff, size: 11 }
                                 span { {t("Hide")} }
                             }
@@ -465,6 +469,7 @@ fn IbMediaCard(
                             },
                             onclick: move |_| {
                                 revealed.set(true);
+                                autoplay_requested.set(true);
                                 if !matches!(
                                     MEDIA_V2_DOWNLOADS.peek().get(&instance),
                                     Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
@@ -577,6 +582,7 @@ fn IbMediaCard(
                             class: "relative inline-block rounded bg-black/80 overflow-hidden group cursor-pointer border border-border/60",
                             onclick: move |_| {
                                 revealed.set(true);
+                                autoplay_requested.set(true);
                                 if !matches!(
                                     MEDIA_V2_DOWNLOADS.peek().get(&instance),
                                     Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
@@ -620,17 +626,34 @@ fn IbMediaCard(
             if *revealed.read() {
                 if let Some(url) = current_url {
                     if is_vid {
-                        div { class: "p-1.5 bg-black/80 flex justify-center",
-                            video {
-                                controls: true,
-                                playsinline: true,
-                                preload: "metadata",
-                                class: if compact {
-                                    "max-h-[300px] w-full rounded bg-black"
-                                } else {
-                                    "max-h-[540px] w-full rounded bg-black"
-                                },
-                                src: "{url}",
+                        {
+                            let dom_id = format!(
+                                "fora-vid-ib-{}",
+                                bs58::encode(&instance[..8]).into_string()
+                            );
+                            let dom_id_mount = dom_id.clone();
+                            let should_autoplay = *autoplay_requested.read();
+                            rsx! {
+                                div { class: "p-1.5 bg-black/80 flex justify-center",
+                                    video {
+                                        id: "{dom_id}",
+                                        controls: true,
+                                        playsinline: true,
+                                        autoplay: should_autoplay,
+                                        preload: "auto",
+                                        class: if compact {
+                                            "max-h-[300px] w-full rounded bg-black"
+                                        } else {
+                                            "max-h-[540px] w-full rounded bg-black"
+                                        },
+                                        src: "{url}",
+                                        onmounted: move |_| {
+                                            if *autoplay_requested.peek() {
+                                                autoplay_video_by_id(&dom_id_mount);
+                                            }
+                                        },
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -840,36 +863,38 @@ pub fn ImageboardsBetaView() -> Element {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 space-y-4 flex-1",
-                    // Header
+                    // Twin homepage tabs: Forums | Imageboards (Beta) + action buttons
                     div { class: "flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border",
-                        div { class: "flex items-center gap-2.5 min-w-0",
+                        div {
+                            class: "inline-flex items-center p-1 rounded-xl bg-surface border border-border gap-1",
+                            role: "tablist",
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                role: "tab",
+                                aria_selected: "false",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors",
                                 onclick: move |_| {
                                     navigator().push(Route::Explore);
                                 },
-                                Ld { icon: LdArrowLeft, size: 14 }
-                                span { {t("Explore")} }
+                                Ld { icon: LdGlobe, size: 14, class: "text-accent" }
+                                span { {t("Forums")} }
                             }
-                            div { class: "min-w-0",
-                                div { class: "flex items-center gap-2",
-                                    h1 { class: "text-base sm:text-lg font-bold text-text truncate",
-                                        {t("Imageboards")}
-                                    }
-                                    span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold",
-                                        {t("Beta")}
-                                    }
-                                }
-                                p { class: "text-xs text-text-muted",
-                                    {t("Owner-run anonymous boards · Media v2 (images + WebM/MP4) · Presidio Epochs & Safety Mods")}
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                aria_selected: "true",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors",
+                                Ld { icon: LdImage, size: 14 }
+                                span { {t("Imageboards")} }
+                                span { class: "px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-semibold leading-none",
+                                    {t("Beta")}
                                 }
                             }
                         }
                         div { class: "flex items-center gap-2 flex-wrap",
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
                                 title: t("Copy your persistent Safety Mod ID so a board owner can appoint you"),
                                 onclick: move |_| {
                                     match ensure_device_mod_identity() {
@@ -885,7 +910,7 @@ pub fn ImageboardsBetaView() -> Element {
                             }
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
                                 onclick: move |_| {
                                     spawn(async {
                                         fetch_beta_directory().await;
@@ -896,7 +921,7 @@ pub fn ImageboardsBetaView() -> Element {
                             }
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
+                                class: "h-8 inline-flex items-center gap-1 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
                                 onclick: move |_| show_create.set(true),
                                 Ld { icon: LdPlus, size: 14 }
                                 span { {t("New Imageboard")} }

@@ -2,10 +2,10 @@
 //! verified cryptographic attestation cards (`[fora-attest:...]`).
 
 use crate::components::app::file_contract::{
-    detect_video_mime_from_bytes, download_file_attachment, encode_file_token,
-    encode_file_token_full, generate_video_thumbnail_webp, inline_video_hint_mime,
-    is_video_declared, trigger_binary_download, upload_file_attachment, video_format_badge,
-    video_object_url, FileDownloadStatus, ParsedFileAttachment, FILE_DOWNLOADS,
+    autoplay_video_by_id, detect_video_mime_from_bytes, download_file_attachment,
+    encode_file_token, encode_file_token_full, generate_video_thumbnail_webp,
+    inline_video_hint_mime, is_video_declared, trigger_binary_download, upload_file_attachment,
+    video_format_badge, video_object_url, FileDownloadStatus, ParsedFileAttachment, FILE_DOWNLOADS,
 };
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
@@ -213,6 +213,7 @@ pub fn AttachFileButton(
 fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element {
     let mut revealed = use_signal(|| false);
     let mut user_hidden = use_signal(|| false);
+    let mut autoplay_requested = use_signal(|| false);
     let mut blob_url = use_signal(|| None::<String>);
     let mut blob_for_instance = use_signal(|| None::<[u8; 32]>);
     let mut invalid_video_bytes = use_signal(|| false);
@@ -363,6 +364,7 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
                                 onclick: move |_| {
                                     user_hidden.set(true);
                                     revealed.set(false);
+                                    autoplay_requested.set(false);
                                 },
                                 Ld { icon: LdEyeOff, size: 12 }
                                 span { {t("Hide")} }
@@ -398,6 +400,7 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
                             onclick: move |_| {
                                 user_hidden.set(false);
                                 revealed.set(true);
+                                autoplay_requested.set(true);
                                 if !matches!(
                                     FILE_DOWNLOADS.peek().get(&instance),
                                     Some(FileDownloadStatus::Ready(_) | FileDownloadStatus::Loading { .. })
@@ -443,6 +446,7 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
                             onclick: move |_| {
                                 user_hidden.set(false);
                                 revealed.set(true);
+                                autoplay_requested.set(true);
                                 if !matches!(
                                     FILE_DOWNLOADS.peek().get(&instance),
                                     Some(FileDownloadStatus::Ready(_) | FileDownloadStatus::Loading { .. })
@@ -480,13 +484,30 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
                         {t("Video signature check failed. Use Save file to inspect locally.")}
                     }
                 } else if let Some(url) = current_url {
-                    div { class: "p-2 bg-black/80 flex justify-center",
-                        video {
-                            controls: true,
-                            playsinline: true,
-                            preload: "metadata",
-                            class: "w-full max-h-[540px] rounded-lg bg-black",
-                            src: "{url}",
+                    {
+                        let dom_id = format!(
+                            "fora-vid-f-{}",
+                            bs58::encode(&instance[..8]).into_string()
+                        );
+                        let dom_id_mount = dom_id.clone();
+                        let should_autoplay = *autoplay_requested.read();
+                        rsx! {
+                            div { class: "p-2 bg-black/80 flex justify-center",
+                                video {
+                                    id: "{dom_id}",
+                                    controls: true,
+                                    playsinline: true,
+                                    autoplay: should_autoplay,
+                                    preload: "auto",
+                                    class: "w-full max-h-[540px] rounded-lg bg-black",
+                                    src: "{url}",
+                                    onmounted: move |_| {
+                                        if *autoplay_requested.peek() {
+                                            autoplay_video_by_id(&dom_id_mount);
+                                        }
+                                    },
+                                }
+                            }
                         }
                     }
                 }
