@@ -82,7 +82,7 @@ export function format_dm_message_time_local(timestamp_ms) {
         return time;
     }
     if (diffDays < 7) {
-        const day = date.toLocaleDateString('en-US', { weekday: 'short' });
+        const day = date.toLocaleDateString(undefined, { weekday: 'short' });
         return `${day} ${time}`;
     }
     const dd = String(date.getDate()).padStart(2, '0');

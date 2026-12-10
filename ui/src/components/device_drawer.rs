@@ -465,6 +465,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut renaming = use_signal(|| None::<String>);
     let mut rename_text = use_signal(String::new);
     let mut identities_info_open = use_signal(|| false);
+    let mut dir_share_info_open = use_signal(|| false);
+    let mut dir_pow_info_open = use_signal(|| false);
+    let mut mirror_info_open = use_signal(|| false);
+    let mut hd_seed_info_open = use_signal(|| false);
+    let mut vault_info_open = use_signal(|| false);
+    let mut restore24_info_open = use_signal(|| false);
     let mut new_id_name = use_signal(String::new);
     let mut new_id_pow_bits = use_signal(|| 0u8);
     let mut raising_pow_profile = use_signal(|| None::<String>);
@@ -614,10 +620,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     p {
                                         {t("Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two forums can still link you even when keys differ. On a private forum a derived key keeps the key link hidden.")}
                                     }
+                                    p {
+                                        {t("By default, avatars are identicons derived from each identity's public ID. On forums where custom avatars are enabled, you can upload one below.")}
+                                    }
                                 }
-                            }
-                            p { class: "text-xs text-text-muted",
-                                {t("By default, avatars are identicons derived from each identity's public ID. On forums where custom avatars are enabled, you can upload one below.")}
                             }
 
                             for profile in BOARDS.read().profiles.clone() {
@@ -1274,22 +1280,6 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         value: "{new_id_name}",
                                         oninput: move |evt| new_id_name.set(evt.value()),
                                     }
-                                    select {
-                                        id: "{id_prefix}-new-identity-pow",
-                                        name: "new-identity-pow",
-                                        aria_label: t("Add PoW"),
-                                        class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
-                                        disabled: *pow_mining.read(),
-                                        value: "{new_id_pow_bits}",
-                                        onchange: move |evt| {
-                                            if let Ok(b) = evt.value().parse::<u8>() {
-                                                new_id_pow_bits.set(b);
-                                            }
-                                        },
-                                        for preset in crate::util::pow_miner::IDENTITY_POW_PRESETS.iter() {
-                                            option { value: "{preset.bits}", {tf("PoW: {label}", &[("label", preset.label)])} }
-                                        }
-                                    }
                                     button {
                                         r#type: "button",
                                         class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-xs font-medium rounded-lg disabled:opacity-50 flex-shrink-0",
@@ -1379,7 +1369,35 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         {t("Generate")}
                                     }
                                 }
-                                div { class: "flex flex-wrap items-center gap-2 pt-1 border-t border-border/60",
+                                details { class: "pt-1.5 border-t border-border/60",
+                                    summary { class: "text-xs text-text-muted hover:text-text cursor-pointer select-none",
+                                        {t("Advanced options (PoW · GhostKey · Viso)")}
+                                    }
+                                    div { class: "mt-2.5 space-y-2.5",
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            label {
+                                                r#for: "{id_prefix}-new-identity-pow",
+                                                class: "text-xs text-text-muted",
+                                                {t("Add PoW")}
+                                            }
+                                            select {
+                                                id: "{id_prefix}-new-identity-pow",
+                                                name: "new-identity-pow",
+                                                aria_label: t("Add PoW"),
+                                                class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
+                                                disabled: *pow_mining.read(),
+                                                value: "{new_id_pow_bits}",
+                                                onchange: move |evt| {
+                                                    if let Ok(b) = evt.value().parse::<u8>() {
+                                                        new_id_pow_bits.set(b);
+                                                    }
+                                                },
+                                                for preset in crate::util::pow_miner::IDENTITY_POW_PRESETS.iter() {
+                                                    option { value: "{preset.bits}", {tf("PoW: {label}", &[("label", preset.label)])} }
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex flex-wrap items-center gap-2",
                                     {
                                         let gk_ready = ghostkey_usable.read().unwrap_or(0);
                                         let gk_btn_class = if gk_ready > 0 {
@@ -1515,6 +1533,8 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         span { class: "text-[11px] text-text-muted",
                                             {t("Off by default: new identities derive from your 24-word Master Seed and sync via your encrypted Personal Vault.")}
                                         }
+                                    }
+                                }
                                     }
                                 }
                                 details { class: "pt-1 border-t border-border/60",
@@ -1862,129 +1882,192 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                             }
 
-                            // Global Public Directory activity sharing defaults (per-forum overrides in Forum Settings)
-                            {
-                                let share_dir_default = *crate::components::app::SHARE_DIRECTORY_ACTIVITY.read();
-                                let dir_prefs = crate::components::app::DIRECTORY_FILTER_PREFS.read().clone();
-                                rsx! {
-                                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                                        h3 { class: "text-sm font-semibold text-text",
-                                            {t("Public Directory activity")}
-                                        }
-                                        label {
-                                            r#for: "{id_prefix}-share-directory-activity",
-                                            class: "flex items-start gap-2.5 cursor-pointer",
-                                            input {
-                                                id: "{id_prefix}-share-directory-activity",
-                                                name: "share-directory-activity",
-                                                r#type: "checkbox",
-                                                class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
-                                                checked: share_dir_default,
-                                                onchange: move |evt| {
-                                                    crate::components::app::set_share_directory_activity(
-                                                        evt.checked(),
-                                                    );
-                                                },
-                                            }
-                                            div { class: "min-w-0",
-                                                p { class: "text-xs sm:text-sm font-medium text-text",
-                                                    {t("Share activity on public forums by default")}
-                                                }
-                                                p { class: "text-xs text-text-muted mt-0.5",
-                                                    {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
-                                                }
-                                            }
-                                        }
-                                        div { class: "pt-2 border-t border-border/50 flex items-center justify-between gap-2 flex-wrap",
-                                            label {
-                                                r#for: "{id_prefix}-directory-ping-pow-bits",
-                                                class: "text-xs font-medium text-text",
-                                                {t("Outgoing ping Proof-of-Work")}
-                                            }
-                                            select {
-                                                id: "{id_prefix}-directory-ping-pow-bits",
-                                                name: "directory-ping-pow-bits",
-                                                class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
-                                                value: "{dir_prefs.send_ping_pow_bits}",
-                                                onchange: move |evt| {
-                                                    if let Ok(v) = evt.value().parse::<u8>() {
-                                                        let mut next = crate::components::app::DIRECTORY_FILTER_PREFS
-                                                            .peek()
-                                                            .clone();
-                                                        next.send_ping_pow_bits = v;
-                                                        crate::components::app::set_directory_filter_prefs(next);
+                            // Advanced settings (Public Directory activity + Independent Fora mirror), collapsed by default
+                            details { class: "rounded-xl border border-border bg-panel p-4",
+                                summary { class: "text-xs font-medium text-text-muted hover:text-text cursor-pointer select-none",
+                                    {t("Advanced (Directory · Mirror)")}
+                                }
+                                div { class: "mt-3 space-y-3",
+                                    // Global Public Directory activity sharing defaults (per-forum overrides in Forum Settings)
+                                    {
+                                        let share_dir_default = *crate::components::app::SHARE_DIRECTORY_ACTIVITY.read();
+                                        let dir_prefs = crate::components::app::DIRECTORY_FILTER_PREFS.read().clone();
+                                        rsx! {
+                                            div { class: "rounded-xl border border-border/70 bg-surface/40 p-3.5 space-y-2.5",
+                                                div { class: "flex items-center gap-1.5",
+                                                    h3 { class: "text-sm font-semibold text-text",
+                                                        {t("Public Directory activity")}
                                                     }
-                                                },
-                                                option { value: "16", {t("16 bits (default)")} }
-                                                option { value: "18", {t("18 bits (~0.1s)")} }
-                                                option { value: "20", {t("20 bits (~0.3s)")} }
-                                                option { value: "22", {t("22 bits (~1.5s)")} }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "p-0.5 rounded text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                        title: t("About Public Directory activity"),
+                                                        aria_label: t("About Public Directory activity"),
+                                                        onclick: move |_| {
+                                                            let cur = *dir_share_info_open.peek();
+                                                            dir_share_info_open.set(!cur);
+                                                        },
+                                                        crate::components::icons::Ld {
+                                                            icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                                            size: 14,
+                                                            class: "text-accent",
+                                                        }
+                                                    }
+                                                }
+                                                if *dir_share_info_open.read() {
+                                                    p { class: "text-xs text-text-muted leading-snug",
+                                                        {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
+                                                    }
+                                                }
+                                                label {
+                                                    r#for: "{id_prefix}-share-directory-activity",
+                                                    class: "flex items-center gap-2.5 cursor-pointer",
+                                                    input {
+                                                        id: "{id_prefix}-share-directory-activity",
+                                                        name: "share-directory-activity",
+                                                        r#type: "checkbox",
+                                                        class: "w-4 h-4 rounded border-border accent-accent flex-shrink-0",
+                                                        checked: share_dir_default,
+                                                        onchange: move |evt| {
+                                                            crate::components::app::set_share_directory_activity(
+                                                                evt.checked(),
+                                                            );
+                                                        },
+                                                    }
+                                                    span { class: "text-xs sm:text-sm font-medium text-text",
+                                                        {t("Share activity on public forums by default")}
+                                                    }
+                                                }
+                                                div { class: "pt-2 border-t border-border/50 flex items-center justify-between gap-2 flex-wrap",
+                                                    div { class: "flex items-center gap-1",
+                                                        label {
+                                                            r#for: "{id_prefix}-directory-ping-pow-bits",
+                                                            class: "text-xs font-medium text-text",
+                                                            {t("Outgoing ping Proof-of-Work")}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "p-0.5 rounded text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                            title: t("About outgoing ping Proof-of-Work"),
+                                                            aria_label: t("About outgoing ping Proof-of-Work"),
+                                                            onclick: move |_| {
+                                                                let cur = *dir_pow_info_open.peek();
+                                                                dir_pow_info_open.set(!cur);
+                                                            },
+                                                            crate::components::icons::Ld {
+                                                                icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                                                size: 13,
+                                                                class: "text-accent",
+                                                            }
+                                                        }
+                                                    }
+                                                    select {
+                                                        id: "{id_prefix}-directory-ping-pow-bits",
+                                                        name: "directory-ping-pow-bits",
+                                                        class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                                        value: "{dir_prefs.send_ping_pow_bits}",
+                                                        onchange: move |evt| {
+                                                            if let Ok(v) = evt.value().parse::<u8>() {
+                                                                let mut next = crate::components::app::DIRECTORY_FILTER_PREFS
+                                                                    .peek()
+                                                                    .clone();
+                                                                next.send_ping_pow_bits = v;
+                                                                crate::components::app::set_directory_filter_prefs(next);
+                                                            }
+                                                        },
+                                                        option { value: "16", {t("16 bits (default)")} }
+                                                        option { value: "18", {t("18 bits (~0.1s)")} }
+                                                        option { value: "20", {t("20 bits (~0.3s)")} }
+                                                        option { value: "22", {t("22 bits (~1.5s)")} }
+                                                    }
+                                                }
+                                                if *dir_pow_info_open.read() {
+                                                    p { class: "text-[11px] text-text-muted leading-snug",
+                                                        {t("You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.")}
+                                                    }
+                                                }
                                             }
-                                        }
-                                        p { class: "text-[11px] text-text-muted",
-                                            {t("You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.")}
                                         }
                                     }
-                                }
-                            }
 
-                            // Independent Fora mirror (1-click generic personal/community mirror)
-                            {
-                                let (saved_up, saved_imm) =
-                                    crate::components::app::published_sites_for_scope(
-                                        &crate::util::site_mirror::MirrorScope::Generic,
-                                    );
-                                let has_any_mirror = saved_up.is_some() || saved_imm.is_some();
-                                rsx! {
-                                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-2.5",
-                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                            h3 { class: "text-sm font-semibold text-text",
-                                                {t("Independent Fora mirror")}
-                                            }
-                                            span { class: "text-[11px] text-accent",
-                                                {t("1-click · No CLI")}
-                                            }
-                                        }
-                                        p { class: "text-xs text-text-muted leading-relaxed",
-                                            {t("Publish your own Freenet copy of Fora controlled only by your key (updatable) or frozen immutable forever — independent of the official Fora URL and maintainer keys.")}
-                                        }
-                                        if let Some(ref site) = saved_up {
-                                            div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
-                                                span { class: "font-mono text-text truncate min-w-0 flex-1",
-                                                    "https://freenet.org/open/#{site.contract_id}/"
+                                    // Independent Fora mirror (1-click generic personal/community mirror)
+                                    {
+                                        let (saved_up, saved_imm) =
+                                            crate::components::app::published_sites_for_scope(
+                                                &crate::util::site_mirror::MirrorScope::Generic,
+                                            );
+                                        let has_any_mirror = saved_up.is_some() || saved_imm.is_some();
+                                        rsx! {
+                                            div { class: "rounded-xl border border-border/70 bg-surface/40 p-3.5 space-y-2.5",
+                                                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                                    div { class: "flex items-center gap-1.5",
+                                                        h3 { class: "text-sm font-semibold text-text",
+                                                            {t("Independent Fora mirror")}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "p-0.5 rounded text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                            title: t("About Independent Fora mirror"),
+                                                            aria_label: t("About Independent Fora mirror"),
+                                                            onclick: move |_| {
+                                                                let cur = *mirror_info_open.peek();
+                                                                mirror_info_open.set(!cur);
+                                                            },
+                                                            crate::components::icons::Ld {
+                                                                icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                                                size: 14,
+                                                                class: "text-accent",
+                                                            }
+                                                        }
+                                                    }
+                                                    span { class: "text-[11px] text-accent",
+                                                        {t("1-click · No CLI")}
+                                                    }
                                                 }
-                                                span { class: "text-accent flex-shrink-0",
-                                                    {tf("Updatable · rev {rev}", &[("rev", &site.container_version.to_string())])}
+                                                if *mirror_info_open.read() {
+                                                    p { class: "text-xs text-text-muted leading-relaxed",
+                                                        {t("Publish your own Freenet copy of Fora controlled only by your key (updatable) or frozen immutable forever — independent of the official Fora URL and maintainer keys.")}
+                                                    }
                                                 }
-                                            }
-                                        }
-                                        if let Some(ref site) = saved_imm {
-                                            div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
-                                                span { class: "font-mono text-text truncate min-w-0 flex-1",
-                                                    "https://freenet.org/open/#{site.contract_id}/"
+                                                if let Some(ref site) = saved_up {
+                                                    div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
+                                                        span { class: "font-mono text-text truncate min-w-0 flex-1",
+                                                            "https://freenet.org/open/#{site.contract_id}/"
+                                                        }
+                                                        span { class: "text-accent flex-shrink-0",
+                                                            {tf("Updatable · rev {rev}", &[("rev", &site.container_version.to_string())])}
+                                                        }
+                                                    }
                                                 }
-                                                span { class: "text-emerald-400 flex-shrink-0",
-                                                    {t("Immutable")}
+                                                if let Some(ref site) = saved_imm {
+                                                    div { class: "flex items-center justify-between gap-2 flex-wrap rounded-lg bg-surface border border-border px-2.5 py-1.5 text-[11px]",
+                                                        span { class: "font-mono text-text truncate min-w-0 flex-1",
+                                                            "https://freenet.org/open/#{site.contract_id}/"
+                                                        }
+                                                        span { class: "text-emerald-400 flex-shrink-0",
+                                                            {t("Immutable")}
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
-                                            onclick: move |_| {
-                                                close();
-                                                *crate::components::app::INDEPENDENT_SITE_MODAL.write() = Some(
-                                                    crate::components::app::IndependentSiteModalContext {
-                                                        scope: crate::util::site_mirror::MirrorScope::Generic,
-                                                        initial_title: "Fora".to_string(),
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
+                                                    onclick: move |_| {
+                                                        close();
+                                                        *crate::components::app::INDEPENDENT_SITE_MODAL.write() = Some(
+                                                            crate::components::app::IndependentSiteModalContext {
+                                                                scope: crate::util::site_mirror::MirrorScope::Generic,
+                                                                initial_title: "Fora".to_string(),
+                                                            },
+                                                        );
                                                     },
-                                                );
-                                            },
-                                            {if has_any_mirror {
-                                                t("Manage / update mirror…")
-                                            } else {
-                                                t("Publish personal mirror…")
-                                            }}
+                                                    {if has_any_mirror {
+                                                        t("Manage / update mirror…")
+                                                    } else {
+                                                        t("Publish personal mirror…")
+                                                    }}
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2061,8 +2144,25 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     rsx! {
                                         div { class: "rounded-xl border border-accent/35 bg-panel p-4 space-y-3",
                                             div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                                h3 { class: "text-sm font-semibold text-text",
-                                                    {t("24-Word Recovery Phrase (Master Seed HD)")}
+                                                div { class: "flex items-center gap-1.5",
+                                                    h3 { class: "text-sm font-semibold text-text",
+                                                        {t("24-Word Recovery Phrase (Master Seed HD)")}
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "p-0.5 rounded text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                        title: t("About 24-word recovery phrase"),
+                                                        aria_label: t("About 24-word recovery phrase"),
+                                                        onclick: move |_| {
+                                                            let cur = *hd_seed_info_open.peek();
+                                                            hd_seed_info_open.set(!cur);
+                                                        },
+                                                        crate::components::icons::Ld {
+                                                            icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                                            size: 14,
+                                                            class: "text-accent",
+                                                        }
+                                                    }
                                                 }
                                                 if is_confirmed {
                                                     span { class: "px-2 py-0.5 rounded-full bg-accent/15 border border-accent/30 text-[11px] text-accent font-medium",
@@ -2074,8 +2174,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     }
                                                 }
                                             }
-                                            p { class: "text-xs text-text-muted",
-                                                {t("One 24-word BIP-39 phrase (256-bit post-quantum) recovers all HD identities, owned forums, and your E2E-encrypted Personal Vault across devices. Independent (Standalone) keys are excluded for compartmentalization.")}
+                                            if *hd_seed_info_open.read() {
+                                                p { class: "text-xs text-text-muted",
+                                                    {t("One 24-word BIP-39 phrase (256-bit post-quantum) recovers all HD identities, owned forums, and your E2E-encrypted Personal Vault across devices. Independent (Standalone) keys are excluded for compartmentalization.")}
+                                                }
                                             }
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 button {
@@ -2141,12 +2243,25 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 });
                                                             },
                                                         }
-                                                        div { class: "flex flex-col",
+                                                        div { class: "flex items-center gap-1 flex-wrap",
                                                             span { class: "text-xs font-medium text-text",
                                                                 {t("Sync encrypted Personal Vault on Freenet")}
                                                             }
-                                                            span { class: "text-[11px] text-text-muted",
-                                                                {t("Stores an E2E-encrypted, 4 KiB-padded index of your HD forums, GhostKey proofs, and DMs so 24 words restore everything.")}
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "p-0.5 rounded text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                                title: t("About Personal Vault sync"),
+                                                                aria_label: t("About Personal Vault sync"),
+                                                                onclick: move |evt| {
+                                                                    evt.prevent_default();
+                                                                    let cur = *vault_info_open.peek();
+                                                                    vault_info_open.set(!cur);
+                                                                },
+                                                                crate::components::icons::Ld {
+                                                                    icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                                                    size: 13,
+                                                                    class: "text-accent",
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2174,6 +2289,11 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         }
                                                     }
                                                 }
+                                                if *vault_info_open.read() {
+                                                    p { class: "text-[11px] text-text-muted",
+                                                        {t("Stores an E2E-encrypted, 4 KiB-padded index of your HD forums, GhostKey proofs, and DMs so 24 words restore everything.")}
+                                                    }
+                                                }
                                                 p { class: "text-[11px] text-text-muted",
                                                     {tf("Vault status: {status}", &[("status", &sync_label)])}
                                                 }
@@ -2181,11 +2301,30 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         }
 
                                         div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                                            h3 { class: "text-sm font-semibold text-text",
-                                                {t("Restore from 24 words")}
+                                            div { class: "flex items-center gap-1.5",
+                                                h3 { class: "text-sm font-semibold text-text",
+                                                    {t("Restore from 24 words")}
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "p-0.5 rounded text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                    title: t("About restoring from 24 words"),
+                                                    aria_label: t("About restoring from 24 words"),
+                                                    onclick: move |_| {
+                                                        let cur = *restore24_info_open.peek();
+                                                        restore24_info_open.set(!cur);
+                                                    },
+                                                    crate::components::icons::Ld {
+                                                        icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                                        size: 14,
+                                                        class: "text-accent",
+                                                    }
+                                                }
                                             }
-                                            p { class: "text-xs text-text-muted",
-                                                {t("Enter your 24-word BIP-39 recovery phrase to restore your HD identities, encrypted Personal Vault, and HD-owned forums onto this device.")}
+                                            if *restore24_info_open.read() {
+                                                p { class: "text-xs text-text-muted",
+                                                    {t("Enter your 24-word BIP-39 recovery phrase to restore your HD identities, encrypted Personal Vault, and HD-owned forums onto this device.")}
+                                                }
                                             }
                                             textarea {
                                                 id: "{id_prefix}-restore-24-words",
@@ -2275,7 +2414,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                             }
 
-                            div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                            details { class: "rounded-xl border border-border bg-panel p-4",
+                                summary { class: "text-xs font-medium text-text-muted hover:text-text cursor-pointer select-none",
+                                    {t("Manual file backup & restore")}
+                                }
+                                div { class: "mt-3 space-y-3",
+                            div { class: "rounded-xl border border-border/70 bg-surface/40 p-3.5 space-y-3",
                                 h3 { class: "text-sm font-semibold text-text", {t("Save a copy")} }
                                 p { class: "text-xs text-text-muted",
                                     {t("Downloads an encrypted file containing identities, private-forum keys, DM keys, drafts and local settings. Forum content stays on Freenet; uploaded images and composer queues are not included. Without the passphrase below, the keys inside cannot be read.")}
@@ -2619,6 +2763,8 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         },
                                         {t("Import ID")}
                                     }
+                                }
+                            }
                                 }
                             }
 

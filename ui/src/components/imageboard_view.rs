@@ -51,17 +51,11 @@ fn parse_32_b58(s: &str) -> Option<[u8; 32]> {
     raw.try_into().ok()
 }
 
-fn format_age_short(ts_ms: u64, now: u64) -> String {
-    let diff_s = now.saturating_sub(ts_ms) / 1000;
-    if diff_s < 60 {
-        t("just now")
-    } else if diff_s < 3600 {
-        tf("{n}m ago", &[("n", &(diff_s / 60).to_string())])
-    } else if diff_s < 86_400 {
-        tf("{n}h ago", &[("n", &(diff_s / 3600).to_string())])
-    } else {
-        tf("{n}d ago", &[("n", &(diff_s / 86_400).to_string())])
+fn format_age_short(ts_ms: u64, _now: u64) -> String {
+    if ts_ms == 0 {
+        return String::new();
     }
+    crate::util::format_dm_message_time(ts_ms as i64)
 }
 
 fn is_canary_expired(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool {
@@ -1062,131 +1056,6 @@ pub fn ImageboardsBetaView() -> Element {
                                     oninput: move |e| description.set(e.value()),
                                 }
                             }
-                            div { class: "space-y-1",
-                                label { class: "font-medium text-text", {t("Max threads (auto-rotation)")} }
-                                select {
-                                    class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                    value: "{max_threads}",
-                                    onchange: move |e| {
-                                        if let Ok(v) = e.value().parse::<u16>() {
-                                            max_threads.set(v);
-                                        }
-                                    },
-                                    option { value: "50", "50" }
-                                    option { value: "100", "100" }
-                                    option { value: "150", "150" }
-                                    option { value: "300", "300" }
-                                }
-                            }
-                            div { class: "space-y-1",
-                                label { class: "font-medium text-text", {t("Anonymity mode")} }
-                                select {
-                                    class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                    value: match *anon_mode.read() {
-                                        AnonymityMode::PureAnonymous => "pure",
-                                        AnonymityMode::PerThreadId => "id",
-                                        AnonymityMode::OptionalTripcode => "trip",
-                                    },
-                                    onchange: move |e| {
-                                        anon_mode.set(match e.value().as_str() {
-                                            "pure" => AnonymityMode::PureAnonymous,
-                                            "trip" => AnonymityMode::OptionalTripcode,
-                                            _ => AnonymityMode::PerThreadId,
-                                        });
-                                    },
-                                    option { value: "id", {t("Anonymous + per-thread colored ID")} }
-                                    option { value: "pure", {t("Pure Anonymous")} }
-                                    option { value: "trip", {t("Anonymous + optional tripcode")} }
-                                }
-                            }
-                            div { class: "space-y-1",
-                                label { class: "font-medium text-text", {t("Auto-quarantine after N media")} }
-                                input {
-                                    r#type: "number",
-                                    min: "1",
-                                    max: "500",
-                                    class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                    value: "{quarantine_after}",
-                                    oninput: move |e| {
-                                        if let Ok(v) = e.value().parse::<u16>() {
-                                            quarantine_after.set(v);
-                                        }
-                                    },
-                                }
-                            }
-                            div { class: "space-y-1",
-                                label { class: "font-medium text-text", {t("Hard media freeze after N media")} }
-                                input {
-                                    r#type: "number",
-                                    min: "1",
-                                    max: "500",
-                                    class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                    value: "{freeze_after}",
-                                    oninput: move |e| {
-                                        if let Ok(v) = e.value().parse::<u16>() {
-                                            freeze_after.set(v);
-                                        }
-                                    },
-                                }
-                            }
-                            div { class: "space-y-1",
-                                label { class: "font-medium text-text", {t("PoW bits (reply / thread / media)")} }
-                                div { class: "flex items-center gap-1.5",
-                                    input {
-                                        r#type: "number",
-                                        min: "0",
-                                        max: "24",
-                                        class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
-                                        value: "{pow_reply}",
-                                        oninput: move |e| if let Ok(v) = e.value().parse::<u8>() { pow_reply.set(v); },
-                                    }
-                                    input {
-                                        r#type: "number",
-                                        min: "0",
-                                        max: "24",
-                                        class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
-                                        value: "{pow_thread}",
-                                        oninput: move |e| if let Ok(v) = e.value().parse::<u8>() { pow_thread.set(v); },
-                                    }
-                                    input {
-                                        r#type: "number",
-                                        min: "0",
-                                        max: "24",
-                                        class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
-                                        value: "{pow_media}",
-                                        oninput: move |e| if let Ok(v) = e.value().parse::<u8>() { pow_media.set(v); },
-                                    }
-                                }
-                            }
-                            div { class: "space-y-1",
-                                label { class: "font-medium text-text", {t("Canary window (days) & Safety Mod quorum")} }
-                                div { class: "flex items-center gap-1.5",
-                                    input {
-                                        r#type: "number",
-                                        min: "1",
-                                        max: "365",
-                                        class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
-                                        value: "{canary_days}",
-                                        oninput: move |e| if let Ok(v) = e.value().parse::<u16>() { canary_days.set(v); },
-                                    }
-                                    select {
-                                        class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
-                                        value: "{mod_quorum}",
-                                        onchange: move |e| if let Ok(v) = e.value().parse::<u8>() { mod_quorum.set(v); },
-                                        option { value: "1", "1-of-N" }
-                                        option { value: "2", "2-of-N" }
-                                    }
-                                }
-                            }
-                            label { class: "sm:col-span-2 inline-flex items-center gap-2 cursor-pointer select-none",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "accent-accent",
-                                    checked: *require_media.read(),
-                                    onchange: move |e| require_media.set(e.checked()),
-                                }
-                                span { {t("Require an image or video to open a new thread")} }
-                            }
                             label { class: "sm:col-span-2 inline-flex items-center gap-2 cursor-pointer select-none",
                                 input {
                                     r#type: "checkbox",
@@ -1196,14 +1065,146 @@ pub fn ImageboardsBetaView() -> Element {
                                 }
                                 span { {t("Mark entire board as NSFW (hidden by default)")} }
                             }
-                            label { class: "sm:col-span-2 inline-flex items-center gap-2 cursor-pointer select-none",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "accent-accent",
-                                    checked: *publish_to_dir.read(),
-                                    onchange: move |e| publish_to_dir.set(e.checked()),
+                            details { class: "sm:col-span-2 pt-2 border-t border-border/60",
+                                summary { class: "text-xs font-medium text-text-muted hover:text-text cursor-pointer select-none",
+                                    {t("Advanced settings (recommended defaults)")}
                                 }
-                                span { {t("List publicly in the Imageboards Beta directory")} }
+                                div { class: "mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3",
+                                    div { class: "space-y-1",
+                                        label { class: "font-medium text-text", {t("Max threads (auto-rotation)")} }
+                                        select {
+                                            class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
+                                            value: "{max_threads}",
+                                            onchange: move |e| {
+                                                if let Ok(v) = e.value().parse::<u16>() {
+                                                    max_threads.set(v);
+                                                }
+                                            },
+                                            option { value: "50", "50" }
+                                            option { value: "100", "100" }
+                                            option { value: "150", "150" }
+                                            option { value: "300", "300" }
+                                        }
+                                    }
+                                    div { class: "space-y-1",
+                                        label { class: "font-medium text-text", {t("Anonymity mode")} }
+                                        select {
+                                            class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
+                                            value: match *anon_mode.read() {
+                                                AnonymityMode::PureAnonymous => "pure",
+                                                AnonymityMode::PerThreadId => "id",
+                                                AnonymityMode::OptionalTripcode => "trip",
+                                            },
+                                            onchange: move |e| {
+                                                anon_mode.set(match e.value().as_str() {
+                                                    "pure" => AnonymityMode::PureAnonymous,
+                                                    "trip" => AnonymityMode::OptionalTripcode,
+                                                    _ => AnonymityMode::PerThreadId,
+                                                });
+                                            },
+                                            option { value: "id", {t("Anonymous + per-thread colored ID")} }
+                                            option { value: "pure", {t("Pure Anonymous")} }
+                                            option { value: "trip", {t("Anonymous + optional tripcode")} }
+                                        }
+                                    }
+                                    div { class: "space-y-1",
+                                        label { class: "font-medium text-text", {t("Auto-quarantine after N media")} }
+                                        input {
+                                            r#type: "number",
+                                            min: "1",
+                                            max: "500",
+                                            class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
+                                            value: "{quarantine_after}",
+                                            oninput: move |e| {
+                                                if let Ok(v) = e.value().parse::<u16>() {
+                                                    quarantine_after.set(v);
+                                                }
+                                            },
+                                        }
+                                    }
+                                    div { class: "space-y-1",
+                                        label { class: "font-medium text-text", {t("Hard media freeze after N media")} }
+                                        input {
+                                            r#type: "number",
+                                            min: "1",
+                                            max: "500",
+                                            class: "w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-text",
+                                            value: "{freeze_after}",
+                                            oninput: move |e| {
+                                                if let Ok(v) = e.value().parse::<u16>() {
+                                                    freeze_after.set(v);
+                                                }
+                                            },
+                                        }
+                                    }
+                                    div { class: "space-y-1",
+                                        label { class: "font-medium text-text", {t("PoW bits (reply / thread / media)")} }
+                                        div { class: "flex items-center gap-1.5",
+                                            input {
+                                                r#type: "number",
+                                                min: "0",
+                                                max: "24",
+                                                class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
+                                                value: "{pow_reply}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<u8>() { pow_reply.set(v); },
+                                            }
+                                            input {
+                                                r#type: "number",
+                                                min: "0",
+                                                max: "24",
+                                                class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
+                                                value: "{pow_thread}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<u8>() { pow_thread.set(v); },
+                                            }
+                                            input {
+                                                r#type: "number",
+                                                min: "0",
+                                                max: "24",
+                                                class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
+                                                value: "{pow_media}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<u8>() { pow_media.set(v); },
+                                            }
+                                        }
+                                    }
+                                    div { class: "space-y-1",
+                                        label { class: "font-medium text-text", {t("Canary window (days) & Safety Mod quorum")} }
+                                        div { class: "flex items-center gap-1.5",
+                                            input {
+                                                r#type: "number",
+                                                min: "1",
+                                                max: "365",
+                                                class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
+                                                value: "{canary_days}",
+                                                oninput: move |e| if let Ok(v) = e.value().parse::<u16>() { canary_days.set(v); },
+                                            }
+                                            select {
+                                                class: "w-full h-9 px-2 rounded-lg bg-surface border border-border text-text",
+                                                value: "{mod_quorum}",
+                                                onchange: move |e| if let Ok(v) = e.value().parse::<u8>() { mod_quorum.set(v); },
+                                                option { value: "1", "1-of-N" }
+                                                option { value: "2", "2-of-N" }
+                                            }
+                                        }
+                                    }
+                                    label { class: "sm:col-span-2 inline-flex items-center gap-2 cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "accent-accent",
+                                            checked: *require_media.read(),
+                                            onchange: move |e| require_media.set(e.checked()),
+                                        }
+                                        span { {t("Require an image or video to open a new thread")} }
+                                    }
+                                    label { class: "sm:col-span-2 inline-flex items-center gap-2 cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "accent-accent",
+                                            checked: *publish_to_dir.read(),
+                                            onchange: move |e| publish_to_dir.set(e.checked()),
+                                        }
+                                        span { {t("List publicly in the Imageboards Beta directory")} }
+                                    }
+                                }
                             }
                         }
                         div { class: "flex items-center justify-end gap-2 pt-2 border-t border-border",

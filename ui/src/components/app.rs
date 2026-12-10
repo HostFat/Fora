@@ -2941,21 +2941,24 @@ pub fn App() -> Element {
                     && (crate::util::hd_wallet::HD_STORE.read().is_some()
                         || BOARDS.read().map.values().any(|b| !b.spectator))
                 {
-                    div { class: "flex-shrink-0 flex items-center justify-center gap-2 flex-wrap bg-warning-bg border-y border-amber-500/45 px-2.5 sm:px-3 py-1 text-center text-[11px] text-warn-fg",
-                        span { {t("Save your 24-word recovery phrase so you never lose access to your identities.")} }
-                        button {
-                            r#type: "button",
-                            class: "px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-warn-fg font-medium transition-colors",
-                            onclick: move |_| {
-                                crate::components::device_drawer::open(
-                                    crate::components::device_drawer::DeviceTab::Identities,
-                                );
-                            },
-                            {t("Identities ›")}
+                    div { class: "flex-shrink-0 flex items-center justify-between gap-2 bg-warning-bg border-y border-amber-500/45 px-2.5 sm:px-3 py-1 text-[11px] text-warn-fg",
+                        p { class: "flex-1 min-w-0 text-center leading-snug",
+                            {t("Save your 24-word recovery phrase so you never lose access to your identities.")}
+                            " "
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center align-middle px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-warn-fg font-medium transition-colors whitespace-nowrap",
+                                onclick: move |_| {
+                                    crate::components::device_drawer::open(
+                                        crate::components::device_drawer::DeviceTab::Identities,
+                                    );
+                                },
+                                {t("Identities ›")}
+                            }
                         }
                         button {
                             r#type: "button",
-                            class: "px-1.5 text-warn-fg/80 hover:text-warn-fg rounded",
+                            class: "px-1.5 text-warn-fg/80 hover:text-warn-fg rounded flex-shrink-0",
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
                             onclick: move |_| dismiss_backup_banner(),

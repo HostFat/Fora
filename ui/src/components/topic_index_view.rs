@@ -2309,19 +2309,12 @@ pub fn TopicIndexView(
                                                     }
                                                     span { "·" }
                                                     span {
-                                                        title: "{format_full_time(entry_value.created_at)}",
-                                                        "{format_time(entry_value.created_at)}"
+                                                        {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
                                                     }
                                                     span { "·" }
                                                     span {
-                                                        {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
-                                                    }
-                                                    if last_at > entry_value.created_at {
-                                                        span { "·" }
-                                                        span {
-                                                            title: "{format_full_time(last_at)}",
-                                                            {tf("last {time}", &[("time", &format_time(last_at))])}
-                                                        }
+                                                        title: "{format_full_time(last_at)}",
+                                                        "{format_time(last_at)}"
                                                     }
                                                 }
                                             }

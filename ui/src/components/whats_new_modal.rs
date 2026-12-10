@@ -127,6 +127,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Compact mobile-first Imageboard layout with collapsible board info, inline Quick Reply without leaving the board page, Fork confirmation modal inheriting all existing threads & replies, anti-destruction Owner Delist (only while 0 new posts) vs Step Down, and local board hiding.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 915,
+        items: &[
+            "Fixed update banner overlapping the 'This device' drawer and made it compact ('New version vNNN' + clickable info icon).",
+            "Inline 'Identities ›' button inside the 24-word backup reminder bar on mobile, and cleaner progressive disclosure (info icons & collapsible advanced sections) across This Device, Backup, Create Imageboard, and Create Forum.",
+            "Unified smart timestamps across Forums, topic lists (showing only the latest message time), and Imageboards: time only today, weekday + time within the week, full date + time when older.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

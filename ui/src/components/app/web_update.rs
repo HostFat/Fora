@@ -8,7 +8,7 @@ use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::ld_icons::{LdRefreshCw, LdX};
+use dioxus_free_icons::icons::ld_icons::{LdInfo, LdRefreshCw, LdX};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::ContractInstanceId;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -324,6 +324,7 @@ fn flush_and_reload(mut refreshing: Signal<bool>) {
 #[component]
 pub fn WebUpdateModal() -> Element {
     let refreshing = use_signal(|| false);
+    let mut info_open = use_signal(|| false);
     let notice = WEB_UPDATE_AVAILABLE.read().clone();
     if !notice.available {
         return rsx! {};
@@ -337,7 +338,7 @@ pub fn WebUpdateModal() -> Element {
 
     if notice.minimized {
         return rsx! {
-            div { class: "fixed bottom-4 right-4 z-[90]",
+            div { class: "fixed bottom-4 right-4 z-40",
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-warning-bg hover:bg-amber-500/25 border border-amber-500/55 text-warn-fg shadow-lg backdrop-blur-sm text-xs font-semibold transition-colors",
@@ -358,7 +359,12 @@ pub fn WebUpdateModal() -> Element {
         };
     }
 
-    let summary = match (current_web_version(), notice.new_version) {
+    let short_title = if version_badge.is_empty() {
+        t("New version")
+    } else {
+        tf("New version {version}", &[("version", &version_badge)])
+    };
+    let details = match (current_web_version(), notice.new_version) {
         (Some(cur), Some(new_v)) => tf(
             "A new version of Fora (v{new_v}) is available (running v{cur}). Save or copy any work in progress, then refresh — continuing without refreshing may fail.",
             &[("new_v", &new_v.to_string()), ("cur", &cur.to_string())],
@@ -374,38 +380,56 @@ pub fn WebUpdateModal() -> Element {
 
     rsx! {
         div {
-            class: "flex-shrink-0 z-[90] bg-amber-500/15 border-b border-amber-500/40 px-3 sm:px-4 py-2 text-xs text-text",
+            class: "flex-shrink-0 bg-warning-bg border-b border-amber-500/45 px-3 sm:px-4 py-1.5 text-xs text-warn-fg",
             role: "status",
             aria_live: "polite",
-            div { class: "max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2",
-                div { class: "flex items-center gap-2 min-w-0 flex-1",
-                    Ld { icon: LdRefreshCw, size: 15, class: "text-amber-400 flex-shrink-0" }
-                    p { class: "min-w-0 break-words leading-snug", "{summary}" }
-                }
-                div { class: "flex items-center gap-2 flex-shrink-0",
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-semibold transition-colors disabled:opacity-60",
-                        disabled: is_refreshing,
-                        onclick: move |_| flush_and_reload(refreshing),
-                        Ld { icon: LdRefreshCw, size: 13 }
-                        span {
-                            {if is_refreshing {
-                                t("Refreshing…")
-                            } else {
-                                t("Refresh now")
-                            }}
+            div { class: "max-w-6xl mx-auto flex flex-col gap-1.5",
+                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                    div { class: "flex items-center gap-1.5 min-w-0",
+                        Ld { icon: LdRefreshCw, size: 14, class: "text-amber-400 flex-shrink-0" }
+                        span { class: "font-semibold truncate", "{short_title}" }
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center justify-center p-0.5 rounded text-warn-fg/85 hover:text-warn-fg hover:bg-amber-500/20 transition-colors flex-shrink-0",
+                            title: t("Update details"),
+                            aria_label: t("Update details"),
+                            onclick: move |_| {
+                                let cur = *info_open.peek();
+                                info_open.set(!cur);
+                            },
+                            Ld { icon: LdInfo, size: 14 }
                         }
                     }
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center justify-center p-1 rounded-md text-text-muted hover:text-text hover:bg-surface/60 transition-colors",
-                        title: t("Minimize update notice"),
-                        aria_label: t("Minimize update notice"),
-                        onclick: move |_| {
-                            WEB_UPDATE_AVAILABLE.write().minimized = true;
-                        },
-                        Ld { icon: LdX, size: 14 }
+                    div { class: "flex items-center gap-1.5 flex-shrink-0",
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-semibold transition-colors disabled:opacity-60",
+                            disabled: is_refreshing,
+                            onclick: move |_| flush_and_reload(refreshing),
+                            Ld { icon: LdRefreshCw, size: 12 }
+                            span {
+                                {if is_refreshing {
+                                    t("Refreshing…")
+                                } else {
+                                    t("Refresh now")
+                                }}
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center justify-center p-1 rounded-md text-warn-fg/80 hover:text-warn-fg hover:bg-amber-500/20 transition-colors",
+                            title: t("Minimize update notice"),
+                            aria_label: t("Minimize update notice"),
+                            onclick: move |_| {
+                                WEB_UPDATE_AVAILABLE.write().minimized = true;
+                            },
+                            Ld { icon: LdX, size: 14 }
+                        }
+                    }
+                }
+                if *info_open.read() {
+                    p { class: "text-[11px] text-warn-fg/90 leading-snug break-words",
+                        "{details}"
                     }
                 }
             }

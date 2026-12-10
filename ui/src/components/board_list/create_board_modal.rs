@@ -26,6 +26,7 @@ pub fn CreateBoardModal() -> Element {
     });
     let mut import_include_members = use_signal(|| true);
     let mut import_include_topics = use_signal(|| true);
+    let mut public_note_info = use_signal(|| false);
 
     use_effect(move || {
         let open_now = CREATE_BOARD_MODAL.read().show;
@@ -691,28 +692,48 @@ pub fn CreateBoardModal() -> Element {
                         }
                     }
 
-                    label { class: "flex items-start gap-3 cursor-pointer",
-                        input {
-                            id: "create-board-private",
-                            name: "is_private",
-                            r#type: "checkbox",
-                            class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
-                            checked: *is_private.read(),
-                            onchange: move |evt| {
-                                is_private.set(evt.checked());
-                            },
-                        }
-                        div { class: "flex flex-col",
-                            span { class: "text-sm text-text", {t("Private forum")} }
-                            span { class: "text-xs text-text-muted",
-                                {t("The forum name and posts are encrypted: only invited members can read them.")}
+                    div { class: "space-y-1.5",
+                        div { class: "flex items-center justify-between gap-2",
+                            label { class: "flex items-start gap-3 cursor-pointer flex-1 min-w-0",
+                                input {
+                                    id: "create-board-private",
+                                    name: "is_private",
+                                    r#type: "checkbox",
+                                    class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
+                                    checked: *is_private.read(),
+                                    onchange: move |evt| {
+                                        is_private.set(evt.checked());
+                                    },
+                                }
+                                div { class: "flex flex-col",
+                                    span { class: "text-sm text-text", {t("Private forum")} }
+                                    span { class: "text-xs text-text-muted",
+                                        {t("The forum name and posts are encrypted: only invited members can read them.")}
+                                    }
+                                }
+                            }
+                            if !*is_private.read() {
+                                button {
+                                    r#type: "button",
+                                    class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
+                                    title: t("About public forum listing"),
+                                    aria_label: t("About public forum listing"),
+                                    onclick: move |_| {
+                                        let cur = *public_note_info.peek();
+                                        public_note_info.set(!cur);
+                                    },
+                                    crate::components::icons::Ld {
+                                        icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                        size: 15,
+                                        class: "text-accent",
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    if !*is_private.read() {
-                        p { class: "text-xs text-text-muted pt-1 border-t border-border/60",
-                            {t("New public forums are not listed automatically. Once ready, you can publish this forum to Explore in Forum Settings with Proof-of-Work and an optional GhostKey.")}
+                        if !*is_private.read() && *public_note_info.read() {
+                            p { class: "text-xs text-text-muted pt-1 border-t border-border/60",
+                                {t("New public forums are not listed automatically. Once ready, you can publish this forum to Explore in Forum Settings with Proof-of-Work and an optional GhostKey.")}
+                            }
                         }
                     }
 

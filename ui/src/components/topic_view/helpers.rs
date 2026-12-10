@@ -45,7 +45,7 @@ pub(crate) fn format_time(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }
-    crate::util::format_utc_as_local_time(ms)
+    crate::util::format_dm_message_time(ms)
 }
 
 pub(crate) fn format_full_time(ms: i64) -> String {
