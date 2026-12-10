@@ -206,6 +206,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed the Public Gateway warning banner: private LAN and Tailscale nodes no longer trigger it, and dismissing it now persists across reloads.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 926,
+        items: &[
+            "Reporting an Imageboard post now immediately hides it locally into a 1-line bar with an Unhide button (restoring both the post and any blocked media).",
+            "Upgraded the Owner/Safety Mod Presidio reports queue with OP/Reply and Media badges, thread title, reported post excerpt, Open thread, Dismiss (for false positives), and Remove & Retire — plus red '⚑ Reported' badges directly on flagged threads and posts.",
+            "Enabled Forum full-member sponsorship for PoW newcomers (when member invites are enabled): permanent members (including previously promoted ex-PoW members) can sponsor newcomers into their invite tree via a compact mobile icon + info popover so PoW shutdowns never remove them.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

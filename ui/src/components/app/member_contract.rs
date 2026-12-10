@@ -653,6 +653,9 @@ pub fn cached_member_entry(
     owner: KeySetId,
     member_id: MemberId,
 ) -> Option<MemberShardEntryV1> {
+    if dioxus::core::Runtime::try_current().is_none() {
+        return None;
+    }
     let bucket = member_shard_bucket(&member_id);
     let key = member_shard_key(owner, bucket);
     MEMBER_SHARDS
@@ -713,16 +716,10 @@ pub fn build_member_shard_entry(
     member: AuthorizedMember,
 ) -> MemberShardEntryV1 {
     let ownership_transfers = ownership_proof_for(board);
-    let invite_token = member.member.join_proof.as_ref().and_then(|proof| {
-        board
-            .board_state
-            .invites
-            .tokens
-            .iter()
-            .find(|token| token.token.id == proof.token_id)
-            .cloned()
-    });
-    let invite_chain = if member.member.join_proof.is_some() || member.member.open_join.is_some() {
+    let is_self_open_join = member.member.invited_by == member.member.id()
+        && member.member.join_proof.is_none()
+        && member.member.open_join.is_some();
+    let invite_chain = if member.member.join_proof.is_some() || is_self_open_join {
         Vec::new()
     } else if board
         .self_authorized_member
@@ -731,6 +728,61 @@ pub fn build_member_shard_entry(
         && !board.invite_chain.is_empty()
     {
         board.invite_chain.clone()
+    } else if !board.is_active_owner() && member.member.invited_by == board.self_sk.member_id() {
+        // When a non-owner full member sponsors or invites someone, build the
+        // authoritative ancestor chain starting from their own promoted/invited
+        // record (preferring `self_authorized_member` and member shard cache over
+        // any potentially stale self-open-join record in `board.board_state.members`).
+        let self_id = board.self_sk.member_id();
+        let cached_self = cached_member_entry(board.owner_vk, self_id);
+        let self_rec = board
+            .self_authorized_member
+            .clone()
+            .filter(|m| m.member.invited_by != m.member.id() || m.member.join_proof.is_some())
+            .or_else(|| {
+                cached_self
+                    .as_ref()
+                    .map(|e| e.member.clone())
+                    .filter(|m| m.member.invited_by != m.member.id() || m.member.join_proof.is_some())
+            })
+            .or_else(|| {
+                board
+                    .board_state
+                    .members
+                    .members
+                    .iter()
+                    .find(|m| m.member.id() == self_id)
+                    .cloned()
+            });
+        let mut chain = Vec::new();
+        if let Some(sr) = self_rec {
+            let ancestors = if !board.invite_chain.is_empty() {
+                board.invite_chain.clone()
+            } else if let Some(cached_anc) = cached_self
+                .as_ref()
+                .map(|e| e.invite_chain.clone())
+                .filter(|c| !c.is_empty())
+            {
+                cached_anc
+            } else {
+                board
+                    .board_state
+                    .members
+                    .get_invite_chain(
+                        &sr,
+                        &board.board_state,
+                        &ChatBoardParametersV1 { owner: board.owner_vk },
+                    )
+                    .unwrap_or_default()
+            };
+            chain.push(sr);
+            for anc in ancestors {
+                if !chain.iter().any(|x| x.member.id() == anc.member.id()) {
+                    chain.push(anc);
+                }
+            }
+        }
+        chain
     } else {
         board
             .board_state
@@ -742,6 +794,24 @@ pub fn build_member_shard_entry(
             )
             .unwrap_or_default()
     };
+    let invite_token = member
+        .member
+        .join_proof
+        .as_ref()
+        .or_else(|| {
+            invite_chain
+                .iter()
+                .find_map(|anc| anc.member.join_proof.as_ref())
+        })
+        .and_then(|proof| {
+            board
+                .board_state
+                .invites
+                .tokens
+                .iter()
+                .find(|token| token.token.id == proof.token_id)
+                .cloned()
+        });
     let board_config = member
         .member
         .open_join

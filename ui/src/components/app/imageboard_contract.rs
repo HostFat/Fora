@@ -106,6 +106,14 @@ pub struct LocalIbPrefs {
     /// are shown in the `#/ib` directory list (default: hidden, unless favorited).
     #[serde(default)]
     pub show_abandoned: bool,
+    /// Base58 `post_id`s reported & hidden locally by this user (Option A: collapsed
+    /// into a 1-line "Hidden by your report · [Unhide]" bar across all board/thread views).
+    #[serde(default)]
+    pub local_hidden_posts: BTreeSet<String>,
+    /// Base58 `report_id`s dismissed locally by the board Owner / Safety Mod
+    /// (clears false positives from the Presidio queue & red badge).
+    #[serde(default)]
+    pub dismissed_reports: BTreeSet<String>,
 }
 
 /// Compact subset of [`LocalIbPrefs`] synced E2E-encrypted inside `VaultPayloadV1`
@@ -583,6 +591,56 @@ pub fn block_media_hash_locally(sha256: &[u8; 32]) {
 pub fn is_media_hash_locally_blocked(sha256: &[u8; 32]) -> bool {
     let b58 = bs58::encode(sha256).into_string();
     IB_PREFS.read().local_blocked_hashes.contains(&b58)
+}
+
+pub fn hide_reported_post_locally(post_id: &[u8; 32]) {
+    let b58 = bs58::encode(post_id).into_string();
+    IB_PREFS.with_mut(|p| {
+        p.local_hidden_posts.insert(b58);
+        save_ib_prefs(p);
+    });
+}
+
+pub fn is_post_locally_hidden(post_id: &[u8; 32]) -> bool {
+    let b58 = bs58::encode(post_id).into_string();
+    IB_PREFS.read().local_hidden_posts.contains(&b58)
+}
+
+pub fn unhide_reported_post_locally(post_id: &[u8; 32], media_sha256: Option<&[u8; 32]>) {
+    let pid_b58 = bs58::encode(post_id).into_string();
+    let sha_b58 = media_sha256.map(|s| bs58::encode(s).into_string());
+    IB_PREFS.with_mut(|p| {
+        p.local_hidden_posts.remove(&pid_b58);
+        if let Some(s) = sha_b58 {
+            p.local_blocked_hashes.remove(&s);
+        }
+        save_ib_prefs_and_sync_vault(p);
+    });
+}
+
+pub fn dismiss_ib_report_locally(report_id: &[u8; 32]) {
+    let rid_b58 = bs58::encode(report_id).into_string();
+    IB_PREFS.with_mut(|p| {
+        p.dismissed_reports.insert(rid_b58);
+        save_ib_prefs(p);
+    });
+}
+
+/// Returns `true` if `rep` is still an active unresolved report for Owner/Safety Mods:
+/// excludes reports whose thread or post was already removed by Presidio, or that were
+/// explicitly dismissed locally.
+pub fn is_ib_report_active(
+    board: &IbBoardStateV1,
+    rep: &IbReportV1,
+    dismissed: &BTreeSet<String>,
+) -> bool {
+    if board.presidio.removed_threads.contains(&rep.thread_id)
+        || board.presidio.removed_posts.contains(&rep.post_id)
+    {
+        return false;
+    }
+    let rid_b58 = bs58::encode(rep.report_id).into_string();
+    !dismissed.contains(&rid_b58)
 }
 
 pub fn ib_contract_key(params: &ImageboardParamsV1) -> ContractKey {
@@ -1925,7 +1983,8 @@ pub async fn publish_ib_reply(
 }
 
 /// Submit an anonymous PoW-gated report to the Owner / Safety Mod priority queue.
-/// Immediately blocks the media SHA-256 on this device; NEVER auto-deletes from the contract.
+/// Immediately hides the post and blocks any attached media SHA-256 on this device;
+/// NEVER auto-deletes from the contract.
 pub async fn submit_ib_report(
     board_instance: [u8; 32],
     thread_id: [u8; 32],
@@ -1933,6 +1992,7 @@ pub async fn submit_ib_report(
     media_sha256: Option<[u8; 32]>,
     reason: String,
 ) -> Result<(), String> {
+    hide_reported_post_locally(&post_id);
     if let Some(sha) = media_sha256 {
         block_media_hash_locally(&sha);
     }
@@ -2414,5 +2474,24 @@ mod tests {
             assemble_thread_posts(&board, Some(&local_thread), tid);
         assert_eq!(ordered_after_mod.len(), 1);
         assert!(missing_after_mod.is_empty());
+
+        // Report active filter: excludes removed_posts, removed_threads, and locally dismissed
+        let rep_reply = IbReportV1::create_and_mine(
+            scope,
+            tid,
+            rep_from_other_node.post_id,
+            None,
+            "spam".to_string(),
+            4_000,
+        )
+        .unwrap();
+        let rep_op =
+            IbReportV1::create_and_mine(scope, tid, op.post_id, None, "abuse".to_string(), 4_001)
+                .unwrap();
+        let mut dismissed = BTreeSet::new();
+        assert!(!is_ib_report_active(&board, &rep_reply, &dismissed), "removed_posts resolves report");
+        assert!(is_ib_report_active(&board, &rep_op, &dismissed));
+        dismissed.insert(bs58::encode(rep_op.report_id).into_string());
+        assert!(!is_ib_report_active(&board, &rep_op, &dismissed), "dismissed report is hidden");
     }
 }

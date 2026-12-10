@@ -16,7 +16,7 @@ use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdAward, LdCrown, LdKeyRound, LdMessageSquare, LdUserCheck, LdX,
+    LdAward, LdCrown, LdInfo, LdKeyRound, LdMessageSquare, LdUserCheck, LdX,
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::reports::ReportReason;
@@ -44,6 +44,9 @@ pub fn MemberInfoModal() -> Element {
 
     // Memoized values
     let owner_key_signal = use_memo(move || CURRENT_BOARD.read().owner_key);
+    let mut show_sponsor_panel = use_signal(|| false);
+    let mut show_sponsor_info = use_signal(|| false);
+    let mut sponsoring = use_signal(|| false);
 
     // This component is mounted unconditionally in app.rs, so anything returned
     // while the modal is closed becomes part of the page layout. Every other
@@ -56,6 +59,8 @@ pub fn MemberInfoModal() -> Element {
     // Event handlers
     let handle_close_modal = {
         move |_| {
+            show_sponsor_panel.set(false);
+            show_sponsor_info.set(false);
             MEMBER_INFO_MODAL.with_mut(|signal| {
                 signal.member = None;
             });
@@ -207,7 +212,11 @@ pub fn MemberInfoModal() -> Element {
         let viewer_can_promote = !is_owner
             && member_id != viewer_id
             && target_is_open_join
-            && (viewer_is_owner || viewer_is_admin);
+            && crate::util::open_join::can_viewer_promote_open_join(
+                board_state,
+                viewing_as_member,
+            );
+        let viewer_is_sponsor_member = !(viewer_is_owner || viewer_is_admin);
         let viewer_can_assign_roles = !viewing_as_member
             && !board_state.spectator
             && (viewer_is_owner
@@ -691,38 +700,114 @@ pub fn MemberInfoModal() -> Element {
                         if !is_owner && member_id != viewer_id {
                             if viewer_can_promote {
                                 if let Some(board_owner_vk) = owner_key_signal() {
-                                    div { class: "mb-3 rounded-lg border border-accent/30 bg-accent/10 p-3 flex items-center justify-between gap-3 flex-wrap",
-                                        div { class: "min-w-0",
-                                            p { class: "text-xs font-medium text-text",
-                                                {t("Open-join newcomer")}
+                                    div { class: "mb-3 rounded-lg border border-accent/30 bg-accent/10 p-2.5 sm:p-3 space-y-2",
+                                        div { class: "flex items-center justify-between gap-2",
+                                            div { class: "flex items-center gap-1.5 min-w-0",
+                                                span { class: "text-xs font-medium text-text truncate",
+                                                    {t("Open-join newcomer")}
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "h-6 w-6 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text hover:bg-surface/80 transition-colors flex-shrink-0",
+                                                    title: t("About sponsoring open-join members"),
+                                                    aria_label: t("About sponsoring open-join members"),
+                                                    onclick: move |_| {
+                                                        let cur = *show_sponsor_info.peek();
+                                                        show_sponsor_info.set(!cur);
+                                                    },
+                                                    Ld { icon: LdInfo, size: 13 }
+                                                }
                                             }
-                                            p { class: "text-[11px] text-text-muted",
-                                                {t("Promote to a permanent full member so open-join shutdowns or anti-spam cleanups never affect them.")}
+                                            button {
+                                                r#type: "button",
+                                                class: "h-7 w-7 sm:w-auto sm:px-2.5 inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent hover:bg-accent/90 text-white text-xs font-medium transition-colors flex-shrink-0",
+                                                title: if viewer_is_sponsor_member {
+                                                    t("Sponsor as full member")
+                                                } else {
+                                                    t("Promote to full member")
+                                                },
+                                                aria_label: if viewer_is_sponsor_member {
+                                                    t("Sponsor as full member")
+                                                } else {
+                                                    t("Promote to full member")
+                                                },
+                                                onclick: move |_| {
+                                                    let cur = *show_sponsor_panel.peek();
+                                                    show_sponsor_panel.set(!cur);
+                                                },
+                                                Ld { icon: LdUserCheck, size: 13 }
+                                                span { class: "hidden sm:inline",
+                                                    {if viewer_is_sponsor_member {
+                                                        t("Sponsor")
+                                                    } else {
+                                                        t("Promote")
+                                                    }}
+                                                }
                                             }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-white text-xs font-medium transition-colors flex-shrink-0",
-                                            onclick: move |_| {
-                                                crate::util::safe_spawn_local(async move {
-                                                    match crate::util::open_join::promote_open_join_member(
-                                                        board_owner_vk,
-                                                        member_id,
-                                                    )
-                                                    .await
-                                                    {
-                                                        Ok(()) => {
-                                                            crate::components::app::toasts::show(t(
-                                                                "Promoted to permanent full member.",
-                                                            ));
-                                                        }
-                                                        Err(err) => {
-                                                            crate::components::app::toasts::show_error(err);
-                                                        }
+                                        if *show_sponsor_info.read() {
+                                            p { class: "text-[11px] text-text-muted leading-relaxed bg-panel/70 border border-border/60 rounded-md px-2.5 py-1.5",
+                                                {if viewer_is_sponsor_member {
+                                                    t("Sponsoring adds this user to your invite tree as a permanent member, protected even if PoW joining closes.")
+                                                } else {
+                                                    t("Promotes this user to a permanent member so closing PoW joining or anti-spam cleanups never affect them.")
+                                                }}
+                                            }
+                                        }
+                                        if *show_sponsor_panel.read() {
+                                            div { class: "rounded-md border border-border bg-panel/80 p-2.5 space-y-2 text-[11px]",
+                                                p { class: "text-text",
+                                                    {if viewer_is_sponsor_member {
+                                                        t("Make this user a permanent member in your invite tree?")
+                                                    } else {
+                                                        t("Promote this newcomer to a permanent full member?")
+                                                    }}
+                                                }
+                                                div { class: "flex items-center justify-end gap-1.5",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2.5 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-text",
+                                                        disabled: *sponsoring.read(),
+                                                        onclick: move |_| show_sponsor_panel.set(false),
+                                                        {t("Cancel")}
                                                     }
-                                                });
-                                            },
-                                            {t("Promote to full member")}
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2.5 py-1 rounded-md bg-accent hover:bg-accent/90 text-white font-semibold disabled:opacity-50",
+                                                        disabled: *sponsoring.read(),
+                                                        onclick: move |_| {
+                                                            sponsoring.set(true);
+                                                            crate::util::safe_spawn_local(async move {
+                                                                match crate::util::open_join::promote_open_join_member(
+                                                                    board_owner_vk,
+                                                                    member_id,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    Ok(()) => {
+                                                                        show_sponsor_panel.set(false);
+                                                                        show_sponsor_info.set(false);
+                                                                        crate::components::app::toasts::show(t(
+                                                                            "Promoted to permanent full member.",
+                                                                        ));
+                                                                    }
+                                                                    Err(err) => {
+                                                                        crate::components::app::toasts::show_error(err);
+                                                                    }
+                                                                }
+                                                                sponsoring.set(false);
+                                                            });
+                                                        },
+                                                        {if *sponsoring.read() {
+                                                            t("Sponsoring…")
+                                                        } else if viewer_is_sponsor_member {
+                                                            t("Confirm sponsor")
+                                                        } else {
+                                                            t("Confirm promote")
+                                                        }}
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

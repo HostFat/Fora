@@ -427,10 +427,60 @@ pub async fn apply_open_join_governance_action(
     Ok((gf_total, shards_updated))
 }
 
+/// Whether the active viewer on `board` is allowed to promote/sponsor an existing
+/// Open-Join newcomer to a permanent full member (Option 2A):
+/// - Owner & active Admins: always allowed.
+/// - Regular full members (invited, token-joined, or already-promoted ex-PoW — NEVER
+///   unpromoted self-open-join newcomers, and not suspended/banned): allowed when
+///   `personal_invites_enabled` is turned on by the forum Owner.
+pub fn can_viewer_promote_open_join(
+    board: &crate::board_data::BoardData,
+    viewing_as_member: bool,
+) -> bool {
+    if board.spectator {
+        return false;
+    }
+    if !viewing_as_member && (board.is_active_owner() || board.is_active_admin()) {
+        return true;
+    }
+    if !board.board_state.configuration.configuration.personal_invites_enabled {
+        return false;
+    }
+    let self_id = board.self_sk.member_id();
+    let is_banned = board
+        .board_state
+        .bans
+        .0
+        .iter()
+        .any(|b| b.ban.banned_user == self_id);
+    if is_banned || board.is_suspended_now() {
+        return false;
+    }
+    // Check active member record (from local `self_authorized_member`, shard cache, or root).
+    let self_record = board
+        .self_authorized_member
+        .clone()
+        .or_else(|| crate::components::app::member_contract::cached_member_entry(board.owner_vk, self_id).map(|e| e.member))
+        .or_else(|| {
+            board
+                .board_state
+                .members
+                .members
+                .iter()
+                .find(|m| m.member.id() == self_id)
+                .cloned()
+        });
+    match self_record {
+        Some(m) => !is_self_open_join_member(&m),
+        None => board.is_active_owner(),
+    }
+}
+
 /// Promote/sponsor an existing Open-Join member to a permanent full invited
-/// member signed by the active owner or an authorized member/admin. Preserves
-/// the member's exact `MemberId`, nickname, history, and GhostKey/Viso binding,
-/// making them immune to Open-Join shutdowns or epoch purges.
+/// member signed by the active owner, an admin, or (when `personal_invites_enabled`
+/// is on) any permanent full member. Preserves the member's exact `MemberId`,
+/// nickname, history, and GhostKey/Viso binding, making them immune to Open-Join
+/// shutdowns or epoch purges while anchoring them into the sponsor's invite tree.
 pub async fn promote_open_join_member(
     owner_vk: KeySetId,
     target_member_id: MemberId,
@@ -465,12 +515,18 @@ pub async fn promote_open_join_member(
         return Err("This member is already a full member.".to_string());
     }
 
-    let signer_sk = if board_snapshot.is_active_owner() {
+    let viewing_as_member = crate::components::app::view_as_member();
+    if !can_viewer_promote_open_join(&board_snapshot, viewing_as_member) {
+        return Err(
+            "Only full members (when member invites are enabled), admins, or the owner can sponsor open-join newcomers."
+                .to_string(),
+        );
+    }
+
+    let signer_sk = if !viewing_as_member && board_snapshot.is_active_owner() {
         board_snapshot.owner_key().clone()
-    } else if board_snapshot.is_active_admin() {
-        board_snapshot.self_sk.clone()
     } else {
-        return Err("Only the forum owner or an admin can promote open-join members.".to_string());
+        board_snapshot.self_sk.clone()
     };
     let signer_id = signer_sk.member_id();
     let owner_id = MemberId::from(&owner_vk);
@@ -486,8 +542,38 @@ pub async fn promote_open_join_member(
         &signer_sk,
     );
 
+    // Include any missing ancestor records from the sponsor's invite chain so
+    // slim-root forums can verify the full invite chain when applying the delta.
+    let mut delta_members = vec![promoted.clone()];
+    if signer_id != owner_id && !board_snapshot.is_active_owner() {
+        let mut needed = Vec::new();
+        if let Some(self_m) = board_snapshot
+            .self_authorized_member
+            .clone()
+            .or_else(|| {
+                crate::components::app::member_contract::cached_member_entry(owner_vk, signer_id)
+                    .map(|e| e.member)
+            })
+        {
+            needed.push(self_m);
+        }
+        needed.extend(board_snapshot.invite_chain.iter().cloned());
+        for anc in needed {
+            let aid = anc.member.id();
+            let already_in_root = board_snapshot
+                .board_state
+                .members
+                .members
+                .iter()
+                .any(|m| m.member.id() == aid && !is_self_open_join_member(m));
+            if !already_in_root && !delta_members.iter().any(|m| m.member.id() == aid) {
+                delta_members.push(anc);
+            }
+        }
+    }
+
     let delta = ChatBoardStateV1Delta {
-        members: Some(MembersDelta::new(vec![promoted.clone()])),
+        members: Some(MembersDelta::new(delta_members)),
         ..Default::default()
     };
     let params = ChatBoardParametersV1 { owner: owner_vk };
@@ -1018,5 +1104,167 @@ pub async fn refresh_open_join_memberships_for_profile(profile_id: &str) {
                     crate::components::app::member_contract::record_member(owner_vk, entry).await;
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod sponsorship_tests {
+    use super::*;
+    use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+    use fora_core::board_state::identity_proof::{
+        member_shard_bucket, IdentityPowV1, OpenJoinCredentialV1,
+    };
+    use fora_core::board_state::member_shards::MemberShardParametersV1;
+    use fora_core::crypto::ForaSigningKey;
+
+    #[test]
+    fn full_members_and_promoted_ex_pow_can_sponsor_and_shard_verifies() {
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let owner_keys = owner_sk.verifying_key();
+        let owner_vk = owner_sk.key_set_id();
+        let owner_id = owner_vk.to_member_id();
+        let invited_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let pow_a_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let pow_b_sk = ForaSigningKey::from_bytes(&[4u8; 32]);
+
+        let mut boards = crate::board_data::Boards {
+            map: std::collections::HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            forgotten_profiles: std::collections::BTreeMap::new(),
+            forgotten_hd_profiles: std::collections::BTreeMap::new(),
+            archived_hd_profile_names: std::collections::BTreeMap::new(),
+            removed: Vec::new(),
+            removed_at: std::collections::HashMap::new(),
+            joined_at: std::collections::HashMap::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: crate::board_data::ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        };
+        let key = boards.create_new_board_with_name(
+            owner_sk.clone(),
+            "Sponsor Test".to_string(),
+            "Owner".to_string(),
+            false,
+        );
+        let base_board = boards.map.get(&key).expect("board created").clone();
+
+        let mut cfg = Configuration::default();
+        cfg.privacy_mode = fora_core::board_state::privacy::PrivacyMode::Public;
+        cfg.open_join_enabled = true;
+        cfg.personal_invites_enabled = false;
+        cfg.min_identity_pow_bits = 0;
+
+        let mut state = base_board.board_state.clone();
+        state.configuration = AuthorizedConfigurationV1::new(cfg.clone(), &owner_sk);
+
+        let invited_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: invited_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_sk,
+        );
+        let pow_a_id = pow_a_sk.member_id();
+        let pow_a_cred = OpenJoinCredentialV1 {
+            pow: Some(IdentityPowV1 { nonce: 0 }),
+            joined_at: 1_000,
+            ..Default::default()
+        };
+        let pow_a_self = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: pow_a_id,
+                member_vk: pow_a_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(pow_a_cred.clone()),
+            },
+            &pow_a_sk,
+        );
+        state.members.members.push(invited_member.clone());
+        state.members.members.push(pow_a_self.clone());
+
+        let mut invited_board = base_board.clone();
+        invited_board.owner_sk = None;
+        invited_board.self_sk = invited_sk.clone();
+        invited_board.board_state = state.clone();
+        invited_board.self_authorized_member = Some(invited_member.clone());
+
+        // When personal_invites_enabled == false, regular full members CANNOT sponsor.
+        assert!(!can_viewer_promote_open_join(&invited_board, false));
+
+        // Enable personal_invites_enabled -> regular full member CAN sponsor!
+        cfg.personal_invites_enabled = true;
+        state.configuration = AuthorizedConfigurationV1::new(cfg.clone(), &owner_sk);
+        invited_board.board_state = state.clone();
+        assert!(can_viewer_promote_open_join(&invited_board, false));
+
+        // Unpromoted PoW member CANNOT sponsor even when personal_invites_enabled == true!
+        let mut pow_a_board = base_board.clone();
+        pow_a_board.owner_sk = None;
+        pow_a_board.self_sk = pow_a_sk.clone();
+        pow_a_board.board_state = state.clone();
+        pow_a_board.self_authorized_member = Some(pow_a_self.clone());
+        assert!(!can_viewer_promote_open_join(&pow_a_board, false));
+
+        // Regular full member sponsors PoW A -> shard entry MUST verify cryptographically!
+        let pow_a_promoted = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: invited_sk.member_id(),
+                member_vk: pow_a_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(pow_a_cred),
+            },
+            &invited_sk,
+        );
+        let shard_a = crate::components::app::member_contract::build_member_shard_entry(
+            &invited_board,
+            pow_a_promoted.clone(),
+        );
+        assert!(!shard_a.is_self_open_join());
+        assert_eq!(shard_a.invite_chain.len(), 1);
+        let shard_params_a = MemberShardParametersV1::new(owner_vk, member_shard_bucket(&pow_a_id));
+        shard_a
+            .verify(&shard_params_a, &owner_keys)
+            .expect("sponsored member shard entry must verify");
+
+        // Option 2A: Once PoW A is promoted, PoW A becomes a full member and can sponsor PoW B!
+        pow_a_board.self_authorized_member = Some(pow_a_promoted.clone());
+        pow_a_board.invite_chain = vec![invited_member.clone()];
+        assert!(can_viewer_promote_open_join(&pow_a_board, false));
+
+        let pow_b_id = pow_b_sk.member_id();
+        let pow_b_promoted = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: pow_a_id,
+                member_vk: pow_b_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(OpenJoinCredentialV1 {
+                    pow: Some(IdentityPowV1 { nonce: 0 }),
+                    joined_at: 2_000,
+                    ..Default::default()
+                }),
+            },
+            &pow_a_sk,
+        );
+        let shard_b = crate::components::app::member_contract::build_member_shard_entry(
+            &pow_a_board,
+            pow_b_promoted,
+        );
+        assert_eq!(shard_b.invite_chain.len(), 2);
+        let shard_params_b = MemberShardParametersV1::new(owner_vk, member_shard_bucket(&pow_b_id));
+        shard_b
+            .verify(&shard_params_b, &owner_keys)
+            .expect("2A chain-sponsored member shard entry must verify");
     }
 }
