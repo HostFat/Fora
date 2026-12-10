@@ -78,6 +78,8 @@ web-sys = { workspace = true, features = [
     "HtmlCanvasElement",
     "CanvasRenderingContext2d",
     "HtmlImageElement",
+    "HtmlMediaElement",
+    "HtmlVideoElement",
     "IdbFactory",
     "IdbOpenDbRequest",
     "IdbDatabase",

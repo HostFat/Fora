@@ -46,8 +46,52 @@ pub static FILE_DOWNLOADS: GlobalSignal<HashMap<[u8; 32], FileDownloadStatus>> =
 
 static PENDING_FILE_GETS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static PENDING_FILE_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<()>>>>> =
+static PENDING_FILE_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<(), String>>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Notify any pending file GET or PUT waiters matching a contract ID mentioned
+/// in a Freenet `ClientError` string so failures surface immediately instead of
+/// hanging until timeout.
+pub fn fail_pending_by_error(err_str: &str) -> bool {
+    let mut matched = false;
+    let not_found = err_str.to_ascii_lowercase().contains("not found");
+    if let Ok(mut map) = PENDING_FILE_GETS.lock() {
+        let keys: Vec<[u8; 32]> = map
+            .keys()
+            .copied()
+            .filter(|k| err_str.contains(&bs58::encode(k).into_string()))
+            .collect();
+        for k in keys {
+            if let Some(waiters) = map.remove(&k) {
+                matched = true;
+                let msg = if not_found {
+                    "File not found on Freenet peers (incomplete upload or offline).".to_string()
+                } else {
+                    format!("Freenet error fetching file: {err_str}")
+                };
+                for tx in waiters {
+                    let _ = tx.send(Err(msg.clone()));
+                }
+            }
+        }
+    }
+    if let Ok(mut map) = PENDING_FILE_PUTS.lock() {
+        let keys: Vec<[u8; 32]> = map
+            .keys()
+            .copied()
+            .filter(|k| err_str.contains(&bs58::encode(k).into_string()))
+            .collect();
+        for k in keys {
+            if let Some(waiters) = map.remove(&k) {
+                matched = true;
+                for tx in waiters {
+                    let _ = tx.send(Err(format!("Freenet rejected file upload: {err_str}")));
+                }
+            }
+        }
+    }
+    matched
+}
 
 pub fn is_file_contract_response(response: &ContractResponse) -> bool {
     let id = match response {
@@ -99,7 +143,7 @@ pub fn handle_contract_response(response: &ContractResponse) -> bool {
                 .and_then(|mut m| m.remove(&bytes));
             if let Some(list) = waiters {
                 for tx in list {
-                    let _ = tx.send(());
+                    let _ = tx.send(Ok(()));
                 }
                 return true;
             }
@@ -146,40 +190,52 @@ async fn put_file_state(
         .try_into()
         .map_err(|_| "Unexpected file contract id length".to_string())?;
     let code = load_contract_code(WasmAsset::FileContract).await?;
-    let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        code,
-        Parameters::from(to_cbor_vec(params)),
-    )));
-    let (tx, rx) = oneshot::channel();
-    if let Ok(mut map) = PENDING_FILE_PUTS.lock() {
-        map.entry(instance).or_default().push(tx);
-    }
-    let req = ClientRequest::ContractOp(ContractRequest::Put {
-        contract: container,
-        state: WrappedState::new(to_cbor_vec(state)),
-        related_contracts: Default::default(),
-        subscribe: false,
-        blocking_subscribe: false,
-    });
-    if let Err(err) = send_client_request(req).await {
+    let params_bytes = to_cbor_vec(params);
+    let state_bytes = to_cbor_vec(state);
+
+    let mut last_err = String::new();
+    for attempt in 0u8..2 {
+        let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+            code.clone(),
+            Parameters::from(params_bytes.clone()),
+        )));
+        let (tx, rx) = oneshot::channel();
         if let Ok(mut map) = PENDING_FILE_PUTS.lock() {
-            map.remove(&instance);
+            map.entry(instance).or_default().push(tx);
         }
-        return Err(err.to_string());
-    }
-    // Wait up to 45s for node PUT acknowledgement.
-    let timeout = crate::util::sleep(std::time::Duration::from_secs(45));
-    futures::pin_mut!(rx, timeout);
-    match futures::future::select(rx, timeout).await {
-        futures::future::Either::Left((Ok(()), _)) => Ok(instance),
-        _ => {
+        let req = ClientRequest::ContractOp(ContractRequest::Put {
+            contract: container,
+            state: WrappedState::new(state_bytes.clone()),
+            related_contracts: Default::default(),
+            subscribe: false,
+            blocking_subscribe: false,
+        });
+        if let Err(err) = send_client_request(req).await {
             if let Ok(mut map) = PENDING_FILE_PUTS.lock() {
                 map.remove(&instance);
             }
-            // Proceed even if ACK raced; the PUT was sent cleanly.
-            Ok(instance)
+            last_err = err.to_string();
+        } else {
+            let timeout = crate::util::sleep(std::time::Duration::from_secs(45));
+            futures::pin_mut!(rx, timeout);
+            match futures::future::select(rx, timeout).await {
+                futures::future::Either::Left((Ok(Ok(())), _)) => return Ok(instance),
+                futures::future::Either::Left((Ok(Err(err)), _)) => {
+                    last_err = err;
+                }
+                _ => {
+                    if let Ok(mut map) = PENDING_FILE_PUTS.lock() {
+                        map.remove(&instance);
+                    }
+                    last_err = "Timed out waiting for Freenet confirmation of file upload.".to_string();
+                }
+            }
+        }
+        if attempt == 0 {
+            crate::util::sleep(std::time::Duration::from_millis(800)).await;
         }
     }
+    Err(last_err)
 }
 
 #[cfg(feature = "no-sync")]
@@ -231,10 +287,11 @@ async fn get_file_state_bytes(_instance: [u8; 32]) -> Result<Vec<u8>, String> {
 }
 
 /// Parsed `[fora-file:...]` token extracted from a post body, including optional
-/// UI-side flags such as `:nsfw`.
+/// UI-side flags such as `:thumb=<b64>` and `:nsfw`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedFileAttachment {
     pub att: FileAttachmentRefV1,
+    pub thumb: Option<FileAttachmentRefV1>,
     pub nsfw: bool,
     pub raw_token: String,
 }
@@ -372,6 +429,114 @@ pub fn video_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn video_object_url(_bytes: &[u8], _verified_mime: &str) -> Option<String> {
+    None
+}
+
+/// Generate a lightweight WebP thumbnail (<= 16 KiB, max 320px wide) and detect
+/// intrinsic `(width, height)` for an HTML5 video in the browser using an offscreen
+/// `<video>` + `<canvas>`. Returns `None` cleanly if the browser cannot decode
+/// the codec or cannot encode WebP within the 16 KiB budget.
+#[cfg(target_arch = "wasm32")]
+pub async fn generate_video_thumbnail_webp(
+    bytes: &[u8],
+    verified_mime: &str,
+) -> Option<(Vec<u8>, u32, u32)> {
+    use base64::{engine::general_purpose::STANDARD as STD_B64, Engine as _};
+    use wasm_bindgen::{JsCast, JsValue};
+
+    let obj_url = video_object_url(bytes, verified_mime)?;
+    let result = async {
+        let document = web_sys::window()?.document()?;
+        let video: web_sys::HtmlVideoElement = document.create_element("video").ok()?.dyn_into().ok()?;
+        video.set_muted(true);
+        video.set_preload("auto");
+        let _ = video.set_attribute("playsinline", "true");
+        video.set_src(&obj_url);
+        video.load();
+
+        // Wait up to 4s for first decodable frame (`readyState >= 2`, HAVE_CURRENT_DATA).
+        for _ in 0..40 {
+            if video.ready_state() >= 2 && video.video_width() > 0 && video.video_height() > 0 {
+                break;
+            }
+            if video.network_state() == 3 {
+                return None;
+            }
+            crate::util::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let vw = video.video_width();
+        let vh = video.video_height();
+        if vw == 0 || vh == 0 || video.ready_state() < 2 {
+            return None;
+        }
+
+        // Seek slightly into the video (~0.5s or 10% of duration) to avoid black frame 0.
+        let dur = video.duration();
+        if dur.is_finite() && dur > 0.6 {
+            let target = (dur * 0.1).min(0.5);
+            video.set_current_time(target);
+            for _ in 0..20 {
+                if !video.seeking() && video.ready_state() >= 2 {
+                    break;
+                }
+                crate::util::sleep(std::time::Duration::from_millis(75)).await;
+            }
+        }
+
+        let max_w: f64 = 320.0;
+        let scale = if (vw as f64) > max_w {
+            max_w / (vw as f64)
+        } else {
+            1.0
+        };
+        let cw = ((vw as f64) * scale).round().max(1.0) as u32;
+        let ch = ((vh as f64) * scale).round().max(1.0) as u32;
+
+        let canvas: web_sys::HtmlCanvasElement =
+            document.create_element("canvas").ok()?.dyn_into().ok()?;
+        canvas.set_width(cw);
+        canvas.set_height(ch);
+        let ctx: web_sys::CanvasRenderingContext2d = canvas
+            .get_context("2d")
+            .ok()??
+            .dyn_into()
+            .ok()?;
+        ctx.draw_image_with_html_video_element_and_dw_and_dh(
+            &video,
+            0.0,
+            0.0,
+            cw as f64,
+            ch as f64,
+        )
+        .ok()?;
+
+        for quality in [0.72f64, 0.50f64, 0.35f64] {
+            if let Ok(data_url) = canvas.to_data_url_with_type_and_encoder_options(
+                "image/webp",
+                &JsValue::from_f64(quality),
+            ) {
+                if let Some(b64) = data_url.strip_prefix("data:image/webp;base64,") {
+                    if let Ok(raw) = STD_B64.decode(b64) {
+                        if fora_media_v2_core::is_valid_webp_thumb(&raw) {
+                            return Some((raw, vw, vh));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+    .await;
+
+    let _ = web_sys::Url::revoke_object_url(&obj_url);
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn generate_video_thumbnail_webp(
+    _bytes: &[u8],
+    _verified_mime: &str,
+) -> Option<(Vec<u8>, u32, u32)> {
     None
 }
 
@@ -653,20 +818,35 @@ pub async fn download_file_attachment(
 }
 
 pub fn encode_file_token(att: &FileAttachmentRefV1) -> String {
-    encode_file_token_with_nsfw(att, false)
+    encode_file_token_full(att, None, false)
 }
 
+#[allow(dead_code)]
 pub fn encode_file_token_with_nsfw(att: &FileAttachmentRefV1, nsfw: bool) -> String {
+    encode_file_token_full(att, None, nsfw)
+}
+
+pub fn encode_file_token_full(
+    att: &FileAttachmentRefV1,
+    thumb: Option<&FileAttachmentRefV1>,
+    nsfw: bool,
+) -> String {
     let cbor = to_cbor_vec(att);
     let b64 = URL_SAFE_NO_PAD.encode(&cbor);
-    if nsfw {
-        format!("{FILE_TOKEN_PREFIX}{b64}:nsfw]")
-    } else {
-        format!("{FILE_TOKEN_PREFIX}{b64}]")
+    let mut out = format!("{FILE_TOKEN_PREFIX}{b64}");
+    if let Some(t) = thumb {
+        let tb64 = URL_SAFE_NO_PAD.encode(to_cbor_vec(t));
+        out.push_str(":thumb=");
+        out.push_str(&tb64);
     }
+    if nsfw {
+        out.push_str(":nsfw");
+    }
+    out.push(']');
+    out
 }
 
-/// Extract `[fora-file:...]` tokens (including optional `:nsfw` suffix) from post text.
+/// Extract `[fora-file:...]` tokens (including optional `:thumb=<b64>` and `:nsfw` suffixes) from post text.
 pub fn extract_file_tokens_with_flags(text: &str) -> (String, Vec<ParsedFileAttachment>) {
     let mut cleaned = String::with_capacity(text.len());
     let mut out = Vec::new();
@@ -676,16 +856,30 @@ pub fn extract_file_tokens_with_flags(text: &str) -> (String, Vec<ParsedFileAtta
         let after = &rest[pos + FILE_TOKEN_PREFIX.len()..];
         if let Some(end) = after.find(']') {
             let inner = &after[..end];
-            let (b64, nsfw) = match inner.strip_suffix(":nsfw") {
-                Some(stripped) => (stripped, true),
-                None => (inner, false),
-            };
+            let mut parts = inner.split(':');
+            let b64 = parts.next().unwrap_or("");
+            let mut nsfw = false;
+            let mut thumb: Option<FileAttachmentRefV1> = None;
+            for flag in parts {
+                if flag == "nsfw" {
+                    nsfw = true;
+                } else if let Some(tb64) = flag.strip_prefix("thumb=") {
+                    if let Ok(tbytes) = URL_SAFE_NO_PAD.decode(tb64) {
+                        if let Ok(tref) =
+                            fora_core::cbor_de::decode_slice::<FileAttachmentRefV1>(&tbytes)
+                        {
+                            thumb = Some(tref);
+                        }
+                    }
+                }
+            }
             if let Ok(bytes) = URL_SAFE_NO_PAD.decode(b64) {
                 if let Ok(att) = fora_core::cbor_de::decode_slice::<FileAttachmentRefV1>(&bytes) {
                     let raw_token = format!("{FILE_TOKEN_PREFIX}{inner}]");
                     if out.len() < 16 {
                         out.push(ParsedFileAttachment {
                             att,
+                            thumb,
                             nsfw,
                             raw_token,
                         });
@@ -829,5 +1023,24 @@ mod tests {
         let removed = remove_file_token(&toggled, &parsed2[0].raw_token);
         let (_, parsed3) = extract_file_tokens_with_flags(&removed);
         assert_eq!(parsed3.len(), 1);
+
+        // Verify optional :thumb=... + :nsfw roundtrip
+        let thumb_ref = FileAttachmentRefV1 {
+            instance: [3u8; 32],
+            sha256: [4u8; 32],
+            filename: "thumb.webp".to_string(),
+            mime: "application/octet-stream".to_string(),
+            total_bytes: 4_200,
+            sealed: false,
+        };
+        let with_thumb = encode_file_token_full(&att, Some(&thumb_ref), true);
+        let (_, parsed_t) = extract_file_tokens_with_flags(&with_thumb);
+        assert_eq!(parsed_t.len(), 1);
+        assert!(parsed_t[0].nsfw);
+        assert_eq!(parsed_t[0].thumb.as_ref(), Some(&thumb_ref));
+        let untoggled = toggle_file_token_nsfw(&with_thumb, &parsed_t[0].raw_token);
+        let (_, parsed_t2) = extract_file_tokens_with_flags(&untoggled);
+        assert!(!parsed_t2[0].nsfw);
+        assert_eq!(parsed_t2[0].thumb.as_ref(), Some(&thumb_ref));
     }
 }

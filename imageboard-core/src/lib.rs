@@ -222,6 +222,14 @@ pub struct BoardConfigV1 {
     /// Owner-signed Safety Mod delegations (also usable directly for Media v2 physical retirement!).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub safety_mods: Vec<SafetyModDelegationV1>,
+    /// Set by the Owner when stepping down from an active board (4B anti-destruction):
+    /// keeps all threads intact and signals to the community that a Fork is recommended.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner_stepped_down: bool,
+    /// Cryptographic `board_scope_id` of the parent board when created via 1-Click Fork (5A),
+    /// allowing inherited pre-fork threads & replies to remain verifiably authentic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_origin_scope: Option<[u8; 32]>,
 }
 
 impl BoardConfigV1 {
@@ -504,6 +512,9 @@ impl IbPostV1 {
                 return Err("tripcode too long".to_string());
             }
         }
+        if let Some(m) = &self.media {
+            m.validate()?;
+        }
         if identity_key_set_id(&self.author_keys) != self.author_ephemeral_id {
             return Err("post author_keys mismatch".to_string());
         }
@@ -531,6 +542,29 @@ impl IbPostV1 {
         self.author_keys
             .verify_exact(HYBRID_DEFAULT, IB_POST_SIG_DOMAIN, &msg, &self.signature)
             .map_err(|e| format!("invalid post signature: {e}"))
+    }
+
+    /// Validate against `board_scope` (with `required_pow_bits`), or — on a Fork —
+    /// verify as an authentic pre-fork post signed under `fork_origin_scope`.
+    /// Returns `Ok(true)` if the post was inherited from `fork_origin_scope`,
+    /// `Ok(false)` if it was authored natively on `board_scope`.
+    pub fn validate_with_fork_fallback(
+        &self,
+        board_scope: [u8; 32],
+        fork_origin_scope: Option<[u8; 32]>,
+        required_pow_bits: u8,
+    ) -> Result<bool, String> {
+        match self.validate(board_scope, required_pow_bits) {
+            Ok(()) => Ok(false),
+            Err(primary_err) => {
+                if let Some(parent_scope) = fork_origin_scope {
+                    if self.validate(parent_scope, 0).is_ok() {
+                        return Ok(true);
+                    }
+                }
+                Err(primary_err)
+            }
+        }
     }
 }
 
@@ -766,6 +800,32 @@ impl IbBoardStateV1 {
         }
     }
 
+    /// Count posts (OPs + preview replies) authored natively on THIS board's scope
+    /// (excluding pre-fork inherited threads/replies). Used for 4B anti-destruction
+    /// delist enforcement: accidental empty forks still have `0` native posts!
+    pub fn new_posts_count(
+        &self,
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+    ) -> u32 {
+        let scope = board_scope_id(&owner_founding, &salt, fork_of);
+        let mut count = 0u32;
+        for summary in self.threads.values() {
+            if summary.op.validate(scope, 0).is_ok() {
+                count = count.saturating_add(1);
+                count = count.saturating_add(summary.reply_count);
+            } else {
+                for rep in &summary.last_replies {
+                    if rep.validate(scope, 0).is_ok() {
+                        count = count.saturating_add(1);
+                    }
+                }
+            }
+        }
+        count
+    }
+
     pub fn validate(
         &self,
         owner_founding: [u8; 32],
@@ -773,6 +833,9 @@ impl IbBoardStateV1 {
         fork_of: Option<[u8; 32]>,
     ) -> Result<(), String> {
         self.config.validate(&owner_founding)?;
+        if fork_of.is_none() && self.config.fork_origin_scope.is_some() {
+            return Err("fork_origin_scope is only allowed on forked boards".to_string());
+        }
         if identity_key_set_id(&self.config_owner_keys) != owner_founding {
             return Err("board config_owner_keys do not match owner_founding".to_string());
         }
@@ -791,6 +854,7 @@ impl IbBoardStateV1 {
         self.presidio.validate(&owner_founding, salt, &self.config)?;
 
         let scope = board_scope_id(&owner_founding, &salt, fork_of);
+        let fork_origin = self.config.fork_origin_scope;
         if self.threads.len() > self.config.max_threads as usize {
             return Err("thread count exceeds config.max_threads".to_string());
         }
@@ -802,20 +866,22 @@ impl IbBoardStateV1 {
             if self.presidio.removed_threads.contains(tid) {
                 return Err("removed thread must not remain in board state".to_string());
             }
-            if self.config.require_media_for_thread && summary.op.media.is_none() {
+            let op_inherited = summary.op.validate_with_fork_fallback(
+                scope,
+                fork_origin,
+                self.required_pow_for_post(true, summary.op.media.is_some()),
+            )?;
+            if !op_inherited && self.config.require_media_for_thread && summary.op.media.is_none() {
                 return Err("board requires media to open a new thread".to_string());
             }
             if let Some(m) = &summary.op.media {
                 if self.presidio.blocked_media_hashes.contains(&m.sha256) {
                     return Err("blocked media hash present in thread OP".to_string());
                 }
-                if summary.op.media_epoch == self.presidio.epoch {
+                if !op_inherited && summary.op.media_epoch == self.presidio.epoch {
                     media_in_cur_epoch = media_in_cur_epoch.saturating_add(1);
                 }
             }
-            summary
-                .op
-                .validate(scope, self.required_pow_for_post(true, summary.op.media.is_some()))?;
             if summary.last_replies.len() > MAX_PREVIEW_REPLIES {
                 return Err("too many preview replies in thread summary".to_string());
             }
@@ -826,15 +892,19 @@ impl IbBoardStateV1 {
                 if self.presidio.removed_posts.contains(&rep.post_id) {
                     return Err("removed post must not remain in preview replies".to_string());
                 }
+                let rep_inherited = rep.validate_with_fork_fallback(
+                    scope,
+                    fork_origin,
+                    self.required_pow_for_post(false, rep.media.is_some()),
+                )?;
                 if let Some(m) = &rep.media {
                     if self.presidio.blocked_media_hashes.contains(&m.sha256) {
                         return Err("blocked media hash present in preview reply".to_string());
                     }
-                    if rep.media_epoch == self.presidio.epoch {
+                    if !rep_inherited && rep.media_epoch == self.presidio.epoch {
                         media_in_cur_epoch = media_in_cur_epoch.saturating_add(1);
                     }
                 }
-                rep.validate(scope, self.required_pow_for_post(false, rep.media.is_some()))?;
             }
         }
         if media_in_cur_epoch > self.config.freeze_after_media {
@@ -1080,6 +1150,8 @@ impl ThreadModerationStateV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IbThreadStateV1 {
     pub board_scope: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_origin_scope: Option<[u8; 32]>,
     pub pow_bits_reply: u8,
     pub pow_bits_media: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1112,7 +1184,7 @@ impl IbThreadStateV1 {
             } else {
                 self.pow_bits_reply
             };
-            op.validate(self.board_scope, req)?;
+            op.validate_with_fork_fallback(self.board_scope, self.fork_origin_scope, req)?;
         }
         if self.replies.len() > MAX_REPLIES_PER_THREAD {
             return Err("thread reply count exceeds cap".to_string());
@@ -1130,7 +1202,7 @@ impl IbThreadStateV1 {
             } else {
                 self.pow_bits_reply
             };
-            rep.validate(self.board_scope, req)?;
+            rep.validate_with_fork_fallback(self.board_scope, self.fork_origin_scope, req)?;
         }
         Ok(())
     }
@@ -1143,6 +1215,9 @@ impl IbThreadStateV1 {
         other: &Self,
     ) -> Result<(), String> {
         other.validate(board_instance, owner_founding, thread_id)?;
+        if self.fork_origin_scope.is_none() && other.fork_origin_scope.is_some() {
+            self.fork_origin_scope = other.fork_origin_scope;
+        }
         if self.op.is_none() && other.op.is_some() {
             self.op = other.op.clone();
         }
@@ -1202,6 +1277,13 @@ pub struct IbDirectoryEntryV1 {
     pub media_frozen: bool,
     pub thread_count: u32,
     pub reply_count: u32,
+    /// Native posts (threads + replies) created on THIS board (excluding inherited
+    /// pre-fork snapshots). Used to enforce 4B anti-destruction delist rules.
+    #[serde(default)]
+    pub new_posts_since_creation: u32,
+    /// Set by Owner when stepping down from an active board (4B).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner_stepped_down: bool,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub pow_nonce: u64,
@@ -1229,6 +1311,8 @@ struct DirEntryToSign<'a> {
     media_frozen: bool,
     thread_count: u32,
     reply_count: u32,
+    new_posts_since_creation: u32,
+    owner_stepped_down: bool,
     created_at_ms: u64,
     updated_at_ms: u64,
 }
@@ -1246,6 +1330,7 @@ impl IbDirectoryEntryV1 {
         owner_sk: &SigningKeySet,
     ) -> Result<Self, String> {
         let reply_count: u32 = board.threads.values().map(|t| t.reply_count).sum();
+        let new_posts_since_creation = board.new_posts_count(owner_founding, salt, fork_of);
         let to_sign = DirEntryToSign {
             board_instance,
             owner_founding,
@@ -1265,6 +1350,8 @@ impl IbDirectoryEntryV1 {
             media_frozen: board.is_media_frozen(),
             thread_count: board.threads.len() as u32,
             reply_count,
+            new_posts_since_creation,
+            owner_stepped_down: board.config.owner_stepped_down,
             created_at_ms: board.created_at_ms,
             updated_at_ms,
         };
@@ -1292,6 +1379,8 @@ impl IbDirectoryEntryV1 {
             media_frozen: board.is_media_frozen(),
             thread_count: board.threads.len() as u32,
             reply_count,
+            new_posts_since_creation,
+            owner_stepped_down: board.config.owner_stepped_down,
             created_at_ms: board.created_at_ms,
             updated_at_ms,
             pow_nonce,
@@ -1342,6 +1431,8 @@ impl IbDirectoryEntryV1 {
             media_frozen: self.media_frozen,
             thread_count: self.thread_count,
             reply_count: self.reply_count,
+            new_posts_since_creation: self.new_posts_since_creation,
+            owner_stepped_down: self.owner_stepped_down,
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
         };
@@ -1352,10 +1443,76 @@ impl IbDirectoryEntryV1 {
     }
 }
 
+/// Owner-signed tombstone to delist an empty / accidental board or fork from
+/// `BetaDirectory`. Contract-enforced 4B anti-destruction rule: only honored
+/// while `new_posts_since_creation == 0`; once community posts exist, delisting
+/// is rejected and the Owner can only set `owner_stepped_down = true`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbDirectoryDelistTombstoneV1 {
+    pub board_instance: [u8; 32],
+    pub owner_founding: [u8; 32],
+    pub delisted_at_ms: u64,
+    pub owner_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct DirDelistToSign {
+    board_instance: [u8; 32],
+    owner_founding: [u8; 32],
+    delisted_at_ms: u64,
+}
+
+impl IbDirectoryDelistTombstoneV1 {
+    pub fn sign(
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        delisted_at_ms: u64,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        let to_sign = DirDelistToSign {
+            board_instance,
+            owner_founding,
+            delisted_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let signature = owner_sk
+            .sign(IB_DIR_DELIST_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("dir delist sign failed: {e:?}"))?;
+        let t = Self {
+            board_instance,
+            owner_founding,
+            delisted_at_ms,
+            owner_keys,
+            signature,
+        };
+        t.validate()?;
+        Ok(t)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if identity_key_set_id(&self.owner_keys) != self.owner_founding {
+            return Err("delist tombstone owner_keys mismatch".to_string());
+        }
+        let to_sign = DirDelistToSign {
+            board_instance: self.board_instance,
+            owner_founding: self.owner_founding,
+            delisted_at_ms: self.delisted_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.owner_keys
+            .verify_exact(HYBRID_DEFAULT, IB_DIR_DELIST_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid delist tombstone signature: {e}"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IbDirectoryStateV1 {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub entries: BTreeMap<[u8; 32], IbDirectoryEntryV1>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delisted: BTreeMap<[u8; 32], IbDirectoryDelistTombstoneV1>,
 }
 
 impl IbDirectoryStateV1 {
@@ -1363,24 +1520,78 @@ impl IbDirectoryStateV1 {
         if self.entries.len() > MAX_DIR_ENTRIES {
             return Err("directory entry count exceeds cap".to_string());
         }
+        if self.delisted.len() > MAX_DIR_ENTRIES * 2 {
+            return Err("directory delisted count exceeds cap".to_string());
+        }
         for (k, v) in &self.entries {
             if k != &v.board_instance {
                 return Err("directory key mismatch".to_string());
             }
             v.validate()?;
+            if self.delisted.contains_key(k) {
+                return Err("board cannot exist in both entries and delisted".to_string());
+            }
+        }
+        for (k, t) in &self.delisted {
+            if k != &t.board_instance {
+                return Err("delisted tombstone key mismatch".to_string());
+            }
+            t.validate()?;
         }
         Ok(())
     }
 
     pub fn merge(&mut self, other: &Self) -> Result<(), String> {
         other.validate()?;
+        // 1. Merge entries first, preserving the highest observed activity & freshness.
         for (k, v) in &other.entries {
-            match self.entries.get(k) {
-                Some(cur)
-                    if (cur.presidio_epoch, cur.updated_at_ms, cur.reply_count)
-                        >= (v.presidio_epoch, v.updated_at_ms, v.reply_count) => {}
-                _ => {
+            // If `k` is currently delisted, community activity (`new_posts_since_creation > 0`)
+            // overrides the delist tombstone (4B anti-destruction!); otherwise delist stands.
+            if self.delisted.contains_key(k) {
+                if v.new_posts_since_creation > 0 {
+                    self.delisted.remove(k);
                     self.entries.insert(*k, v.clone());
+                }
+                continue;
+            }
+            match self.entries.get(k) {
+                Some(cur) => {
+                    let cur_key = (
+                        cur.new_posts_since_creation > 0,
+                        cur.presidio_epoch,
+                        cur.updated_at_ms,
+                        cur.new_posts_since_creation,
+                        cur.reply_count,
+                    );
+                    let inc_key = (
+                        v.new_posts_since_creation > 0,
+                        v.presidio_epoch,
+                        v.updated_at_ms,
+                        v.new_posts_since_creation,
+                        v.reply_count,
+                    );
+                    if inc_key > cur_key {
+                        self.entries.insert(*k, v.clone());
+                    }
+                }
+                None => {
+                    self.entries.insert(*k, v.clone());
+                }
+            }
+        }
+        // 2. Apply delist tombstones ONLY when the board has ZERO community posts (4B).
+        for (k, t) in &other.delisted {
+            if let Some(cur) = self.entries.get(k) {
+                if cur.new_posts_since_creation > 0 || cur.owner_founding != t.owner_founding {
+                    // Reject delist on active community or mismatched owner!
+                    continue;
+                }
+                self.entries.remove(k);
+            }
+            match self.delisted.get(k) {
+                Some(cur_t) if cur_t.delisted_at_ms >= t.delisted_at_ms => {}
+                _ => {
+                    self.delisted.insert(*k, t.clone());
                 }
             }
         }
@@ -1394,6 +1605,18 @@ impl IbDirectoryStateV1 {
             let evict_n = order.len() - MAX_DIR_ENTRIES;
             for (_, _, k) in order.into_iter().take(evict_n) {
                 self.entries.remove(&k);
+            }
+        }
+        if self.delisted.len() > MAX_DIR_ENTRIES * 2 {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .delisted
+                .iter()
+                .map(|(k, t)| (t.delisted_at_ms, *k))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - MAX_DIR_ENTRIES * 2;
+            for (_, k) in order.into_iter().take(evict_n) {
+                self.delisted.remove(&k);
             }
         }
         Ok(())
@@ -1496,6 +1719,8 @@ mod tests {
             canary_window_days: 14,
             safety_mod_quorum: 1,
             safety_mods: Vec::new(),
+            owner_stepped_down: false,
+            fork_origin_scope: None,
         }
     }
 
@@ -1538,6 +1763,7 @@ mod tests {
                 total_bytes: 500_000,
                 sealed: false,
                 nsfw: false,
+                thumb_webp: None,
             };
             let op = IbPostV1::sign_and_mine(
                 scope,
@@ -1583,6 +1809,7 @@ mod tests {
             total_bytes: 900_000,
             sealed: false,
             nsfw: false,
+            thumb_webp: None,
         };
         let op3 = IbPostV1::sign_and_mine(
             scope,
@@ -1719,5 +1946,155 @@ mod tests {
         let snap = ab.clone();
         ab.merge(owner_id, salt, None, &snap).unwrap();
         assert_eq!(ab, snap);
+    }
+
+    #[test]
+    fn fork_inherits_verifiable_parent_threads_and_4b_blocks_delist_on_active_community() {
+        let (orig_sk, orig_vk, orig_id) = mk_keys(0x11);
+        let (fork_sk, fork_vk, fork_id) = mk_keys(0x22);
+        let (anon_sk, _, _) = mk_keys(0x33);
+        let orig_salt = [1u8; 16];
+        let orig_scope = board_scope_id(&orig_id, &orig_salt, None);
+
+        // Create original board with 1 thread + WebP video thumbnail
+        let tid = [0xAA; 32];
+        let mut fake_webp = b"RIFF\x10\x00\x00\x00WEBPVP8 ".to_vec();
+        fake_webp.extend_from_slice(&[0u8; 8]);
+        let media = MediaRefV2 {
+            instance: [5u8; 32],
+            sha256: [6u8; 32],
+            filename: "demo.webm".into(),
+            mime: "video/webm".into(),
+            width: 640,
+            height: 360,
+            total_bytes: 120_000,
+            sealed: false,
+            nsfw: false,
+            thumb_webp: Some(fake_webp),
+        };
+        let orig_op = IbPostV1::sign_and_mine(
+            orig_scope,
+            tid,
+            true,
+            None,
+            "Inherited Thread".into(),
+            "Original post".into(),
+            Some(media),
+            1,
+            false,
+            1_000,
+            4,
+            &anon_sk,
+        )
+        .unwrap();
+
+        // Create fork inheriting the original thread
+        let fork_inst = [0xBB; 32];
+        let orig_inst = [0xCC; 32];
+        let fork_salt = [2u8; 16];
+        let mut fork_cfg = sample_config(50, 20);
+        fork_cfg.fork_origin_scope = Some(orig_scope);
+        let mut fork_board = IbBoardStateV1::sign_new(
+            fork_id,
+            fork_salt,
+            Some(orig_inst),
+            fork_cfg,
+            2_000,
+            fork_vk.clone(),
+            &fork_sk,
+        )
+        .unwrap();
+        fork_board.threads.insert(
+            tid,
+            IbThreadSummaryV1 {
+                thread_id: tid,
+                op: orig_op.clone(),
+                last_replies: Vec::new(),
+                reply_count: 0,
+                media_count: 1,
+                last_bump_ms: 1_000,
+                locked: false,
+            },
+        );
+        fork_board.validate(fork_id, fork_salt, Some(orig_inst)).unwrap();
+        // Brand-new fork with ONLY inherited threads has 0 native posts -> CAN be delisted!
+        assert_eq!(fork_board.new_posts_count(fork_id, fork_salt, Some(orig_inst)), 0);
+
+        let entry_empty = IbDirectoryEntryV1::sign_and_mine(
+            fork_inst,
+            fork_id,
+            fork_salt,
+            Some(orig_inst),
+            &fork_board,
+            2_000,
+            fork_vk.clone(),
+            &fork_sk,
+        )
+        .unwrap();
+        let tomb = IbDirectoryDelistTombstoneV1::sign(
+            fork_inst,
+            fork_id,
+            2_500,
+            fork_vk.clone(),
+            &fork_sk,
+        )
+        .unwrap();
+
+        let mut dir_a = IbDirectoryStateV1::default();
+        dir_a.entries.insert(fork_inst, entry_empty);
+        let mut dir_b = IbDirectoryStateV1::default();
+        dir_b.delisted.insert(fork_inst, tomb.clone());
+        let mut ab = dir_a.clone();
+        ab.merge(&dir_b).unwrap();
+        let mut ba = dir_b.clone();
+        ba.merge(&dir_a).unwrap();
+        assert_eq!(ab, ba);
+        assert!(ab.entries.is_empty());
+        assert!(ab.delisted.contains_key(&fork_inst));
+
+        // Now someone posts a native reply on the inherited thread on the fork!
+        let fork_scope = board_scope_id(&fork_id, &fork_salt, Some(orig_inst));
+        let fork_reply = IbPostV1::sign_and_mine(
+            fork_scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "New reply on the fork!".into(),
+            None,
+            1,
+            false,
+            3_000,
+            4,
+            &anon_sk,
+        )
+        .unwrap();
+        fork_board.threads.get_mut(&tid).unwrap().last_replies.push(fork_reply);
+        fork_board.threads.get_mut(&tid).unwrap().reply_count = 1;
+        fork_board.validate(fork_id, fork_salt, Some(orig_inst)).unwrap();
+        assert_eq!(fork_board.new_posts_count(fork_id, fork_salt, Some(orig_inst)), 1);
+
+        let entry_active = IbDirectoryEntryV1::sign_and_mine(
+            fork_inst,
+            fork_id,
+            fork_salt,
+            Some(orig_inst),
+            &fork_board,
+            3_000,
+            fork_vk,
+            &fork_sk,
+        )
+        .unwrap();
+        let mut dir_active = IbDirectoryStateV1::default();
+        dir_active.entries.insert(fork_inst, entry_active);
+        let mut merged1 = dir_active.clone();
+        merged1.merge(&dir_b).unwrap();
+        let mut merged2 = dir_b.clone();
+        merged2.merge(&dir_active).unwrap();
+        assert_eq!(merged1, merged2);
+        // 4B: Active community CANNOT be delisted!
+        assert!(merged1.entries.contains_key(&fork_inst));
+        assert!(!merged1.delisted.contains_key(&fork_inst));
+        let _ = (orig_sk, orig_vk);
     }
 }

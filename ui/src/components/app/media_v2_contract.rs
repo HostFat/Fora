@@ -36,17 +36,64 @@ pub enum MediaV2DownloadStatus {
     Loading { done: usize, total: usize },
     Ready(Vec<u8>),
     Retired,
-    Failed(String),
+    Failed { message: String, not_found: bool },
 }
 
 pub static MEDIA_V2_DOWNLOADS: GlobalSignal<HashMap<[u8; 32], MediaV2DownloadStatus>> =
     Global::new(HashMap::new);
 
+/// Live human-readable upload status shown in Imageboard composers while chunks
+/// are being confirmed on Freenet (cleared once upload finishes or fails).
+pub static MEDIA_V2_UPLOAD_STATUS: GlobalSignal<Option<String>> = Global::new(|| None);
+
 static PENDING_MEDIA_GETS: LazyLock<
     Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
-static PENDING_MEDIA_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_MEDIA_PUTS: LazyLock<
+    Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<(), String>>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Surface Freenet `ClientError` strings immediately to any pending Media v2 GET or PUT waiter.
+pub fn fail_pending_by_error(err_str: &str) -> bool {
+    let mut matched = false;
+    let not_found = err_str.to_ascii_lowercase().contains("not found");
+    if let Ok(mut map) = PENDING_MEDIA_GETS.lock() {
+        let keys: Vec<[u8; 32]> = map
+            .keys()
+            .copied()
+            .filter(|k| err_str.contains(&bs58::encode(k).into_string()))
+            .collect();
+        for k in keys {
+            if let Some(waiters) = map.remove(&k) {
+                matched = true;
+                let msg = if not_found {
+                    "__NOT_FOUND__".to_string()
+                } else {
+                    format!("Freenet error fetching media: {err_str}")
+                };
+                for tx in waiters {
+                    let _ = tx.send(Err(msg.clone()));
+                }
+            }
+        }
+    }
+    if let Ok(mut map) = PENDING_MEDIA_PUTS.lock() {
+        let keys: Vec<[u8; 32]> = map
+            .keys()
+            .copied()
+            .filter(|k| err_str.contains(&bs58::encode(k).into_string()))
+            .collect();
+        for k in keys {
+            if let Some(waiters) = map.remove(&k) {
+                matched = true;
+                for tx in waiters {
+                    let _ = tx.send(Err(format!("Freenet rejected media upload: {err_str}")));
+                }
+            }
+        }
+    }
+    matched
+}
 
 pub fn is_media_v2_contract_response(response: &ContractResponse) -> bool {
     let id = match response {
@@ -99,7 +146,7 @@ pub fn handle_contract_response(response: &ContractResponse) -> bool {
                 .and_then(|mut m| m.remove(&bytes));
             if let Some(list) = waiters {
                 for tx in list {
-                    let _ = tx.send(());
+                    let _ = tx.send(Ok(()));
                 }
                 return true;
             }
@@ -115,7 +162,7 @@ pub fn handle_contract_response(response: &ContractResponse) -> bool {
                 .and_then(|mut m| m.remove(&bytes));
             if let Some(list) = waiters {
                 for tx in list {
-                    let _ = tx.send(Err("Media not found on Freenet.".to_string()));
+                    let _ = tx.send(Err("__NOT_FOUND__".to_string()));
                 }
                 return true;
             }
@@ -144,38 +191,55 @@ async fn put_media_state(
         .try_into()
         .map_err(|_| "Unexpected media-v2 contract id length".to_string())?;
     let code = load_contract_code(WasmAsset::MediaV2Contract).await?;
-    let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        code,
-        Parameters::from(to_cbor_vec(params)),
-    )));
-    let (tx, rx) = oneshot::channel();
-    if let Ok(mut map) = PENDING_MEDIA_PUTS.lock() {
-        map.entry(instance).or_default().push(tx);
-    }
-    let req = ClientRequest::ContractOp(ContractRequest::Put {
-        contract: container,
-        state: WrappedState::new(to_cbor_vec(state)),
-        related_contracts: Default::default(),
-        subscribe: false,
-        blocking_subscribe: false,
-    });
-    if let Err(err) = send_client_request(req).await {
+    let params_bytes = to_cbor_vec(params);
+    let state_bytes = to_cbor_vec(state);
+
+    // Require REAL Freenet PutResponse confirmation (up to 2 attempts per chunk).
+    // Never swallow timeouts or errors — prevents publishing posts with broken media!
+    let mut last_err = String::new();
+    for attempt in 0u8..2 {
+        let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+            code.clone(),
+            Parameters::from(params_bytes.clone()),
+        )));
+        let (tx, rx) = oneshot::channel();
         if let Ok(mut map) = PENDING_MEDIA_PUTS.lock() {
-            map.remove(&instance);
+            map.entry(instance).or_default().push(tx);
         }
-        return Err(err.to_string());
-    }
-    let timeout = crate::util::sleep(std::time::Duration::from_secs(45));
-    futures::pin_mut!(rx, timeout);
-    match futures::future::select(rx, timeout).await {
-        futures::future::Either::Left((Ok(()), _)) => Ok(instance),
-        _ => {
+        let req = ClientRequest::ContractOp(ContractRequest::Put {
+            contract: container,
+            state: WrappedState::new(state_bytes.clone()),
+            related_contracts: Default::default(),
+            subscribe: false,
+            blocking_subscribe: false,
+        });
+        if let Err(err) = send_client_request(req).await {
             if let Ok(mut map) = PENDING_MEDIA_PUTS.lock() {
                 map.remove(&instance);
             }
-            Ok(instance)
+            last_err = err.to_string();
+        } else {
+            let timeout = crate::util::sleep(std::time::Duration::from_secs(45));
+            futures::pin_mut!(rx, timeout);
+            match futures::future::select(rx, timeout).await {
+                futures::future::Either::Left((Ok(Ok(())), _)) => return Ok(instance),
+                futures::future::Either::Left((Ok(Err(err)), _)) => {
+                    last_err = err;
+                }
+                _ => {
+                    if let Ok(mut map) = PENDING_MEDIA_PUTS.lock() {
+                        map.remove(&instance);
+                    }
+                    last_err =
+                        "Timed out waiting for Freenet confirmation of media upload.".to_string();
+                }
+            }
+        }
+        if attempt == 0 {
+            crate::util::sleep(std::time::Duration::from_millis(800)).await;
         }
     }
+    Err(last_err)
 }
 
 #[cfg(feature = "no-sync")]
@@ -269,6 +333,8 @@ async fn get_media_state_bytes(_instance: [u8; 32]) -> Result<Vec<u8>, String> {
 }
 
 /// Upload an image or HTML5 video to `fora-media-v2-contract` (up to 20 MiB in 1 MiB chunks).
+/// Strictly waits for real Freenet `PutResponse` confirmation for every chunk + manifest
+/// before returning `Ok`, updating `MEDIA_V2_UPLOAD_STATUS` along the way.
 #[allow(clippy::too_many_arguments)]
 pub async fn upload_media_v2(
     owner_founding: [u8; 32],
@@ -279,6 +345,7 @@ pub async fn upload_media_v2(
     width: u32,
     height: u32,
     nsfw: bool,
+    thumb_webp: Option<Vec<u8>>,
     bytes: Vec<u8>,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Result<MediaRefV2, String> {
@@ -291,83 +358,104 @@ pub async fn upload_media_v2(
     if !is_allowed_media_v2_mime(&mime) {
         return Err(format!("Unsupported media-v2 MIME type: {mime}"));
     }
+    let safe_thumb = thumb_webp.filter(|t| fora_media_v2_core::is_valid_webp_thumb(t));
     let safe_name = sanitize_filename(&filename);
     let total_bytes = bytes.len() as u64;
     let plaintext_sha = media_sha256(&bytes);
     let uploader_vk = uploader_sk.verifying_keys();
     let uploader_id = identity_key_set_id(&uploader_vk);
 
-    let instance = if bytes.len() <= CHUNK_BYTES {
-        on_progress(0, 1);
-        let params = MediaParametersV2::new(plaintext_sha, uploader_id, owner_founding, owner_current);
-        let state = MediaStateV2::sign_single(
-            &params,
-            safe_name.clone(),
-            mime.clone(),
-            width,
-            height,
-            total_bytes,
-            bytes.clone(),
-            None,
-            None,
-            uploader_vk,
-            uploader_sk,
-        )?;
-        let inst = put_media_state(&params, &state).await?;
-        on_progress(1, 1);
-        inst
-    } else {
-        let total_chunks = bytes.len().div_ceil(CHUNK_BYTES);
-        let mut chunk_refs = Vec::with_capacity(total_chunks);
-        for (idx, slice) in bytes.chunks(CHUNK_BYTES).enumerate() {
-            on_progress(idx, total_chunks + 1);
-            let chunk_sha = media_sha256(slice);
-            let c_params =
-                MediaParametersV2::new(chunk_sha, uploader_id, owner_founding, owner_current);
-            let c_state = MediaStateV2::sign_single(
-                &c_params,
-                format!("chunk-{idx}.bin"),
-                "application/octet-stream".to_string(),
-                0,
-                0,
-                slice.len() as u64,
-                slice.to_vec(),
+    let upload_res: Result<[u8; 32], String> = async {
+        if bytes.len() <= CHUNK_BYTES {
+            on_progress(0, 1);
+            *MEDIA_V2_UPLOAD_STATUS.write() = Some("Uploading media to Freenet (1/1)…".to_string());
+            let params =
+                MediaParametersV2::new(plaintext_sha, uploader_id, owner_founding, owner_current);
+            let state = MediaStateV2::sign_single(
+                &params,
+                safe_name.clone(),
+                mime.clone(),
+                width,
+                height,
+                total_bytes,
+                bytes.clone(),
                 None,
                 None,
-                uploader_vk.clone(),
+                uploader_vk,
                 uploader_sk,
             )?;
-            let c_inst = put_media_state(&c_params, &c_state).await?;
-            chunk_refs.push(MediaChunkRefV2 {
-                instance: c_inst,
-                sha256: chunk_sha,
-                bytes: slice.len() as u32,
-            });
+            let inst = put_media_state(&params, &state).await?;
+            on_progress(1, 1);
+            Ok(inst)
+        } else {
+            let total_chunks = bytes.len().div_ceil(CHUNK_BYTES);
+            let total_steps = total_chunks + 1;
+            let mut chunk_refs = Vec::with_capacity(total_chunks);
+            for (idx, slice) in bytes.chunks(CHUNK_BYTES).enumerate() {
+                on_progress(idx, total_steps);
+                *MEDIA_V2_UPLOAD_STATUS.write() = Some(format!(
+                    "Uploading media chunk {}/{} to Freenet…",
+                    idx + 1,
+                    total_chunks
+                ));
+                let chunk_sha = media_sha256(slice);
+                let c_params =
+                    MediaParametersV2::new(chunk_sha, uploader_id, owner_founding, owner_current);
+                let c_state = MediaStateV2::sign_single(
+                    &c_params,
+                    format!("chunk-{idx}.bin"),
+                    "application/octet-stream".to_string(),
+                    0,
+                    0,
+                    slice.len() as u64,
+                    slice.to_vec(),
+                    None,
+                    None,
+                    uploader_vk.clone(),
+                    uploader_sk,
+                )?;
+                let c_inst = put_media_state(&c_params, &c_state)
+                    .await
+                    .map_err(|e| format!("Chunk {}/{total_chunks} failed: {e}", idx + 1))?;
+                chunk_refs.push(MediaChunkRefV2 {
+                    instance: c_inst,
+                    sha256: chunk_sha,
+                    bytes: slice.len() as u32,
+                });
+            }
+            on_progress(total_chunks, total_steps);
+            *MEDIA_V2_UPLOAD_STATUS.write() =
+                Some(format!("Confirming media manifest ({total_chunks}/{total_chunks} chunks)…"));
+            let m_params = MediaParametersV2::new(
+                manifest_sha256(&chunk_refs),
+                uploader_id,
+                owner_founding,
+                owner_current,
+            );
+            let m_state = MediaStateV2::sign_manifest(
+                &m_params,
+                safe_name.clone(),
+                mime.clone(),
+                width,
+                height,
+                total_bytes,
+                chunk_refs,
+                None,
+                None,
+                uploader_vk,
+                uploader_sk,
+            )?;
+            let inst = put_media_state(&m_params, &m_state)
+                .await
+                .map_err(|e| format!("Media manifest failed: {e}"))?;
+            on_progress(total_steps, total_steps);
+            Ok(inst)
         }
-        on_progress(total_chunks, total_chunks + 1);
-        let m_params = MediaParametersV2::new(
-            manifest_sha256(&chunk_refs),
-            uploader_id,
-            owner_founding,
-            owner_current,
-        );
-        let m_state = MediaStateV2::sign_manifest(
-            &m_params,
-            safe_name.clone(),
-            mime.clone(),
-            width,
-            height,
-            total_bytes,
-            chunk_refs,
-            None,
-            None,
-            uploader_vk,
-            uploader_sk,
-        )?;
-        let inst = put_media_state(&m_params, &m_state).await?;
-        on_progress(total_chunks + 1, total_chunks + 1);
-        inst
-    };
+    }
+    .await;
+
+    *MEDIA_V2_UPLOAD_STATUS.write() = None;
+    let instance = upload_res?;
 
     MEDIA_V2_DOWNLOADS.with_mut(|m| {
         m.insert(instance, MediaV2DownloadStatus::Ready(bytes));
@@ -383,7 +471,48 @@ pub async fn upload_media_v2(
         total_bytes,
         sealed: false,
         nsfw,
+        thumb_webp: safe_thumb,
     })
+}
+
+/// Author self-repair / re-seed: verify that `bytes` matches `expected_ref.sha256`
+/// byte-for-byte, then re-PUT all chunks + manifest using `uploader_sk` to the EXACT
+/// same deterministic contract `instance` ID so the existing post heals for everyone!
+pub async fn repair_media_v2_from_bytes(
+    expected_ref: &MediaRefV2,
+    owner_founding: [u8; 32],
+    owner_current: [u8; 32],
+    uploader_sk: &SigningKeySet,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    let actual_sha = media_sha256(&bytes);
+    if actual_sha != expected_ref.sha256 {
+        return Err(
+            "Selected file does not match this post's SHA-256 hash. Please select the exact original file."
+                .to_string(),
+        );
+    }
+    let uploaded = upload_media_v2(
+        owner_founding,
+        owner_current,
+        uploader_sk,
+        expected_ref.filename.clone(),
+        expected_ref.mime.clone(),
+        expected_ref.width,
+        expected_ref.height,
+        expected_ref.nsfw,
+        expected_ref.thumb_webp.clone(),
+        bytes,
+        |_, _| {},
+    )
+    .await?;
+    if uploaded.instance != expected_ref.instance {
+        return Err(
+            "Re-uploaded contract ID did not match the original post reference (different author key)."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Download and SHA-256 verify a Media v2 blob (single or chunked manifest).
@@ -455,9 +584,30 @@ pub async fn download_media_v2(media_ref: &MediaRefV2) -> Result<Vec<u8>, String
             });
             Err("This media was physically retired by board moderation.".to_string())
         }
-        Err(err) => {
+        Err(err) if err == "__NOT_FOUND__" => {
+            let msg = "Media not found on Freenet peers (incomplete upload or peers offline)."
+                .to_string();
             MEDIA_V2_DOWNLOADS.with_mut(|m| {
-                m.insert(media_ref.instance, MediaV2DownloadStatus::Failed(err.clone()));
+                m.insert(
+                    media_ref.instance,
+                    MediaV2DownloadStatus::Failed {
+                        message: msg.clone(),
+                        not_found: true,
+                    },
+                );
+            });
+            Err(msg)
+        }
+        Err(err) => {
+            let not_found = err.to_ascii_lowercase().contains("not found");
+            MEDIA_V2_DOWNLOADS.with_mut(|m| {
+                m.insert(
+                    media_ref.instance,
+                    MediaV2DownloadStatus::Failed {
+                        message: err.clone(),
+                        not_found,
+                    },
+                );
             });
             Err(err)
         }

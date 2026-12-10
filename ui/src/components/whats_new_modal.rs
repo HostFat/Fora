@@ -119,6 +119,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Shared Media v2 contract & Presidio Epochs: unified images + WebM/MP4/OGV/MOV up to 20 MiB, Activity-Budget Freeze & auto-quarantine against unattended raids, and Owner-delegated Safety Mods able to physically retire illegal media.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 914,
+        items: &[
+            "Automatic WebP video thumbnails (blurred when NSFW) for both Forum video attachments and Imageboard Media v2 posts.",
+            "Strict Freenet chunk confirmation & retry on video/media uploads (never publishes broken links silently), plus persistent failure alerts with Retry and Author 'Repair from original file' (SHA-256 verified re-upload).",
+            "Compact mobile-first Imageboard layout with collapsible board info, inline Quick Reply without leaving the board page, Fork confirmation modal inheriting all existing threads & replies, anti-destruction Owner Delist (only while 0 new posts) vs Step Down, and local board hiding.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

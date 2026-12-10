@@ -188,6 +188,8 @@ mod tests {
             canary_window_days: 14,
             safety_mod_quorum: 1,
             safety_mods: Vec::new(),
+            owner_stepped_down: false,
+            fork_origin_scope: None,
         };
         let board = IbBoardStateV1::sign_new(owner, salt, None, cfg, 1000, vk, &sk).unwrap();
         let st = ImageboardStateV1::Board(board);

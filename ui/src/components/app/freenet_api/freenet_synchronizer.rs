@@ -946,6 +946,17 @@ impl FreenetSynchronizer {
                                                 "Handled section contract not-found error for {}",
                                                 contract_id
                                             );
+                                        } else if crate::components::app::media_v2_contract::fail_pending_by_error(
+                                            &err_str,
+                                        ) || crate::components::app::file_contract::fail_pending_by_error(
+                                            &err_str,
+                                        ) || crate::components::app::imageboard_contract::fail_pending_by_error(
+                                            &err_str,
+                                        ) {
+                                            info!(
+                                                "Handled media/file/imageboard not-found error for {}",
+                                                contract_id
+                                            );
                                         } else {
                                             info!(
                                                 "Contract ID {} not found in any of our boards",
@@ -984,8 +995,14 @@ impl FreenetSynchronizer {
                                         });
                                     } else if !crate::components::app::topic_contract::handle_contract_error(
                                         &err_str,
+                                    ) && !crate::components::app::section_contract::handle_contract_error(
+                                        &err_str,
+                                    ) && !crate::components::app::media_v2_contract::fail_pending_by_error(
+                                        &err_str,
+                                    ) && !crate::components::app::file_contract::fail_pending_by_error(
+                                        &err_str,
                                     ) {
-                                        let _ = crate::components::app::section_contract::handle_contract_error(
+                                        let _ = crate::components::app::imageboard_contract::fail_pending_by_error(
                                             &err_str,
                                         );
                                     }

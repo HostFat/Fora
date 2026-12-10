@@ -35,6 +35,31 @@ pub const MAX_MEDIA_STATE_BYTES: usize = CHUNK_BYTES + 96 * 1024;
 pub const MAX_FILENAME_BYTES: usize = 180;
 pub const MAX_DIMENSION: u32 = 20_000;
 pub const MAX_DELEGATED_QUORUM: u8 = 5;
+/// Inline WebP preview thumbnail ceiling (16 KiB) embedded in `MediaRefV2`.
+pub const MAX_THUMB_WEBP_BYTES: usize = 16 * 1024;
+
+pub fn is_valid_webp_thumb(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && bytes.len() <= MAX_THUMB_WEBP_BYTES
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WEBP"
+}
+
+mod opt_serde_bytes {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(val: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(bytes) => serde_bytes::serialize(bytes, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        let opt: Option<serde_bytes::ByteBuf> = serde::Deserialize::deserialize(d)?;
+        Ok(opt.map(|b| b.into_vec()))
+    }
+}
 
 /// Safe non-executable image & video MIME types allowed natively in Media v2.
 /// SVG, HTML, JS, and active document formats are intentionally excluded.
@@ -349,6 +374,33 @@ pub struct MediaRefV2 {
     pub sealed: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub nsfw: bool,
+    /// Optional lightweight WebP preview thumbnail (<= 16 KiB) for instant
+    /// click-to-load video/image previews without an extra network roundtrip.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_serde_bytes")]
+    pub thumb_webp: Option<Vec<u8>>,
+}
+
+impl MediaRefV2 {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.filename.is_empty() || self.filename.len() > MAX_FILENAME_BYTES {
+            return Err("invalid media-v2 reference filename".to_string());
+        }
+        if !is_allowed_media_v2_mime(&self.mime) {
+            return Err(format!("disallowed media-v2 reference MIME: {}", self.mime));
+        }
+        if self.total_bytes == 0 || self.total_bytes > MAX_TOTAL_MEDIA_BYTES {
+            return Err("media-v2 reference total_bytes out of bounds".to_string());
+        }
+        if self.width > MAX_DIMENSION || self.height > MAX_DIMENSION {
+            return Err("media-v2 reference dimensions out of bounds".to_string());
+        }
+        if let Some(ref thumb) = self.thumb_webp {
+            if !is_valid_webp_thumb(thumb) {
+                return Err("media-v2 thumb_webp must be a valid WebP <= 16 KiB".to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl MediaStateV2 {

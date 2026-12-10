@@ -3,8 +3,9 @@
 
 use crate::components::app::file_contract::{
     detect_video_mime_from_bytes, download_file_attachment, encode_file_token,
-    inline_video_hint_mime, is_video_declared, trigger_binary_download, upload_file_attachment,
-    video_format_badge, video_object_url, FileDownloadStatus, ParsedFileAttachment, FILE_DOWNLOADS,
+    encode_file_token_full, generate_video_thumbnail_webp, inline_video_hint_mime,
+    is_video_declared, trigger_binary_download, upload_file_attachment, video_format_badge,
+    video_object_url, FileDownloadStatus, ParsedFileAttachment, FILE_DOWNLOADS,
 };
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
@@ -71,9 +72,12 @@ pub fn AttachFileButton(
                             Ok(bytes) => {
                                 let raw_vec = bytes.to_vec();
                                 let is_vid = is_video_declared(&filename, &raw_mime);
-                                if is_vid
-                                    && detect_video_mime_from_bytes(&filename, &raw_vec).is_none()
-                                {
+                                let verified_vid_mime = if is_vid {
+                                    detect_video_mime_from_bytes(&filename, &raw_vec)
+                                } else {
+                                    None
+                                };
+                                if is_vid && verified_vid_mime.is_none() {
                                     crate::components::app::toasts::show_error(t(
                                         "Unrecognized or corrupted video file. Supported inline videos: WebM, MP4, M4V, OGV, MOV.",
                                     ));
@@ -81,6 +85,13 @@ pub fn AttachFileButton(
                                     progress_text.set(String::new());
                                     return;
                                 }
+                                let thumb_webp = if let Some(vmime) = verified_vid_mime {
+                                    generate_video_thumbnail_webp(&raw_vec, vmime)
+                                        .await
+                                        .map(|(tbytes, _, _)| tbytes)
+                                } else {
+                                    None
+                                };
                                 match upload_file_attachment(
                                     owner,
                                     filename,
@@ -93,7 +104,25 @@ pub fn AttachFileButton(
                                 .await
                                 {
                                     Ok(att) => {
-                                        on_attached.call(encode_file_token(&att));
+                                        let thumb_ref = if let Some(tbytes) = thumb_webp {
+                                            upload_file_attachment(
+                                                owner,
+                                                "thumb.webp".to_string(),
+                                                "application/octet-stream".to_string(),
+                                                tbytes,
+                                                |_, _| {},
+                                            )
+                                            .await
+                                            .ok()
+                                        } else {
+                                            None
+                                        };
+                                        let tok = if thumb_ref.is_some() {
+                                            encode_file_token_full(&att, thumb_ref.as_ref(), false)
+                                        } else {
+                                            encode_file_token(&att)
+                                        };
+                                        on_attached.call(tok);
                                         if is_vid {
                                             crate::components::app::toasts::show(t(
                                                 "Video attached. Note: videos recorded on phones may retain container metadata.",
@@ -134,6 +163,7 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
     let mut invalid_video_bytes = use_signal(|| false);
 
     let att = item.att.clone();
+    let thumb_att = item.thumb.clone();
     let nsfw = item.nsfw;
     let instance = att.instance;
     let filename = att.filename.clone();
@@ -147,6 +177,23 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
     let nsfw_auto_ok = !nsfw || crate::components::app::auto_load_nsfw_enabled_for_board(owner);
     let size_auto_ok = max_mb > 0 && total_bytes <= (max_mb as u64) * 1024 * 1024;
     let auto_eligible = size_auto_ok && nsfw_auto_ok;
+
+    // Fetch lightweight WebP video thumbnail automatically when allowed (non-NSFW or NSFW auto-load enabled).
+    let thumb_for_effect = thumb_att.clone();
+    use_effect(move || {
+        if !nsfw_auto_ok {
+            return;
+        }
+        let Some(tref) = thumb_for_effect.clone() else {
+            return;
+        };
+        if FILE_DOWNLOADS.peek().contains_key(&tref.instance) {
+            return;
+        }
+        spawn(async move {
+            let _ = download_file_attachment(owner, tref).await;
+        });
+    });
 
     // Trigger auto-download when forum threshold + NSFW policy allow it.
     let att_for_auto = att.clone();
@@ -202,8 +249,18 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
     });
 
     let status = FILE_DOWNLOADS.read().get(&instance).cloned();
+    let thumb_data_url: Option<String> = thumb_att.as_ref().and_then(|tref| {
+        if let Some(FileDownloadStatus::Ready(bytes)) = FILE_DOWNLOADS.read().get(&tref.instance) {
+            if fora_media_v2_core::is_valid_webp_thumb(bytes) {
+                return Some(format!("data:image/webp;base64,{}", BASE64.encode(bytes)));
+            }
+        }
+        None
+    });
     let is_showing = *revealed.read() && !*user_hidden.read();
     let att_load = att.clone();
+    let att_load_poster = att.clone();
+    let att_retry = att.clone();
     let att_dl = att.clone();
     let current_url = blob_url.read().clone();
 
@@ -299,7 +356,60 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
                 }
             }
             if let Some(FileDownloadStatus::Failed(err)) = status.clone() {
-                p { class: "px-3 py-2 text-[11px] text-red-400", "{err}" }
+                div { class: "px-3 py-2 bg-red-500/10 border-t border-red-500/30 flex items-center justify-between gap-2 flex-wrap text-[11px]",
+                    span { class: "text-red-400 break-words", "{err}" }
+                    button {
+                        r#type: "button",
+                        class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text font-medium",
+                        onclick: move |_| {
+                            let req_att = att_retry.clone();
+                            revealed.set(true);
+                            user_hidden.set(false);
+                            spawn(async move {
+                                let _ = download_file_attachment(owner, req_att).await;
+                            });
+                        },
+                        {t("Retry")}
+                    }
+                }
+            }
+            if !is_showing {
+                if let Some(poster_url) = thumb_data_url {
+                    button {
+                        r#type: "button",
+                        class: "relative w-full max-w-[360px] bg-black/80 overflow-hidden group cursor-pointer block text-left",
+                        onclick: move |_| {
+                            user_hidden.set(false);
+                            revealed.set(true);
+                            if !matches!(
+                                FILE_DOWNLOADS.peek().get(&instance),
+                                Some(FileDownloadStatus::Ready(_) | FileDownloadStatus::Loading { .. })
+                            ) {
+                                let req_att = att_load_poster.clone();
+                                spawn(async move {
+                                    if let Err(err) = download_file_attachment(owner, req_att).await {
+                                        crate::components::app::toasts::show_error(err);
+                                    }
+                                });
+                            }
+                        },
+                        img {
+                            src: "{poster_url}",
+                            alt: "{filename}",
+                            class: if nsfw {
+                                "w-full max-h-[220px] object-cover blur-xl opacity-50"
+                            } else {
+                                "w-full max-h-[220px] object-cover group-hover:opacity-90 transition-opacity"
+                            },
+                        }
+                        div { class: "absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/40 transition-colors",
+                            div { class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 text-white text-xs font-semibold shadow-lg",
+                                Ld { icon: LdPlay, size: 13, class: "text-accent" }
+                                span { "{badge} · {size_label}" }
+                            }
+                        }
+                    }
+                }
             }
             if is_showing {
                 if *invalid_video_bytes.read() {
