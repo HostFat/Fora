@@ -2749,5 +2749,6 @@
   "Forum section color lines": "論壇板塊顏色線條",
   "Show colored top lines on forum section cards on this device.": "在此裝置上顯示論壇板塊卡片頂部的顏色線條。",
   "Forum section color picker now supports full custom colors (color spectrum + #hex input), a 'No color line' option (default for new sections), and a 1-click 'Apply to all sections' action for forum owners.": "論壇板塊顏色選擇器現已支援完整自訂顏色（色譜 + #hex 輸入）、「無顏色線條」選項（新板塊預設），以及面向論壇擁有者的一鍵「套用至所有板塊」操作。",
-  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "在「此裝置 → 顯示偏好」中新增本機開關「論壇板塊顏色線條」，讀者可在所有論壇隱藏板塊頂部的彩色線條。"
+  "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.": "在「此裝置 → 顯示偏好」中新增本機開關「論壇板塊顏色線條」，讀者可在所有論壇隱藏板塊頂部的彩色線條。",
+  "Fixed Imageboard per-thread colored IDs inside Freenet's sandboxed iframe: the same poster now consistently keeps the same ID and color across the OP, replies, and reloads within a thread while staying completely unlinkable across different threads.": "修復了 Freenet 沙盒 iframe 中圖版串內彩色 ID 的問題：同一發文者在同一串的主文、回覆與重新載入後現在始終維持相同的 ID 與顏色，同時在不同串之間完全無法關聯。"
 }

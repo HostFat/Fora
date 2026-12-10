@@ -237,6 +237,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Added a local 'Forum section color lines' toggle in This device → Display preferences so any reader can hide section accent lines across all forums.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 930,
+        items: &[
+            "Fixed Imageboard per-thread colored IDs inside Freenet's sandboxed iframe: the same poster now consistently keeps the same ID and color across the OP, replies, and reloads within a thread while staying completely unlinkable across different threads.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

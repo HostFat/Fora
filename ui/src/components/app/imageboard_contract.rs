@@ -138,6 +138,13 @@ pub struct LocalIbPrefs {
     /// report on-chain (`IbReportRetractionV2`) without revealing identity.
     #[serde(default)]
     pub my_report_secrets: BTreeMap<String, Vec<([u8; 32], [u8; 32])>>,
+    /// Device-local 32-byte salt used to derive deterministic per-thread anonymous
+    /// ephemeral signing keys (`BLAKE3("fora-ib-thread-seed-v1" || salt || thread_id)`).
+    /// Persisted in the local Freenet chat delegate (survives reloads inside Freenet's
+    /// sandboxed iframe where localStorage/sessionStorage are unavailable) and NEVER
+    /// synced to Vault.
+    #[serde(default)]
+    pub device_thread_id_salt: Option<[u8; 32]>,
 }
 
 /// Compact subset of [`LocalIbPrefs`] synced E2E-encrypted inside `VaultPayloadV1`
@@ -293,6 +300,11 @@ fn legacy_ids_for_board(prefs: &LocalIbPrefs, target_b58: &str) -> Vec<String> {
 pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
     IB_PREFS_LOADED.store(true, Ordering::SeqCst);
     let Some(bytes) = raw else {
+        let should_persist = IB_PREFS.peek().device_thread_id_salt.is_some();
+        if should_persist {
+            let snap = IB_PREFS.peek().clone();
+            save_ib_prefs(&snap);
+        }
         return;
     };
     let parsed = freenet_stdlib::prelude::serde_json::from_slice::<LocalIbPrefs>(&bytes)
@@ -302,8 +314,14 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         return;
     };
     IB_PREFS.with_mut(|cur| {
+        let mut needs_persist = false;
         if cur.device_mod_seed.is_none() {
             cur.device_mod_seed = loaded.device_mod_seed;
+        }
+        if cur.device_thread_id_salt.is_none() {
+            cur.device_thread_id_salt = loaded.device_thread_id_salt;
+        } else if loaded.device_thread_id_salt.is_none() {
+            needs_persist = true;
         }
         if !IB_VIEW_MODE_TOUCHED.load(Ordering::SeqCst)
             && cur.view_mode == IbViewMode::default()
@@ -365,7 +383,7 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
                 }
             }
         }
-        if migrate_ib_prefs_records_to_current_wasm(cur) {
+        if migrate_ib_prefs_records_to_current_wasm(cur) || needs_persist {
             save_ib_prefs(cur);
         }
     });
@@ -2297,8 +2315,11 @@ pub async fn publish_ib_thread(
         );
     }
 
-    // Fresh per-thread ephemeral signing key (completely unlinkable across threads!).
-    let eph_seed = random_32();
+    // Deterministic per-thread ephemeral signing key derived from this device's local
+    // salt + thread_id (same colored ID for OP & all replies in this thread, completely
+    // unlinkable across different threads!).
+    let thread_id = random_32();
+    let eph_seed = load_or_create_session_thread_seed(&thread_id);
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
 
@@ -2333,7 +2354,6 @@ pub async fn publish_ib_thread(
         None => None,
     };
 
-    let thread_id = random_32();
     let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
     let pow_bits = board.required_pow_for_post(true, media_ref.is_some());
     let created = now_ms();
@@ -2404,102 +2424,44 @@ pub async fn publish_ib_thread(
     let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
     sync_directory_entry_if_owner(board_instance).await;
 
-    // Remember ephemeral seed in sessionStorage per-thread so the same user
-    // keeps the same colored thread ID if replying in their own thread (cleared on tab close).
-    save_session_thread_seed(&thread_id, &eph_seed);
-
     Ok(bs58::encode(thread_id).into_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-const IB_THREAD_SEEDS_STORAGE_KEY: &str = "fora-ib-thread-seeds-v1";
-#[cfg(target_arch = "wasm32")]
-const MAX_LOCAL_THREAD_SEEDS: usize = 120;
-
-#[cfg(target_arch = "wasm32")]
-fn load_local_thread_seeds_map() -> BTreeMap<String, (String, u64)> {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item(IB_THREAD_SEEDS_STORAGE_KEY).ok().flatten())
-        .and_then(|raw| freenet_stdlib::prelude::serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+/// Pure deterministic PRF deriving a 32-byte per-thread anonymous signing seed
+/// from `(device_thread_id_salt, thread_id)`.
+/// Same device + same thread => identical seed and colored `ID:xxxxxx`.
+/// Same device + different thread => cryptographically unlinkable seed and color.
+pub fn derive_thread_ephemeral_seed(device_salt: &[u8; 32], thread_id: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"fora-ib-thread-seed-v1");
+    hasher.update(device_salt);
+    hasher.update(thread_id);
+    *hasher.finalize().as_bytes()
 }
 
-#[cfg(target_arch = "wasm32")]
-fn save_local_thread_seeds_map(mut map: BTreeMap<String, (String, u64)>) {
-    while map.len() > MAX_LOCAL_THREAD_SEEDS {
-        if let Some(oldest_k) = map
-            .iter()
-            .min_by_key(|(_, (_, ts))| *ts)
-            .map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest_k);
-        } else {
-            break;
-        }
+/// Ensure this device has a persistent local `device_thread_id_salt` stored in
+/// `IB_PREFS` (in-memory + local Freenet chat delegate, never synced to Vault).
+fn ensure_device_thread_id_salt() -> [u8; 32] {
+    if let Some(existing) = IB_PREFS.peek().device_thread_id_salt {
+        return existing;
     }
-    if let Ok(raw) = freenet_stdlib::prelude::serde_json::to_string(&map) {
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item(IB_THREAD_SEEDS_STORAGE_KEY, &raw);
+    let fresh = random_32();
+    IB_PREFS.with_mut(|p| {
+        if p.device_thread_id_salt.is_none() {
+            p.device_thread_id_salt = Some(fresh);
+            save_ib_prefs(p);
         }
-    }
+    });
+    IB_PREFS.peek().device_thread_id_salt.unwrap_or(fresh)
 }
 
-/// Device-local, thread-scoped ephemeral seed (capped LRU in `localStorage`, never
-/// synced to Vault). Unlinkable across different threads while preserving the same
-/// per-thread colored ID across reloads and tabs on this device.
+/// Derive the device-local, thread-scoped ephemeral signing seed for `thread_id`.
+/// Works reliably inside Freenet's opaque-origin sandboxed iframe (where browser
+/// `localStorage` and `sessionStorage` are blocked) because `device_thread_id_salt`
+/// lives in `IB_PREFS` (RAM + local Freenet chat delegate, never synced to Vault).
 fn load_or_create_session_thread_seed(thread_id: &[u8; 32]) -> [u8; 32] {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let tid_b58 = bs58::encode(thread_id).into_string();
-        let mut map = load_local_thread_seeds_map();
-        if let Some((seed_b58, _)) = map.get(&tid_b58).cloned() {
-            if let Ok(decoded) = bs58::decode(&seed_b58).into_vec() {
-                if let Ok(arr) = <[u8; 32]>::try_from(decoded) {
-                    map.insert(tid_b58, (seed_b58, now_ms()));
-                    save_local_thread_seeds_map(map);
-                    return arr;
-                }
-            }
-        }
-        // Fallback: migrate an active sessionStorage seed if present.
-        let legacy_key = format!("fora-ib-eph-{tid_b58}");
-        if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
-            if let Ok(Some(raw)) = storage.get_item(&legacy_key) {
-                if let Ok(decoded) = bs58::decode(&raw).into_vec() {
-                    if let Ok(arr) = <[u8; 32]>::try_from(decoded) {
-                        map.insert(tid_b58, (raw, now_ms()));
-                        save_local_thread_seeds_map(map);
-                        return arr;
-                    }
-                }
-            }
-        }
-        let fresh = random_32();
-        map.insert(tid_b58, (bs58::encode(fresh).into_string(), now_ms()));
-        save_local_thread_seeds_map(map);
-        return fresh;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = thread_id;
-        random_32()
-    }
-}
-
-fn save_session_thread_seed(thread_id: &[u8; 32], seed: &[u8; 32]) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let tid_b58 = bs58::encode(thread_id).into_string();
-        let seed_b58 = bs58::encode(seed).into_string();
-        let mut map = load_local_thread_seeds_map();
-        map.insert(tid_b58, (seed_b58, now_ms()));
-        save_local_thread_seeds_map(map);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (thread_id, seed);
-    }
+    let salt = ensure_device_thread_id_salt();
+    derive_thread_ephemeral_seed(&salt, thread_id)
 }
 
 /// Publish an anonymous reply to an imageboard thread (supporting `sage`, tripcode, and Media v2).
@@ -3554,5 +3516,48 @@ mod tests {
         assert!(is_ib_report_active(&board, &rep_op, &dismissed));
         dismissed.insert(bs58::encode(rep_op.report_id).into_string());
         assert!(!is_ib_report_active(&board, &rep_op, &dismissed), "dismissed report is hidden");
+    }
+
+    #[test]
+    fn derive_thread_ephemeral_seed_is_stable_per_thread_and_unlinkable_across_threads() {
+        let salt_a = [0x11u8; 32];
+        let salt_b = [0x22u8; 32];
+        let thread_1 = [0xAAu8; 32];
+        let thread_2 = [0xBBu8; 32];
+
+        // Same device + same thread => identical seed, key, and per-thread ID tag
+        let seed_op = derive_thread_ephemeral_seed(&salt_a, &thread_1);
+        let seed_reply = derive_thread_ephemeral_seed(&salt_a, &thread_1);
+        assert_eq!(seed_op, seed_reply);
+
+        let sk_op = SigningKeySet::from_seed(&seed_op, HYBRID_DEFAULT).unwrap();
+        let sk_reply = SigningKeySet::from_seed(&seed_reply, HYBRID_DEFAULT).unwrap();
+        let id_op = identity_key_set_id(&sk_op.verifying_keys());
+        let id_reply = identity_key_set_id(&sk_reply.verifying_keys());
+        assert_eq!(
+            fora_imageboard_core::per_thread_author_tag(&thread_1, &id_op),
+            fora_imageboard_core::per_thread_author_tag(&thread_1, &id_reply),
+        );
+
+        // Same device + different thread => different seed & tag (unlinkable)
+        let seed_other_thread = derive_thread_ephemeral_seed(&salt_a, &thread_2);
+        assert_ne!(seed_op, seed_other_thread);
+
+        // Different device + same thread => different seed & tag
+        let seed_other_user = derive_thread_ephemeral_seed(&salt_b, &thread_1);
+        assert_ne!(seed_op, seed_other_user);
+
+        // LocalIbPrefs roundtrips device_thread_id_salt and legacy JSON without it decodes cleanly
+        let prefs = LocalIbPrefs {
+            device_thread_id_salt: Some(salt_a),
+            ..Default::default()
+        };
+        let encoded = freenet_stdlib::prelude::serde_json::to_vec(&prefs).unwrap();
+        let decoded: LocalIbPrefs =
+            freenet_stdlib::prelude::serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.device_thread_id_salt, Some(salt_a));
+        let legacy: LocalIbPrefs =
+            freenet_stdlib::prelude::serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.device_thread_id_salt, None);
     }
 }
