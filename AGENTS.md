@@ -22,6 +22,7 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
 - **Container-relative static assets (mirror independence):** Never use Dioxus `asset!()` for `styles.css` or `fora_logo.svg` — `dx build --base-path` bakes the official container ID into `fora-ui_bg.wasm` and breaks independent mirrors. Resolve static assets via `crate::util::site_asset_url(...)` and keep `ui/public/styles.css` + `ui/public/fora_logo.svg` synced (handled by `npm --prefix ui run build:css`, `ui/tests/serve-example.mjs`, and `.github/workflows/rust.yml`).
 - **Cross-container cold-node warmup:** Whenever fetching a subpath from another Freenet web-container (contracts, mirror-base, remote `site-config.json`), fall back to warming up its container root (`/v1/contract/web/<id>/`) before retrying so cold nodes unpack the archive first.
 - **14-language i18n parity:** Every new `t(...)` / `tf(...)` string in `ui/src/` must be added to **both** `ui/i18n/en.json` and all 13 `ui/public/i18n/*.json` catalogs (`ar`, `de`, `es`, `fa`, `fr`, `it`, `ja`, `pt-BR`, `ru`, `tr`, `uk`, `zh-CN`, `zh-TW`), verified via `cargo test --locked -p fora-ui --bin fora-ui`.
+- **UI Copywriting (Pinker's *The Sense of Style*):** Write user-facing copy in classic style — direct, concrete, active, and brief. Avoid jargon, hedging, and metadiscourse ("please note that...", "this option allows you to..."); describe what an action actually does in plain words.
 
 ## 3. Local User Preferences Pattern
 

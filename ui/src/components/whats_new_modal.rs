@@ -198,6 +198,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed cross-node Imageboard reply sync between Board and Thread contracts: inline replies now fetch/fallback-PUT the standalone Thread contract reliably, live updates CRDT-merge without clobbering newer replies, and Thread view automatically merges and self-heals any replies present in Board previews.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 925,
+        items: &[
+            "Softened dark mode themes (D1 Emerald, D2 Cyan, D3 Amber) with calmer charcoal surfaces, desaturated accents, and no neon button glow.",
+            "Added compact Report buttons outside every Imageboard thread (Classic Board OPs & preview replies, Feed, and Catalog) and icon-only Report on mobile threads, with a quick confirmation dialog and optional reason.",
+            "Fixed the Public Gateway warning banner: private LAN and Tailscale nodes no longer trigger it, and dismissing it now persists across reloads.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

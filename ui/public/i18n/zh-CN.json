@@ -2616,5 +2616,16 @@
   "Jump to reply box": "跳转到回复框",
   "Fixed Imageboards view-mode selector ('Classic Board' / 'Feed' / 'Catalog') snapping back after 1–2 seconds by keeping view mode and abandoned-board toggle strictly device-local.": "修复了图板视图切换（'Classic Board' / 'Feed' / 'Catalog'）在 1–2 秒后自动跳回的问题：视图模式与已放弃图板开关现严格仅保存在本地设备。",
   "Redesigned Imageboards UI inspired by classic imageboards: borderless click-to-play thumbnails with centered play button & format/size badge, side-by-side floated thumbnails on desktop with clean full-width stacking on mobile, compact square-thumbnail Feed rows, thick OP accent stripe with indented replies, and a quick 'Bottom' jump button in thread headers.": "参考经典图板重新设计图板界面：无边框点击播放缩略图（含居中播放按钮与格式/大小徽章）、桌面端图文环绕与移动端全宽堆叠、方形缩略图紧凑信息流行、粗体 OP 强调条配缩进回复，以及帖子顶部快捷“底部”跳转按钮。",
-  "Fixed cross-node Imageboard reply sync between Board and Thread contracts: inline replies now fetch/fallback-PUT the standalone Thread contract reliably, live updates CRDT-merge without clobbering newer replies, and Thread view automatically merges and self-heals any replies present in Board previews.": "修复了图板跨节点回复在 Board 与 Thread 合约之间的同步问题：快捷回复现会可靠获取并在需要时回退 PUT 独立 Thread 合约，实时更新执行 CRDT 合并而不会覆盖较新回复，且帖子页面会自动合并并自我修复 Board 预览中已存在的回复。"
+  "Fixed cross-node Imageboard reply sync between Board and Thread contracts: inline replies now fetch/fallback-PUT the standalone Thread contract reliably, live updates CRDT-merge without clobbering newer replies, and Thread view automatically merges and self-heals any replies present in Board previews.": "修复了图板跨节点回复在 Board 与 Thread 合约之间的同步问题：快捷回复现会可靠获取并在需要时回退 PUT 独立 Thread 合约，实时更新执行 CRDT 合并而不会覆盖较新回复，且帖子页面会自动合并并自我修复 Board 预览中已存在的回复。",
+  "Public gateway: keys live on this server, not your device. Don't paste your local Master Seed here.": "公共网关：密钥保存在此服务器上，而非你的设备。请勿在此粘贴你的本地主助记词（Master Seed）。",
+  "Report post": "举报帖子",
+  "Report illegal or abusive content": "举报违法或滥用内容",
+  "Blocks any attached media on your device and sends an anonymous report to this board's owner and safety mods.": "立即在你的设备上屏蔽附加媒体，并向本图板版主和安全版主发送匿名举报。",
+  "Optional reason (e.g. illegal content, spam)…": "可选原因（例如违法内容、垃圾信息）…",
+  "Choose moderators whose filters hide spam for you. Separate from this forum's owners and admins.": "选择用过滤器为你隐藏垃圾内容的版主。独立于本论坛的所有者和管理员。",
+  "Choose moderators to filter this board for you. Separate from the board owner; your posts stay anonymous.": "选择为你过滤此图板的版主。独立于图板所有者；你的发帖仍保持匿名。",
+  "Give this ID to a board owner to help remove illegal media. Separate from your anonymous posts.": "将此 ID 提供给图板所有者以协助移除违法媒体。与你的匿名发帖完全分离。",
+  "Softened dark mode themes (D1 Emerald, D2 Cyan, D3 Amber) with calmer charcoal surfaces, desaturated accents, and no neon button glow.": "柔和化深色主题（D1 Emerald、D2 Cyan、D3 Amber）：更沉稳的炭灰背景、降低饱和度的强调色，并移除霓虹按钮发光。",
+  "Added compact Report buttons outside every Imageboard thread (Classic Board OPs & preview replies, Feed, and Catalog) and icon-only Report on mobile threads, with a quick confirmation dialog and optional reason.": "在每个图板帖子外部（Classic Board 主楼与预览回复、动态、目录）添加紧凑举报按钮，并在移动端帖子内使用纯图标举报，附带快速确认和可选原因。",
+  "Fixed the Public Gateway warning banner: private LAN and Tailscale nodes no longer trigger it, and dismissing it now persists across reloads.": "修复公共网关提示横幅：私有局域网和 Tailscale 节点不再误触发，关闭横幅后刷新页面也会记住。"
 }

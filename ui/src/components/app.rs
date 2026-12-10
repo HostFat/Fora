@@ -522,6 +522,7 @@ const UI_PREF_DIRTY_MOD_OVERLAYS: u32 = 1 << 16;
 const UI_PREF_DIRTY_AUTO_LOAD_NSFW_BOARDS: u32 = 1 << 17;
 const UI_PREF_DIRTY_AUTO_LOAD_IMAGES_BOARDS: u32 = 1 << 18;
 const UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS: u32 = 1 << 19;
+const UI_PREF_DIRTY_GATEWAY_BANNER_DISMISSED: u32 = 1 << 20;
 
 pub static AUTO_LOAD_VIDEO_MAX_MB_BOARDS: GlobalSignal<std::collections::BTreeMap<String, u16>> =
     Global::new(load_auto_load_video_max_mb_boards);
@@ -1410,6 +1411,8 @@ struct PersistedUiPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backup_banner_dismissed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    gateway_banner_dismissed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     published_sites: Option<
         std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
     >,
@@ -1441,6 +1444,7 @@ struct UiPrefsSnapshot {
     directory_filters: DirectoryFilterPrefsV1,
     dismissed_board_notices: std::collections::BTreeMap<String, u64>,
     backup_banner_dismissed: bool,
+    gateway_banner_dismissed: bool,
     published_sites:
         std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord>,
     last_seen_web_version: Option<u64>,
@@ -1467,6 +1471,7 @@ impl UiPrefsSnapshot {
             && self.directory_filters == DirectoryFilterPrefsV1::default()
             && self.dismissed_board_notices.is_empty()
             && !self.backup_banner_dismissed
+            && !self.gateway_banner_dismissed
             && self.published_sites.is_empty()
             && self.last_seen_web_version.is_none()
             && self.mod_overlay_prefs.is_empty()
@@ -1497,6 +1502,11 @@ impl UiPrefsSnapshot {
                 Some(self.dismissed_board_notices.clone())
             },
             backup_banner_dismissed: if self.backup_banner_dismissed {
+                Some(true)
+            } else {
+                None
+            },
+            gateway_banner_dismissed: if self.gateway_banner_dismissed {
                 Some(true)
             } else {
                 None
@@ -1611,6 +1621,11 @@ fn merge_ui_prefs(
         if dirty_mask & UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED == 0 {
             if let Some(dismissed) = prefs.backup_banner_dismissed {
                 merged.backup_banner_dismissed = dismissed;
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_GATEWAY_BANNER_DISMISSED == 0 {
+            if let Some(dismissed) = prefs.gateway_banner_dismissed {
+                merged.gateway_banner_dismissed = dismissed;
             }
         }
         if dirty_mask & UI_PREF_DIRTY_PUBLISHED_SITES == 0 {
@@ -1738,6 +1753,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         directory_filters: DIRECTORY_FILTER_PREFS.peek().clone(),
         dismissed_board_notices: DISMISSED_BOARD_NOTICES.peek().clone(),
         backup_banner_dismissed: *WIP_BANNER_DISMISSED.peek(),
+        gateway_banner_dismissed: *GATEWAY_BANNER_DISMISSED.peek(),
         published_sites: PUBLISHED_SITES.peek().clone(),
         last_seen_web_version: *LAST_SEEN_WEB_VERSION.peek(),
         mod_overlay_prefs: MOD_OVERLAY_PREFS.peek().clone(),
@@ -1846,6 +1862,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.backup_banner_dismissed != current.backup_banner_dismissed {
         *WIP_BANNER_DISMISSED.write() = merged.backup_banner_dismissed;
         save_backup_banner_dismissed_to_local_storage(merged.backup_banner_dismissed);
+    }
+    if merged.gateway_banner_dismissed != current.gateway_banner_dismissed {
+        *GATEWAY_BANNER_DISMISSED.write() = merged.gateway_banner_dismissed;
+        save_gateway_banner_dismissed_to_local_storage(merged.gateway_banner_dismissed);
     }
     if merged.published_sites != current.published_sites {
         *PUBLISHED_SITES.write() = merged.published_sites.clone();
@@ -2010,6 +2030,41 @@ pub fn dismiss_backup_banner() {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED);
 }
 
+fn load_gateway_banner_dismissed() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-gateway-banner-dismissed").ok().flatten())
+        {
+            return val == "1" || val.eq_ignore_ascii_case("true");
+        }
+    }
+    false
+}
+
+fn save_gateway_banner_dismissed_to_local_storage(dismissed: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(
+                "fora-gateway-banner-dismissed",
+                if dismissed { "1" } else { "0" },
+            );
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = dismissed;
+    }
+}
+
+pub fn dismiss_gateway_banner() {
+    *GATEWAY_BANNER_DISMISSED.write() = true;
+    save_gateway_banner_dismissed_to_local_storage(true);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_GATEWAY_BANNER_DISMISSED);
+}
+
 fn load_published_sites(
 ) -> std::collections::BTreeMap<String, crate::util::site_mirror::PublishedSiteRecord> {
     #[cfg(target_arch = "wasm32")]
@@ -2134,7 +2189,8 @@ pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(load_backup_banner_dismissed);
 pub static SCROLL_TO_GROUP: GlobalSignal<Option<fora_core::board_state::message::MessageId>> =
     Global::new(|| None);
-pub static GATEWAY_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
+pub static GATEWAY_BANNER_DISMISSED: GlobalSignal<bool> =
+    Global::new(load_gateway_banner_dismissed);
 /// Set when the connected Freenet node refuses local delegate secret writes due
 /// to `freenet-core` v0.2.172 degraded KEK mode (`SecretStoreError::KekMismatch`).
 pub static KEK_DEGRADED_NOTICE: GlobalSignal<Option<String>> = Global::new(|| None);
@@ -2912,7 +2968,7 @@ pub fn App() -> Element {
                         class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-2 bg-sky-500/15 border-y border-sky-500/40 px-3 py-1 text-center text-[11px] text-info-fg",
                         role: "status",
                         span {
-                            {t("Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.")}
+                            {t("Public gateway: keys live on this server, not your device. Don't paste your local Master Seed here.")}
                         }
                         button {
                             r#type: "button",
@@ -2929,7 +2985,7 @@ pub fn App() -> Element {
                             class: "px-1.5 text-info-fg/80 hover:text-info-fg rounded flex-shrink-0",
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
-                            onclick: move |_| *GATEWAY_BANNER_DISMISSED.write() = true,
+                            onclick: move |_| dismiss_gateway_banner(),
                             "×"
                         }
                     }
@@ -4450,6 +4506,7 @@ mod ui_prefs_tests {
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
+            gateway_banner_dismissed: false,
             published_sites: std::collections::BTreeMap::new(),
             last_seen_web_version: None,
             mod_overlay_prefs: std::collections::BTreeMap::new(),
@@ -4520,6 +4577,7 @@ mod ui_prefs_tests {
             directory_filters: dir_filters,
             dismissed_board_notices: dismissed_notices,
             backup_banner_dismissed: true,
+            gateway_banner_dismissed: true,
             published_sites,
             last_seen_web_version: Some(893),
             mod_overlay_prefs: std::collections::BTreeMap::new(),
@@ -4555,6 +4613,7 @@ mod ui_prefs_tests {
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
+            gateway_banner_dismissed: false,
             published_sites: std::collections::BTreeMap::new(),
             last_seen_web_version: None,
             mod_overlay_prefs: std::collections::BTreeMap::new(),
@@ -4577,6 +4636,7 @@ mod ui_prefs_tests {
             directory_filters: None,
             dismissed_board_notices: None,
             backup_banner_dismissed: None,
+            gateway_banner_dismissed: None,
             published_sites: None,
             last_seen_web_version: None,
             mod_overlay_prefs: None,
@@ -4611,6 +4671,7 @@ mod ui_prefs_tests {
             directory_filters: None,
             dismissed_board_notices: None,
             backup_banner_dismissed: None,
+            gateway_banner_dismissed: None,
             published_sites: None,
             last_seen_web_version: None,
             mod_overlay_prefs: None,
@@ -4645,6 +4706,7 @@ mod ui_prefs_tests {
             directory_filters: DirectoryFilterPrefsV1::default(),
             dismissed_board_notices: std::collections::BTreeMap::new(),
             backup_banner_dismissed: false,
+            gateway_banner_dismissed: false,
             published_sites: std::collections::BTreeMap::new(),
             last_seen_web_version: None,
             mod_overlay_prefs: std::collections::BTreeMap::new(),

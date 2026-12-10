@@ -1608,6 +1608,154 @@ pub fn ImageboardsBetaView() -> Element {
     }
 }
 
+/// Target post staged for confirmation inside [`IbReportConfirmModal`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingIbReport {
+    board_inst: [u8; 32],
+    thread_id: [u8; 32],
+    post_id: [u8; 32],
+    media_sha256: Option<[u8; 32]>,
+    preview: String,
+}
+
+fn short_report_preview(subject: &str, body: &str) -> String {
+    let s = subject.trim();
+    let b = body.trim();
+    let raw = if !s.is_empty() && !b.is_empty() {
+        format!("{s} — {b}")
+    } else if !s.is_empty() {
+        s.to_string()
+    } else {
+        b.to_string()
+    };
+    raw.chars().take(160).collect()
+}
+
+/// 2-tap confirmation modal for anonymous imageboard reports (prevents accidental
+/// taps on mobile touchscreens and lets the reporter add an optional short reason).
+#[component]
+fn IbReportConfirmModal(mut pending: Signal<Option<PendingIbReport>>) -> Element {
+    let mut reason = use_signal(String::new);
+    let mut submitting = use_signal(|| false);
+
+    let Some(target) = pending.read().clone() else {
+        return rsx! {};
+    };
+
+    let mut close = move || {
+        if !*submitting.peek() {
+            reason.set(String::new());
+            pending.set(None);
+        }
+    };
+
+    rsx! {
+        div {
+            class: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[1px] p-4",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: t("Report post"),
+            tabindex: "-1",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    if !*submitting.peek() {
+                        reason.set(String::new());
+                        pending.set(None);
+                    }
+                }
+            },
+            onclick: move |_| close(),
+            div {
+                class: "w-full max-w-md rounded-2xl border border-border bg-panel p-4 sm:p-5 space-y-3 shadow-2xl text-xs",
+                onclick: move |evt| evt.stop_propagation(),
+                div { class: "flex items-center justify-between gap-2",
+                    div { class: "flex items-center gap-2 font-semibold text-sm text-text",
+                        Ld { icon: LdFlag, size: 15, class: "text-red-400 flex-shrink-0" }
+                        span { {t("Report post")} }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "p-1 rounded-lg text-text-muted hover:text-text hover:bg-surface",
+                        aria_label: t("Close"),
+                        onclick: move |_| {
+                            if !*submitting.peek() {
+                                reason.set(String::new());
+                                pending.set(None);
+                            }
+                        },
+                        Ld { icon: LdX, size: 16 }
+                    }
+                }
+                p { class: "text-text-muted leading-relaxed",
+                    {t("Blocks any attached media on your device and sends an anonymous report to this board's owner and safety mods.")}
+                }
+                if !target.preview.is_empty() {
+                    div { class: "rounded-lg border border-border bg-surface/60 px-2.5 py-2 text-text-muted line-clamp-2 break-words",
+                        "{target.preview}"
+                    }
+                }
+                input {
+                    r#type: "text",
+                    class: "w-full h-9 px-3 rounded-lg bg-surface border border-border text-text placeholder:text-text-muted",
+                    placeholder: t("Optional reason (e.g. illegal content, spam)…"),
+                    value: "{reason}",
+                    oninput: move |e| reason.set(e.value()),
+                }
+                div { class: "flex items-center justify-end gap-2 pt-1",
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text",
+                        disabled: *submitting.read(),
+                        onclick: move |_| {
+                            reason.set(String::new());
+                            pending.set(None);
+                        },
+                        {t("Cancel")}
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-3.5 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-600 text-white font-semibold disabled:opacity-50",
+                        disabled: *submitting.read(),
+                        onclick: move |_| {
+                            let note = reason.peek().trim().to_string();
+                            let final_reason = if note.is_empty() {
+                                "Illegal or abusive content".to_string()
+                            } else {
+                                note
+                            };
+                            let t_rep = target.clone();
+                            submitting.set(true);
+                            spawn(async move {
+                                match submit_ib_report(
+                                    t_rep.board_inst,
+                                    t_rep.thread_id,
+                                    t_rep.post_id,
+                                    t_rep.media_sha256,
+                                    final_reason,
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        crate::components::app::toasts::show(t(
+                                            "Reported & hidden locally.",
+                                        ));
+                                        reason.set(String::new());
+                                        pending.set(None);
+                                    }
+                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                }
+                                submitting.set(false);
+                            });
+                        },
+                        {if *submitting.read() { t("Reporting…") } else { t("Report") }}
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Single Imageboard View (`/ib/:board_id`) — Classic Board default + Feed + Catalog.
 #[component]
 pub fn ImageboardBoardView(board_id: String) -> Element {
@@ -1616,6 +1764,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let mut show_new_thread = use_signal(|| false);
     let mut show_presidio = use_signal(|| false);
     let mut show_board_info = use_signal(|| false);
+    let mut pending_report = use_signal(|| None::<PendingIbReport>);
     let mut subject = use_signal(String::new);
     let mut body = use_signal(String::new);
     let mut trip_secret = use_signal(String::new);
@@ -2619,6 +2768,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         let q_op = (is_frozen || is_quarantined || canary_expired) && thr.op.media_epoch == cur_epoch;
                                         let b_op = thr.op.media.as_ref().is_some_and(|m| board.presidio.blocked_media_hashes.contains(&m.sha256));
                                         let has_endorse = !eval.endorsements.is_empty();
+                                        let cat_op_pid = thr.op.post_id;
+                                        let cat_op_sha = thr.op.media.as_ref().map(|m| m.sha256);
+                                        let cat_op_prev = short_report_preview(&thr.op.subject, &thr.op.body);
                                         rsx! {
                                             div {
                                                 key: "cat-{tid_b58}",
@@ -2628,9 +2780,27 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 }
                                                 div { class: "flex items-center justify-between gap-1 text-[11px] font-mono text-text-muted",
                                                     span { "R: {thr.reply_count} / I: {thr.media_count}" }
-                                                    if has_endorse {
-                                                        span { class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-sans text-[10px] font-semibold",
-                                                            {t("★ Recommended")}
+                                                    div { class: "flex items-center gap-1 flex-shrink-0",
+                                                        if has_endorse {
+                                                            span { class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-sans text-[10px] font-semibold",
+                                                                {t("★ Recommended")}
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "h-6 w-6 inline-flex items-center justify-center rounded text-text-muted hover:text-red-400 hover:bg-surface-hover transition-colors",
+                                                            title: t("Report illegal or abusive content"),
+                                                            aria_label: t("Report"),
+                                                            onclick: move |_| {
+                                                                pending_report.set(Some(PendingIbReport {
+                                                                    board_inst,
+                                                                    thread_id: tid,
+                                                                    post_id: cat_op_pid,
+                                                                    media_sha256: cat_op_sha,
+                                                                    preview: cat_op_prev.clone(),
+                                                                }));
+                                                            },
+                                                            Ld { icon: LdFlag, size: 11 }
                                                         }
                                                     }
                                                 }
@@ -2695,6 +2865,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         let is_replying_here = *inline_reply_thread.read() == Some(tid);
                                         let has_endorse = !eval.endorsements.is_empty();
                                         let primary_writable = writable_overlays.first().cloned();
+                                        let feed_op_pid = thr.op.post_id;
+                                        let feed_op_sha = thr.op.media.as_ref().map(|m| m.sha256);
+                                        let feed_op_prev = short_report_preview(&thr.op.subject, &thr.op.body);
                                         rsx! {
                                             div {
                                                 key: "feed-{tid_b58}",
@@ -2768,6 +2941,22 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                             }
                                                                         }
                                                                     }
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-red-400 transition-colors",
+                                                                    title: t("Report illegal or abusive content"),
+                                                                    aria_label: t("Report"),
+                                                                    onclick: move |_| {
+                                                                        pending_report.set(Some(PendingIbReport {
+                                                                            board_inst,
+                                                                            thread_id: tid,
+                                                                            post_id: feed_op_pid,
+                                                                            media_sha256: feed_op_sha,
+                                                                            preview: feed_op_prev.clone(),
+                                                                        }));
+                                                                    },
+                                                                    Ld { icon: LdFlag, size: 12 }
                                                                 }
                                                                 button {
                                                                     r#type: "button",
@@ -2955,6 +3144,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         let is_replying_here = *inline_reply_thread.read() == Some(tid);
                                         let has_endorse = !eval.endorsements.is_empty();
                                         let primary_writable = writable_overlays.first().cloned();
+                                        let classic_op_pid = thr.op.post_id;
+                                        let classic_op_sha = thr.op.media.as_ref().map(|m| m.sha256);
+                                        let classic_op_prev = short_report_preview(&thr.op.subject, &thr.op.body);
                                         rsx! {
                                             article {
                                                 key: "classic-{tid_b58}",
@@ -3022,6 +3214,22 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     }
                                                                 }
                                                             }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-red-400 transition-colors",
+                                                            title: t("Report illegal or abusive content"),
+                                                            aria_label: t("Report"),
+                                                            onclick: move |_| {
+                                                                pending_report.set(Some(PendingIbReport {
+                                                                    board_inst,
+                                                                    thread_id: tid,
+                                                                    post_id: classic_op_pid,
+                                                                    media_sha256: classic_op_sha,
+                                                                    preview: classic_op_prev.clone(),
+                                                                }));
+                                                            },
+                                                            Ld { icon: LdFlag, size: 12 }
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -3105,27 +3313,47 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     let q_rep = (is_frozen || is_quarantined || canary_expired) && rep.media_epoch == cur_epoch;
                                                                     let b_rep = rep.media.as_ref().is_some_and(|m| board.presidio.blocked_media_hashes.contains(&m.sha256));
                                                                     let rep_endorsed = !rep_eval.endorsements.is_empty();
+                                                                    let rep_sha = rep.media.as_ref().map(|m| m.sha256);
+                                                                    let rep_prev = short_report_preview("", &rep.body);
                                                                     rsx! {
                                                                         div {
                                                                             key: "prev-{bs58::encode(rpid).into_string()}",
                                                                             class: "rounded-lg border border-border/70 bg-surface/60 p-2 sm:p-2.5 space-y-1",
-                                                                            div { class: "flex items-center gap-1.5 flex-wrap text-[11px] text-text-muted",
-                                                                                strong { class: "text-text", "Anonymous" }
-                                                                                if board.config.anonymity_mode == AnonymityMode::PerThreadId {
-                                                                                    span { class: "font-mono px-1 py-0.2 rounded bg-panel border border-border text-accent", "ID:{r_tag}" }
-                                                                                }
-                                                                                if let Some(ref tc) = rep.tripcode {
-                                                                                    span { class: "font-mono text-emerald-500", "{tc}" }
-                                                                                }
-                                                                                if rep.sage {
-                                                                                    span { class: "font-mono px-1 rounded bg-panel border border-border", "sage" }
-                                                                                }
-                                                                                if rep_endorsed {
-                                                                                    span { class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-semibold",
-                                                                                        {t("★ Recommended")}
+                                                                            div { class: "flex items-center justify-between gap-1.5 text-[11px] text-text-muted",
+                                                                                div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
+                                                                                    strong { class: "text-text", "Anonymous" }
+                                                                                    if board.config.anonymity_mode == AnonymityMode::PerThreadId {
+                                                                                        span { class: "font-mono px-1 py-0.2 rounded bg-panel border border-border text-accent", "ID:{r_tag}" }
                                                                                     }
+                                                                                    if let Some(ref tc) = rep.tripcode {
+                                                                                        span { class: "font-mono text-emerald-500", "{tc}" }
+                                                                                    }
+                                                                                    if rep.sage {
+                                                                                        span { class: "font-mono px-1 rounded bg-panel border border-border", "sage" }
+                                                                                    }
+                                                                                    if rep_endorsed {
+                                                                                        span { class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-semibold",
+                                                                                            {t("★ Recommended")}
+                                                                                        }
+                                                                                    }
+                                                                                    span { class: "whitespace-nowrap", "{format_age_short(rep.created_at_ms, now)}" }
                                                                                 }
-                                                                                span { class: "whitespace-nowrap", "{format_age_short(rep.created_at_ms, now)}" }
+                                                                                button {
+                                                                                    r#type: "button",
+                                                                                    class: "h-6 w-6 inline-flex items-center justify-center rounded text-text-muted hover:text-red-400 hover:bg-panel transition-colors flex-shrink-0",
+                                                                                    title: t("Report illegal or abusive content"),
+                                                                                    aria_label: t("Report"),
+                                                                                    onclick: move |_| {
+                                                                                        pending_report.set(Some(PendingIbReport {
+                                                                                            board_inst,
+                                                                                            thread_id: tid,
+                                                                                            post_id: rpid,
+                                                                                            media_sha256: rep_sha,
+                                                                                            preview: rep_prev.clone(),
+                                                                                        }));
+                                                                                    },
+                                                                                    Ld { icon: LdFlag, size: 11 }
+                                                                                }
                                                                             }
                                                                             div { class: "flow-root",
                                                                                 if let Some(m) = rep.media.clone() {
@@ -3407,6 +3635,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                     }
                 }
             }
+            IbReportConfirmModal { pending: pending_report }
         }
     }
 }
@@ -3424,6 +3653,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let mut posting = use_signal(|| false);
     let mut hovered_quote = use_signal(|| None::<u64>);
     let mut revealed_hidden_posts = use_signal(HashSet::<[u8; 32]>::new);
+    let mut pending_report = use_signal(|| None::<PendingIbReport>);
 
     let board_bytes = parse_32_b58(&board_id);
     let thread_bytes = parse_32_b58(&thread_id);
@@ -3786,27 +4016,28 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                         }
                                                     }
                                                 }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-red-400",
-                                                    title: t("Report illegal content (blocks locally & notifies Owner/Safety Mods)"),
-                                                    onclick: move |_| {
-                                                        let sha = media_for_rep.as_ref().map(|m| m.sha256);
-                                                        spawn(async move {
-                                                            match submit_ib_report(
-                                                                board_inst,
-                                                                tid,
-                                                                pid,
-                                                                sha,
-                                                                "Illegal or abusive content".to_string(),
-                                                            ).await {
-                                                                Ok(()) => crate::components::app::toasts::show(t("Reported & hidden locally.")),
-                                                                Err(e) => crate::components::app::toasts::show_error(e),
-                                                            }
-                                                        });
-                                                    },
-                                                    Ld { icon: LdFlag, size: 11 }
-                                                    span { {t("Report")} }
+                                                {
+                                                    let rep_preview = short_report_preview(&post.subject, &post.body);
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-red-400",
+                                                            title: t("Report illegal or abusive content"),
+                                                            aria_label: t("Report"),
+                                                            onclick: move |_| {
+                                                                let sha = media_for_rep.as_ref().map(|m| m.sha256);
+                                                                pending_report.set(Some(PendingIbReport {
+                                                                    board_inst,
+                                                                    thread_id: tid,
+                                                                    post_id: pid,
+                                                                    media_sha256: sha,
+                                                                    preview: rep_preview.clone(),
+                                                                }));
+                                                            },
+                                                            Ld { icon: LdFlag, size: 11 }
+                                                            span { class: "hidden sm:inline", {t("Report")} }
+                                                        }
+                                                    }
                                                 }
                                                 if can_presidio {
                                                     button {
@@ -3969,6 +4200,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                 }
                 AppFooter {}
             }
+            IbReportConfirmModal { pending: pending_report }
         }
     }
 }

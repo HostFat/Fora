@@ -507,9 +507,42 @@ pub fn freenet_open_url(route: &str) -> String {
 /// in `freenet-core` v0.2.172).
 pub const PUBLIC_FREENET_PROXY_ORIGIN: &str = "https://web.freenet.org";
 
-/// Return `true` when `host` (with optional `:port`) represents a remote Freenet
-/// gateway or custom domain rather than a local loopback Freenet node
-/// (`127.0.0.1`, `localhost`, `[::1]`, `0.0.0.0`).
+/// Return `true` when `hostname` (already lowercased, port stripped) is a private
+/// LAN, Tailscale/CGNAT, IPv6 ULA/link-local, or local mDNS/home hostname rather
+/// than a public Internet gateway.
+fn is_private_or_lan_hostname(hostname: &str) -> bool {
+    if hostname.is_empty()
+        || hostname == "localhost"
+        || hostname.ends_with(".localhost")
+        || hostname.ends_with(".local")
+        || hostname.ends_with(".lan")
+        || hostname.ends_with(".home")
+        || hostname.ends_with(".internal")
+        || hostname.ends_with(".ts.net")
+        || hostname == "::1"
+        || hostname == "0.0.0.0"
+        || (hostname.contains(':')
+            && (hostname.starts_with("fe80:")
+                || hostname.starts_with("fc")
+                || hostname.starts_with("fd")))
+    {
+        return true;
+    }
+    if let Ok(ip) = hostname.parse::<std::net::Ipv4Addr>() {
+        let [a, b, _, _] = ip.octets();
+        return a == 127
+            || a == 10
+            || (a == 192 && b == 168)
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 100 && (64..=127).contains(&b))
+            || (a == 169 && b == 254);
+    }
+    false
+}
+
+/// Return `true` when `host` (with optional `:port`) represents a public remote
+/// Freenet gateway (e.g. `web.freenet.org`) rather than a local loopback, LAN,
+/// or Tailscale node.
 pub fn is_remote_gateway_host(host: &str) -> bool {
     let trimmed = host.trim();
     if trimmed.is_empty() {
@@ -523,12 +556,7 @@ pub fn is_remote_gateway_host(host: &str) -> bool {
     .trim_end_matches('.')
     .to_ascii_lowercase();
 
-    !(hostname.is_empty()
-        || hostname == "localhost"
-        || hostname.ends_with(".localhost")
-        || hostname == "::1"
-        || hostname == "0.0.0.0"
-        || hostname.starts_with("127."))
+    !is_private_or_lan_hostname(&hostname)
 }
 
 /// Return `true` when the browser is currently serving Fora from a remote/public
@@ -1541,9 +1569,17 @@ mod share_url_tests {
         assert!(!is_remote_gateway_host("127.0.0.1:7509"));
         assert!(!is_remote_gateway_host("localhost:7509"));
         assert!(!is_remote_gateway_host("[::1]:7509"));
+        assert!(!is_remote_gateway_host("192.168.1.42:7509"));
+        assert!(!is_remote_gateway_host("10.0.0.5:7509"));
+        assert!(!is_remote_gateway_host("172.16.4.8:7509"));
+        assert!(!is_remote_gateway_host("100.88.12.3:7509"));
+        assert!(!is_remote_gateway_host("mybox.ts.net:7509"));
+        assert!(!is_remote_gateway_host("freenet.local:7509"));
         assert!(is_remote_gateway_host("web.freenet.org"));
         assert!(is_remote_gateway_host("try.freenet.org"));
         assert!(is_remote_gateway_host("fora.example.org"));
+        assert!(is_remote_gateway_host("fdroid.org"));
+        assert!(!is_remote_gateway_host("[fd00::1]:7509"));
 
         assert_eq!(
             external_app_origin_for_host("http:", "127.0.0.1:7509"),

@@ -307,7 +307,7 @@ pub fn ModOverlayModal() -> Element {
                                 {t("Mod Filters — Moderators & Teams")}
                             }
                             p { class: "text-[11px] text-text-muted",
-                                {t("These are optional, user-chosen moderators & teams — separate from the forum's official Owner and Admins.")}
+                                {t("Choose moderators whose filters hide spam for you. Separate from this forum's owners and admins.")}
                             }
                         }
                     }
@@ -1533,7 +1533,7 @@ pub fn IbModOverlayModal() -> Element {
                                 {t("Mod Filters — Moderators & Teams")}
                             }
                             p { class: "text-[11px] text-text-muted leading-snug",
-                                {t("Optional user-chosen moderators & teams — separate from the board Owner. Posting stays 100% anonymous.")}
+                                {t("Choose moderators to filter this board for you. Separate from the board owner; your posts stay anonymous.")}
                             }
                         }
                     }
@@ -1779,7 +1779,7 @@ pub fn IbModOverlayModal() -> Element {
                             }
                             if *show_safety_info.read() {
                                 p { class: "text-[11px] text-text-muted leading-relaxed",
-                                    {t("Share this ID with a board Owner if they want to delegate Presidio & illegal-media removal powers to you. It is completely separate from your anonymous posting keys.")}
+                                    {t("Give this ID to a board owner to help remove illegal media. Separate from your anonymous posts.")}
                                 }
                             }
                         }

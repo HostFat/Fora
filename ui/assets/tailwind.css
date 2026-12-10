@@ -37,92 +37,92 @@
   --font-sans: system-ui, sans-serif;
 }
 
-/* Default theme: D1 · Terminal Emerald (Dark Hacker) */
+/* Default theme: D1 · Terminal Emerald (Calm Charcoal & Sage) */
 :root,
 [data-theme="d1"] {
   color-scheme: dark;
-  --theme-accent: #10b981;
-  --theme-accent-hover: #34d399;
-  --theme-accent-soft: rgba(16, 185, 129, 0.16);
-  --theme-accent-fg: #04140d;
-  --theme-bg: #070a08;
-  --theme-panel: #0e1411;
-  --theme-surface: #17231d;
-  --theme-surface-hover: #203128;
-  --theme-border: #2a4436;
-  --theme-border-hover: #3d634f;
-  --theme-text: #e8f5ee;
-  --theme-text-muted: #8faea0;
-  --theme-text-inverse: #04140d;
-  --theme-warning-bg: #422006;
-  --theme-error-bg: #450a0a;
-  --theme-warn-fg: #fde68a;
-  --theme-info-fg: #bae6fd;
-  --theme-danger-fg: #fecaca;
-  --theme-success-fg: #a7f3d0;
-  --color-head-bg: #13241c;
-  --color-head-fg: #a7f3d0;
-  --theme-icon-warn: #fbbf24;
-  --theme-icon-danger: #f87171;
-  --theme-icon-success: #34d399;
+  --theme-accent: #3ba37c;
+  --theme-accent-hover: #4db890;
+  --theme-accent-soft: rgba(59, 163, 124, 0.14);
+  --theme-accent-fg: #071610;
+  --theme-bg: #0e1111;
+  --theme-panel: #15191a;
+  --theme-surface: #1d2324;
+  --theme-surface-hover: #252d2e;
+  --theme-border: #2c3536;
+  --theme-border-hover: #3d4a4b;
+  --theme-text: #e3e9e7;
+  --theme-text-muted: #8c9c98;
+  --theme-text-inverse: #071610;
+  --theme-warning-bg: #36220a;
+  --theme-error-bg: #3b1214;
+  --theme-warn-fg: #f3d88e;
+  --theme-info-fg: #b4d8ec;
+  --theme-danger-fg: #f5bcbc;
+  --theme-success-fg: #9cd9be;
+  --color-head-bg: #17211f;
+  --color-head-fg: #a9d6c2;
+  --theme-icon-warn: #dfb152;
+  --theme-icon-danger: #e27878;
+  --theme-icon-success: #4bb58c;
 }
 
-/* D2 · Cyber Cyan (Dark Hacker) */
+/* D2 · Cyber Cyan (Calm Slate & Soft Teal) */
 [data-theme="d2"] {
   color-scheme: dark;
-  --theme-accent: #22d3ee;
-  --theme-accent-hover: #67e8f9;
-  --theme-accent-soft: rgba(34, 211, 238, 0.16);
-  --theme-accent-fg: #04131a;
-  --theme-bg: #06090f;
-  --theme-panel: #0d131d;
-  --theme-surface: #162233;
-  --theme-surface-hover: #1f3048;
-  --theme-border: #2a415c;
-  --theme-border-hover: #3f6087;
-  --theme-text: #e6f1fa;
-  --theme-text-muted: #8ea5be;
-  --theme-text-inverse: #04131a;
-  --theme-warning-bg: #422006;
-  --theme-error-bg: #450a0a;
-  --theme-warn-fg: #fde68a;
-  --theme-info-fg: #bae6fd;
-  --theme-danger-fg: #fecaca;
-  --theme-success-fg: #a7f3d0;
-  --color-head-bg: #112233;
-  --color-head-fg: #a5f3fc;
-  --theme-icon-warn: #fbbf24;
-  --theme-icon-danger: #f87171;
-  --theme-icon-success: #38bdf8;
+  --theme-accent: #4aaec4;
+  --theme-accent-hover: #64c1d4;
+  --theme-accent-soft: rgba(74, 174, 196, 0.14);
+  --theme-accent-fg: #07151a;
+  --theme-bg: #0e1116;
+  --theme-panel: #151921;
+  --theme-surface: #1d232e;
+  --theme-surface-hover: #262e3c;
+  --theme-border: #2d3645;
+  --theme-border-hover: #3f4c61;
+  --theme-text: #e2e8f0;
+  --theme-text-muted: #8d9bb0;
+  --theme-text-inverse: #07151a;
+  --theme-warning-bg: #36220a;
+  --theme-error-bg: #3b1214;
+  --theme-warn-fg: #f3d88e;
+  --theme-info-fg: #b4d8ec;
+  --theme-danger-fg: #f5bcbc;
+  --theme-success-fg: #9cd9be;
+  --color-head-bg: #17202b;
+  --color-head-fg: #a8d4e0;
+  --theme-icon-warn: #dfb152;
+  --theme-icon-danger: #e27878;
+  --theme-icon-success: #58b9d0;
 }
 
-/* D3 · Amber Phosphor (Retro Hacker) */
+/* D3 · Amber Phosphor (Warm Charcoal & Muted Ochre) */
 [data-theme="d3"] {
   color-scheme: dark;
-  --theme-accent: #f59e0b;
-  --theme-accent-hover: #fbbf24;
-  --theme-accent-soft: rgba(245, 158, 11, 0.16);
-  --theme-accent-fg: #140c02;
-  --theme-bg: #0a0907;
-  --theme-panel: #14120e;
-  --theme-surface: #211c14;
-  --theme-surface-hover: #2e271c;
-  --theme-border: #423727;
-  --theme-border-hover: #5c4d36;
-  --theme-text: #f5efe4;
-  --theme-text-muted: #a89b86;
-  --theme-text-inverse: #140c02;
-  --theme-warning-bg: #422006;
-  --theme-error-bg: #450a0a;
-  --theme-warn-fg: #fde68a;
-  --theme-info-fg: #bae6fd;
-  --theme-danger-fg: #fecaca;
-  --theme-success-fg: #a7f3d0;
-  --color-head-bg: #261e11;
-  --color-head-fg: #fde68a;
-  --theme-icon-warn: #fcd34d;
-  --theme-icon-danger: #f87171;
-  --theme-icon-success: #4ade80;
+  --theme-accent: #d1973c;
+  --theme-accent-hover: #dea952;
+  --theme-accent-soft: rgba(209, 151, 60, 0.14);
+  --theme-accent-fg: #171004;
+  --theme-bg: #12110f;
+  --theme-panel: #1a1815;
+  --theme-surface: #24211c;
+  --theme-surface-hover: #2f2b24;
+  --theme-border: #38332b;
+  --theme-border-hover: #4e473c;
+  --theme-text: #ebe6dd;
+  --theme-text-muted: #9e9587;
+  --theme-text-inverse: #171004;
+  --theme-warning-bg: #36220a;
+  --theme-error-bg: #3b1214;
+  --theme-warn-fg: #f3d88e;
+  --theme-info-fg: #b4d8ec;
+  --theme-danger-fg: #f5bcbc;
+  --theme-success-fg: #9cd9be;
+  --color-head-bg: #241f17;
+  --color-head-fg: #e8cf96;
+  --theme-icon-warn: #e0b65c;
+  --theme-icon-danger: #e27878;
+  --theme-icon-success: #5cb87d;
 }
 
 /* L1 · Classic Forum Steel (Light SMF/Bitcointalk) */
@@ -222,13 +222,6 @@ a.bg-accent,
 button.bg-accent,
 a.bg-accent {
   font-weight: 600;
-}
-
-:root:not([data-theme^="l"]) button.bg-accent,
-[data-theme="d1"] button.bg-accent,
-[data-theme="d2"] button.bg-accent,
-[data-theme="d3"] button.bg-accent {
-  box-shadow: 0 0 12px color-mix(in srgb, var(--theme-accent) 30%, transparent);
 }
 
 @layer base {
