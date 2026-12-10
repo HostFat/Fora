@@ -188,20 +188,20 @@ pub(super) fn collect_favorite_imageboards() -> Vec<(String, String)> {
 }
 
 /// Deterministic palette for per-board monogram badges so even identically
-/// named boards are visually distinct at a glance.
+/// named boards are visually distinct at a glance without visual glare.
 const BOARD_BADGE_PALETTE: &[&str] = &[
-    "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
-    "bg-sky-500/20 text-sky-300 border-sky-500/40",
-    "bg-amber-500/20 text-amber-300 border-amber-500/40",
-    "bg-violet-500/20 text-violet-300 border-violet-500/40",
-    "bg-rose-500/20 text-rose-300 border-rose-500/40",
-    "bg-cyan-500/20 text-cyan-300 border-cyan-500/40",
-    "bg-orange-500/20 text-orange-300 border-orange-500/40",
-    "bg-indigo-500/20 text-indigo-300 border-indigo-500/40",
-    "bg-teal-500/20 text-teal-300 border-teal-500/40",
-    "bg-pink-500/20 text-pink-300 border-pink-500/40",
-    "bg-lime-500/20 text-lime-300 border-lime-500/40",
-    "bg-blue-500/20 text-blue-300 border-blue-500/40",
+    "bg-emerald-500/10 text-emerald-400/90 border-emerald-500/25",
+    "bg-sky-500/10 text-sky-400/90 border-sky-500/25",
+    "bg-amber-500/10 text-amber-400/90 border-amber-500/25",
+    "bg-violet-500/10 text-violet-400/90 border-violet-500/25",
+    "bg-rose-500/10 text-rose-400/90 border-rose-500/25",
+    "bg-cyan-500/10 text-cyan-400/90 border-cyan-500/25",
+    "bg-orange-500/10 text-orange-400/90 border-orange-500/25",
+    "bg-indigo-500/10 text-indigo-400/90 border-indigo-500/25",
+    "bg-teal-500/10 text-teal-400/90 border-teal-500/25",
+    "bg-pink-500/10 text-pink-400/90 border-pink-500/25",
+    "bg-lime-500/10 text-lime-400/90 border-lime-500/25",
+    "bg-blue-500/10 text-blue-400/90 border-blue-500/25",
 ];
 
 #[derive(Clone, PartialEq)]

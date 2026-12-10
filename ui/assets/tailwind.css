@@ -125,91 +125,91 @@
   --theme-icon-success: #5cb87d;
 }
 
-/* L1 · Classic Forum Steel (Light SMF/Bitcointalk) */
+/* L1 · Classic Forum Steel (Calm Light SMF/Bitcointalk) */
 [data-theme="l1"] {
   color-scheme: light;
-  --theme-accent: #0265e7;
-  --theme-accent-hover: #0252bd;
-  --theme-accent-soft: rgba(2, 101, 231, 0.12);
+  --theme-accent: #2b63a8;
+  --theme-accent-hover: #22508a;
+  --theme-accent-soft: rgba(43, 99, 168, 0.11);
   --theme-accent-fg: #ffffff;
-  --theme-bg: #e7ecf2;
-  --theme-panel: #ffffff;
-  --theme-surface: #eef2f7;
-  --theme-surface-hover: #e1e8f0;
-  --theme-border: #b8c6d8;
-  --theme-border-hover: #94a8c2;
-  --theme-text: #111827;
-  --theme-text-muted: #4b5a6e;
+  --theme-bg: #ebeff4;
+  --theme-panel: #fcfdff;
+  --theme-surface: #f1f4f8;
+  --theme-surface-hover: #e5ebf2;
+  --theme-border: #c5d0de;
+  --theme-border-hover: #a2b3c8;
+  --theme-text: #161d29;
+  --theme-text-muted: #526174;
   --theme-text-inverse: #ffffff;
-  --theme-warning-bg: #fefce8;
-  --theme-error-bg: #fef2f2;
-  --theme-warn-fg: #78350f;
-  --theme-info-fg: #0c4a6e;
-  --theme-danger-fg: #991b1b;
-  --theme-success-fg: #065f46;
-  --color-head-bg: #d5e2f2;
-  --color-head-fg: #16355c;
-  --theme-icon-warn: #b45309;
-  --theme-icon-danger: #dc2626;
-  --theme-icon-success: #15803d;
+  --theme-warning-bg: #fcf9eb;
+  --theme-error-bg: #fcf2f2;
+  --theme-warn-fg: #7a4814;
+  --theme-info-fg: #1d4e6f;
+  --theme-danger-fg: #8c2a2a;
+  --theme-success-fg: #1c5c43;
+  --color-head-bg: #dde5f0;
+  --color-head-fg: #203754;
+  --theme-icon-warn: #a65a18;
+  --theme-icon-danger: #b83232;
+  --theme-icon-success: #226e48;
 }
 
-/* L2 · Crisp Hacker Mint (Light) */
+/* L2 · Crisp Hacker Mint (Calm Sage Light) */
 [data-theme="l2"] {
   color-scheme: light;
-  --theme-accent: #059669;
-  --theme-accent-hover: #047857;
-  --theme-accent-soft: rgba(5, 150, 105, 0.12);
+  --theme-accent: #2e7d63;
+  --theme-accent-hover: #246650;
+  --theme-accent-soft: rgba(46, 125, 99, 0.11);
   --theme-accent-fg: #ffffff;
-  --theme-bg: #eef3f0;
-  --theme-panel: #ffffff;
-  --theme-surface: #eef5f1;
-  --theme-surface-hover: #e0ece5;
-  --theme-border: #b3cbbd;
-  --theme-border-hover: #8bb09b;
-  --theme-text: #102018;
-  --theme-text-muted: #476053;
+  --theme-bg: #eff3f1;
+  --theme-panel: #fcfefd;
+  --theme-surface: #f1f6f3;
+  --theme-surface-hover: #e4ede8;
+  --theme-border: #bfd1c7;
+  --theme-border-hover: #9ab5a7;
+  --theme-text: #15211b;
+  --theme-text-muted: #4f6459;
   --theme-text-inverse: #ffffff;
-  --theme-warning-bg: #fefce8;
-  --theme-error-bg: #fef2f2;
-  --theme-warn-fg: #78350f;
-  --theme-info-fg: #0c4a6e;
-  --theme-danger-fg: #991b1b;
-  --theme-success-fg: #065f46;
-  --color-head-bg: #d8ece2;
-  --color-head-fg: #0b4631;
-  --theme-icon-warn: #b45309;
-  --theme-icon-danger: #dc2626;
-  --theme-icon-success: #047857;
+  --theme-warning-bg: #fcf9eb;
+  --theme-error-bg: #fcf2f2;
+  --theme-warn-fg: #7a4814;
+  --theme-info-fg: #1d4e6f;
+  --theme-danger-fg: #8c2a2a;
+  --theme-success-fg: #1c5c43;
+  --color-head-bg: #dfeae4;
+  --color-head-fg: #1c4435;
+  --theme-icon-warn: #a65a18;
+  --theme-icon-danger: #b83232;
+  --theme-icon-success: #236b52;
 }
 
-/* L3 · Warm Paper (Light) */
+/* L3 · Warm Paper (Calm Ink Light) */
 [data-theme="l3"] {
   color-scheme: light;
-  --theme-accent: #1d4ed8;
-  --theme-accent-hover: #1e40af;
-  --theme-accent-soft: rgba(29, 78, 216, 0.12);
+  --theme-accent: #355b9c;
+  --theme-accent-hover: #294980;
+  --theme-accent-soft: rgba(53, 91, 156, 0.11);
   --theme-accent-fg: #ffffff;
-  --theme-bg: #f2ede2;
-  --theme-panel: #fffdf8;
-  --theme-surface: #efe9dc;
-  --theme-surface-hover: #e5ddcc;
-  --theme-border: #c9beab;
-  --theme-border-hover: #a89a82;
-  --theme-text: #1f1b16;
-  --theme-text-muted: #5e5446;
+  --theme-bg: #f3efe6;
+  --theme-panel: #fffdf9;
+  --theme-surface: #f0ebe0;
+  --theme-surface-hover: #e6dfd1;
+  --theme-border: #cfc5b4;
+  --theme-border-hover: #b0a38e;
+  --theme-text: #221e19;
+  --theme-text-muted: #615749;
   --theme-text-inverse: #ffffff;
-  --theme-warning-bg: #fefce8;
-  --theme-error-bg: #fef2f2;
-  --theme-warn-fg: #78350f;
-  --theme-info-fg: #0c4a6e;
-  --theme-danger-fg: #991b1b;
-  --theme-success-fg: #065f46;
-  --color-head-bg: #e7dfd0;
-  --color-head-fg: #2c251c;
-  --theme-icon-warn: #b45309;
-  --theme-icon-danger: #b91c1c;
-  --theme-icon-success: #15803d;
+  --theme-warning-bg: #fcf9eb;
+  --theme-error-bg: #fcf2f2;
+  --theme-warn-fg: #7a4814;
+  --theme-info-fg: #1d4e6f;
+  --theme-danger-fg: #8c2a2a;
+  --theme-success-fg: #1c5c43;
+  --color-head-bg: #e8e1d5;
+  --color-head-fg: #2f2820;
+  --theme-icon-warn: #a65a18;
+  --theme-icon-danger: #a82e2e;
+  --theme-icon-success: #246b48;
 }
 
 /* High-visibility buttons and badges across Dark Hacker and Light themes */

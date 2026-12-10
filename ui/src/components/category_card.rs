@@ -163,30 +163,30 @@ pub fn SectionIconPicker(
 }
 
 pub const COLOR_PRESETS: &[(&str, &str)] = &[
-    ("#6366f1", "Indigo"),
-    ("#8b5cf6", "Violet"),
-    ("#ec4899", "Pink"),
-    ("#ef4444", "Red"),
-    ("#f97316", "Orange"),
-    ("#eab308", "Yellow"),
-    ("#22c55e", "Green"),
-    ("#14b8a6", "Teal"),
-    ("#0ea5e9", "Sky"),
-    ("#6b7280", "Gray"),
+    ("#5c6ac4", "Indigo"),
+    ("#7c6bb0", "Violet"),
+    ("#b86b8d", "Pink"),
+    ("#c25d5d", "Red"),
+    ("#c47b47", "Orange"),
+    ("#b89843", "Yellow"),
+    ("#4c946b", "Green"),
+    ("#3f8e88", "Teal"),
+    ("#4a86a8", "Sky"),
+    ("#6e7681", "Gray"),
 ];
 
 pub fn color_preset_label(hex: &str) -> String {
     match hex {
-        "#6366f1" => t("Indigo"),
-        "#8b5cf6" => t("Violet"),
-        "#ec4899" => t("Pink"),
-        "#ef4444" => t("Red"),
-        "#f97316" => t("Orange"),
-        "#eab308" => t("Yellow"),
-        "#22c55e" => t("Green"),
-        "#14b8a6" => t("Teal"),
-        "#0ea5e9" => t("Sky"),
-        "#6b7280" => t("Gray"),
+        "#5c6ac4" | "#6366f1" => t("Indigo"),
+        "#7c6bb0" | "#8b5cf6" => t("Violet"),
+        "#b86b8d" | "#ec4899" => t("Pink"),
+        "#c25d5d" | "#ef4444" => t("Red"),
+        "#c47b47" | "#f97316" => t("Orange"),
+        "#b89843" | "#eab308" => t("Yellow"),
+        "#4c946b" | "#22c55e" => t("Green"),
+        "#3f8e88" | "#14b8a6" => t("Teal"),
+        "#4a86a8" | "#0ea5e9" => t("Sky"),
+        "#6e7681" | "#6b7280" => t("Gray"),
         _ => hex.to_string(),
     }
 }
@@ -221,7 +221,7 @@ pub fn CategoryCard(
     let mut edit_name = use_signal(String::new);
     let mut edit_description = use_signal(String::new);
     let mut edit_icon = use_signal(String::new);
-    let mut edit_color = use_signal(|| "#6366f1".to_string());
+    let mut edit_color = use_signal(|| "#5c6ac4".to_string());
     let mut edit_group = use_signal(|| None::<MessageId>);
     let mut edit_auto_mode = use_signal(|| "inherit".to_string());
     let mut edit_images_allowed = use_signal(|| true);
@@ -237,7 +237,7 @@ pub fn CategoryCard(
         .unwrap_or("📁")
         .to_string();
     let color = if section.color.trim().is_empty() {
-        "#6366f1".to_string()
+        "#5c6ac4".to_string()
     } else {
         section.color.clone()
     };
@@ -301,10 +301,10 @@ pub fn CategoryCard(
                 }
             },
 
-            // Color accent bar at top (sections only)
+            // Color accent bar at top (sections only) — subtle 4px muted strip
             if !is_group {
                 div {
-                    class: "h-2 rounded-t-xl",
+                    class: "h-1 rounded-t-xl opacity-75",
                     style: if *is_editing.read() {
                         format!("background-color: {};", edit_color.read())
                     } else {

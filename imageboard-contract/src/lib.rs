@@ -155,23 +155,13 @@ impl ContractInterface for ImageboardContract {
 mod tests {
     use super::*;
     use fora_imageboard_core::{
-        identity_key_set_id, AnonymityMode, BoardConfigV1, IbBoardStateV1, SigningKeySet,
-        HYBRID_DEFAULT,
+        board_scope_id, compute_retract_hash, identity_key_set_id, AnonymityMode, BoardConfigV1,
+        ContentRatingV2, IbBoardStateV1, IbPostV1, IbReportRetractionV2, IbReportV1,
+        IbThreadSummaryV1, SigningKeySet, HYBRID_DEFAULT,
     };
 
-    #[test]
-    fn imageboard_contract_board_roundtrip() {
-        let sk = SigningKeySet::from_seed(&[0x77; 32], HYBRID_DEFAULT).unwrap();
-        let vk = sk.verifying_keys();
-        let owner = identity_key_set_id(&vk);
-        let salt = [3u8; 16];
-        let params = ImageboardParamsV1::Board {
-            protocol_version: fora_imageboard_core::PROTOCOL_VERSION,
-            owner_founding: owner,
-            salt,
-            fork_of: None,
-        };
-        let cfg = BoardConfigV1 {
+    fn base_cfg() -> BoardConfigV1 {
+        BoardConfigV1 {
             slug: "general".into(),
             title: "General".into(),
             description: "Anything".into(),
@@ -190,7 +180,30 @@ mod tests {
             safety_mods: Vec::new(),
             owner_stepped_down: false,
             fork_origin_scope: None,
+            rules: String::new(),
+            content_rating: ContentRatingV2::Unset,
+            allow_tripcodes: None,
+            per_thread_ids: None,
+            pinned_threads: Vec::new(),
+            pow_epoch: 0,
+            pow_epoch_nonce: None,
+            grandfathered_post_prefixes: std::collections::BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn imageboard_contract_board_roundtrip() {
+        let sk = SigningKeySet::from_seed(&[0x77; 32], HYBRID_DEFAULT).unwrap();
+        let vk = sk.verifying_keys();
+        let owner = identity_key_set_id(&vk);
+        let salt = [3u8; 16];
+        let params = ImageboardParamsV1::Board {
+            protocol_version: fora_imageboard_core::PROTOCOL_VERSION,
+            owner_founding: owner,
+            salt,
+            fork_of: None,
         };
+        let cfg = base_cfg();
         let board = IbBoardStateV1::sign_new(owner, salt, None, cfg, 1000, vk, &sk).unwrap();
         let st = ImageboardStateV1::Board(board);
         let mut p_bytes = Vec::new();
@@ -204,5 +217,127 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res, ValidateResult::Valid);
+    }
+
+    #[test]
+    fn imageboard_contract_v2_merge_laws_commutativity_associativity_idempotence() {
+        let owner_sk = SigningKeySet::from_seed(&[0x71; 32], HYBRID_DEFAULT).unwrap();
+        let owner_vk = owner_sk.verifying_keys();
+        let owner = identity_key_set_id(&owner_vk);
+        let anon_sk = SigningKeySet::from_seed(&[0x72; 32], HYBRID_DEFAULT).unwrap();
+        let salt = [9u8; 16];
+        let scope = board_scope_id(&owner, &salt, None);
+        let params = ImageboardParamsV1::Board {
+            protocol_version: fora_imageboard_core::PROTOCOL_VERSION,
+            owner_founding: owner,
+            salt,
+            fork_of: None,
+        };
+        let mut p_bytes = Vec::new();
+        into_writer(&params, &mut p_bytes).unwrap();
+
+        let mut cfg = base_cfg();
+        cfg.pow_bits_reply = 4;
+        cfg.pow_bits_thread = 4;
+        cfg.pow_bits_media = 4;
+        let base = IbBoardStateV1::sign_new(owner, salt, None, cfg, 1000, owner_vk.clone(), &owner_sk)
+            .unwrap();
+
+        // Peer A: creates a thread and submits a retractable report.
+        let mut state_a = base.clone();
+        let tid = [0x11; 32];
+        let op = IbPostV1::sign_and_mine(
+            scope, tid, true, None, "Hello".into(), "world".into(), None, 1, false, 1500, 4, &anon_sk,
+        )
+        .unwrap();
+        state_a.threads.insert(
+            tid,
+            IbThreadSummaryV1 {
+                thread_id: tid,
+                op: op.clone(),
+                last_replies: Vec::new(),
+                reply_count: 0,
+                media_count: 0,
+                last_bump_ms: 1500,
+                locked: false,
+            },
+        );
+        let secret = [0x42; 32];
+        let report = IbReportV1::create_and_mine_with_retract(
+            scope,
+            tid,
+            op.post_id,
+            None,
+            "oops".into(),
+            1600,
+            Some(compute_retract_hash(&secret)),
+        )
+        .unwrap();
+        state_a.reports.insert(report.report_id, report.clone());
+
+        // Peer B: raises PoW + sets rules + pins thread + grandfathers existing op.
+        let mut state_b = state_a.clone();
+        let mut cfg_b = state_b.config.clone();
+        cfg_b.rules = "1. Be civil.".into();
+        cfg_b.content_rating = ContentRatingV2::Spicy;
+        cfg_b.allow_tripcodes = Some(true);
+        cfg_b.per_thread_ids = Some(false);
+        cfg_b.pinned_threads = vec![tid];
+        cfg_b.pow_bits_thread = 6;
+        cfg_b.pow_epoch = 1;
+        cfg_b.pow_epoch_nonce = Some([0xAA; 16]);
+        cfg_b.grandfathered_post_prefixes = state_b.collect_current_post_prefixes();
+        state_b
+            .sign_config_update(owner, salt, None, cfg_b, owner_vk, &owner_sk)
+            .unwrap();
+
+        // Peer C: retracts the report anonymously.
+        let mut state_c = state_a.clone();
+        let ret = IbReportRetractionV2::create_and_mine(report.report_id, secret, 1700);
+        state_c.retracted_reports.insert(report.report_id, ret);
+        state_c.enforce_caps_with_scope(scope, None);
+
+        let enc = |b: &IbBoardStateV1| -> Vec<u8> {
+            let mut buf = Vec::new();
+            into_writer(&ImageboardStateV1::Board(b.clone()), &mut buf).unwrap();
+            buf
+        };
+        let merge_bytes = |a: &[u8], b: &[u8]| -> Vec<u8> {
+            let res = ImageboardContract::update_state(
+                Parameters::from(p_bytes.clone()),
+                State::from(a.to_vec()),
+                vec![UpdateData::State(State::from(b.to_vec()))],
+            )
+            .unwrap();
+            res.new_state.unwrap().as_ref().to_vec()
+        };
+
+        let ba = enc(&state_a);
+        let bb = enc(&state_b);
+        let bc = enc(&state_c);
+
+        // Commutativity: merge(A, B) == merge(B, A)
+        let ab = merge_bytes(&ba, &bb);
+        let ba_m = merge_bytes(&bb, &ba);
+        assert_eq!(ab, ba_m, "merge must be commutative");
+
+        // Idempotence: merge(AB, AB) == AB
+        let ab_idem = merge_bytes(&ab, &ab);
+        assert_eq!(ab, ab_idem, "merge must be idempotent");
+
+        // Associativity: merge(merge(A, B), C) == merge(A, merge(B, C))
+        let ab_c = merge_bytes(&ab, &bc);
+        let bc_m = merge_bytes(&bb, &bc);
+        let a_bc = merge_bytes(&ba, &bc_m);
+        assert_eq!(ab_c, a_bc, "merge must be associative");
+
+        // Final merged state validates cleanly!
+        let val = ImageboardContract::validate_state(
+            Parameters::from(p_bytes),
+            State::from(ab_c),
+            RelatedContracts::default(),
+        )
+        .unwrap();
+        assert_eq!(val, ValidateResult::Valid);
     }
 }

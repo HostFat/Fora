@@ -385,12 +385,12 @@ impl AppTheme {
 
     pub fn swatches(self) -> (&'static str, &'static str) {
         match self {
-            Self::D1 => ("#070a08", "#10b981"),
-            Self::D2 => ("#06090f", "#22d3ee"),
-            Self::D3 => ("#0a0907", "#f59e0b"),
-            Self::L1 => ("#e7ecf2", "#0265e7"),
-            Self::L2 => ("#eef3f0", "#059669"),
-            Self::L3 => ("#f2ede2", "#1d4ed8"),
+            Self::D1 => ("#0e1111", "#3ba37c"),
+            Self::D2 => ("#0e1116", "#4aaec4"),
+            Self::D3 => ("#12110f", "#d1973c"),
+            Self::L1 => ("#ebeff4", "#2b63a8"),
+            Self::L2 => ("#eff3f1", "#2e7d63"),
+            Self::L3 => ("#f3efe6", "#355b9c"),
         }
     }
 

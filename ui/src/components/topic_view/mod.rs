@@ -1289,19 +1289,19 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         }
                     }
                     if closed {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Closed")} }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/12 text-icon-danger", {t("Closed")} }
                     }
                     if pinned {
                         span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", {t("Pinned")} }
                     }
                     if announced {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Announced")} }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/12 text-icon-warn", {t("Announced")} }
                     }
                     if hidden {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Hidden")} }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/12 text-icon-danger", {t("Hidden")} }
                     }
                     if header.header.auto_moderated {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Auto-moderated")} }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/12 text-icon-warn", {t("Auto-moderated")} }
                     }
                     if effective_post_pow > 0 {
                         span {
@@ -2418,7 +2418,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             if let Some((ref dest_label, ref dest_href)) = merged_into_target {
                                 a {
                                     href: "{dest_href}",
-                                    class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn hover:underline",
+                                    class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/12 text-icon-warn hover:underline",
                                     {tf("Merged into {dest}", &[("dest", dest_label)])}
                                 }
                             }
@@ -2987,7 +2987,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                         });
                         rsx! {
-                            div { class: "px-3 sm:px-4 py-3 bg-emerald-500/10 border-l-4 border-l-emerald-500 flex flex-col gap-1.5",
+                            div { class: "px-3 sm:px-4 py-3 bg-emerald-500/8 border-l-2 border-l-emerald-500/60 flex flex-col gap-1.5",
                                 div { class: "flex items-center justify-between gap-2 flex-wrap",
                                     div { class: "flex items-center gap-2 text-xs font-semibold text-emerald-500",
                                         span { "✓ " {t("Accepted solution")} }
@@ -3147,7 +3147,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let post_dom_id = format!("post-{}", bs58::encode(id.as_bytes()).into_string());
                             let is_accepted_solution = topic_meta.accepted_answer == Some(id);
                             let article_class = if is_accepted_solution {
-                                format!("{row_bg} flex flex-col md:flex-row border-l-4 border-l-emerald-500")
+                                format!("{row_bg} flex flex-col md:flex-row border-l-2 border-l-emerald-500/60")
                             } else {
                                 format!("{row_bg} flex flex-col md:flex-row")
                             };
@@ -3399,10 +3399,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold", "✓ " {t("Solution")} }
                                                     }
                                                     if pending {
-                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Pending")} }
+                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/12 text-icon-warn", {t("Pending")} }
                                                     }
                                                     if author_banned {
-                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Banned")} }
+                                                        span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/12 text-icon-danger", {t("Banned")} }
                                                     }
                                                 }
                                                 AuthorRoleBadges { role: post_role.clone(), compact: true }
@@ -3494,7 +3494,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             }
                                         }
                                         if author_banned {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 w-fit", {t("Banned")} }
+                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/12 text-icon-danger w-fit", {t("Banned")} }
                                         }
                                     }
 
@@ -3513,7 +3513,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     span { class: "italic", "· " {t("edited")} }
                                                 }
                                                 if pending {
-                                                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", {t("Pending approval")} }
+                                                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/12 text-icon-warn", {t("Pending approval")} }
                                                 }
                                                 if is_accepted_solution {
                                                     span { class: "text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-semibold", "✓ " {t("Accepted solution")} }

@@ -214,6 +214,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Enabled Forum full-member sponsorship for PoW newcomers (when member invites are enabled): permanent members (including previously promoted ex-PoW members) can sponsor newcomers into their invite tree via a compact mobile icon + info popover so PoW shutdowns never remove them.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 927,
+        items: &[
+            "Imageboards v2 (with automatic v1→v2 migration): Owners can now edit board settings anytime (title, description, optional Rules modal, 3-tier General / Spicy / NSFW rating, independent tripcodes & per-thread IDs toggles, capacity caps, and dynamic PoW / Raid Mode presets), and pin up to 3 sticky threads immune to catalog rotation.",
+            "On-chain anonymous report cancellation on Imageboards: reporters can click 'Cancel report' on their hidden post bar to retract their own report across all peers via commit-reveal.",
+            "Toned down Forum colors across Light themes (L1/L2/L3), theme swatches, section accent bars, board badges, and topic status pills for calmer long-session reading.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

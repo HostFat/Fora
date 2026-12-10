@@ -27,7 +27,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
     let mut name = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut icon = use_signal(String::new);
-    let mut color = use_signal(|| "#6366f1".to_string());
+    let mut color = use_signal(|| "#5c6ac4".to_string());
     let mut group_choice = use_signal(String::new);
     let mut auto_mode = use_signal(|| "inherit".to_string());
     let mut images_allowed = use_signal(|| true);
@@ -45,7 +45,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                 name.set(String::new());
                 description.set(String::new());
                 icon.set(String::new());
-                color.set("#6366f1".to_string());
+                color.set("#5c6ac4".to_string());
                 let initial_group = if !req.is_group && req.parent_is_group {
                     req.parent
                         .map(|id| bs58::encode(id.as_bytes()).into_string())

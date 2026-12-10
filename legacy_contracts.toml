@@ -253,3 +253,10 @@ version = "V6"
 description = "Add MemberStatsRecordV1 and ProfileStatsEntryV1 to profile-contract"
 date = "2026-12-08"
 code_hash = "4c24c38eb4c08f68e651e5d0646ec329b30fa974e15c5dd6c584ba2fd6e041e4"
+
+[[entry]]
+kind = "imageboard"
+version = "V2"
+description = "Imageboard v2: board settings, dynamic PoW raid mode, rules, 3-tier ratings, pinned threads, report cancellation"
+date = "2026-12-10"
+code_hash = "6df656055ad7312ef9b5b5a9fd7fc2805dc8a21571d181b4db976e8c79571ce1"

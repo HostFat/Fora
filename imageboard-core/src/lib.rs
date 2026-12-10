@@ -30,6 +30,8 @@ pub const IB_THREAD_MOD_SIG_DOMAIN: &[u8] = b"fora-ib-v1-thread-mod";
 pub const IB_DIR_ENTRY_SIG_DOMAIN: &[u8] = b"fora-ib-v1-dir-entry";
 pub const IB_DIR_POW_DOMAIN: &[u8] = b"fora-ib-v1-dir-pow";
 pub const IB_DIR_DELIST_SIG_DOMAIN: &[u8] = b"fora-ib-v1-dir-delist";
+pub const IB_THREAD_POW_SIG_DOMAIN: &[u8] = b"fora-ib-v2-thread-pow";
+pub const IB_REPORT_RETRACT_DOMAIN: &[u8] = b"fora-ib-v2-report-retract";
 
 /// Default singleton salt for the Beta Imageboards directory.
 pub const BETA_DIRECTORY_SALT: [u8; 16] = *b"fora-ib-beta-v01";
@@ -38,11 +40,15 @@ pub const MAX_IB_STATE_BYTES: usize = 900 * 1024;
 pub const MAX_SLUG_LEN: usize = 24;
 pub const MAX_TITLE_LEN: usize = 80;
 pub const MAX_DESC_LEN: usize = 360;
+pub const MAX_RULES_LEN: usize = 4 * 1024;
 pub const MAX_SUBJECT_LEN: usize = 120;
 pub const MAX_BODY_LEN: usize = 8 * 1024;
 pub const MAX_TRIPCODE_LEN: usize = 24;
 pub const MAX_REPORT_REASON_LEN: usize = 200;
 pub const MAX_SAFETY_MODS: usize = 12;
+pub const MAX_PINNED_THREADS: usize = 3;
+pub const MAX_GRANDFATHERED_PREFIXES: usize = 1024;
+pub const MAX_RETRACTED_REPORTS: usize = 100;
 pub const MAX_THREADS_LIMIT: u16 = 300;
 pub const MIN_THREADS_LIMIT: u16 = 10;
 pub const MAX_BUMP_LIMIT: u16 = 500;
@@ -58,6 +64,26 @@ pub const MAX_POW_BITS: u8 = 24;
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// 8-byte deterministic prefix of a 32-byte post/thread ID used for compact
+/// PoW-epoch grandfathering sets (`~600 posts -> ~4.8 KB`).
+pub fn post_id_prefix(id: &[u8; 32]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&id[..8]);
+    out
+}
+
+/// Deterministic commitment hash for anonymous report retraction (v2).
+pub fn compute_retract_hash(secret: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(IB_REPORT_RETRACT_DOMAIN);
+    h.update(secret);
+    *h.finalize().as_bytes()
 }
 
 pub fn encode_cbor<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -194,6 +220,23 @@ pub enum AnonymityMode {
     OptionalTripcode,
 }
 
+/// 3-tier board content rating introduced in v2 (wire-compatible with v1 `nsfw: bool`).
+/// `Unset` is omitted during CBOR serialization so v1 configs verify byte-identically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ContentRatingV2 {
+    #[default]
+    Unset,
+    General,
+    Spicy,
+    Nsfw,
+}
+
+impl ContentRatingV2 {
+    pub fn is_unset(&self) -> bool {
+        matches!(self, Self::Unset)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardConfigV1 {
     pub slug: String,
@@ -230,9 +273,57 @@ pub struct BoardConfigV1 {
     /// allowing inherited pre-fork threads & replies to remain verifiably authentic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_origin_scope: Option<[u8; 32]>,
+    // ---- v2 optional fields (omitted when default so v1 CBOR signatures remain byte-identical) ----
+    /// Optional board rules (Markdown, up to `MAX_RULES_LEN`). Hidden in UI when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
+    /// Explicit 3-tier content rating (`General` / `Spicy` / `Nsfw`). When `Unset`, falls back to `nsfw`.
+    #[serde(default, skip_serializing_if = "ContentRatingV2::is_unset")]
+    pub content_rating: ContentRatingV2,
+    /// Independent switch: allow optional `!tripcode` badges (overrides legacy `anonymity_mode` when `Some`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_tripcodes: Option<bool>,
+    /// Independent switch: show per-thread colored anonymous IDs (overrides legacy `anonymity_mode` when `Some`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_thread_ids: Option<bool>,
+    /// Owner-pinned sticky thread IDs (max `MAX_PINNED_THREADS` = 3, immune to `max_threads` rotation).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_threads: Vec<[u8; 32]>,
+    /// Monotonic PoW epoch incremented by the Owner when raising PoW / enabling Raid Mode.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pow_epoch: u64,
+    /// Random 128-bit challenge nonce active when `pow_epoch > 0` (prevents pre-mining & backdating).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_epoch_nonce: Option<[u8; 16]>,
+    /// 8-byte prefixes of pre-existing posts grandfathered across an Owner PoW raise.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub grandfathered_post_prefixes: BTreeSet<[u8; 8]>,
 }
 
 impl BoardConfigV1 {
+    pub fn effective_content_rating(&self) -> ContentRatingV2 {
+        match self.content_rating {
+            ContentRatingV2::Unset => {
+                if self.nsfw {
+                    ContentRatingV2::Nsfw
+                } else {
+                    ContentRatingV2::General
+                }
+            }
+            explicit => explicit,
+        }
+    }
+
+    pub fn effective_allow_tripcodes(&self) -> bool {
+        self.allow_tripcodes
+            .unwrap_or(self.anonymity_mode == AnonymityMode::OptionalTripcode)
+    }
+
+    pub fn effective_per_thread_ids(&self) -> bool {
+        self.per_thread_ids
+            .unwrap_or(self.anonymity_mode == AnonymityMode::PerThreadId)
+    }
+
     pub fn validate(&self, owner_founding: &[u8; 32]) -> Result<(), String> {
         if !is_valid_slug(&self.slug) {
             return Err("invalid imageboard slug (use 1..24 lowercase a-z, 0-9, -, _)".to_string());
@@ -242,6 +333,9 @@ impl BoardConfigV1 {
         }
         if self.description.len() > MAX_DESC_LEN {
             return Err("imageboard description too long".to_string());
+        }
+        if self.rules.len() > MAX_RULES_LEN {
+            return Err(format!("imageboard rules exceed {MAX_RULES_LEN} bytes"));
         }
         if self.max_threads < MIN_THREADS_LIMIT || self.max_threads > MAX_THREADS_LIMIT {
             return Err(format!(
@@ -256,6 +350,25 @@ impl BoardConfigV1 {
             || self.pow_bits_media > MAX_POW_BITS
         {
             return Err("PoW difficulty exceeds max 24 bits".to_string());
+        }
+        if self.pow_epoch > 0 && self.pow_epoch_nonce.is_none() {
+            return Err("pow_epoch > 0 requires pow_epoch_nonce".to_string());
+        }
+        if self.grandfathered_post_prefixes.len() > MAX_GRANDFATHERED_PREFIXES {
+            return Err("too many grandfathered post prefixes".to_string());
+        }
+        if self.pinned_threads.len() > MAX_PINNED_THREADS {
+            return Err(format!(
+                "pinned_threads exceeds maximum of {MAX_PINNED_THREADS}"
+            ));
+        }
+        {
+            let mut seen_pins = BTreeSet::new();
+            for tid in &self.pinned_threads {
+                if !seen_pins.insert(*tid) {
+                    return Err("duplicate thread id in pinned_threads".to_string());
+                }
+            }
         }
         if self.freeze_after_media == 0 || self.quarantine_after_media > self.freeze_after_media {
             return Err("invalid quarantine/freeze media thresholds".to_string());
@@ -423,6 +536,21 @@ pub struct IbPostV1 {
     pub created_at_ms: u64,
     pub pow_nonce: u64,
     pub signature: SignatureSet,
+    /// Optional 128-bit PoW epoch nonce bound when authored under a raised PoW epoch (v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_epoch_nonce: Option<[u8; 16]>,
+}
+
+fn post_pow_challenge(post_id: &[u8; 32], epoch_nonce: Option<[u8; 16]>) -> Vec<u8> {
+    match epoch_nonce {
+        None => post_id.to_vec(),
+        Some(n) => {
+            let mut buf = Vec::with_capacity(48);
+            buf.extend_from_slice(post_id);
+            buf.extend_from_slice(&n);
+            buf
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -456,6 +584,39 @@ impl IbPostV1 {
         required_pow_bits: u8,
         author_sk: &SigningKeySet,
     ) -> Result<Self, String> {
+        Self::sign_and_mine_with_epoch(
+            board_scope,
+            thread_id,
+            is_op,
+            tripcode,
+            subject,
+            body,
+            media,
+            media_epoch,
+            sage,
+            created_at_ms,
+            required_pow_bits,
+            None,
+            author_sk,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_and_mine_with_epoch(
+        board_scope: [u8; 32],
+        thread_id: [u8; 32],
+        is_op: bool,
+        tripcode: Option<String>,
+        subject: String,
+        body: String,
+        media: Option<MediaRefV2>,
+        media_epoch: u64,
+        sage: bool,
+        created_at_ms: u64,
+        required_pow_bits: u8,
+        pow_epoch_nonce: Option<[u8; 16]>,
+        author_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
         let author_keys = author_sk.verifying_keys();
         let author_ephemeral_id = identity_key_set_id(&author_keys);
         let to_sign = PostToSign {
@@ -473,7 +634,8 @@ impl IbPostV1 {
         };
         let msg = encode_cbor(&to_sign)?;
         let post_id: [u8; 32] = *blake3::hash(&msg).as_bytes();
-        let pow_nonce = mine_blake3_pow(IB_POST_POW_DOMAIN, &post_id, required_pow_bits);
+        let challenge = post_pow_challenge(&post_id, pow_epoch_nonce);
+        let pow_nonce = mine_blake3_pow(IB_POST_POW_DOMAIN, &challenge, required_pow_bits);
         let signature = author_sk
             .sign(IB_POST_SIG_DOMAIN, &msg)
             .map_err(|e| format!("ib post sign failed: {e:?}"))?;
@@ -492,12 +654,23 @@ impl IbPostV1 {
             created_at_ms,
             pow_nonce,
             signature,
+            pow_epoch_nonce,
         };
-        post.validate(board_scope, required_pow_bits)?;
+        post.validate_with_epoch(board_scope, required_pow_bits, pow_epoch_nonce, false)?;
         Ok(post)
     }
 
     pub fn validate(&self, board_scope: [u8; 32], required_pow_bits: u8) -> Result<(), String> {
+        self.validate_with_epoch(board_scope, required_pow_bits, None, false)
+    }
+
+    pub fn validate_with_epoch(
+        &self,
+        board_scope: [u8; 32],
+        required_pow_bits: u8,
+        expected_epoch_nonce: Option<[u8; 16]>,
+        grandfathered: bool,
+    ) -> Result<(), String> {
         if self.subject.len() > MAX_SUBJECT_LEN {
             return Err("subject too long".to_string());
         }
@@ -536,8 +709,21 @@ impl IbPostV1 {
         if self.post_id != expected_id {
             return Err("post_id hash mismatch".to_string());
         }
-        if !check_blake3_pow(IB_POST_POW_DOMAIN, &self.post_id, self.pow_nonce, required_pow_bits) {
-            return Err(format!("post PoW below required {required_pow_bits} bits"));
+        if !grandfathered {
+            if let Some(req_nonce) = expected_epoch_nonce {
+                if self.pow_epoch_nonce != Some(req_nonce) {
+                    return Err("post missing active PoW epoch nonce".to_string());
+                }
+            }
+            let challenge = post_pow_challenge(&self.post_id, self.pow_epoch_nonce);
+            if !check_blake3_pow(
+                IB_POST_POW_DOMAIN,
+                &challenge,
+                self.pow_nonce,
+                required_pow_bits,
+            ) {
+                return Err(format!("post PoW below required {required_pow_bits} bits"));
+            }
         }
         self.author_keys
             .verify_exact(HYBRID_DEFAULT, IB_POST_SIG_DOMAIN, &msg, &self.signature)
@@ -554,11 +740,30 @@ impl IbPostV1 {
         fork_origin_scope: Option<[u8; 32]>,
         required_pow_bits: u8,
     ) -> Result<bool, String> {
-        match self.validate(board_scope, required_pow_bits) {
+        self.validate_with_epoch_and_fork(
+            board_scope,
+            fork_origin_scope,
+            required_pow_bits,
+            None,
+            &BTreeSet::new(),
+        )
+    }
+
+    pub fn validate_with_epoch_and_fork(
+        &self,
+        board_scope: [u8; 32],
+        fork_origin_scope: Option<[u8; 32]>,
+        required_pow_bits: u8,
+        expected_epoch_nonce: Option<[u8; 16]>,
+        grandfathered_prefixes: &BTreeSet<[u8; 8]>,
+    ) -> Result<bool, String> {
+        let is_gf = grandfathered_prefixes.contains(&post_id_prefix(&self.post_id));
+        match self.validate_with_epoch(board_scope, required_pow_bits, expected_epoch_nonce, is_gf)
+        {
             Ok(()) => Ok(false),
             Err(primary_err) => {
                 if let Some(parent_scope) = fork_origin_scope {
-                    if self.validate(parent_scope, 0).is_ok() {
+                    if self.validate_with_epoch(parent_scope, 0, None, true).is_ok() {
                         return Ok(true);
                     }
                 }
@@ -610,6 +815,10 @@ pub struct IbReportV1 {
     pub reason: String,
     pub created_at_ms: u64,
     pub pow_nonce: u64,
+    /// Optional commit-reveal hash (`compute_retract_hash(&secret)`) allowing the
+    /// anonymous reporter to cancel their own report on-chain (v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retract_hash: Option<[u8; 32]>,
 }
 
 impl IbReportV1 {
@@ -620,6 +829,26 @@ impl IbReportV1 {
         media_sha256: Option<[u8; 32]>,
         reason: String,
         created_at_ms: u64,
+    ) -> Result<Self, String> {
+        Self::create_and_mine_with_retract(
+            board_scope,
+            thread_id,
+            post_id,
+            media_sha256,
+            reason,
+            created_at_ms,
+            None,
+        )
+    }
+
+    pub fn create_and_mine_with_retract(
+        board_scope: [u8; 32],
+        thread_id: [u8; 32],
+        post_id: [u8; 32],
+        media_sha256: Option<[u8; 32]>,
+        reason: String,
+        created_at_ms: u64,
+        retract_hash: Option<[u8; 32]>,
     ) -> Result<Self, String> {
         if reason.trim().is_empty() || reason.len() > MAX_REPORT_REASON_LEN {
             return Err("invalid report reason length".to_string());
@@ -633,6 +862,9 @@ impl IbReportV1 {
         }
         h.update(reason.as_bytes());
         h.update(&created_at_ms.to_le_bytes());
+        if let Some(rh) = retract_hash {
+            h.update(&rh);
+        }
         let report_id: [u8; 32] = *h.finalize().as_bytes();
         let pow_nonce = mine_blake3_pow(IB_REPORT_POW_DOMAIN, &report_id, REPORT_POW_BITS);
         Ok(Self {
@@ -643,6 +875,7 @@ impl IbReportV1 {
             reason,
             created_at_ms,
             pow_nonce,
+            retract_hash,
         })
     }
 
@@ -659,6 +892,9 @@ impl IbReportV1 {
         }
         h.update(self.reason.as_bytes());
         h.update(&self.created_at_ms.to_le_bytes());
+        if let Some(rh) = self.retract_hash {
+            h.update(&rh);
+        }
         let expected: [u8; 32] = *h.finalize().as_bytes();
         if self.report_id != expected {
             return Err("report_id mismatch".to_string());
@@ -667,6 +903,50 @@ impl IbReportV1 {
             return Err("report PoW insufficient".to_string());
         }
         Ok(())
+    }
+}
+
+/// PoW-gated anonymous report cancellation tombstone (v2).
+/// Only valid to cancel an `IbReportV1` whose `retract_hash == compute_retract_hash(&retract_secret)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbReportRetractionV2 {
+    pub report_id: [u8; 32],
+    pub retract_secret: [u8; 32],
+    pub retracted_at_ms: u64,
+    pub pow_nonce: u64,
+}
+
+impl IbReportRetractionV2 {
+    pub fn create_and_mine(
+        report_id: [u8; 32],
+        retract_secret: [u8; 32],
+        retracted_at_ms: u64,
+    ) -> Self {
+        let mut challenge = [0u8; 64];
+        challenge[..32].copy_from_slice(&report_id);
+        challenge[32..].copy_from_slice(&retract_secret);
+        let pow_nonce = mine_blake3_pow(IB_REPORT_POW_DOMAIN, &challenge, REPORT_POW_BITS);
+        Self {
+            report_id,
+            retract_secret,
+            retracted_at_ms,
+            pow_nonce,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut challenge = [0u8; 64];
+        challenge[..32].copy_from_slice(&self.report_id);
+        challenge[32..].copy_from_slice(&self.retract_secret);
+        if !check_blake3_pow(IB_REPORT_POW_DOMAIN, &challenge, self.pow_nonce, REPORT_POW_BITS) {
+            return Err("report retraction PoW insufficient".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn matches_report(&self, report: &IbReportV1) -> bool {
+        report.report_id == self.report_id
+            && report.retract_hash == Some(compute_retract_hash(&self.retract_secret))
     }
 }
 
@@ -682,6 +962,9 @@ pub struct IbBoardStateV1 {
     pub threads: BTreeMap<[u8; 32], IbThreadSummaryV1>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reports: BTreeMap<[u8; 32], IbReportV1>,
+    /// Anonymous commit-reveal report cancellations (v2).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retracted_reports: BTreeMap<[u8; 32], IbReportRetractionV2>,
 }
 
 impl IbBoardStateV1 {
@@ -727,9 +1010,29 @@ impl IbBoardStateV1 {
             created_at_ms: now_ms,
             threads: BTreeMap::new(),
             reports: BTreeMap::new(),
+            retracted_reports: BTreeMap::new(),
         };
         st.validate(owner_founding, salt, fork_of)?;
         Ok(st)
+    }
+
+    /// Collect 8-byte prefixes of every OP and preview reply currently on this board
+    /// so an Owner PoW raise can grandfather all existing posts cleanly.
+    pub fn collect_current_post_prefixes(&self) -> BTreeSet<[u8; 8]> {
+        let mut out = BTreeSet::new();
+        for t in self.threads.values() {
+            if out.len() >= MAX_GRANDFATHERED_PREFIXES {
+                break;
+            }
+            out.insert(post_id_prefix(&t.op.post_id));
+            for r in &t.last_replies {
+                if out.len() >= MAX_GRANDFATHERED_PREFIXES {
+                    break;
+                }
+                out.insert(post_id_prefix(&r.post_id));
+            }
+        }
+        out
     }
 
     pub fn sign_config_update(
@@ -742,6 +1045,23 @@ impl IbBoardStateV1 {
         owner_sk: &SigningKeySet,
     ) -> Result<(), String> {
         new_config.validate(&owner_founding)?;
+        if new_config.slug != self.config.slug {
+            return Err("board slug is immutable after creation".to_string());
+        }
+        if new_config.max_threads < self.config.max_threads
+            && (new_config.max_threads as usize) < self.threads.len()
+        {
+            return Err(format!(
+                "cannot lower max_threads below current active threads ({})",
+                self.threads.len()
+            ));
+        }
+        let cur_epoch_media = self.media_count_in_current_epoch();
+        if new_config.freeze_after_media < cur_epoch_media {
+            return Err(format!(
+                "cannot lower freeze_after_media below active media in current epoch ({cur_epoch_media})"
+            ));
+        }
         let next_ver = self.config_version.saturating_add(1);
         let to_sign = ConfigToSign {
             owner_founding,
@@ -754,11 +1074,13 @@ impl IbBoardStateV1 {
         let sig = owner_sk
             .sign(IB_CONFIG_SIG_DOMAIN, &msg)
             .map_err(|e| format!("config update sign failed: {e:?}"))?;
+        let scope = board_scope_id(&owner_founding, &salt, fork_of);
+        let fork_origin = new_config.fork_origin_scope;
         self.config = new_config;
         self.config_version = next_ver;
         self.config_owner_keys = owner_keys;
         self.config_signature = sig;
-        self.enforce_caps();
+        self.enforce_caps_with_scope(scope, fork_origin);
         Ok(())
     }
 
@@ -866,12 +1188,22 @@ impl IbBoardStateV1 {
             if self.presidio.removed_threads.contains(tid) {
                 return Err("removed thread must not remain in board state".to_string());
             }
-            let op_inherited = summary.op.validate_with_fork_fallback(
+            let op_gf = self
+                .config
+                .grandfathered_post_prefixes
+                .contains(&post_id_prefix(&summary.op.post_id));
+            let op_inherited = summary.op.validate_with_epoch_and_fork(
                 scope,
                 fork_origin,
                 self.required_pow_for_post(true, summary.op.media.is_some()),
+                self.config.pow_epoch_nonce,
+                &self.config.grandfathered_post_prefixes,
             )?;
-            if !op_inherited && self.config.require_media_for_thread && summary.op.media.is_none() {
+            if !op_inherited
+                && !op_gf
+                && self.config.require_media_for_thread
+                && summary.op.media.is_none()
+            {
                 return Err("board requires media to open a new thread".to_string());
             }
             if let Some(m) = &summary.op.media {
@@ -892,10 +1224,12 @@ impl IbBoardStateV1 {
                 if self.presidio.removed_posts.contains(&rep.post_id) {
                     return Err("removed post must not remain in preview replies".to_string());
                 }
-                let rep_inherited = rep.validate_with_fork_fallback(
+                let rep_inherited = rep.validate_with_epoch_and_fork(
                     scope,
                     fork_origin,
                     self.required_pow_for_post(false, rep.media.is_some()),
+                    self.config.pow_epoch_nonce,
+                    &self.config.grandfathered_post_prefixes,
                 )?;
                 if let Some(m) = &rep.media {
                     if self.presidio.blocked_media_hashes.contains(&m.sha256) {
@@ -910,6 +1244,15 @@ impl IbBoardStateV1 {
         if media_in_cur_epoch > self.config.freeze_after_media {
             return Err("activity-budget freeze: media uploads in current epoch exceed cap".to_string());
         }
+        if self.retracted_reports.len() > MAX_RETRACTED_REPORTS {
+            return Err("retracted report set exceeds cap".to_string());
+        }
+        for (rid, ret) in &self.retracted_reports {
+            if rid != &ret.report_id {
+                return Err("retracted report map key mismatch".to_string());
+            }
+            ret.validate()?;
+        }
         if self.reports.len() > MAX_REPORTS {
             return Err("report queue exceeds cap".to_string());
         }
@@ -917,16 +1260,39 @@ impl IbBoardStateV1 {
             if rid != &rep.report_id {
                 return Err("report map key mismatch".to_string());
             }
+            if let Some(ret) = self.retracted_reports.get(rid) {
+                if ret.matches_report(rep) {
+                    return Err("retracted report must not remain in report queue".to_string());
+                }
+            }
             rep.validate(scope)?;
         }
         Ok(())
     }
 
     pub fn enforce_caps(&mut self) {
-        // Strip any removed threads / posts / blocked media hashes.
-        let removed_threads = &self.presidio.removed_threads;
-        let removed_posts = &self.presidio.removed_posts;
-        let blocked_hashes = &self.presidio.blocked_media_hashes;
+        self.enforce_caps_inner(None);
+    }
+
+    pub fn enforce_caps_with_scope(&mut self, scope: [u8; 32], fork_origin: Option<[u8; 32]>) {
+        self.enforce_caps_inner(Some((scope, fork_origin)));
+    }
+
+    fn enforce_caps_inner(&mut self, scope_opt: Option<([u8; 32], Option<[u8; 32]>)>) {
+        // Strip any removed threads / posts / blocked media hashes, and (when scope
+        // is known during merge/config update) deterministically prune posts that fail
+        // the winning PoW epoch policy so CRDT merges always converge to valid bytes.
+        let removed_threads = self.presidio.removed_threads.clone();
+        let removed_posts = self.presidio.removed_posts.clone();
+        let blocked_hashes = self.presidio.blocked_media_hashes.clone();
+        let pow_nonce = self.config.pow_epoch_nonce;
+        let gf_prefixes = self.config.grandfathered_post_prefixes.clone();
+        let req_media_for_thread = self.config.require_media_for_thread;
+        let op_pow_no_media = self.required_pow_for_post(true, false);
+        let op_pow_media = self.required_pow_for_post(true, true);
+        let rep_pow_no_media = self.required_pow_for_post(false, false);
+        let rep_pow_media = self.required_pow_for_post(false, true);
+
         self.threads.retain(|tid, t| {
             if removed_threads.contains(tid) {
                 return false;
@@ -936,11 +1302,57 @@ impl IbBoardStateV1 {
                     return false;
                 }
             }
+            if let Some((scope, fork_origin)) = scope_opt {
+                let req = if t.op.media.is_some() {
+                    op_pow_media
+                } else {
+                    op_pow_no_media
+                };
+                let is_gf = gf_prefixes.contains(&post_id_prefix(&t.op.post_id));
+                match t.op.validate_with_epoch_and_fork(
+                    scope,
+                    fork_origin,
+                    req,
+                    pow_nonce,
+                    &gf_prefixes,
+                ) {
+                    Ok(inherited) => {
+                        if !inherited && !is_gf && req_media_for_thread && t.op.media.is_none() {
+                            return false;
+                        }
+                    }
+                    Err(_) => return false,
+                }
+            }
             t.last_replies.retain(|r| {
-                !removed_posts.contains(&r.post_id)
-                    && r.media
-                        .as_ref()
-                        .is_none_or(|m| !blocked_hashes.contains(&m.sha256))
+                if removed_posts.contains(&r.post_id) {
+                    return false;
+                }
+                if r.media
+                    .as_ref()
+                    .is_some_and(|m| blocked_hashes.contains(&m.sha256))
+                {
+                    return false;
+                }
+                if let Some((scope, fork_origin)) = scope_opt {
+                    let req = if r.media.is_some() {
+                        rep_pow_media
+                    } else {
+                        rep_pow_no_media
+                    };
+                    if r.validate_with_epoch_and_fork(
+                        scope,
+                        fork_origin,
+                        req,
+                        pow_nonce,
+                        &gf_prefixes,
+                    )
+                    .is_err()
+                    {
+                        return false;
+                    }
+                }
+                true
             });
             t.last_replies
                 .sort_by_key(|r| (r.created_at_ms, r.post_id));
@@ -951,41 +1363,90 @@ impl IbBoardStateV1 {
             true
         });
 
+        let pinned_set: BTreeSet<[u8; 32]> = self.config.pinned_threads.iter().copied().collect();
+
         // Deterministic Activity-Budget Freeze enforcement during merge:
-        // keep earliest posts up to `freeze_after_media` in the current epoch.
+        // keep pinned media OPs first, then earliest OPs up to `freeze_after_media`.
         let cur_ep = self.presidio.epoch;
         let cap = self.config.freeze_after_media as usize;
-        let mut epoch_media_ops: Vec<(u64, [u8; 32])> = self
+        let mut epoch_media_ops: Vec<(bool, u64, [u8; 32])> = self
             .threads
             .values()
             .filter(|t| t.op.media.is_some() && t.op.media_epoch == cur_ep)
-            .map(|t| (t.op.created_at_ms, t.thread_id))
+            .map(|t| (!pinned_set.contains(&t.thread_id), t.op.created_at_ms, t.thread_id))
             .collect();
         epoch_media_ops.sort();
         if epoch_media_ops.len() > cap {
-            for (_, tid) in epoch_media_ops.into_iter().skip(cap) {
+            for (_, _, tid) in epoch_media_ops.into_iter().skip(cap) {
                 self.threads.remove(&tid);
             }
         }
+        // If preview replies push current-epoch media count above `freeze_after_media`,
+        // trim newest media preview replies deterministically so merged states always validate.
+        let op_media_used = self
+            .threads
+            .values()
+            .filter(|t| t.op.media.is_some() && t.op.media_epoch == cur_ep)
+            .count();
+        let remaining_media_slots = cap.saturating_sub(op_media_used);
+        let mut epoch_media_reps: Vec<(u64, [u8; 32], [u8; 32])> = Vec::new();
+        for (tid, t) in &self.threads {
+            for r in &t.last_replies {
+                if r.media.is_some() && r.media_epoch == cur_ep {
+                    epoch_media_reps.push((r.created_at_ms, r.post_id, *tid));
+                }
+            }
+        }
+        if epoch_media_reps.len() > remaining_media_slots {
+            epoch_media_reps.sort();
+            let drop_pids: BTreeSet<[u8; 32]> = epoch_media_reps
+                .into_iter()
+                .skip(remaining_media_slots)
+                .map(|(_, pid, _)| pid)
+                .collect();
+            for t in self.threads.values_mut() {
+                t.last_replies.retain(|r| !drop_pids.contains(&r.post_id));
+            }
+        }
 
-        // Deterministic `max_threads` bump-order eviction (like 4chan catalog rotation).
+        // Deterministic `max_threads` bump-order eviction (like 4chan catalog rotation),
+        // protecting Owner-pinned sticky threads (`pinned_threads`) from eviction.
         let max_t = self.config.max_threads as usize;
         if self.threads.len() > max_t {
-            let mut order: Vec<(u64, [u8; 32])> = self
+            let mut order: Vec<(bool, u64, [u8; 32])> = self
                 .threads
                 .iter()
-                .map(|(tid, t)| (t.last_bump_ms, *tid))
+                .map(|(tid, t)| (pinned_set.contains(tid), t.last_bump_ms, *tid))
                 .collect();
+            // Non-pinned (`false`) sort BEFORE pinned (`true`), so oldest non-pinned evict first.
             order.sort();
             let evict_n = order.len() - max_t;
-            for (_, tid) in order.into_iter().take(evict_n) {
+            for (_, _, tid) in order.into_iter().take(evict_n) {
                 self.threads.remove(&tid);
             }
         }
 
-        // Cap reports deterministically (keep latest `MAX_REPORTS`).
-        self.reports
-            .retain(|_, r| !self.presidio.removed_threads.contains(&r.thread_id));
+        // Cap retracted_reports deterministically (keep latest `MAX_RETRACTED_REPORTS`).
+        if self.retracted_reports.len() > MAX_RETRACTED_REPORTS {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .retracted_reports
+                .iter()
+                .map(|(rid, ret)| (ret.retracted_at_ms, *rid))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - MAX_RETRACTED_REPORTS;
+            for (_, rid) in order.into_iter().take(evict_n) {
+                self.retracted_reports.remove(&rid);
+            }
+        }
+
+        // Cap reports deterministically (remove deleted threads & retracted reports, keep latest `MAX_REPORTS`).
+        let retracted = &self.retracted_reports;
+        let removed_t = &self.presidio.removed_threads;
+        self.reports.retain(|rid, r| {
+            !removed_t.contains(&r.thread_id)
+                && !retracted.get(rid).is_some_and(|ret| ret.matches_report(r))
+        });
         if self.reports.len() > MAX_REPORTS {
             let mut order: Vec<(u64, [u8; 32])> = self
                 .reports
@@ -1043,10 +1504,6 @@ impl IbBoardStateV1 {
                     }
                     let mut merged_reps: Vec<IbPostV1> = by_id.into_values().collect();
                     merged_reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
-                    if merged_reps.len() > MAX_PREVIEW_REPLIES {
-                        let drop_n = merged_reps.len() - MAX_PREVIEW_REPLIES;
-                        merged_reps.drain(0..drop_n);
-                    }
                     cur.last_replies = merged_reps;
                 }
             }
@@ -1054,7 +1511,21 @@ impl IbBoardStateV1 {
         for (rid, rep) in &other.reports {
             self.reports.entry(*rid).or_insert_with(|| rep.clone());
         }
-        self.enforce_caps();
+        for (rid, ret) in &other.retracted_reports {
+            match self.retracted_reports.get_mut(rid) {
+                None => {
+                    self.retracted_reports.insert(*rid, ret.clone());
+                }
+                Some(cur) => {
+                    if (ret.retracted_at_ms, ret.pow_nonce) < (cur.retracted_at_ms, cur.pow_nonce) {
+                        *cur = ret.clone();
+                    }
+                }
+            }
+        }
+        let scope = board_scope_id(&owner_founding, &salt, fork_of);
+        let fork_origin = self.config.fork_origin_scope;
+        self.enforce_caps_with_scope(scope, fork_origin);
         Ok(())
     }
 }
@@ -1070,6 +1541,10 @@ pub struct ThreadModerationStateV1 {
     pub delegation: Option<SafetyModDelegationV1>,
     pub signer_keys: VerifyingKeySet,
     pub signature: SignatureSet,
+    /// Optional legacy v1 `board_instance` carried forward on migration so historical
+    /// thread moderation signatures keep verifying on v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_board_instance: Option<[u8; 32]>,
 }
 
 #[derive(Serialize)]
@@ -1110,6 +1585,7 @@ impl ThreadModerationStateV1 {
             delegation,
             signer_keys,
             signature,
+            legacy_board_instance: None,
         })
     }
 
@@ -1133,8 +1609,9 @@ impl ThreadModerationStateV1 {
                 return Err("thread moderation signer does not match delegation".to_string());
             }
         }
+        let signed_board_instance = self.legacy_board_instance.unwrap_or(board_instance);
         let to_sign = ThreadModToSign {
-            board_instance,
+            board_instance: signed_board_instance,
             thread_id,
             version: self.version,
             locked: self.locked,
@@ -1144,6 +1621,109 @@ impl ThreadModerationStateV1 {
         self.signer_keys
             .verify_exact(HYBRID_DEFAULT, IB_THREAD_MOD_SIG_DOMAIN, &msg, &self.signature)
             .map_err(|e| format!("invalid thread moderation signature: {e}"))
+    }
+}
+
+/// Owner-signed versioned PoW policy for a standalone thread contract (v2).
+/// Supersedes legacy monotonic `pow_bits.max(...)` so the Owner can freely raise
+/// PoW during a raid AND lower it back down afterward without invalidating old posts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadPowPolicyV2 {
+    pub version: u64,
+    pub pow_bits_reply: u8,
+    pub pow_bits_media: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_epoch_nonce: Option<[u8; 16]>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub grandfathered_reply_prefixes: BTreeSet<[u8; 8]>,
+    pub owner_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct ThreadPowToSign<'a> {
+    board_scope: [u8; 32],
+    thread_id: [u8; 32],
+    version: u64,
+    pow_bits_reply: u8,
+    pow_bits_media: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pow_epoch_nonce: Option<[u8; 16]>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    grandfathered_reply_prefixes: &'a BTreeSet<[u8; 8]>,
+}
+
+impl ThreadPowPolicyV2 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign(
+        board_scope: [u8; 32],
+        thread_id: [u8; 32],
+        version: u64,
+        pow_bits_reply: u8,
+        pow_bits_media: u8,
+        pow_epoch_nonce: Option<[u8; 16]>,
+        grandfathered_reply_prefixes: BTreeSet<[u8; 8]>,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        if pow_bits_reply > MAX_POW_BITS || pow_bits_media > MAX_POW_BITS {
+            return Err("invalid thread PoW policy bits".to_string());
+        }
+        if grandfathered_reply_prefixes.len() > MAX_GRANDFATHERED_PREFIXES {
+            return Err("too many grandfathered thread prefixes".to_string());
+        }
+        let to_sign = ThreadPowToSign {
+            board_scope,
+            thread_id,
+            version,
+            pow_bits_reply,
+            pow_bits_media,
+            pow_epoch_nonce,
+            grandfathered_reply_prefixes: &grandfathered_reply_prefixes,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let signature = owner_sk
+            .sign(IB_THREAD_POW_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("thread pow policy sign failed: {e:?}"))?;
+        Ok(Self {
+            version,
+            pow_bits_reply,
+            pow_bits_media,
+            pow_epoch_nonce,
+            grandfathered_reply_prefixes,
+            owner_keys,
+            signature,
+        })
+    }
+
+    pub fn validate(
+        &self,
+        board_scope: [u8; 32],
+        owner_founding: [u8; 32],
+        thread_id: [u8; 32],
+    ) -> Result<(), String> {
+        if self.pow_bits_reply > MAX_POW_BITS || self.pow_bits_media > MAX_POW_BITS {
+            return Err("invalid thread PoW policy bits".to_string());
+        }
+        if self.grandfathered_reply_prefixes.len() > MAX_GRANDFATHERED_PREFIXES {
+            return Err("too many grandfathered thread prefixes".to_string());
+        }
+        if identity_key_set_id(&self.owner_keys) != owner_founding {
+            return Err("thread PoW policy must be signed by board owner".to_string());
+        }
+        let to_sign = ThreadPowToSign {
+            board_scope,
+            thread_id,
+            version: self.version,
+            pow_bits_reply: self.pow_bits_reply,
+            pow_bits_media: self.pow_bits_media,
+            pow_epoch_nonce: self.pow_epoch_nonce,
+            grandfathered_reply_prefixes: &self.grandfathered_reply_prefixes,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.owner_keys
+            .verify_exact(HYBRID_DEFAULT, IB_THREAD_POW_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid thread PoW policy signature: {e}"))
     }
 }
 
@@ -1160,9 +1740,45 @@ pub struct IbThreadStateV1 {
     pub replies: BTreeMap<[u8; 32], IbPostV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moderation: Option<ThreadModerationStateV1>,
+    /// Owner-signed dynamic PoW policy (v2). When present, overrides legacy
+    /// `pow_bits_reply`/`pow_bits_media` so PoW can be both raised and lowered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow_policy: Option<ThreadPowPolicyV2>,
 }
 
 impl IbThreadStateV1 {
+    pub fn effective_pow_reply(&self) -> u8 {
+        self.pow_policy
+            .as_ref()
+            .map(|p| p.pow_bits_reply)
+            .unwrap_or(self.pow_bits_reply)
+    }
+
+    pub fn effective_pow_media(&self) -> u8 {
+        self.pow_policy
+            .as_ref()
+            .map(|p| p.pow_bits_media)
+            .unwrap_or(self.pow_bits_media)
+    }
+
+    pub fn effective_pow_epoch_nonce(&self) -> Option<[u8; 16]> {
+        self.pow_policy.as_ref().and_then(|p| p.pow_epoch_nonce)
+    }
+
+    pub fn collect_current_post_prefixes(&self) -> BTreeSet<[u8; 8]> {
+        let mut out = BTreeSet::new();
+        if let Some(op) = &self.op {
+            out.insert(post_id_prefix(&op.post_id));
+        }
+        for pid in self.replies.keys() {
+            if out.len() >= MAX_GRANDFATHERED_PREFIXES {
+                break;
+            }
+            out.insert(post_id_prefix(pid));
+        }
+        out
+    }
+
     pub fn validate(
         &self,
         board_instance: [u8; 32],
@@ -1175,16 +1791,45 @@ impl IbThreadStateV1 {
         if let Some(m) = &self.moderation {
             m.validate(board_instance, owner_founding, thread_id)?;
         }
+        if let Some(p) = &self.pow_policy {
+            p.validate(self.board_scope, owner_founding, thread_id)?;
+        }
+        let eff_reply = self.effective_pow_reply();
+        let eff_media = self.effective_pow_media();
+        let eff_nonce = self.effective_pow_epoch_nonce();
+        let empty_gf = BTreeSet::new();
+        let gf_prefixes = self
+            .pow_policy
+            .as_ref()
+            .map(|p| &p.grandfathered_reply_prefixes)
+            .unwrap_or(&empty_gf);
+
         if let Some(op) = &self.op {
             if !op.is_op || op.thread_id != thread_id {
                 return Err("invalid thread OP".to_string());
             }
-            let req = if op.media.is_some() {
-                self.pow_bits_reply.max(self.pow_bits_media)
+            if self.pow_policy.is_some() {
+                // Once an Owner thread PoW policy is active, OP was created before the
+                // raid/policy change; verify its full cryptographic signature and scope.
+                op.validate_with_epoch_and_fork(
+                    self.board_scope,
+                    self.fork_origin_scope,
+                    0,
+                    None,
+                    &{
+                        let mut s = gf_prefixes.clone();
+                        s.insert(post_id_prefix(&op.post_id));
+                        s
+                    },
+                )?;
             } else {
-                self.pow_bits_reply
-            };
-            op.validate_with_fork_fallback(self.board_scope, self.fork_origin_scope, req)?;
+                let req = if op.media.is_some() {
+                    self.pow_bits_reply.max(self.pow_bits_media)
+                } else {
+                    self.pow_bits_reply
+                };
+                op.validate_with_fork_fallback(self.board_scope, self.fork_origin_scope, req)?;
+            }
         }
         if self.replies.len() > MAX_REPLIES_PER_THREAD {
             return Err("thread reply count exceeds cap".to_string());
@@ -1198,11 +1843,17 @@ impl IbThreadStateV1 {
                 return Err("removed reply still present in thread state".to_string());
             }
             let req = if rep.media.is_some() {
-                self.pow_bits_reply.max(self.pow_bits_media)
+                eff_reply.max(eff_media)
             } else {
-                self.pow_bits_reply
+                eff_reply
             };
-            rep.validate_with_fork_fallback(self.board_scope, self.fork_origin_scope, req)?;
+            rep.validate_with_epoch_and_fork(
+                self.board_scope,
+                self.fork_origin_scope,
+                req,
+                eff_nonce,
+                gf_prefixes,
+            )?;
         }
         Ok(())
     }
@@ -1223,10 +1874,26 @@ impl IbThreadStateV1 {
         }
         self.pow_bits_reply = self.pow_bits_reply.max(other.pow_bits_reply);
         self.pow_bits_media = self.pow_bits_media.max(other.pow_bits_media);
+        if let Some(op_pol) = &other.pow_policy {
+            let take = match &self.pow_policy {
+                None => true,
+                Some(cp) => {
+                    op_pol.version > cp.version
+                        || (op_pol.version == cp.version
+                            && encode_cbor(op_pol)? < encode_cbor(cp)?)
+                }
+            };
+            if take {
+                self.pow_policy = Some(op_pol.clone());
+            }
+        }
         if let Some(om) = &other.moderation {
             let take = match &self.moderation {
                 None => true,
-                Some(cm) => om.version > cm.version,
+                Some(cm) => {
+                    om.version > cm.version
+                        || (om.version == cm.version && encode_cbor(om)? < encode_cbor(cm)?)
+                }
             };
             if take {
                 self.moderation = Some(om.clone());
@@ -1238,6 +1905,28 @@ impl IbThreadStateV1 {
         if let Some(m) = &self.moderation {
             self.replies.retain(|pid, _| !m.removed_posts.contains(pid));
         }
+        // Deterministically prune any reply failing the winning PoW policy so
+        // CRDT merges always converge to identical, valid bytes.
+        let eff_reply = self.effective_pow_reply();
+        let eff_media = self.effective_pow_media();
+        let eff_nonce = self.effective_pow_epoch_nonce();
+        let empty_gf = BTreeSet::new();
+        let gf_prefixes = self
+            .pow_policy
+            .as_ref()
+            .map(|p| &p.grandfathered_reply_prefixes)
+            .unwrap_or(&empty_gf);
+        let board_scope = self.board_scope;
+        let fork_origin = self.fork_origin_scope;
+        self.replies.retain(|_, rep| {
+            let req = if rep.media.is_some() {
+                eff_reply.max(eff_media)
+            } else {
+                eff_reply
+            };
+            rep.validate_with_epoch_and_fork(board_scope, fork_origin, req, eff_nonce, gf_prefixes)
+                .is_ok()
+        });
         if self.replies.len() > MAX_REPLIES_PER_THREAD {
             let mut order: Vec<(u64, [u8; 32])> = self
                 .replies
@@ -1289,6 +1978,12 @@ pub struct IbDirectoryEntryV1 {
     pub pow_nonce: u64,
     pub owner_keys: VerifyingKeySet,
     pub signature: SignatureSet,
+    /// Explicit 3-tier content rating (`General` / `Spicy` / `Nsfw`), omitted when `Unset` for v1 CBOR parity.
+    #[serde(default, skip_serializing_if = "ContentRatingV2::is_unset")]
+    pub content_rating: ContentRatingV2,
+    /// True when the board defines optional rules text (v2).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_rules: bool,
 }
 
 #[derive(Serialize)]
@@ -1315,9 +2010,26 @@ struct DirEntryToSign<'a> {
     owner_stepped_down: bool,
     created_at_ms: u64,
     updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "ContentRatingV2::is_unset")]
+    content_rating: ContentRatingV2,
+    #[serde(default, skip_serializing_if = "is_false")]
+    has_rules: bool,
 }
 
 impl IbDirectoryEntryV1 {
+    pub fn effective_content_rating(&self) -> ContentRatingV2 {
+        match self.content_rating {
+            ContentRatingV2::Unset => {
+                if self.nsfw {
+                    ContentRatingV2::Nsfw
+                } else {
+                    ContentRatingV2::General
+                }
+            }
+            explicit => explicit,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn sign_and_mine(
         board_instance: [u8; 32],
@@ -1331,6 +2043,8 @@ impl IbDirectoryEntryV1 {
     ) -> Result<Self, String> {
         let reply_count: u32 = board.threads.values().map(|t| t.reply_count).sum();
         let new_posts_since_creation = board.new_posts_count(owner_founding, salt, fork_of);
+        let eff_rating = board.config.content_rating;
+        let has_rules = !board.config.rules.trim().is_empty();
         let to_sign = DirEntryToSign {
             board_instance,
             owner_founding,
@@ -1339,7 +2053,7 @@ impl IbDirectoryEntryV1 {
             slug: &board.config.slug,
             title: &board.config.title,
             description: &board.config.description,
-            nsfw: board.config.nsfw,
+            nsfw: board.config.nsfw || matches!(eff_rating, ContentRatingV2::Nsfw),
             max_threads: board.config.max_threads,
             anonymity_mode: board.config.anonymity_mode,
             pow_bits_reply: board.config.pow_bits_reply,
@@ -1354,6 +2068,8 @@ impl IbDirectoryEntryV1 {
             owner_stepped_down: board.config.owner_stepped_down,
             created_at_ms: board.created_at_ms,
             updated_at_ms,
+            content_rating: eff_rating,
+            has_rules,
         };
         let msg = encode_cbor(&to_sign)?;
         let pow_nonce = mine_blake3_pow(IB_DIR_POW_DOMAIN, &board_instance, DIR_LISTING_POW_BITS);
@@ -1368,7 +2084,7 @@ impl IbDirectoryEntryV1 {
             slug: board.config.slug.clone(),
             title: board.config.title.clone(),
             description: board.config.description.clone(),
-            nsfw: board.config.nsfw,
+            nsfw: board.config.nsfw || matches!(eff_rating, ContentRatingV2::Nsfw),
             max_threads: board.config.max_threads,
             anonymity_mode: board.config.anonymity_mode,
             pow_bits_reply: board.config.pow_bits_reply,
@@ -1386,6 +2102,8 @@ impl IbDirectoryEntryV1 {
             pow_nonce,
             owner_keys,
             signature,
+            content_rating: eff_rating,
+            has_rules,
         };
         entry.validate()?;
         Ok(entry)
@@ -1435,6 +2153,8 @@ impl IbDirectoryEntryV1 {
             owner_stepped_down: self.owner_stepped_down,
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
+            content_rating: self.content_rating,
+            has_rules: self.has_rules,
         };
         let msg = encode_cbor(&to_sign)?;
         self.owner_keys
@@ -1721,6 +2441,14 @@ mod tests {
             safety_mods: Vec::new(),
             owner_stepped_down: false,
             fork_origin_scope: None,
+            rules: String::new(),
+            content_rating: ContentRatingV2::Unset,
+            allow_tripcodes: None,
+            per_thread_ids: None,
+            pinned_threads: Vec::new(),
+            pow_epoch: 0,
+            pow_epoch_nonce: None,
+            grandfathered_post_prefixes: BTreeSet::new(),
         }
     }
 
@@ -2096,5 +2824,422 @@ mod tests {
         assert!(merged1.entries.contains_key(&fork_inst));
         assert!(!merged1.delisted.contains_key(&fork_inst));
         let _ = (orig_sk, orig_vk);
+    }
+
+    #[test]
+    fn v2_pow_raise_and_lower_with_grandfathering_and_thread_policy() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0x11);
+        let (anon_sk, _, _) = mk_keys(0x55);
+        let salt = [0x42; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+
+        let cfg = sample_config(20, 50); // initial PoW = 4 bits
+        let mut board =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk.clone(), &owner_sk)
+                .unwrap();
+
+        // Post an OP at 4 bits before the raid
+        let tid = [0x10; 32];
+        let op_old = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            true,
+            None,
+            "Pre-raid thread".into(),
+            "hello".into(),
+            None,
+            1,
+            false,
+            2_000,
+            4,
+            &anon_sk,
+        )
+        .unwrap();
+        let rep_old = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "old reply".into(),
+            None,
+            1,
+            false,
+            2_100,
+            4,
+            &anon_sk,
+        )
+        .unwrap();
+        board.threads.insert(
+            tid,
+            IbThreadSummaryV1 {
+                thread_id: tid,
+                op: op_old.clone(),
+                last_replies: vec![rep_old.clone()],
+                reply_count: 1,
+                media_count: 0,
+                last_bump_ms: 2_100,
+                locked: false,
+            },
+        );
+        board.validate(owner_id, salt, None).unwrap();
+
+        // Owner activates Raid Mode: raises PoW to 12 bits + fresh epoch nonce + grandfathers existing posts
+        let mut raid_cfg = board.config.clone();
+        let raid_nonce = [0x99; 16];
+        raid_cfg.pow_bits_thread = 12;
+        raid_cfg.pow_bits_reply = 12;
+        raid_cfg.pow_bits_media = 12;
+        raid_cfg.pow_epoch = 1;
+        raid_cfg.pow_epoch_nonce = Some(raid_nonce);
+        raid_cfg.grandfathered_post_prefixes = board.collect_current_post_prefixes();
+
+        let mut board_raid = board.clone();
+        board_raid
+            .sign_config_update(owner_id, salt, None, raid_cfg, owner_vk.clone(), &owner_sk)
+            .unwrap();
+        board_raid.validate(owner_id, salt, None).unwrap();
+
+        // A pre-mined / un-nonced reply from a spammer MUST be rejected during the raid!
+        let mut board_spam = board_raid.clone();
+        let spam_rep = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "premined spam".into(),
+            None,
+            1,
+            false,
+            1_500, // even if backdated!
+            12,
+            &anon_sk,
+        )
+        .unwrap();
+        board_spam
+            .threads
+            .get_mut(&tid)
+            .unwrap()
+            .last_replies
+            .push(spam_rep);
+        assert!(board_spam.validate(owner_id, salt, None).is_err());
+
+        // A valid reply mined with raid_nonce at 12 bits SUCCEEDS!
+        let rep_raid = IbPostV1::sign_and_mine_with_epoch(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "legit raid reply".into(),
+            None,
+            1,
+            false,
+            3_000,
+            12,
+            Some(raid_nonce),
+            &anon_sk,
+        )
+        .unwrap();
+        let mut board_with_raid_rep = board_raid.clone();
+        board_with_raid_rep
+            .threads
+            .get_mut(&tid)
+            .unwrap()
+            .last_replies
+            .push(rep_raid.clone());
+        board_with_raid_rep.validate(owner_id, salt, None).unwrap();
+
+        // CRDT merge between stale pre-raid peer (with an un-grandfathered late 4-bit post) and raid peer converges commutatively!
+        let mut stale_peer = board.clone();
+        let late_low_pow_tid = [0xEE; 32];
+        let late_low_op = IbPostV1::sign_and_mine(
+            scope,
+            late_low_pow_tid,
+            true,
+            None,
+            "Late low PoW".into(),
+            "dropped on merge".into(),
+            None,
+            1,
+            false,
+            2_500,
+            4,
+            &anon_sk,
+        )
+        .unwrap();
+        stale_peer.threads.insert(
+            late_low_pow_tid,
+            IbThreadSummaryV1 {
+                thread_id: late_low_pow_tid,
+                op: late_low_op,
+                last_replies: Vec::new(),
+                reply_count: 0,
+                media_count: 0,
+                last_bump_ms: 2_500,
+                locked: false,
+            },
+        );
+        let mut ab = stale_peer.clone();
+        ab.merge(owner_id, salt, None, &board_with_raid_rep).unwrap();
+        let mut ba = board_with_raid_rep.clone();
+        ba.merge(owner_id, salt, None, &stale_peer).unwrap();
+        assert_eq!(ab, ba);
+        ab.validate(owner_id, salt, None).unwrap();
+        assert!(ab.threads.contains_key(&tid));
+        assert!(!ab.threads.contains_key(&late_low_pow_tid));
+
+        // Owner later lowers PoW back to 4 bits and clears pow_epoch_nonce: BOTH old AND raid replies stay valid!
+        let mut calm_cfg = ab.config.clone();
+        calm_cfg.pow_bits_thread = 4;
+        calm_cfg.pow_bits_reply = 4;
+        calm_cfg.pow_bits_media = 4;
+        calm_cfg.pow_epoch = 0;
+        calm_cfg.pow_epoch_nonce = None;
+        calm_cfg.grandfathered_post_prefixes.clear();
+        ab.sign_config_update(owner_id, salt, None, calm_cfg, owner_vk.clone(), &owner_sk)
+            .unwrap();
+        ab.validate(owner_id, salt, None).unwrap();
+        assert_eq!(ab.threads.get(&tid).unwrap().last_replies.len(), 2);
+
+        // Standalone Thread: Owner raises PoW via ThreadPowPolicyV2, then lowers it back down (overriding legacy .max())!
+        let board_inst = [0x77; 32];
+        let mut thread = IbThreadStateV1 {
+            board_scope: scope,
+            fork_origin_scope: None,
+            pow_bits_reply: 4,
+            pow_bits_media: 4,
+            op: Some(op_old),
+            replies: BTreeMap::from([(rep_old.post_id, rep_old.clone())]),
+            moderation: None,
+            pow_policy: None,
+        };
+        let gf_t = thread.collect_current_post_prefixes();
+        thread.pow_policy = Some(
+            ThreadPowPolicyV2::sign(
+                scope,
+                tid,
+                1,
+                12,
+                12,
+                Some(raid_nonce),
+                gf_t,
+                owner_vk.clone(),
+                &owner_sk,
+            )
+            .unwrap(),
+        );
+        thread.replies.insert(rep_raid.post_id, rep_raid);
+        thread.validate(board_inst, owner_id, tid).unwrap();
+
+        let mut thread_calm = thread.clone();
+        thread_calm.pow_policy = Some(
+            ThreadPowPolicyV2::sign(
+                scope,
+                tid,
+                2,
+                4,
+                4,
+                None,
+                BTreeSet::new(),
+                owner_vk,
+                &owner_sk,
+            )
+            .unwrap(),
+        );
+        let mut tab = thread.clone();
+        tab.merge(board_inst, owner_id, tid, &thread_calm).unwrap();
+        let mut tba = thread_calm.clone();
+        tba.merge(board_inst, owner_id, tid, &thread).unwrap();
+        assert_eq!(tab, tba);
+        assert_eq!(tab.effective_pow_reply(), 4);
+        tab.validate(board_inst, owner_id, tid).unwrap();
+    }
+
+    #[test]
+    fn v2_pinned_threads_survive_rotation_and_anti_wipe_blocks_shrink() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0x11);
+        let (anon_sk, _, _) = mk_keys(0x66);
+        let salt = [0x51; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+
+        let pinned_tid = [1u8; 32];
+        let mut cfg = sample_config(10, 50);
+        cfg.pinned_threads = vec![pinned_tid];
+        let mut board =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk.clone(), &owner_sk)
+                .unwrap();
+
+        // Insert 12 threads where pinned_tid is the OLDEST (last_bump_ms = 1001)
+        for i in 1u8..=12 {
+            let tid = [i; 32];
+            let op = IbPostV1::sign_and_mine(
+                scope,
+                tid,
+                true,
+                None,
+                format!("T{i}"),
+                "body".into(),
+                None,
+                1,
+                false,
+                1_000 + i as u64,
+                4,
+                &anon_sk,
+            )
+            .unwrap();
+            board.threads.insert(
+                tid,
+                IbThreadSummaryV1 {
+                    thread_id: tid,
+                    op,
+                    last_replies: Vec::new(),
+                    reply_count: 0,
+                    media_count: 0,
+                    last_bump_ms: 1_000 + i as u64,
+                    locked: false,
+                },
+            );
+        }
+        board.enforce_caps_with_scope(scope, None);
+        assert_eq!(board.threads.len(), 10);
+        assert!(board.threads.contains_key(&pinned_tid), "pinned thread must survive rotation");
+        assert!(!board.threads.contains_key(&[2u8; 32]));
+        assert!(!board.threads.contains_key(&[3u8; 32]));
+        board.validate(owner_id, salt, None).unwrap();
+
+        // Anti-wipe guard: cannot shrink max_threads below current active threads
+        let mut up_cfg = board.config.clone();
+        up_cfg.max_threads = 20;
+        board
+            .sign_config_update(owner_id, salt, None, up_cfg, owner_vk.clone(), &owner_sk)
+            .unwrap();
+        let mut shrink_cfg = board.config.clone();
+        shrink_cfg.max_threads = 10; // ok since threads.len() == 10
+        assert!(board
+            .clone()
+            .sign_config_update(owner_id, salt, None, shrink_cfg, owner_vk.clone(), &owner_sk)
+            .is_ok());
+        // Add an 11th thread, then try shrinking max_threads to 10 -> MUST fail!
+        let t13 = [13u8; 32];
+        let op13 = IbPostV1::sign_and_mine(
+            scope, t13, true, None, "T13".into(), "body".into(), None, 1, false, 9_000, 4, &anon_sk,
+        )
+        .unwrap();
+        board.threads.insert(
+            t13,
+            IbThreadSummaryV1 {
+                thread_id: t13,
+                op: op13,
+                last_replies: Vec::new(),
+                reply_count: 0,
+                media_count: 0,
+                last_bump_ms: 9_000,
+                locked: false,
+            },
+        );
+        let mut bad_shrink = board.config.clone();
+        bad_shrink.max_threads = 10;
+        assert!(board
+            .sign_config_update(owner_id, salt, None, bad_shrink, owner_vk, &owner_sk)
+            .is_err());
+    }
+
+    #[test]
+    fn v2_anonymous_report_retraction_is_commutative_and_rejects_wrong_secret() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0x11);
+        let salt = [0x61; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+        let cfg = sample_config(20, 50);
+        let mut board_a =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk, &owner_sk)
+                .unwrap();
+
+        let secret = [0xAB; 32];
+        let wrong_secret = [0xCD; 32];
+        let rhash = compute_retract_hash(&secret);
+        let rep = IbReportV1::create_and_mine_with_retract(
+            scope,
+            [1u8; 32],
+            [2u8; 32],
+            None,
+            "false alarm".into(),
+            2_000,
+            Some(rhash),
+        )
+        .unwrap();
+        board_a.reports.insert(rep.report_id, rep.clone());
+        board_a.validate(owner_id, salt, None).unwrap();
+
+        // Wrong secret does NOT cancel the report!
+        let mut board_wrong = board_a.clone();
+        let bad_ret = IbReportRetractionV2::create_and_mine(rep.report_id, wrong_secret, 3_000);
+        board_wrong.retracted_reports.insert(rep.report_id, bad_ret);
+        board_wrong.enforce_caps_with_scope(scope, None);
+        assert!(board_wrong.reports.contains_key(&rep.report_id));
+
+        // Correct secret cancels the report commutatively across peers!
+        let mut board_b = board_a.clone();
+        let good_ret = IbReportRetractionV2::create_and_mine(rep.report_id, secret, 3_001);
+        board_b.retracted_reports.insert(rep.report_id, good_ret);
+        board_b.enforce_caps_with_scope(scope, None);
+        assert!(!board_b.reports.contains_key(&rep.report_id));
+        board_b.validate(owner_id, salt, None).unwrap();
+
+        let mut ab = board_a.clone();
+        ab.merge(owner_id, salt, None, &board_b).unwrap();
+        let mut ba = board_b.clone();
+        ba.merge(owner_id, salt, None, &board_a).unwrap();
+        assert_eq!(ab, ba);
+        assert!(!ab.reports.contains_key(&rep.report_id));
+    }
+
+    #[test]
+    fn v1_wire_cbor_board_and_directory_validate_byte_identically_in_v2() {
+        // Construct a legacy v1 CBOR BoardConfig (no v2 keys serialized) and verify
+        // that v2 decodes and validates the exact v1 signature without modification.
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0x55);
+        let salt = [0x99; 16];
+        let cfg = sample_config(20, 50);
+        // Verify none of the v2 optional fields are emitted in CBOR when at default/unset values.
+        let cfg_bytes = encode_cbor(&cfg).unwrap();
+        let cfg_str = String::from_utf8_lossy(&cfg_bytes);
+        assert!(!cfg_str.contains("rules"));
+        assert!(!cfg_str.contains("content_rating"));
+        assert!(!cfg_str.contains("allow_tripcodes"));
+        assert!(!cfg_str.contains("per_thread_ids"));
+        assert!(!cfg_str.contains("pinned_threads"));
+        assert!(!cfg_str.contains("pow_epoch"));
+        assert!(!cfg_str.contains("grandfathered_post_prefixes"));
+
+        let board =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk.clone(), &owner_sk)
+                .unwrap();
+        let board_bytes = encode_cbor(&board).unwrap();
+        let decoded: IbBoardStateV1 = ciborium::de::from_reader(board_bytes.as_slice()).unwrap();
+        decoded.validate(owner_id, salt, None).unwrap();
+        assert_eq!(decoded.config.effective_content_rating(), ContentRatingV2::General);
+        assert!(!decoded.config.effective_allow_tripcodes());
+        assert!(decoded.config.effective_per_thread_ids());
+
+        let entry = IbDirectoryEntryV1::sign_and_mine(
+            [0x33; 32],
+            owner_id,
+            salt,
+            None,
+            &decoded,
+            2_000,
+            owner_vk,
+            &owner_sk,
+        )
+        .unwrap();
+        let entry_bytes = encode_cbor(&entry).unwrap();
+        let entry_str = String::from_utf8_lossy(&entry_bytes);
+        assert!(!entry_str.contains("content_rating"));
+        assert!(!entry_str.contains("has_rules"));
+        let decoded_entry: IbDirectoryEntryV1 =
+            ciborium::de::from_reader(entry_bytes.as_slice()).unwrap();
+        decoded_entry.validate().unwrap();
     }
 }
