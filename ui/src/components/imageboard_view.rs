@@ -27,7 +27,7 @@ use crate::components::app::imageboard_contract::{
     heal_ib_thread_from_board_preview, ib_board_instance_from_parts, ib_instance_bytes,
     is_ib_report_active, is_media_hash_locally_blocked, is_post_locally_hidden, now_ms,
     presidio_advance_and_cleanup, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
-    resolve_current_board_instance, resolve_presidio_signer, resume_owner_imageboard, set_ib_alias,
+    resolve_current_board_instance, resolve_presidio_role, resume_owner_imageboard, set_ib_alias,
     set_ib_media_open_mode, set_ib_show_abandoned, set_ib_view_mode, short_id_b58,
     submit_ib_report, sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden,
     toggle_pin_ib_thread, unhide_reported_post_locally, update_ib_board_settings,
@@ -3202,6 +3202,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     // 4B Delist / Step down confirmation state
     let mut confirm_owner_close = use_signal(|| false);
     let mut closing_board = use_signal(|| false);
+    let mut confirm_remove_report = use_signal(|| None::<[u8; 32]>);
+    let mut removing_report = use_signal(|| None::<[u8; 32]>);
 
     // Mobile 3-dots header menu, Time Machine rescue fork toggle, and revealed soft-hidden items
     let mut show_mobile_actions = use_signal(|| false);
@@ -3261,9 +3263,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         };
     };
 
-    let presidio_signer = resolve_presidio_signer(board_inst, &board);
-    let can_presidio = presidio_signer.is_some();
-    let is_owner = presidio_signer.as_ref().is_some_and(|(_, _, owner)| *owner);
+    let presidio_role = resolve_presidio_role(board_inst, &board);
+    let can_presidio = presidio_role.is_some();
+    let is_owner = presidio_role == Some(true);
     let media_in_epoch = board.media_count_in_current_epoch();
     let is_frozen = board.is_media_frozen();
     let is_quarantined = board.is_media_quarantined();
@@ -4017,24 +4019,61 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 },
                                                                 {t("Dismiss")}
                                                             }
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "px-2.5 py-1 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-400 font-semibold",
-                                                                onclick: move |_| {
-                                                                    let rm_threads = if is_op_rep { vec![tid] } else { Vec::new() };
-                                                                    let rm_posts = if is_op_rep { Vec::new() } else { vec![(tid, pid)] };
-                                                                    let rm_media = media_opt.clone().into_iter().collect();
-                                                                    spawn(async move {
-                                                                        match presidio_advance_and_cleanup(board_inst, rm_threads, rm_posts, rm_media).await {
-                                                                            Ok(_) => {
-                                                                                dismiss_ib_report_locally(&rid);
-                                                                                crate::components::app::toasts::show(t("Removed & physically retired media."));
-                                                                            }
-                                                                            Err(e) => crate::components::app::toasts::show_error(e),
+                                                            {
+                                                                let rid_busy = *removing_report.read() == Some(rid);
+                                                                let rid_confirm = *confirm_remove_report.read() == Some(rid);
+                                                                if rid_busy {
+                                                                    rsx! {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            disabled: true,
+                                                                            class: "px-2.5 py-1 rounded bg-red-500/15 border border-red-500/30 text-red-400/70 font-semibold cursor-wait",
+                                                                            {t("Removing…")}
                                                                         }
-                                                                    });
-                                                                },
-                                                                {t("Remove & Retire")}
+                                                                    }
+                                                                } else if rid_confirm {
+                                                                    rsx! {
+                                                                        div { class: "inline-flex items-center gap-1",
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-semibold transition-colors",
+                                                                                onclick: move |_| {
+                                                                                    let rm_threads = if is_op_rep { vec![tid] } else { Vec::new() };
+                                                                                    let rm_posts = if is_op_rep { Vec::new() } else { vec![(tid, pid)] };
+                                                                                    let rm_media = media_opt.clone().into_iter().collect();
+                                                                                    confirm_remove_report.set(None);
+                                                                                    removing_report.set(Some(rid));
+                                                                                    spawn(async move {
+                                                                                        match presidio_advance_and_cleanup(board_inst, rm_threads, rm_posts, rm_media).await {
+                                                                                            Ok(_) => {
+                                                                                                dismiss_ib_report_locally(&rid);
+                                                                                                crate::components::app::toasts::show(t("Removed & physically retired media."));
+                                                                                            }
+                                                                                            Err(e) => crate::components::app::toasts::show_error(e),
+                                                                                        }
+                                                                                        removing_report.set(None);
+                                                                                    });
+                                                                                },
+                                                                                {t("Confirm removal")}
+                                                                            }
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "px-2 py-1 rounded bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text font-medium",
+                                                                                onclick: move |_| confirm_remove_report.set(None),
+                                                                                {t("Cancel")}
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    rsx! {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "px-2.5 py-1 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-400 font-semibold",
+                                                                            onclick: move |_| confirm_remove_report.set(Some(rid)),
+                                                                            {t("Remove & Retire")}
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -5597,6 +5636,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let mut revealed_hidden_posts = use_signal(HashSet::<[u8; 32]>::new);
     let mut pending_report = use_signal(|| None::<PendingIbReport>);
     let mut show_rules = use_signal(|| false);
+    let mut confirm_remove_post = use_signal(|| None::<[u8; 32]>);
+    let mut removing_post = use_signal(|| None::<[u8; 32]>);
 
     let board_bytes = parse_32_b58(&board_id).map(resolve_current_board_instance);
     let thread_bytes = parse_32_b58(&thread_id);
@@ -5699,9 +5740,10 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         }
     }
 
-    let presidio_signer_t = resolve_presidio_signer(board_inst, &board);
-    let can_presidio = presidio_signer_t.is_some();
-    let is_owner = presidio_signer_t.as_ref().is_some_and(|(_, _, owner)| *owner);
+    let presidio_role_t = resolve_presidio_role(board_inst, &board);
+    let can_presidio = presidio_role_t.is_some();
+    let is_owner = presidio_role_t == Some(true);
+    let is_thread_removed = board.presidio.removed_threads.contains(&tid);
     let is_pinned = board.config.pinned_threads.contains(&tid);
     let has_rules = !board.config.rules.trim().is_empty();
     let allow_tripcodes = board.config.effective_allow_tripcodes();
@@ -5868,6 +5910,28 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 }
                                 p { class: "text-text line-clamp-3 whitespace-pre-wrap break-words",
                                     "{preview_post.body}"
+                                }
+                            }
+                        }
+                    }
+
+                    if is_thread_removed {
+                        {
+                            let back_board_removed = cur_board_id.clone();
+                            rsx! {
+                                div { class: "rounded-xl border border-red-500/30 bg-red-500/10 p-6 text-center space-y-3",
+                                    p { class: "text-sm font-medium text-red-400",
+                                        {t("This thread was removed by board moderation.")}
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
+                                        onclick: move |_| {
+                                            navigator().push(Route::ImageboardBoard { board_id: back_board_removed.clone() });
+                                        },
+                                        Ld { icon: LdArrowLeft, size: 13 }
+                                        span { {t("Back to board")} }
+                                    }
                                 }
                             }
                         }
@@ -6082,22 +6146,75 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                     }
                                                 }
                                                 if can_presidio {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "inline-flex items-center gap-1 text-[11px] text-red-400 hover:underline",
-                                                        onclick: move |_| {
-                                                            let rm_t = if is_op_post { vec![tid] } else { Vec::new() };
-                                                            let rm_p = if is_op_post { Vec::new() } else { vec![(tid, pid)] };
-                                                            let rm_m = media_for_mod.clone().into_iter().collect();
-                                                            spawn(async move {
-                                                                match presidio_advance_and_cleanup(board_inst, rm_t, rm_p, rm_m).await {
-                                                                    Ok(_) => crate::components::app::toasts::show(t("Post removed & media retired.")),
-                                                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                                    {
+                                                        let is_removing_this = *removing_post.read() == Some(pid);
+                                                        let is_confirming_this = *confirm_remove_post.read() == Some(pid);
+                                                        let board_id_after_op_rm = cur_board_id.clone();
+                                                        if is_removing_this {
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    disabled: true,
+                                                                    class: "inline-flex items-center gap-1 text-[11px] text-red-400/70 cursor-wait",
+                                                                    Ld { icon: LdTrash2, size: 11 }
+                                                                    span { {t("Removing…")} }
                                                                 }
-                                                            });
-                                                        },
-                                                        Ld { icon: LdTrash2, size: 11 }
-                                                        span { {t("Remove")} }
+                                                            }
+                                                        } else if is_confirming_this {
+                                                            rsx! {
+                                                                div { class: "inline-flex items-center gap-1.5",
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold transition-colors",
+                                                                        aria_label: t("Confirm removal"),
+                                                                        title: t("Confirm removal"),
+                                                                        onclick: move |_| {
+                                                                            let rm_t = if is_op_post { vec![tid] } else { Vec::new() };
+                                                                            let rm_p = if is_op_post { Vec::new() } else { vec![(tid, pid)] };
+                                                                            let rm_m = media_for_mod.clone().into_iter().collect();
+                                                                            let nav_board = board_id_after_op_rm.clone();
+                                                                            confirm_remove_post.set(None);
+                                                                            removing_post.set(Some(pid));
+                                                                            spawn(async move {
+                                                                                match presidio_advance_and_cleanup(board_inst, rm_t, rm_p, rm_m).await {
+                                                                                    Ok(_) => {
+                                                                                        if is_op_post {
+                                                                                            crate::components::app::toasts::show(t("Thread removed."));
+                                                                                            navigator().push(Route::ImageboardBoard { board_id: nav_board });
+                                                                                        } else {
+                                                                                            crate::components::app::toasts::show(t("Post removed & media retired."));
+                                                                                        }
+                                                                                    }
+                                                                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                                                                }
+                                                                                removing_post.set(None);
+                                                                            });
+                                                                        },
+                                                                        {t("Confirm removal")}
+                                                                    }
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "px-1.5 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors",
+                                                                        aria_label: t("Cancel"),
+                                                                        title: t("Cancel"),
+                                                                        onclick: move |_| confirm_remove_post.set(None),
+                                                                        {t("Cancel")}
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "inline-flex items-center gap-1 text-[11px] text-red-400 hover:underline",
+                                                                    aria_label: t("Remove"),
+                                                                    title: t("Remove"),
+                                                                    onclick: move |_| confirm_remove_post.set(Some(pid)),
+                                                                    Ld { icon: LdTrash2, size: 11 }
+                                                                    span { {t("Remove")} }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -6134,6 +6251,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                     }
 
                     // Anonymous Quick Reply Box
+                    if !is_thread_removed {
                     div {
                         id: "ib-thread-reply-box",
                         class: "rounded-xl border border-border bg-panel p-4 space-y-2.5 text-xs",
@@ -6252,6 +6370,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                             }
                         }
                         IbStagedMediaPreview { media: pending_media }
+                    }
                     }
                 }
                 AppFooter {}

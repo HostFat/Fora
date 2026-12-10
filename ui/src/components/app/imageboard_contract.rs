@@ -683,6 +683,24 @@ static PENDING_IB_GETS: LazyLock<
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 static PENDING_IB_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Cache derived `KeySetId` per 32-byte signing seed so UI renders checking Owner /
+/// Safety Mod permissions do not re-run ML-DSA-65 key derivation on every frame.
+static KEY_SET_ID_CACHE: LazyLock<Mutex<HashMap<[u8; 32], [u8; 32]>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_key_set_id_for_seed(seed: [u8; 32]) -> Option<[u8; 32]> {
+    if let Ok(map) = KEY_SET_ID_CACHE.lock() {
+        if let Some(&id) = map.get(&seed) {
+            return Some(id);
+        }
+    }
+    let sk = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT).ok()?;
+    let id = identity_key_set_id(&sk.verifying_keys());
+    if let Ok(mut map) = KEY_SET_ID_CACHE.lock() {
+        map.insert(seed, id);
+    }
+    Some(id)
+}
 
 fn load_ib_prefs() -> LocalIbPrefs {
     #[cfg(target_arch = "wasm32")]
@@ -889,7 +907,7 @@ pub async fn repair_ib_media_from_file(
     repair_media_v2_from_bytes(media_ref, rec.owner_founding, rec.owner_current, &sk, bytes).await
 }
 
-/// Wake any pending imageboard GET waiters immediately on Freenet `ClientError`.
+/// Wake any pending imageboard GET/PUT/UPDATE waiters immediately on Freenet `ClientError`.
 pub fn fail_pending_by_error(err_str: &str) -> bool {
     let mut matched = false;
     if let Ok(mut map) = PENDING_IB_GETS.lock() {
@@ -904,6 +922,18 @@ pub fn fail_pending_by_error(err_str: &str) -> bool {
                 for tx in waiters {
                     let _ = tx.send(Err(format!("Freenet error: {err_str}")));
                 }
+            }
+        }
+    }
+    if let Ok(mut map) = PENDING_IB_PUTS.lock() {
+        let keys: Vec<[u8; 32]> = map
+            .keys()
+            .copied()
+            .filter(|k| err_str.contains(&bs58::encode(k).into_string()))
+            .collect();
+        for k in keys {
+            if map.remove(&k).is_some() {
+                matched = true;
             }
         }
     }
@@ -1250,6 +1280,9 @@ pub fn assemble_thread_posts(
     thread_state: Option<&IbThreadStateV1>,
     tid: [u8; 32],
 ) -> (Vec<(u64, IbPostV1)>, Vec<IbPostV1>) {
+    if board.presidio.removed_threads.contains(&tid) {
+        return (Vec::new(), Vec::new());
+    }
     let mut ordered_posts: Vec<(u64, IbPostV1)> = Vec::new();
     let op_opt = thread_state
         .and_then(|ts| ts.op.clone())
@@ -2886,7 +2919,8 @@ pub async fn update_ib_board_settings(
                 thread_id: tid,
             };
             let t_inst = ib_instance_bytes(&t_params);
-            if let Some(mut ts) = IB_THREADS.peek().get(&t_inst).cloned() {
+            let existing_thread = IB_THREADS.peek().get(&t_inst).cloned();
+            if let Some(mut ts) = existing_thread {
                 let next_ver = ts
                     .pow_policy
                     .as_ref()
@@ -2982,6 +3016,42 @@ pub async fn toggle_pin_ib_thread(
     Ok(now_pinned)
 }
 
+/// Lightweight cached role check for UI rendering (avoids running ML-DSA-65
+/// key derivation on every frame). Returns `Some(true)` for Owner, `Some(false)`
+/// for delegated Safety Mod, or `None` if this device cannot moderate the board.
+pub fn resolve_presidio_role(
+    board_instance: [u8; 32],
+    board: &IbBoardStateV1,
+) -> Option<bool> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let (owner_candidate, mod_seed) = {
+        let prefs = IB_PREFS.peek();
+        let owner = prefs
+            .known_boards
+            .get(&board_b58)
+            .and_then(|rec| rec.owner_seed.map(|seed| (seed, rec.owner_founding)));
+        (owner, prefs.device_mod_seed)
+    };
+    if let Some((seed, owner_founding)) = owner_candidate {
+        if cached_key_set_id_for_seed(seed) == Some(owner_founding) {
+            return Some(true);
+        }
+    }
+    if let Some(mod_seed) = mod_seed {
+        if let Some(mod_id) = cached_key_set_id_for_seed(mod_seed) {
+            if board
+                .config
+                .safety_mods
+                .iter()
+                .any(|d| d.payload.mod_id == mod_id)
+            {
+                return Some(false);
+            }
+        }
+    }
+    None
+}
+
 /// Resolve whether this device can act as Owner or delegated Safety Mod for `board_instance`.
 pub fn resolve_presidio_signer(
     board_instance: [u8; 32],
@@ -3039,28 +3109,15 @@ pub async fn presidio_advance_and_cleanup(
     let (signer_sk, delegation, is_owner) = resolve_presidio_signer(board_instance, &board)
         .ok_or_else(|| "Only the board Owner or a delegated Safety Mod can perform this action.".to_string())?;
 
-    // 1. Physical Media v2 retirement on Freenet (Owner direct OR 1-of-N Safety Mod delegated)
-    for mref in &retire_media {
-        let can_physically_retire = is_owner
-            || delegation
-                .as_ref()
-                .is_some_and(|d| d.payload.quorum_required == 1);
-        if can_physically_retire {
-            let _ = retire_media_v2_physical(
-                mref,
-                rec.owner_founding,
-                &signer_sk,
-                delegation.clone(),
-            )
-            .await;
-        }
-    }
-
-    // 2. Update thread contracts for removed posts
+    // 1. Update local Thread states for removed posts & drop removed threads locally first.
+    //    NOTE: Always drop the `IB_THREADS.peek()` guard before `IB_THREADS.with_mut(...)`
+    //    or `.await` — holding it in `if let ... = IB_THREADS.peek()...` causes a RefCell
+    //    BorrowMutError panic (`RuntimeError: unreachable` in WASM).
     let mut by_thread: BTreeMap<[u8; 32], Vec<[u8; 32]>> = BTreeMap::new();
     for (tid, pid) in &remove_posts {
         by_thread.entry(*tid).or_default().push(*pid);
     }
+    let mut thread_updates_to_push: Vec<(ImageboardParamsV1, IbThreadStateV1)> = Vec::new();
     for (tid, pids) in by_thread {
         let t_params = ImageboardParamsV1::Thread {
             protocol_version: PROTOCOL_VERSION,
@@ -3069,7 +3126,8 @@ pub async fn presidio_advance_and_cleanup(
             thread_id: tid,
         };
         let t_inst = ib_instance_bytes(&t_params);
-        if let Some(mut ts) = IB_THREADS.peek().get(&t_inst).cloned() {
+        let existing_thread = IB_THREADS.peek().get(&t_inst).cloned();
+        if let Some(mut ts) = existing_thread {
             let mut removed = ts
                 .moderation
                 .as_ref()
@@ -3099,11 +3157,30 @@ pub async fn presidio_advance_and_cleanup(
             IB_THREADS.with_mut(|m| {
                 m.insert(t_inst, ts.clone());
             });
-            let _ = update_ib_contract(&t_params, &ImageboardStateV1::Thread(ts)).await;
+            thread_updates_to_push.push((t_params, ts));
         }
     }
+    if !remove_threads.is_empty() {
+        let removed_t_insts: Vec<[u8; 32]> = remove_threads
+            .iter()
+            .map(|tid| {
+                ib_instance_bytes(&ImageboardParamsV1::Thread {
+                    protocol_version: PROTOCOL_VERSION,
+                    board_instance,
+                    owner_founding: rec.owner_founding,
+                    thread_id: *tid,
+                })
+            })
+            .collect();
+        IB_THREADS.with_mut(|m| {
+            for t_inst in removed_t_insts {
+                m.remove(&t_inst);
+            }
+        });
+    }
 
-    // 3. Advance presidio epoch + tombstones + blocked hashes on Board contract
+    // 2. Advance presidio epoch + tombstones + blocked hashes on Board state immediately
+    //    so the removed post/thread disappears from UI right away without blocking on media chunks.
     let mut removed_threads = board.presidio.removed_threads.clone();
     for tid in remove_threads {
         removed_threads.insert(tid);
@@ -3113,7 +3190,7 @@ pub async fn presidio_advance_and_cleanup(
         removed_posts.insert(pid);
     }
     let mut blocked_hashes = board.presidio.blocked_media_hashes.clone();
-    for mref in retire_media {
+    for mref in &retire_media {
         blocked_hashes.insert(mref.sha256);
     }
     let next_epoch = board.presidio.epoch.saturating_add(1);
@@ -3132,6 +3209,11 @@ pub async fn presidio_advance_and_cleanup(
     IB_BOARDS.with_mut(|m| {
         m.insert(board_instance, board.clone());
     });
+
+    // 3. Push signed Thread & Board state updates to Freenet
+    for (t_params, ts) in thread_updates_to_push {
+        let _ = update_ib_contract(&t_params, &ImageboardStateV1::Thread(ts)).await;
+    }
     let board_params = ImageboardParamsV1::Board {
         protocol_version: PROTOCOL_VERSION,
         owner_founding: rec.owner_founding,
@@ -3140,27 +3222,51 @@ pub async fn presidio_advance_and_cleanup(
     };
     let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
 
-    // 4. Refresh Beta Directory summary if Owner
-    if is_owner {
-        if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
-            board_instance,
-            rec.owner_founding,
-            rec.salt,
-            rec.fork_of,
-            &board,
-            now_ms(),
-            signer_sk.verifying_keys(),
-            &signer_sk,
-        ) {
-            let mut dir = IB_DIRECTORY.peek().clone();
-            dir.entries.insert(board_instance, entry);
-            *IB_DIRECTORY.write() = dir.clone();
-            let _ = update_ib_contract(
-                &beta_directory_params(),
-                &ImageboardStateV1::BetaDirectory(dir),
-            )
-            .await;
-        }
+    // 4. Run physical Media v2 retirement and (if listed) Beta Directory refresh in background
+    //    so slow media chunk updates or directory PoW mining never freeze or stall moderation.
+    let can_physically_retire = is_owner
+        || delegation
+            .as_ref()
+            .is_some_and(|d| d.payload.quorum_required == 1);
+    let bg_retire = if can_physically_retire {
+        retire_media
+    } else {
+        Vec::new()
+    };
+    let is_listed_in_dir = is_owner && IB_DIRECTORY.peek().entries.contains_key(&board_instance);
+    if !bg_retire.is_empty() || is_listed_in_dir {
+        crate::util::safe_spawn_local(async move {
+            for mref in &bg_retire {
+                let _ = retire_media_v2_physical(
+                    mref,
+                    rec.owner_founding,
+                    &signer_sk,
+                    delegation.clone(),
+                )
+                .await;
+            }
+            if is_listed_in_dir {
+                if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
+                    board_instance,
+                    rec.owner_founding,
+                    rec.salt,
+                    rec.fork_of,
+                    &board,
+                    now_ms(),
+                    signer_sk.verifying_keys(),
+                    &signer_sk,
+                ) {
+                    let mut dir = IB_DIRECTORY.peek().clone();
+                    dir.entries.insert(board_instance, entry);
+                    *IB_DIRECTORY.write() = dir.clone();
+                    let _ = update_ib_contract(
+                        &beta_directory_params(),
+                        &ImageboardStateV1::BetaDirectory(dir),
+                    )
+                    .await;
+                }
+            }
+        });
     }
 
     Ok(next_epoch)
@@ -3516,6 +3622,13 @@ mod tests {
         assert!(is_ib_report_active(&board, &rep_op, &dismissed));
         dismissed.insert(bs58::encode(rep_op.report_id).into_string());
         assert!(!is_ib_report_active(&board, &rep_op, &dismissed), "dismissed report is hidden");
+
+        // OP / thread removal on Board hides the entire thread (even if stale Thread state is cached)
+        board.presidio.removed_threads.insert(tid);
+        let (ordered_after_op_rm, missing_after_op_rm) =
+            assemble_thread_posts(&board, Some(&local_thread), tid);
+        assert!(ordered_after_op_rm.is_empty(), "removed thread must return zero posts");
+        assert!(missing_after_op_rm.is_empty());
     }
 
     #[test]
