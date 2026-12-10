@@ -40,6 +40,116 @@ use fora_core::board_state::member::MemberId;
 use fora_core::crypto::KeySetId;
 use web_sys::window;
 
+/// Resolve the centered header label for an Imageboards route (`/ib` or `/ib/<id>`).
+pub(crate) fn active_ib_header_title(active_hash: &str) -> String {
+    let board_b58 = active_hash
+        .strip_prefix("/ib/")
+        .and_then(|rest| rest.split('/').next())
+        .filter(|s| !s.is_empty());
+    if let Some(bid) = board_b58 {
+        let parsed_id: Option<[u8; 32]> = bs58::decode(bid)
+            .into_vec()
+            .ok()
+            .and_then(|v| v.try_into().ok());
+        let alias = crate::components::app::imageboard_contract::IB_PREFS
+            .read()
+            .aliases
+            .get(bid)
+            .cloned();
+        let slug_title = parsed_id.and_then(|id| {
+            if let Some(st) = crate::components::app::imageboard_contract::IB_BOARDS
+                .read()
+                .get(&id)
+            {
+                return Some((st.config.slug.clone(), st.config.title.clone()));
+            }
+            crate::components::app::imageboard_contract::IB_DIRECTORY
+                .read()
+                .entries
+                .get(&id)
+                .map(|e| (e.slug.clone(), e.title.clone()))
+        });
+        match (slug_title, alias) {
+            (Some((slug, _title)), Some(al)) if !al.trim().is_empty() => {
+                format!("/{slug}/ · {}", al.trim())
+            }
+            (Some((slug, title)), _) => format!("/{slug}/ · {title}"),
+            (None, Some(al)) if !al.trim().is_empty() => al.trim().to_string(),
+            _ => t("Imageboards"),
+        }
+    } else {
+        t("Imageboards")
+    }
+}
+
+/// Side-by-side `Forums | Imageboards (Beta)` navigation buttons rendered on the
+/// left of the top bar (icon-only on mobile, icon + label on desktop).
+#[component]
+pub(crate) fn ForumsImageboardsToggle(on_explore: bool, on_imageboards: bool) -> Element {
+    rsx! {
+        div {
+            class: "inline-flex items-center p-0.5 rounded-xl bg-surface border border-border gap-0.5 flex-shrink-0 justify-self-start",
+            role: "tablist",
+            button {
+                r#type: "button",
+                role: "tab",
+                aria_selected: if on_explore { "true" } else { "false" },
+                title: t("Forums"),
+                aria_label: t("Forums"),
+                class: if on_explore {
+                    "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
+                } else {
+                    "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors"
+                },
+                onclick: move |_| {
+                    crate::components::device_drawer::close();
+                    if let Some(win) = window() {
+                        let _ = win.location().set_hash("/explore");
+                    }
+                },
+                img {
+                    src: crate::util::site_asset_url("fora_logo.svg"),
+                    class: "w-4 h-4 flex-shrink-0",
+                    alt: "",
+                }
+                span { class: "hidden sm:inline", {t("Forums")} }
+            }
+            button {
+                r#type: "button",
+                role: "tab",
+                aria_selected: if on_imageboards { "true" } else { "false" },
+                title: t("Imageboards (Beta)"),
+                aria_label: t("Imageboards (Beta)"),
+                class: if on_imageboards {
+                    "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
+                } else {
+                    "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors"
+                },
+                onclick: move |_| {
+                    crate::components::device_drawer::close();
+                    if let Some(win) = window() {
+                        let _ = win.location().set_hash("/ib");
+                    }
+                },
+                Ld {
+                    icon: LdImage,
+                    size: 15,
+                    class: if on_imageboards { "flex-shrink-0" } else { "text-accent flex-shrink-0" },
+                }
+                span { class: "hidden sm:inline", {t("Imageboards")} }
+                span {
+                    class: if on_imageboards {
+                        "hidden md:inline px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-semibold leading-none"
+                    } else {
+                        "hidden md:inline px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none"
+                    },
+                    {t("Beta")}
+                }
+            }
+        }
+    }
+}
+
 /// Collect the user's favorite Imageboards (board_id_b58, compact display label)
 /// for quick 1-click chips inside the top switcher dropdown and desktop sidebar.
 pub(super) fn collect_favorite_imageboards() -> Vec<(String, String)> {
@@ -782,44 +892,7 @@ pub fn BoardList() -> Element {
     let on_imageboards = active_hash == "/ib" || active_hash.starts_with("/ib/");
     let on_forum_view = !on_explore && !on_imageboards && current_entry.is_some();
     let active_ib_header = if on_imageboards {
-        let board_b58 = active_hash
-            .strip_prefix("/ib/")
-            .and_then(|rest| rest.split('/').next())
-            .filter(|s| !s.is_empty());
-        if let Some(bid) = board_b58 {
-            let parsed_id: Option<[u8; 32]> = bs58::decode(bid)
-                .into_vec()
-                .ok()
-                .and_then(|v| v.try_into().ok());
-            let alias = crate::components::app::imageboard_contract::IB_PREFS
-                .read()
-                .aliases
-                .get(bid)
-                .cloned();
-            let slug_title = parsed_id.and_then(|id| {
-                if let Some(st) = crate::components::app::imageboard_contract::IB_BOARDS
-                    .read()
-                    .get(&id)
-                {
-                    return Some((st.config.slug.clone(), st.config.title.clone()));
-                }
-                crate::components::app::imageboard_contract::IB_DIRECTORY
-                    .read()
-                    .entries
-                    .get(&id)
-                    .map(|e| (e.slug.clone(), e.title.clone()))
-            });
-            match (slug_title, alias) {
-                (Some((slug, _title)), Some(al)) if !al.trim().is_empty() => {
-                    format!("/{slug}/ · {}", al.trim())
-                }
-                (Some((slug, title)), _) => format!("/{slug}/ · {title}"),
-                (None, Some(al)) if !al.trim().is_empty() => al.trim().to_string(),
-                _ => t("Imageboards"),
-            }
-        } else {
-            t("Imageboards")
-        }
+        active_ib_header_title(&active_hash)
     } else {
         String::new()
     };
@@ -881,7 +954,7 @@ pub fn BoardList() -> Element {
             //   - Inside forum: [avatar + nick] | [centered forum switcher] | [sync + 6 icon-only nav tabs]
             //   - Home / Explore: [spacer]      | [centered switcher (+ i)] | [This device]
             div { class: "w-full px-2 sm:px-4 lg:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
-                // Left desktop slot: user avatar + nickname (inside a forum) or empty spacer (Home/Explore)
+                // Left slot: user avatar + nickname (inside a forum on desktop) or Forums | Imageboards buttons (Explore/Imageboards)
                 if on_forum_view {
                     if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
                         button {
@@ -916,7 +989,7 @@ pub fn BoardList() -> Element {
                         div { class: "hidden md:block" }
                     }
                 } else {
-                    div { class: "hidden md:block" }
+                    ForumsImageboardsToggle { on_explore, on_imageboards }
                 }
 
                 // Center slot: forum / Explore switcher (+ Explore info button when on /explore)
@@ -955,11 +1028,6 @@ pub fn BoardList() -> Element {
                                 menu_board.set(None);
                             }
                         },
-                        img {
-                            src: crate::util::site_asset_url("fora_logo.svg"),
-                            class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
-                            alt: "",
-                        }
                         if on_forum_view {
                             if let Some(ref cur) = current_entry {
                                 BoardMonogram {

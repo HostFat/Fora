@@ -2,9 +2,10 @@
 
 use crate::board_data::SendMessageError;
 use crate::components::app::{
-    BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT, COMPOSE_REQUEST, CURRENT_BOARD,
-    CURRENT_HASH, QUOTE_COLLECTION,
+    directory_contract::DIRECTORY_STATE, BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT,
+    COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, EXPLORE_INFO_MODAL, QUOTE_COLLECTION,
 };
+use crate::components::board_list::{active_ib_header_title, ForumsImageboardsToggle};
 use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
 use crate::components::icons::Ld;
@@ -12,7 +13,7 @@ use crate::i18n::{t, tf};
 use crate::util::avatar::member_avatar_url;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdMessagesSquare, LdQuote,
+    LdBell, LdCrown, LdHome, LdInfo, LdKeyRound, LdMessageSquare, LdMessagesSquare, LdQuote,
     LdSearch, LdSlidersHorizontal, LdUsers,
 };
 use fora_core::board_state::member::MemberId;
@@ -98,16 +99,20 @@ pub fn TopBar() -> Element {
     });
 
     let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
-    let on_explore = active_hash.starts_with("/explore");
+    let on_explore =
+        active_hash.is_empty() || active_hash == "/" || active_hash.starts_with("/explore");
+    let on_imageboards = active_hash == "/ib" || active_hash.starts_with("/ib/");
     let sidebar_mode_on_desktop =
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
-    // Outside a forum (Home or /explore):
-    // - In standard TopBar layout, `BoardList` already places "This device" in
-    //   the top-right of the main header bar, so hide this secondary bar.
-    // - In desktop Sidebar layout (`BoardList` is hidden on desktop), keep this
-    //   compact bar so "This device" remains reachable.
-    let current_board_opt = if on_explore {
+    // Outside a forum (Home, /explore, or /ib*):
+    // - In standard TopBar layout, `BoardList` already renders the full header
+    //   (Forums | Imageboards on left, switcher in center, "This device" on right),
+    //   so hide this secondary bar (and never leak spectator/forum controls onto
+    //   Explore or Imageboards).
+    // - In desktop Sidebar layout (`BoardList` is hidden on desktop), render one
+    //   unified header bar: [Forums | Imageboards] | [Title] | [This device ›].
+    let current_board_opt = if on_explore || on_imageboards {
         None
     } else {
         current_board_data.read().clone()
@@ -116,64 +121,59 @@ pub fn TopBar() -> Element {
         if !sidebar_mode_on_desktop {
             return rsx! {};
         }
+        let ib_title = if on_imageboards {
+            active_ib_header_title(&active_hash)
+        } else {
+            String::new()
+        };
+        let is_ib_dir = active_hash == "/ib";
+        let total_listed = if on_explore {
+            DIRECTORY_STATE.read().entries.len()
+        } else {
+            0
+        };
         return rsx! {
-            div { class: "hidden md:block border-b border-border bg-bg/80",
-                div { class: "w-full px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 py-1.5",
+            div { class: "hidden md:block border-b border-border bg-panel",
+                div { class: "w-full px-3 sm:px-5 lg:px-6 grid grid-cols-[1fr_auto_1fr] items-center gap-2 py-1.5 min-w-0",
+                    ForumsImageboardsToggle { on_explore, on_imageboards }
+                    div { class: "flex items-center justify-center gap-2 min-w-0 justify-self-center",
+                        if on_explore {
+                            span { class: "text-base lg:text-lg font-semibold text-text truncate",
+                                {t("Explore Public Forums")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
+                                title: t("How Explore works"),
+                                aria_label: t("How Explore works"),
+                                onclick: move |_| *EXPLORE_INFO_MODAL.write() = true,
+                                Ld { icon: LdInfo, size: 16, class: "text-accent" }
+                            }
+                            if total_listed > 0 {
+                                span { class: "inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
+                                    "{total_listed}"
+                                }
+                            }
+                        } else if on_imageboards {
+                            span { class: "text-base lg:text-lg font-semibold text-text truncate",
+                                "{ib_title}"
+                            }
+                            if is_ib_dir {
+                                span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold flex-shrink-0",
+                                    {t("Beta")}
+                                }
+                            }
+                        }
+                    }
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
+                        class: "justify-self-end inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                         title: t("Identities and backup"),
                         aria_label: t("Open identities"),
                         onclick: move |_| open_device(DeviceTab::Identities),
                         Ld { icon: LdKeyRound, size: 15, class: "text-accent" }
                         span { {t("This device")} }
                         span { class: "text-text-muted text-sm", "›" }
-                    }
-                    div { class: "flex items-center gap-1.5",
-                        if on_explore {
-                            button {
-                                r#type: "button",
-                                class: "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors",
-                                title: t("Home"),
-                                aria_label: t("Home"),
-                                onclick: move |ev: MouseEvent| {
-                                    ev.prevent_default();
-                                    if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash("/");
-                                    }
-                                },
-                                Ld { icon: LdHome, size: 15, class: "text-accent" }
-                                span { class: "hidden lg:inline", {t("Home")} }
-                            }
-                        } else {
-                            button {
-                                r#type: "button",
-                                class: "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors",
-                                title: t("Explore Public Forums"),
-                                aria_label: t("Explore Public Forums"),
-                                onclick: move |ev: MouseEvent| {
-                                    ev.prevent_default();
-                                    if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash("/explore");
-                                    }
-                                },
-                                Ld { icon: LdGlobe, size: 15, class: "text-accent" }
-                                span { class: "hidden lg:inline", {t("Explore")} }
-                            }
-                            button {
-                                r#type: "button",
-                                title: t("Unified Feed"),
-                                aria_label: t("Feed"),
-                                class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
-                                onclick: move |_| {
-                                    if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash("/feed");
-                                    }
-                                },
-                                Ld { icon: dioxus_free_icons::icons::ld_icons::LdRss, size: 15, class: "text-accent" }
-                                span { class: "hidden lg:inline", {t("Feed")} }
-                            }
-                        }
                     }
                 }
             }

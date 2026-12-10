@@ -36,8 +36,8 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowLeft, LdDownload, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdGlobe, LdImage, LdInfo,
-    LdLink, LdMessageSquare, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdStar, LdTrash2, LdX,
+    LdArrowLeft, LdDownload, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdImage, LdInfo, LdLink,
+    LdMessageSquare, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdStar, LdTrash2, LdX,
 };
 use fora_imageboard_core::{
     derive_tripcode, per_thread_author_tag, AnonymityMode, BoardConfigV1, IbPostV1,
@@ -863,73 +863,7 @@ pub fn ImageboardsBetaView() -> Element {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 space-y-4 flex-1",
-                    // Twin homepage tabs: Forums | Imageboards (Beta) + action buttons
-                    div { class: "flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border",
-                        div {
-                            class: "inline-flex items-center p-1 rounded-xl bg-surface border border-border gap-1",
-                            role: "tablist",
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                aria_selected: "false",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors",
-                                onclick: move |_| {
-                                    navigator().push(Route::Explore);
-                                },
-                                Ld { icon: LdGlobe, size: 14, class: "text-accent" }
-                                span { {t("Forums")} }
-                            }
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                aria_selected: "true",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors",
-                                Ld { icon: LdImage, size: 14 }
-                                span { {t("Imageboards")} }
-                                span { class: "px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-semibold leading-none",
-                                    {t("Beta")}
-                                }
-                            }
-                        }
-                        div { class: "flex items-center gap-2 flex-wrap",
-                            button {
-                                r#type: "button",
-                                class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
-                                title: t("Copy your persistent Safety Mod ID so a board owner can appoint you"),
-                                onclick: move |_| {
-                                    match ensure_device_mod_identity() {
-                                        Ok((_, id_b58)) => {
-                                            crate::util::copy_to_clipboard(&id_b58);
-                                            crate::components::app::toasts::show(t("Your Safety Mod ID has been copied."));
-                                        }
-                                        Err(e) => crate::components::app::toasts::show_error(e),
-                                    }
-                                },
-                                Ld { icon: LdShieldCheck, size: 13, class: "text-accent" }
-                                span { class: "hidden sm:inline", {t("My Safety Mod ID")} }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
-                                onclick: move |_| {
-                                    spawn(async {
-                                        fetch_beta_directory().await;
-                                    });
-                                },
-                                Ld { icon: LdRefreshCw, size: 13, class: "text-accent" }
-                                span { class: "hidden sm:inline", {t("Refresh")} }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "h-8 inline-flex items-center gap-1 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
-                                onclick: move |_| show_create.set(true),
-                                Ld { icon: LdPlus, size: 14 }
-                                span { {t("New Imageboard")} }
-                            }
-                        }
-                    }
-
-                    // Search + Open by ID + NSFW opt-in
+                    // Search + Open by ID + Show NSFW + My Safety Mod ID + New Imageboard
                     div { class: "flex flex-wrap items-center gap-2",
                         input {
                             r#type: "text",
@@ -938,26 +872,49 @@ pub fn ImageboardsBetaView() -> Element {
                             value: "{search_q}",
                             oninput: move |e| search_q.set(e.value()),
                         }
-                        div { class: "flex items-center gap-1.5",
-                            input {
-                                r#type: "text",
-                                class: "w-44 sm:w-56 h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                placeholder: t("Open by Board ID…"),
-                                value: "{open_id_input}",
-                                oninput: move |e| open_id_input.set(e.value()),
-                            }
-                            button {
-                                r#type: "button",
-                                class: "h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text",
-                                onclick: move |_| {
-                                    let raw = open_id_input.peek().trim().to_string();
-                                    if parse_32_b58(&raw).is_some() {
-                                        navigator().push(Route::ImageboardBoard { board_id: raw });
-                                    } else {
-                                        crate::components::app::toasts::show_error(t("Invalid base58 board ID."));
+                        {
+                            let open_id_empty = open_id_input.read().trim().is_empty();
+                            rsx! {
+                                div { class: "flex items-center gap-1.5",
+                                    input {
+                                        r#type: "text",
+                                        class: "w-44 sm:w-56 h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                        placeholder: t("Open by Board ID…"),
+                                        value: "{open_id_input}",
+                                        oninput: move |e| open_id_input.set(e.value()),
+                                        onkeydown: move |evt: KeyboardEvent| {
+                                            if evt.key() == Key::Enter {
+                                                let raw = open_id_input.peek().trim().to_string();
+                                                if raw.is_empty() {
+                                                    return;
+                                                }
+                                                evt.prevent_default();
+                                                if parse_32_b58(&raw).is_some() {
+                                                    navigator().push(Route::ImageboardBoard { board_id: raw });
+                                                } else {
+                                                    crate::components::app::toasts::show_error(t("Invalid base58 board ID."));
+                                                }
+                                            }
+                                        },
                                     }
-                                },
-                                {t("Open")}
+                                    button {
+                                        r#type: "button",
+                                        disabled: open_id_empty,
+                                        class: "h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-surface transition-colors",
+                                        onclick: move |_| {
+                                            let raw = open_id_input.peek().trim().to_string();
+                                            if raw.is_empty() {
+                                                return;
+                                            }
+                                            if parse_32_b58(&raw).is_some() {
+                                                navigator().push(Route::ImageboardBoard { board_id: raw });
+                                            } else {
+                                                crate::components::app::toasts::show_error(t("Invalid base58 board ID."));
+                                            }
+                                        },
+                                        {t("Open")}
+                                    }
+                                }
                             }
                         }
                         label { class: "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-surface border border-border text-xs text-text cursor-pointer select-none",
@@ -968,6 +925,33 @@ pub fn ImageboardsBetaView() -> Element {
                                 onchange: move |e| show_nsfw.set(e.checked()),
                             }
                             span { {t("Show NSFW")} }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "h-9 inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                            title: t("Copy your persistent Safety Mod ID so a board owner can appoint you"),
+                            aria_label: t("My Safety Mod ID"),
+                            onclick: move |_| {
+                                match ensure_device_mod_identity() {
+                                    Ok((_, id_b58)) => {
+                                        crate::util::copy_to_clipboard(&id_b58);
+                                        crate::components::app::toasts::show(t("Your Safety Mod ID has been copied."));
+                                    }
+                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                }
+                            },
+                            Ld { icon: LdShieldCheck, size: 14, class: "text-accent flex-shrink-0" }
+                            span { class: "hidden sm:inline", {t("My Safety Mod ID")} }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "h-9 inline-flex items-center gap-1 px-2.5 sm:px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors",
+                            title: t("New Imageboard"),
+                            aria_label: t("New Imageboard"),
+                            onclick: move |_| show_create.set(true),
+                            Ld { icon: LdPlus, size: 14 }
+                            Ld { icon: LdImage, size: 14, class: "sm:hidden" }
+                            span { class: "hidden sm:inline", {t("New Imageboard")} }
                         }
                         if hidden_local_count > 0 {
                             button {
@@ -1102,14 +1086,25 @@ pub fn ImageboardsBetaView() -> Element {
                                                                 "{al}"
                                                             }
                                                         }
-                                                        span {
-                                                            class: if is_homonym {
-                                                                "font-mono text-[11px] px-1.5 py-0.5 rounded bg-accent/15 border border-accent/40 text-accent"
-                                                            } else {
-                                                                "font-mono text-[11px] px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted"
-                                                            },
-                                                            title: "{b58}",
-                                                            "{sid}"
+                                                        {
+                                                            let copy_bid = b58.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: if is_homonym {
+                                                                        "font-mono text-[11px] px-1.5 py-0.5 rounded bg-accent/15 hover:bg-accent/25 border border-accent/40 text-accent transition-colors cursor-pointer"
+                                                                    } else {
+                                                                        "font-mono text-[11px] px-1.5 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors cursor-pointer"
+                                                                    },
+                                                                    title: t("Copy board ID"),
+                                                                    aria_label: t("Copy board ID"),
+                                                                    onclick: move |_| {
+                                                                        crate::util::copy_to_clipboard(&copy_bid);
+                                                                        crate::components::app::toasts::show(t("Board ID copied."));
+                                                                    },
+                                                                    "{sid}"
+                                                                }
+                                                            }
                                                         }
                                                         if entry.nsfw {
                                                             span { class: "px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-400 text-[10px] font-semibold",
@@ -1136,9 +1131,9 @@ pub fn ImageboardsBetaView() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         class: if is_fav {
-                                                            "p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400"
+                                                            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400"
                                                         } else {
-                                                            "p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text"
+                                                            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text"
                                                         },
                                                         title: t("Toggle favorite"),
                                                         aria_label: t("Toggle favorite"),
@@ -1147,7 +1142,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                     }
                                                     button {
                                                         r#type: "button",
-                                                        class: "px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text",
+                                                        class: "h-7 inline-flex items-center justify-center px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text",
                                                         onclick: move |_| {
                                                             if is_editing {
                                                                 editing_alias_for.set(None);
@@ -1161,9 +1156,9 @@ pub fn ImageboardsBetaView() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         class: if is_hidden_local {
-                                                            "p-1.5 rounded-lg bg-accent/15 border border-accent/40 text-accent"
+                                                            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-accent/15 border border-accent/40 text-accent"
                                                         } else {
-                                                            "p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text"
+                                                            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text"
                                                         },
                                                         title: if is_hidden_local { t("Unhide board") } else { t("Hide board locally") },
                                                         aria_label: if is_hidden_local { t("Unhide board") } else { t("Hide board locally") },
@@ -1597,6 +1592,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
 
     let board_id_for_fav = board_id.clone();
     let board_id_for_copy = board_id.clone();
+    let board_id_for_copy_id = board_id.clone();
     let board_id_for_post = board_id.clone();
     let fork_cfg = board.config.clone();
     let fork_cfg_modal = board.config.clone();
@@ -1621,7 +1617,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                             div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1",
                                 button {
                                     r#type: "button",
-                                    class: "p-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
+                                    class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
                                     title: t("Back to Imageboards"),
                                     aria_label: t("Back to Imageboards"),
                                     onclick: move |_| { navigator().push(Route::ImageboardsBeta); },
@@ -1631,13 +1627,23 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 h1 { class: "text-sm sm:text-base font-bold text-text truncate min-w-0", title: "/{board.config.slug}/ · {board.config.title}",
                                     "/{board.config.slug}/ · {board.config.title}"
                                 }
-                                span { class: "hidden sm:inline font-mono text-[11px] px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted flex-shrink-0", "{sid}" }
+                                button {
+                                    r#type: "button",
+                                    class: "hidden sm:inline-flex items-center h-7 font-mono text-[11px] px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
+                                    title: t("Copy board ID"),
+                                    aria_label: t("Copy board ID"),
+                                    onclick: move |_| {
+                                        crate::util::copy_to_clipboard(&board_id_for_copy_id);
+                                        crate::components::app::toasts::show(t("Board ID copied."));
+                                    },
+                                    "{sid}"
+                                }
                                 button {
                                     r#type: "button",
                                     class: if info_open {
-                                        "p-1 rounded-lg bg-accent/15 border border-accent/50 text-accent flex-shrink-0"
+                                        "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-accent/15 border border-accent/50 text-accent flex-shrink-0"
                                     } else {
-                                        "p-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0"
+                                        "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0"
                                     },
                                     title: t("Board details, retention & presidio info"),
                                     aria_label: t("Board details, retention & presidio info"),

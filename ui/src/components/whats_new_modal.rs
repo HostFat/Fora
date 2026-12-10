@@ -163,6 +163,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Twin 'Forums | Imageboards (Beta)' homepage tabs in Explore & Imageboards, plus an 'Imageboards (Beta)' entry with 1-click favorite board chips inside the top dropdown menu and desktop sidebar.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 920,
+        items: &[
+            "Moved the side-by-side Forums (Fora logo) & Imageboards (Beta) buttons to the left of the top bar (compact icons on mobile, removing the redundant center logo), and unified Sidebar View header with Explore/Imageboards + This device (fixing the broken sidebar logo and hiding leaked forum/spectator bars on Imageboards).",
+            "Polished Imageboards UX: uniform button heights across directory cards & board headers, click-to-copy Board ID, disabled empty Open button + Enter-to-open, compact mobile '+ Imageboard' button next to Show NSFW and My Safety Mod ID, and removed redundant Refresh buttons.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

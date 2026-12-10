@@ -200,7 +200,7 @@ pub fn BoardSidebar() -> Element {
             div { class: "px-3 py-2.5 border-b border-border flex items-center justify-between gap-2 flex-shrink-0",
                 div { class: "flex items-center gap-2 min-w-0",
                     img {
-                        src: asset!("/assets/fora_logo.svg"),
+                        src: crate::util::site_asset_url("fora_logo.svg"),
                         class: "w-6 h-6 flex-shrink-0",
                         alt: "",
                     }

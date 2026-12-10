@@ -14,9 +14,8 @@ use crate::components::app::{
     },
     freenet_api::freenet_synchronizer::SynchronizerStatus,
     hide_directory_board, parse_board_id_for_blacklist, set_directory_filter_prefs,
-    unhide_directory_board, BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT,
-    DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL,
-    SYNC_STATUS, WEB_API,
+    unhide_directory_board, BOARDS, DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS,
+    DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, SYNC_STATUS, WEB_API,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
@@ -26,8 +25,7 @@ use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdGlobe, LdImage, LdInfo, LdLink, LdRefreshCw, LdSearch,
-    LdSettings, LdSparkles, LdUsers, LdX,
+    LdClock, LdEyeOff, LdFlame, LdInfo, LdLink, LdSearch, LdSettings, LdSparkles, LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{
@@ -716,73 +714,11 @@ pub fn ExploreView() -> Element {
 
     let show_new_only = *only_new.read();
     let current_mobile_tab = *mobile_tab.read();
-    let sidebar_mode_on_desktop =
-        *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
-
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
-            // Page header (only shown in desktop Sidebar layout where the top BoardList bar is hidden)
-            if sidebar_mode_on_desktop {
-                div { class: "hidden md:block border-b border-border flex-shrink-0",
-                    div { class: "w-full px-3 sm:px-5 lg:px-6 py-3 flex items-center justify-center",
-                        div { class: "flex items-center justify-center gap-2 min-w-0",
-                            h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
-                                Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
-                                span { class: "truncate", {t("Explore Public Forums")} }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
-                                title: t("How Explore works"),
-                                aria_label: t("How Explore works"),
-                                onclick: move |_| *EXPLORE_INFO_MODAL.write() = true,
-                                Ld { icon: LdInfo, size: 16, class: "text-accent" }
-                            }
-                            if total_listed > 0 {
-                                span { class: "inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
-                                    "{total_listed}"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Main scrollable body
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 space-y-4 flex-1",
-                    // Twin homepage tabs: Forums | Imageboards (Beta)
-                    div { class: "flex items-center justify-between gap-2 flex-wrap",
-                        div {
-                            class: "inline-flex items-center p-1 rounded-xl bg-surface border border-border gap-1",
-                            role: "tablist",
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                aria_selected: "true",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors",
-                                Ld { icon: LdGlobe, size: 14 }
-                                span { {t("Forums")} }
-                            }
-                            button {
-                                r#type: "button",
-                                role: "tab",
-                                aria_selected: "false",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors",
-                                title: t("Imageboards (Beta)"),
-                                aria_label: t("Imageboards (Beta)"),
-                                onclick: move |_| {
-                                    navigator().push(crate::components::app::Route::ImageboardsBeta);
-                                },
-                                Ld { icon: LdImage, size: 14, class: "text-accent" }
-                                span { {t("Imageboards")} }
-                                span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none",
-                                    {t("Beta")}
-                                }
-                            }
-                        }
-                    }
-
                     // Search + New filter + Tag chips
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",
@@ -865,24 +801,6 @@ pub fn ExploreView() -> Element {
                                         "{hidden_count}"
                                     }
                                 }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm font-medium text-text transition-colors flex-shrink-0",
-                                title: t("Refresh directory from Freenet"),
-                                aria_label: t("Refresh"),
-                                disabled: loading,
-                                onclick: move |_| {
-                                    spawn(async {
-                                        let _ = directory_contract::load_directory(true).await;
-                                    });
-                                },
-                                Ld {
-                                    icon: LdRefreshCw,
-                                    size: 14,
-                                    class: if loading { "animate-spin text-accent" } else { "text-accent" },
-                                }
-                                span { class: "hidden sm:inline", {t("Refresh")} }
                             }
                         }
 
