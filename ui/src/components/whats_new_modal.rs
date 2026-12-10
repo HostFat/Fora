@@ -222,6 +222,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Toned down Forum colors across Light themes (L1/L2/L3), theme swatches, section accent bars, board badges, and topic status pills for calmer long-session reading.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 928,
+        items: &[
+            "Added a Calliope-style full-viewport Imageboard Lightbox with gallery navigation (←/→), click-to-zoom, Save, and Copy link — plus a device preference in This device → Display preferences (and inside the Lightbox) to choose between inline-then-lightbox (default) or 1-click direct lightbox.",
+            "Upgraded Imageboard tripcodes with a show/hide eye toggle, live !tripcode preview, and an optional progressive nickname (Nick!xxxxxxxx, also supporting Name#secret).",
+            "Fixed Imageboard per-thread colored IDs (deterministic high-contrast colored pills and persistent per-thread local ID continuity across reloads/tabs), fixed favorite/hidden/delisted board persistence across Vault sync and v1→v2 migration, and fixed desktop forum header nickname truncation.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

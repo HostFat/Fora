@@ -958,14 +958,14 @@ pub fn BoardList() -> Element {
                 // - Inside a forum: mobile Forums | Imageboards icons (`md:hidden`) + desktop avatar & nickname (`hidden md:inline-flex`)
                 // - Explore / Imageboards: Forums | Imageboards buttons across all viewports
                 if on_forum_view {
-                    div { class: "flex items-center min-w-0 justify-self-start flex-shrink-0 md:flex-shrink",
+                    div { class: "flex items-center min-w-0 max-w-full justify-self-start flex-shrink-0 md:flex-shrink",
                         div { class: "md:hidden",
                             ForumsImageboardsToggle { on_explore: false, on_imageboards: false }
                         }
                         if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
                             button {
                                 r#type: "button",
-                                class: "hidden md:inline-flex items-center gap-2 -ml-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full justify-self-start",
+                                class: "hidden md:inline-flex items-center gap-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full",
                                 title: t("Identities and backup"),
                                 aria_label: t("Open identities"),
                                 onclick: move |_| {
@@ -977,7 +977,7 @@ pub fn BoardList() -> Element {
                                     alt: t("Your avatar"),
                                     class: "w-8 h-8 rounded-full flex-shrink-0",
                                 }
-                                span { class: "text-sm lg:text-base font-medium text-text truncate",
+                                span { class: "text-sm lg:text-base font-medium text-text truncate", title: "{active_nickname}",
                                     "{active_nickname}"
                                 }
                                 if active_is_owner {

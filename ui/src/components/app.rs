@@ -3031,6 +3031,7 @@ pub fn App() -> Element {
                 }
                 toasts::ToastContainer {}
                 crate::components::lightbox::Lightbox {}
+                crate::components::imageboard_view::IbLightbox {}
                 EditBoardModal {}
                 MemberInfoModal {}
                 CreateBoardModal {}

@@ -1880,6 +1880,44 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         }
                                     }
                                 }
+                                {
+                                    use crate::components::app::imageboard_contract::{
+                                        set_ib_media_open_mode, IbMediaOpenMode, IB_PREFS,
+                                    };
+                                    let ib_open_mode = IB_PREFS.read().media_open_mode;
+                                    rsx! {
+                                        div { class: "pt-2 border-t border-border/60 space-y-1.5",
+                                            span { class: "block text-xs font-medium text-text-muted",
+                                                {t("Imageboard image click")}
+                                            }
+                                            div { class: "flex flex-wrap gap-1.5",
+                                                button {
+                                                    r#type: "button",
+                                                    class: if ib_open_mode == IbMediaOpenMode::InlineFirst {
+                                                        "px-2.5 py-1 rounded-lg bg-accent-soft border border-accent text-text text-xs font-semibold transition-colors"
+                                                    } else {
+                                                        "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs transition-colors"
+                                                    },
+                                                    onclick: move |_| set_ib_media_open_mode(IbMediaOpenMode::InlineFirst),
+                                                    {t("Inline then lightbox")}
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: if ib_open_mode == IbMediaOpenMode::DirectLightbox {
+                                                        "px-2.5 py-1 rounded-lg bg-accent-soft border border-accent text-text text-xs font-semibold transition-colors"
+                                                    } else {
+                                                        "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs transition-colors"
+                                                    },
+                                                    onclick: move |_| set_ib_media_open_mode(IbMediaOpenMode::DirectLightbox),
+                                                    {t("Direct lightbox")}
+                                                }
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                {t("Choose whether clicking an imageboard thumbnail expands inline first or opens the full-screen lightbox immediately.")}
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Advanced settings (Public Directory activity + Independent Fora mirror), collapsed by default

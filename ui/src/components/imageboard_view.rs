@@ -28,10 +28,11 @@ use crate::components::app::imageboard_contract::{
     is_ib_report_active, is_media_hash_locally_blocked, is_post_locally_hidden, now_ms,
     presidio_advance_and_cleanup, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
     resolve_current_board_instance, resolve_presidio_signer, resume_owner_imageboard, set_ib_alias,
-    set_ib_show_abandoned, set_ib_view_mode, short_id_b58, submit_ib_report,
-    sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread,
-    unhide_reported_post_locally, update_ib_board_settings, IbMediaUploadInput, IbViewMode,
-    IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS,
+    set_ib_media_open_mode, set_ib_show_abandoned, set_ib_view_mode, short_id_b58,
+    submit_ib_report, sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden,
+    toggle_pin_ib_thread, unhide_reported_post_locally, update_ib_board_settings,
+    IbMediaOpenMode, IbMediaUploadInput, IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS,
+    IB_THREADS,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -54,9 +55,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdCrown, LdDownload, LdEllipsisVertical,
-    LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdMessageSquare,
-    LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdSlidersHorizontal, LdSparkles, LdStar,
-    LdTrash2, LdX,
+    LdEye, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdMaximize2,
+    LdMessageSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdSlidersHorizontal,
+    LdSparkles, LdStar, LdTrash2, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -82,6 +83,554 @@ fn format_age_short(ts_ms: u64, _now: u64) -> String {
 fn is_canary_expired(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool {
     let window_ms = (window_days as u64).saturating_mul(86_400_000);
     now.saturating_sub(last_heartbeat_ms) > window_ms
+}
+
+/// Deterministic high-contrast colored pill style derived from the 6-hex-char
+/// per-thread anonymous author tag so each poster is visually distinct within a thread.
+fn per_thread_id_pill_style(tag: &str) -> String {
+    let bytes = tag.as_bytes();
+    let hex_byte = |hi: u8, lo: u8| -> u8 {
+        let val = |c: u8| match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => 0,
+        };
+        (val(hi) << 4) | val(lo)
+    };
+    let (r, g, b) = if bytes.len() >= 6 {
+        (
+            hex_byte(bytes[0], bytes[1]),
+            hex_byte(bytes[2], bytes[3]),
+            hex_byte(bytes[4], bytes[5]),
+        )
+    } else {
+        (99, 102, 241)
+    };
+    let lum = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+    let fg = if lum >= 145 { "#111827" } else { "#ffffff" };
+    format!(
+        "background-color: rgb({r}, {g}, {b}); color: {fg}; border-color: rgba({r}, {g}, {b}, 0.85);"
+    )
+}
+
+const MAX_TRIP_NICK_BYTES: usize = 15;
+
+fn sanitize_trip_nick(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && *c != '!' && *c != '#')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("anonymous") {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if out.len() + ch.len_utf8() > MAX_TRIP_NICK_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim_end().to_string()
+}
+
+/// Derive the wire `tripcode` value (`!xxxxxxxx` or `Nick!xxxxxxxx`, always <= 24 bytes).
+/// Accepts both the progressive optional nickname field and classic `Name#secret` input.
+pub(crate) fn build_tripcode_field(secret_raw: &str, nick_raw: &str) -> Option<String> {
+    let s = secret_raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let explicit_nick = sanitize_trip_nick(nick_raw);
+    let (nick, actual_secret) = if explicit_nick.is_empty() {
+        if let Some((n_part, sec_part)) = s.split_once('#') {
+            let sec_t = sec_part.trim();
+            if !sec_t.is_empty() {
+                (sanitize_trip_nick(n_part), sec_t)
+            } else {
+                (String::new(), s)
+            }
+        } else {
+            (String::new(), s)
+        }
+    } else {
+        (explicit_nick, s)
+    };
+    let hash = derive_tripcode(actual_secret);
+    if nick.is_empty() {
+        Some(hash)
+    } else {
+        Some(format!("{nick}{hash}"))
+    }
+}
+
+/// Split a stored `tripcode` (`!xxxxxxxx` or `Nick!xxxxxxxx`) into `(Option<nick>, "!xxxxxxxx")`.
+pub(crate) fn split_display_tripcode(raw: &str) -> (Option<&str>, &str) {
+    if let Some(idx) = raw.rfind('!') {
+        let name = raw[..idx].trim();
+        let code = &raw[idx..];
+        if !name.is_empty() {
+            return (Some(name), code);
+        }
+        return (None, code);
+    }
+    (None, raw)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IbLightboxItem {
+    pub media: MediaRefV2,
+    pub link_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IbLightboxState {
+    pub items: Vec<IbLightboxItem>,
+    pub index: usize,
+}
+
+pub static IB_LIGHTBOX: GlobalSignal<Option<IbLightboxState>> = Global::new(|| None);
+
+fn open_ib_lightbox(media: MediaRefV2, link_path: Option<String>, gallery: Vec<IbLightboxItem>) {
+    if gallery.is_empty() {
+        *IB_LIGHTBOX.write() = Some(IbLightboxState {
+            items: vec![IbLightboxItem { media, link_path }],
+            index: 0,
+        });
+    } else {
+        let idx = gallery
+            .iter()
+            .position(|it| it.media.instance == media.instance)
+            .unwrap_or(0);
+        *IB_LIGHTBOX.write() = Some(IbLightboxState {
+            items: gallery,
+            index: idx,
+        });
+    }
+}
+
+fn move_ib_lightbox(delta: isize) {
+    let mut state = IB_LIGHTBOX.write();
+    if let Some(st) = state.as_mut() {
+        let len = st.items.len();
+        if len > 0 {
+            st.index = (st.index as isize + delta).rem_euclid(len as isize) as usize;
+        }
+    }
+}
+
+/// Full-viewport Calliope-style Media v2 lightbox for Imageboards, with thread gallery
+/// navigation (`←` / `→`), click-to-zoom, save, copy link, and a subtle preference toggle
+/// between 2-step inline-then-lightbox and 1-click direct lightbox.
+#[component]
+pub fn IbLightbox() -> Element {
+    let mut zoomed = use_signal(|| false);
+    let mut blob_url = use_signal(|| None::<String>);
+    let mut active_inst = use_signal(|| None::<[u8; 32]>);
+    let mut last_viewed = use_signal(|| None::<([u8; 32], usize)>);
+
+    use_effect(move || {
+        let state = IB_LIGHTBOX.read().clone();
+        let Some(state) = state else {
+            zoomed.set(false);
+            last_viewed.set(None);
+            active_inst.set(None);
+            let prev = blob_url.peek().clone();
+            if let Some(prev) = prev {
+                blob_url.set(None);
+                #[cfg(target_arch = "wasm32")]
+                let _ = web_sys::Url::revoke_object_url(&prev);
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = prev;
+            }
+            return;
+        };
+        if state.items.is_empty() {
+            return;
+        }
+        let idx = state.index.min(state.items.len() - 1);
+        let item = &state.items[idx];
+        let inst = item.media.instance;
+        let viewed = (inst, idx);
+        if *last_viewed.peek() != Some(viewed) {
+            last_viewed.set(Some(viewed));
+            zoomed.set(false);
+        }
+        let st = MEDIA_V2_DOWNLOADS.read().get(&inst).cloned();
+        match st {
+            Some(MediaV2DownloadStatus::Ready(bytes)) => {
+                if *active_inst.peek() == Some(inst) && blob_url.peek().is_some() {
+                    return;
+                }
+                let prev = blob_url.peek().clone();
+                if let Some(created) = media_v2_object_url(&bytes, &item.media.mime) {
+                    blob_url.set(Some(created));
+                    active_inst.set(Some(inst));
+                } else {
+                    blob_url.set(None);
+                    active_inst.set(None);
+                }
+                if let Some(prev) = prev {
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = web_sys::Url::revoke_object_url(&prev);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = prev;
+                }
+            }
+            Some(MediaV2DownloadStatus::Loading { .. }) => {
+                if *active_inst.peek() != Some(inst) {
+                    active_inst.set(None);
+                    let prev = blob_url.peek().clone();
+                    if let Some(prev) = prev {
+                        blob_url.set(None);
+                        #[cfg(target_arch = "wasm32")]
+                        let _ = web_sys::Url::revoke_object_url(&prev);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = prev;
+                    }
+                }
+            }
+            None => {
+                active_inst.set(None);
+                let prev = blob_url.peek().clone();
+                if let Some(prev) = prev {
+                    blob_url.set(None);
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = web_sys::Url::revoke_object_url(&prev);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = prev;
+                }
+                let mreq = item.media.clone();
+                spawn(async move {
+                    if let Err(err) = download_media_v2(&mreq).await {
+                        crate::components::app::toasts::show_error(err);
+                    }
+                });
+            }
+            Some(MediaV2DownloadStatus::Failed { .. } | MediaV2DownloadStatus::Retired) => {
+                active_inst.set(None);
+                let prev = blob_url.peek().clone();
+                if let Some(prev) = prev {
+                    blob_url.set(None);
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = web_sys::Url::revoke_object_url(&prev);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = prev;
+                }
+            }
+        }
+    });
+
+    use_drop(move || {
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(slot) = blob_url.try_peek() {
+            if let Some(url) = slot.as_ref() {
+                let _ = web_sys::Url::revoke_object_url(url);
+            }
+        }
+    });
+
+    let state = IB_LIGHTBOX.read().clone();
+    let Some(state) = state else {
+        return rsx! {};
+    };
+    if state.items.is_empty() {
+        return rsx! {};
+    }
+
+    let len = state.items.len();
+    let idx = state.index.min(len - 1);
+    let current = state.items[idx].clone();
+    let inst = current.media.instance;
+    let is_vid = is_video_mime(&current.media.mime);
+    let status = MEDIA_V2_DOWNLOADS.read().get(&inst).cloned();
+    let current_url = blob_url.read().clone();
+    let direct_mode = IB_PREFS.read().media_open_mode == IbMediaOpenMode::DirectLightbox;
+    let size_label = format_file_size(current.media.total_bytes);
+    let meta_label = if current.media.width > 0 && current.media.height > 0 {
+        format!("{}×{} · {size_label}", current.media.width, current.media.height)
+    } else {
+        size_label.clone()
+    };
+    let media_for_retry = current.media.clone();
+    let media_for_dl = current.media.clone();
+    let link_for_copy = current.link_path.clone();
+
+    let mut close = move || {
+        zoomed.set(false);
+        *IB_LIGHTBOX.write() = None;
+    };
+
+    rsx! {
+        div {
+            class: "fixed inset-0 z-[120] bg-black/92 flex items-center justify-center p-2 sm:p-6",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: t("Image viewer"),
+            tabindex: "0",
+            onmounted: move |evt| {
+                let el = evt.data();
+                crate::util::safe_spawn_local(async move {
+                    let _ = el.set_focus(true).await;
+                });
+            },
+            onkeydown: move |event: KeyboardEvent| match event.key() {
+                Key::Escape => {
+                    event.prevent_default();
+                    close();
+                }
+                Key::ArrowLeft if len > 1 => {
+                    event.prevent_default();
+                    zoomed.set(false);
+                    move_ib_lightbox(-1);
+                }
+                Key::ArrowRight if len > 1 => {
+                    event.prevent_default();
+                    zoomed.set(false);
+                    move_ib_lightbox(1);
+                }
+                _ => {}
+            },
+            onclick: move |_| close(),
+            // Framed Calliope-style viewer shell
+            div {
+                class: "relative flex flex-col max-w-[95vw] max-h-[94vh] rounded-xl border border-white/15 bg-[#121316] shadow-2xl overflow-hidden",
+                onclick: move |e: MouseEvent| e.stop_propagation(),
+                // Media stage
+                div { class: "relative flex-1 min-h-[200px] min-w-[260px] flex items-center justify-center bg-black overflow-auto",
+                    if let Some(created) = current_url {
+                        if is_vid {
+                            video {
+                                controls: true,
+                                playsinline: true,
+                                autoplay: true,
+                                preload: "auto",
+                                class: "max-w-[93vw] max-h-[calc(92vh-56px)] bg-black block",
+                                src: "{created}",
+                            }
+                        } else {
+                            img {
+                                src: "{created}",
+                                alt: "{current.media.filename}",
+                                class: if zoomed() {
+                                    "max-w-none cursor-zoom-out select-none"
+                                } else {
+                                    "max-w-[93vw] max-h-[calc(92vh-56px)] object-contain cursor-zoom-in select-none"
+                                },
+                                style: if zoomed() { "transform: scale(1.65); transform-origin: center;" } else { "" },
+                                onclick: move |event: MouseEvent| {
+                                    event.stop_propagation();
+                                    zoomed.set(!zoomed());
+                                },
+                            }
+                        }
+                    } else if let Some(MediaV2DownloadStatus::Failed { message, not_found }) = status.clone() {
+                        div { class: "p-6 flex flex-col items-center gap-3 text-center max-w-sm",
+                            p { class: "text-xs text-red-400",
+                                {if not_found {
+                                    t("Media not found on Freenet peers (incomplete upload or peers offline).")
+                                } else {
+                                    message
+                                }}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs",
+                                onclick: move |_| {
+                                    let mreq = media_for_retry.clone();
+                                    spawn(async move {
+                                        if let Err(err) = download_media_v2(&mreq).await {
+                                            crate::components::app::toasts::show_error(err);
+                                        }
+                                    });
+                                },
+                                Ld { icon: LdRefreshCw, size: 12 }
+                                span { {t("Retry")} }
+                            }
+                        }
+                    } else if matches!(status, Some(MediaV2DownloadStatus::Retired)) {
+                        div { class: "p-6 text-xs text-amber-400",
+                            {t("This media was physically retired by moderation.")}
+                        }
+                    } else {
+                        div { class: "p-10 flex flex-col items-center gap-2.5 text-white/75 text-xs",
+                            div { class: "animate-spin w-6 h-6 border-2 border-white/25 border-t-white rounded-full" }
+                            if let Some(MediaV2DownloadStatus::Loading { done, total }) = status.clone() {
+                                span { class: "font-mono text-[11px]", "{done}/{total}" }
+                            } else {
+                                span { {t("Loading image…")} }
+                            }
+                        }
+                    }
+                    if len > 1 {
+                        button {
+                            r#type: "button",
+                            aria_label: t("Previous image"),
+                            title: t("Previous image"),
+                            class: "absolute left-2.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white text-2xl flex items-center justify-center transition-colors",
+                            onclick: move |event: MouseEvent| {
+                                event.stop_propagation();
+                                zoomed.set(false);
+                                move_ib_lightbox(-1);
+                            },
+                            "‹"
+                        }
+                        button {
+                            r#type: "button",
+                            aria_label: t("Next image"),
+                            title: t("Next image"),
+                            class: "absolute right-2.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white text-2xl flex items-center justify-center transition-colors",
+                            onclick: move |event: MouseEvent| {
+                                event.stop_propagation();
+                                zoomed.set(false);
+                                move_ib_lightbox(1);
+                            },
+                            "›"
+                        }
+                    }
+                }
+                // Calliope-style bottom metadata + actions bar
+                div { class: "px-3 py-2 bg-[#16171b] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-white/75",
+                    div { class: "flex items-center gap-2 min-w-0",
+                        span { class: "font-mono text-[11px] text-white/70 flex-shrink-0", "{meta_label}" }
+                        span { class: "truncate max-w-[180px] sm:max-w-[260px] text-white/90 text-[11px]", title: "{current.media.filename}",
+                            "{current.media.filename}"
+                        }
+                        if len > 1 {
+                            span { class: "px-2 py-0.5 rounded-full bg-white/10 text-white/80 font-mono text-[10px] flex-shrink-0",
+                                "{idx + 1} / {len}"
+                            }
+                        }
+                    }
+                    div { class: "flex items-center gap-1.5 flex-wrap",
+                        label {
+                            class: "inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-white/75 cursor-pointer select-none",
+                            title: t("Open images directly in lightbox on first click"),
+                            input {
+                                r#type: "checkbox",
+                                class: "accent-accent",
+                                checked: direct_mode,
+                                onchange: move |e| {
+                                    set_ib_media_open_mode(if e.checked() {
+                                        IbMediaOpenMode::DirectLightbox
+                                    } else {
+                                        IbMediaOpenMode::InlineFirst
+                                    });
+                                },
+                            }
+                            span { {t("Direct lightbox")} }
+                        }
+                        if let Some(MediaV2DownloadStatus::Ready(bytes)) = status.clone() {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
+                                onclick: move |_| {
+                                    let _ = trigger_binary_download(
+                                        &media_for_dl.filename,
+                                        &media_for_dl.mime,
+                                        &bytes,
+                                    );
+                                },
+                                Ld { icon: LdDownload, size: 12 }
+                                span { {t("Save")} }
+                            }
+                        }
+                        if let Some(path) = link_for_copy {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
+                                onclick: move |_| {
+                                    let url = crate::util::freenet_open_url(&path);
+                                    crate::util::copy_to_clipboard(&url);
+                                    crate::components::app::toasts::show(t("Link copied."));
+                                },
+                                Ld { icon: LdLink, size: 12 }
+                                span { {t("Copy link")} }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            aria_label: t("Close"),
+                            title: t("Close"),
+                            class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
+                            onclick: move |_| close(),
+                            Ld { icon: LdX, size: 12 }
+                            span { {t("Close")} }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Reusable tripcode secret input with show/hide eye toggle, progressive optional
+/// nickname field (shown once a secret is entered), and live `!xxxxxxxx` preview.
+#[component]
+fn IbTripcodeInput(
+    mut secret: Signal<String>,
+    mut nick: Signal<String>,
+    #[props(default = false)] panel_bg: bool,
+) -> Element {
+    let mut show_secret = use_signal(|| false);
+    let secret_val = secret.read().clone();
+    let nick_val = nick.read().clone();
+    let has_secret = !secret_val.trim().is_empty();
+    let preview = build_tripcode_field(&secret_val, &nick_val);
+    let input_bg = if panel_bg { "bg-panel" } else { "bg-surface" };
+
+    rsx! {
+        div { class: "flex flex-wrap items-center gap-2",
+            div { class: "relative w-full sm:w-56",
+                input {
+                    r#type: if *show_secret.read() { "text" } else { "password" },
+                    class: "w-full h-8 pl-2.5 pr-8 rounded-lg {input_bg} border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                    placeholder: t("Optional tripcode secret…"),
+                    value: "{secret_val}",
+                    oninput: move |e| secret.set(e.value()),
+                }
+                button {
+                    r#type: "button",
+                    class: "absolute right-1 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-text-muted hover:text-text hover:bg-surface-hover transition-colors",
+                    title: if *show_secret.read() { t("Hide tripcode secret") } else { t("Show tripcode secret") },
+                    aria_label: if *show_secret.read() { t("Hide tripcode secret") } else { t("Show tripcode secret") },
+                    onclick: move |_| {
+                        let cur = *show_secret.peek();
+                        show_secret.set(!cur);
+                    },
+                    if *show_secret.read() {
+                        Ld { icon: LdEyeOff, size: 13 }
+                    } else {
+                        Ld { icon: LdEye, size: 13 }
+                    }
+                }
+            }
+            if has_secret {
+                input {
+                    r#type: "text",
+                    maxlength: "15",
+                    class: "w-full sm:w-40 h-8 px-2.5 rounded-lg {input_bg} border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                    placeholder: t("Optional name…"),
+                    title: t("Optional nickname shown next to your tripcode (max 15 bytes)"),
+                    value: "{nick_val}",
+                    oninput: move |e| nick.set(e.value()),
+                }
+                if let Some(ref full_tc) = preview {
+                    {
+                        let (disp_nick, disp_code) = split_display_tripcode(full_tc);
+                        let author_name = disp_nick.unwrap_or("Anonymous");
+                        rsx! {
+                            span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface border border-border/70 text-[11px]",
+                                strong { class: "text-text", "{author_name}" }
+                                span { class: "font-mono text-emerald-500", "{disp_code}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -363,6 +912,8 @@ fn IbMediaCard(
     compact: bool,
     #[props(default = IbMediaLayout::Inline)] layout: IbMediaLayout,
     #[props(default = false)] float_desktop: bool,
+    #[props(default)] gallery: Vec<IbLightboxItem>,
+    #[props(default)] link_path: Option<String>,
 ) -> Element {
     let mut revealed = use_signal(|| false);
     let mut autoplay_requested = use_signal(|| false);
@@ -429,9 +980,22 @@ fn IbMediaCard(
     let current_url = blob_url.read().clone();
     let is_revealed = *revealed.read();
     let media_for_load = media.clone();
+    let media_for_load2 = media.clone();
+    let media_for_lb = media.clone();
+    let media_for_lb2 = media.clone();
+    let media_for_lb_img = media.clone();
+    let media_for_lb_btn = media.clone();
     let media_for_retry = media.clone();
     let media_for_repair = media.clone();
     let media_for_dl = media.clone();
+    let gallery_for_thumb = gallery.clone();
+    let gallery_for_fallback = gallery.clone();
+    let gallery_for_img = gallery.clone();
+    let gallery_for_btn = gallery.clone();
+    let link_for_thumb = link_path.clone();
+    let link_for_fallback = link_path.clone();
+    let link_for_img = link_path.clone();
+    let link_for_btn = link_path.clone();
     let can_repair_as_author = get_local_media_upload_record(&instance).is_some();
     let short_sha = short_id_b58(&sha);
     let thumb_data_url: Option<String> = media.thumb_webp.as_ref().and_then(|bytes| {
@@ -489,6 +1053,16 @@ fn IbMediaCard(
                             IbMediaLayout::Inline => "relative inline-block rounded-lg overflow-hidden bg-black/80 border border-border/60 group cursor-pointer align-top max-w-full",
                         },
                         onclick: move |_| {
+                            let direct_lb = !is_vid
+                                && IB_PREFS.peek().media_open_mode == IbMediaOpenMode::DirectLightbox;
+                            if direct_lb {
+                                open_ib_lightbox(
+                                    media_for_lb.clone(),
+                                    link_for_thumb.clone(),
+                                    gallery_for_thumb.clone(),
+                                );
+                                return;
+                            }
                             revealed.set(true);
                             autoplay_requested.set(true);
                             if !matches!(
@@ -575,13 +1149,23 @@ fn IbMediaCard(
                             IbMediaLayout::Inline => "inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs text-text transition-colors cursor-pointer max-w-full",
                         },
                         onclick: move |_| {
+                            let direct_lb = !is_vid
+                                && IB_PREFS.peek().media_open_mode == IbMediaOpenMode::DirectLightbox;
+                            if direct_lb {
+                                open_ib_lightbox(
+                                    media_for_lb2.clone(),
+                                    link_for_fallback.clone(),
+                                    gallery_for_fallback.clone(),
+                                );
+                                return;
+                            }
                             revealed.set(true);
                             autoplay_requested.set(true);
                             if !matches!(
                                 MEDIA_V2_DOWNLOADS.peek().get(&instance),
                                 Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
                             ) {
-                                let mreq = media_for_load.clone();
+                                let mreq = media_for_load2.clone();
                                 spawn(async move {
                                     if let Err(err) = download_media_v2(&mreq).await {
                                         crate::components::app::toasts::show_error(err);
@@ -715,14 +1299,17 @@ fn IbMediaCard(
                                 src: "{url}",
                                 alt: "{filename}",
                                 class: if compact {
-                                    "max-h-[320px] max-w-full object-contain block cursor-pointer"
+                                    "max-h-[65vh] max-w-full object-contain block cursor-zoom-in"
                                 } else {
-                                    "max-h-[540px] max-w-full object-contain block cursor-pointer"
+                                    "max-h-[75vh] max-w-full object-contain block cursor-zoom-in"
                                 },
-                                title: t("Click to collapse"),
+                                title: t("Click to open full-screen lightbox"),
                                 onclick: move |_| {
-                                    revealed.set(false);
-                                    autoplay_requested.set(false);
+                                    open_ib_lightbox(
+                                        media_for_lb_img.clone(),
+                                        link_for_img.clone(),
+                                        gallery_for_img.clone(),
+                                    );
                                 },
                             }
                         }
@@ -737,6 +1324,21 @@ fn IbMediaCard(
                                 span { class: "flex-shrink-0", "{size_label}" }
                             }
                             div { class: "flex items-center gap-1 flex-shrink-0",
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text",
+                                    title: t("Open full-screen lightbox"),
+                                    aria_label: t("Open full-screen lightbox"),
+                                    onclick: move |_| {
+                                        open_ib_lightbox(
+                                            media_for_lb_btn.clone(),
+                                            link_for_btn.clone(),
+                                            gallery_for_btn.clone(),
+                                        );
+                                    },
+                                    Ld { icon: LdMaximize2, size: 11 }
+                                    span { class: "hidden sm:inline", {t("Expand")} }
+                                }
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text",
@@ -917,6 +1519,10 @@ pub fn ImageboardsBetaView() -> Element {
     for entry in dir.entries.values() {
         let live_inst =
             ib_board_instance_from_parts(entry.owner_founding, entry.salt, entry.fork_of);
+        if dir.delisted.contains_key(&entry.board_instance) || dir.delisted.contains_key(&live_inst)
+        {
+            continue;
+        }
         let logical_key = (entry.owner_founding, entry.salt, entry.fork_of);
         let replace = match deduped.get(&logical_key) {
             None => true,
@@ -2467,7 +3073,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let mut pending_report = use_signal(|| None::<PendingIbReport>);
     let mut subject = use_signal(String::new);
     let mut body = use_signal(String::new);
-    let mut trip_secret = use_signal(String::new);
+    let trip_secret = use_signal(String::new);
+    let trip_nick = use_signal(String::new);
     let mut media_nsfw = use_signal(|| false);
     let mut pending_media = use_signal(|| None::<PreparedIbMedia>);
     let mut posting = use_signal(|| false);
@@ -2477,7 +3084,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     // Inline Quick Reply state (reply without leaving the board page!)
     let mut inline_reply_thread = use_signal(|| None::<[u8; 32]>);
     let mut inline_reply_body = use_signal(String::new);
-    let mut inline_reply_trip = use_signal(String::new);
+    let inline_reply_trip = use_signal(String::new);
+    let inline_reply_trip_nick = use_signal(String::new);
     let mut inline_reply_sage = use_signal(|| false);
     let mut inline_reply_nsfw = use_signal(|| false);
     let mut inline_reply_media = use_signal(|| None::<PreparedIbMedia>);
@@ -3551,12 +4159,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 oninput: move |e| body.set(e.value()),
                             }
                             if allow_tripcodes {
-                                input {
-                                    r#type: "password",
-                                    class: "w-full sm:w-64 h-8 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                    placeholder: t("Optional tripcode secret…"),
-                                    value: "{trip_secret}",
-                                    oninput: move |e| trip_secret.set(e.value()),
+                                IbTripcodeInput {
+                                    secret: trip_secret,
+                                    nick: trip_nick,
                                 }
                             }
                             div { class: "flex flex-wrap items-center justify-between gap-2",
@@ -3604,10 +4209,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     onclick: move |_| {
                                         let sub = subject.peek().trim().to_string();
                                         let txt = body.peek().clone();
-                                        let tc = {
-                                            let s = trip_secret.peek().trim().to_string();
-                                            if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
-                                        };
+                                        let tc = build_tripcode_field(
+                                            &trip_secret.peek(),
+                                            &trip_nick.peek(),
+                                        );
                                         let is_nsfw = *media_nsfw.peek();
                                         let med = pending_media
                                             .peek()
@@ -3716,7 +4321,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     "rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 flex flex-col gap-2 transition-colors"
                                                 },
                                                 if let Some(m) = thr.op.media.clone() {
-                                                    IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true, layout: IbMediaLayout::CatalogTile }
+                                                    IbMediaCard {
+                                                        media: m,
+                                                        quarantined: q_op,
+                                                        board_blocked: b_op,
+                                                        compact: true,
+                                                        layout: IbMediaLayout::CatalogTile,
+                                                        link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                    }
                                                 }
                                                 div { class: "flex items-center justify-between gap-1 text-[11px] font-mono text-text-muted",
                                                     span { "R: {thr.reply_count} / I: {thr.media_count}" }
@@ -3864,7 +4476,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 },
                                                 div { class: "flex flex-wrap items-start gap-2.5 sm:gap-3.5",
                                                     if let Some(m) = thr.op.media.clone() {
-                                                        IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true, layout: IbMediaLayout::FeedSquare }
+                                                        IbMediaCard {
+                                                            media: m,
+                                                            quarantined: q_op,
+                                                            board_blocked: b_op,
+                                                            compact: true,
+                                                            layout: IbMediaLayout::FeedSquare,
+                                                            link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                        }
                                                     }
                                                     div { class: "flex-1 min-w-[180px] space-y-1.5",
                                                         div { class: "flex items-start justify-between gap-2",
@@ -4006,9 +4625,30 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             span { class: "font-mono text-text-muted",
                                                                 "{thr.reply_count}R · {thr.media_count}I"
                                                             }
-                                                            span { "Anonymous" }
-                                                            if show_per_thread_ids {
-                                                                span { class: "font-mono px-1.5 py-0.2 rounded bg-surface border border-border", "ID:{tag}" }
+                                                            {
+                                                                let (tc_nick, tc_code) = thr
+                                                                    .op
+                                                                    .tripcode
+                                                                    .as_deref()
+                                                                    .map(split_display_tripcode)
+                                                                    .map(|(n, c)| (n, Some(c)))
+                                                                    .unwrap_or((None, None));
+                                                                let author_label = tc_nick.unwrap_or("Anonymous");
+                                                                let tag_style = per_thread_id_pill_style(&tag);
+                                                                rsx! {
+                                                                    span { class: "font-medium text-text", "{author_label}" }
+                                                                    if let Some(code) = tc_code {
+                                                                        span { class: "font-mono text-emerald-500", "{code}" }
+                                                                    }
+                                                                    if show_per_thread_ids {
+                                                                        span {
+                                                                            class: "font-mono px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none",
+                                                                            style: "{tag_style}",
+                                                                            title: t("Anonymous ID for this thread only"),
+                                                                            "ID:{tag}"
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                             span { class: "whitespace-nowrap", "{format_age_short(thr.last_bump_ms, now)}" }
                                                         }
@@ -4024,12 +4664,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             oninput: move |e| inline_reply_body.set(e.value()),
                                                         }
                                                         if allow_tripcodes {
-                                                            input {
-                                                                r#type: "password",
-                                                                class: "w-full sm:w-56 h-8 px-2 rounded-lg bg-panel border border-border text-text",
-                                                                placeholder: t("Optional tripcode secret…"),
-                                                                value: "{inline_reply_trip}",
-                                                                oninput: move |e| inline_reply_trip.set(e.value()),
+                                                            IbTripcodeInput {
+                                                                secret: inline_reply_trip,
+                                                                nick: inline_reply_trip_nick,
+                                                                panel_bg: true,
                                                             }
                                                         }
                                                         div { class: "flex flex-wrap items-center justify-between gap-2",
@@ -4093,10 +4731,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     onclick: move |_| {
                                                                         let txt = inline_reply_body.peek().clone();
                                                                         let is_sage = *inline_reply_sage.peek();
-                                                                        let tc = {
-                                                                            let s = inline_reply_trip.peek().trim().to_string();
-                                                                            if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
-                                                                        };
+                                                                        let tc = build_tripcode_field(
+                                                                            &inline_reply_trip.peek(),
+                                                                            &inline_reply_trip_nick.peek(),
+                                                                        );
                                                                         let is_nsfw = *inline_reply_nsfw.peek();
                                                                         let med = inline_reply_media
                                                                             .peek()
@@ -4223,12 +4861,30 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 {t("★ Recommended")}
                                                             }
                                                         }
-                                                        span { class: "font-semibold text-text", "Anonymous" }
-                                                        if show_per_thread_ids {
-                                                            span { class: "font-mono text-[11px] px-1 py-0.2 rounded bg-surface border border-border text-accent", "ID:{op_tag}" }
-                                                        }
-                                                        if let Some(ref tc) = thr.op.tripcode {
-                                                            span { class: "font-mono text-[11px] text-emerald-500", "{tc}" }
+                                                        {
+                                                            let (tc_nick, tc_code) = thr
+                                                                .op
+                                                                .tripcode
+                                                                .as_deref()
+                                                                .map(split_display_tripcode)
+                                                                .map(|(n, c)| (n, Some(c)))
+                                                                .unwrap_or((None, None));
+                                                            let author_label = tc_nick.unwrap_or("Anonymous");
+                                                            let op_tag_style = per_thread_id_pill_style(&op_tag);
+                                                            rsx! {
+                                                                span { class: "font-semibold text-text", "{author_label}" }
+                                                                if show_per_thread_ids {
+                                                                    span {
+                                                                        class: "font-mono text-[10px] px-1.5 py-0.5 rounded border font-semibold leading-none",
+                                                                        style: "{op_tag_style}",
+                                                                        title: t("Anonymous ID for this thread only"),
+                                                                        "ID:{op_tag}"
+                                                                    }
+                                                                }
+                                                                if let Some(code) = tc_code {
+                                                                    span { class: "font-mono text-[11px] text-emerald-500", "{code}" }
+                                                                }
+                                                            }
                                                         }
                                                         span { class: "text-text-muted text-[11px] whitespace-nowrap", "{format_age_short(thr.op.created_at_ms, now)}" }
                                                     }
@@ -4347,7 +5003,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 }
                                                 div { class: "flow-root",
                                                     if let Some(m) = thr.op.media.clone() {
-                                                        IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true, float_desktop: true }
+                                                        IbMediaCard {
+                                                            media: m,
+                                                            quarantined: q_op,
+                                                            board_blocked: b_op,
+                                                            compact: true,
+                                                            float_desktop: true,
+                                                            link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                        }
                                                     }
                                                     IbPostBody { text: thr.op.body.clone(), on_hover_quote: None, on_click_quote: None }
                                                 }
@@ -4419,12 +5082,29 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                             },
                                                                             div { class: "flex items-center justify-between gap-1.5 text-[11px] text-text-muted",
                                                                                 div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
-                                                                                    strong { class: "text-text", "Anonymous" }
-                                                                                    if show_per_thread_ids {
-                                                                                        span { class: "font-mono px-1 py-0.2 rounded bg-panel border border-border text-accent", "ID:{r_tag}" }
-                                                                                    }
-                                                                                    if let Some(ref tc) = rep.tripcode {
-                                                                                        span { class: "font-mono text-emerald-500", "{tc}" }
+                                                                                    {
+                                                                                        let (tc_nick, tc_code) = rep
+                                                                                            .tripcode
+                                                                                            .as_deref()
+                                                                                            .map(split_display_tripcode)
+                                                                                            .map(|(n, c)| (n, Some(c)))
+                                                                                            .unwrap_or((None, None));
+                                                                                        let author_label = tc_nick.unwrap_or("Anonymous");
+                                                                                        let r_tag_style = per_thread_id_pill_style(&r_tag);
+                                                                                        rsx! {
+                                                                                            strong { class: "text-text", "{author_label}" }
+                                                                                            if show_per_thread_ids {
+                                                                                                span {
+                                                                                                    class: "font-mono px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none",
+                                                                                                    style: "{r_tag_style}",
+                                                                                                    title: t("Anonymous ID for this thread only"),
+                                                                                                    "ID:{r_tag}"
+                                                                                                }
+                                                                                            }
+                                                                                            if let Some(code) = tc_code {
+                                                                                                span { class: "font-mono text-emerald-500", "{code}" }
+                                                                                            }
+                                                                                        }
                                                                                     }
                                                                                     if rep.sage {
                                                                                         span { class: "font-mono px-1 rounded bg-panel border border-border", "sage" }
@@ -4460,7 +5140,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                             }
                                                                             div { class: "flow-root",
                                                                                 if let Some(m) = rep.media.clone() {
-                                                                                    IbMediaCard { media: m, quarantined: q_rep, board_blocked: b_rep, compact: true, float_desktop: true }
+                                                                                    IbMediaCard {
+                                                                                        media: m,
+                                                                                        quarantined: q_rep,
+                                                                                        board_blocked: b_rep,
+                                                                                        compact: true,
+                                                                                        float_desktop: true,
+                                                                                        link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                                                    }
                                                                                 }
                                                                                 IbPostBody { text: rep.body.clone(), on_hover_quote: None, on_click_quote: None }
                                                                             }
@@ -4500,12 +5187,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             oninput: move |e| inline_reply_body.set(e.value()),
                                                         }
                                                         if allow_tripcodes {
-                                                            input {
-                                                                r#type: "password",
-                                                                class: "w-full sm:w-56 h-8 px-2 rounded-lg bg-panel border border-border text-text",
-                                                                placeholder: t("Optional tripcode secret…"),
-                                                                value: "{inline_reply_trip}",
-                                                                oninput: move |e| inline_reply_trip.set(e.value()),
+                                                            IbTripcodeInput {
+                                                                secret: inline_reply_trip,
+                                                                nick: inline_reply_trip_nick,
+                                                                panel_bg: true,
                                                             }
                                                         }
                                                         div { class: "flex flex-wrap items-center justify-between gap-2",
@@ -4569,10 +5254,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     onclick: move |_| {
                                                                         let txt = inline_reply_body.peek().clone();
                                                                         let is_sage = *inline_reply_sage.peek();
-                                                                        let tc = {
-                                                                            let s = inline_reply_trip.peek().trim().to_string();
-                                                                            if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
-                                                                        };
+                                                                        let tc = build_tripcode_field(
+                                                                            &inline_reply_trip.peek(),
+                                                                            &inline_reply_trip_nick.peek(),
+                                                                        );
                                                                         let is_nsfw = *inline_reply_nsfw.peek();
                                                                         let med = inline_reply_media
                                                                             .peek()
@@ -4777,7 +5462,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
 #[component]
 pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let mut reply_body = use_signal(String::new);
-    let mut trip_secret = use_signal(String::new);
+    let trip_secret = use_signal(String::new);
+    let trip_nick = use_signal(String::new);
     let mut sage = use_signal(|| false);
     let mut media_nsfw = use_signal(|| false);
     let mut pending_media = use_signal(|| None::<PreparedIbMedia>);
@@ -4913,6 +5599,24 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         .map(|seed| my_writable_public_overlays(scope, &seed))
         .unwrap_or_default();
     let dismissed_reports_t = IB_PREFS.read().dismissed_reports.clone();
+    let thread_link_path = format!("/ib/{cur_board_id}/thread/{thread_id}");
+    // Build ordered thread media gallery for ← / → Lightbox navigation.
+    let thread_media_gallery: Vec<IbLightboxItem> = ordered_posts
+        .iter()
+        .filter_map(|(_, post)| {
+            let m = post.media.as_ref()?;
+            let q = (is_frozen || is_quarantined || canary_expired) && post.media_epoch == cur_epoch;
+            let b = board.presidio.blocked_media_hashes.contains(&m.sha256)
+                || is_media_hash_locally_blocked(&m.sha256);
+            if q || b || is_post_locally_hidden(&post.post_id) {
+                return None;
+            }
+            Some(IbLightboxItem {
+                media: m.clone(),
+                link_path: Some(thread_link_path.clone()),
+            })
+        })
+        .collect();
     let mut reported_posts_t: std::collections::HashMap<[u8; 32], usize> =
         std::collections::HashMap::new();
     for r in board.reports.values() {
@@ -5111,12 +5815,29 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                 if is_op_post {
                                                     span { class: "px-1.5 py-0.5 rounded bg-accent text-white font-semibold text-[10px]", "OP" }
                                                 }
-                                                strong { class: "text-text", "Anonymous" }
-                                                if show_per_thread_ids {
-                                                    span { class: "font-mono text-[11px] px-1.5 py-0.2 rounded bg-surface border border-border text-accent", "ID:{p_tag}" }
-                                                }
-                                                if let Some(ref tc) = post.tripcode {
-                                                    span { class: "font-mono text-[11px] text-emerald-500", "{tc}" }
+                                                {
+                                                    let (tc_nick, tc_code) = post
+                                                        .tripcode
+                                                        .as_deref()
+                                                        .map(split_display_tripcode)
+                                                        .map(|(n, c)| (n, Some(c)))
+                                                        .unwrap_or((None, None));
+                                                    let author_label = tc_nick.unwrap_or("Anonymous");
+                                                    let p_tag_style = per_thread_id_pill_style(&p_tag);
+                                                    rsx! {
+                                                        strong { class: "text-text", "{author_label}" }
+                                                        if show_per_thread_ids {
+                                                            span {
+                                                                class: "font-mono text-[10px] px-1.5 py-0.5 rounded border font-semibold leading-none",
+                                                                style: "{p_tag_style}",
+                                                                title: t("Anonymous ID for this thread only"),
+                                                                "ID:{p_tag}"
+                                                            }
+                                                        }
+                                                        if let Some(code) = tc_code {
+                                                            span { class: "font-mono text-[11px] text-emerald-500", "{code}" }
+                                                        }
+                                                    }
                                                 }
                                                 if post.sage {
                                                     span { class: "font-mono text-[10px] px-1.5 py-0.2 rounded bg-surface border border-border text-text-muted", "sage" }
@@ -5258,7 +5979,15 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                         }
                                         div { class: "flow-root",
                                             if let Some(m) = post.media.clone() {
-                                                IbMediaCard { media: m, quarantined: q_media, board_blocked: b_media, compact: false, float_desktop: true }
+                                                IbMediaCard {
+                                                    media: m,
+                                                    quarantined: q_media,
+                                                    board_blocked: b_media,
+                                                    compact: false,
+                                                    float_desktop: true,
+                                                    gallery: thread_media_gallery.clone(),
+                                                    link_path: Some(thread_link_path.clone()),
+                                                }
                                             }
                                             IbPostBody {
                                                 text: post.body.clone(),
@@ -5326,12 +6055,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                             oninput: move |e| reply_body.set(e.value()),
                         }
                         if allow_tripcodes {
-                            input {
-                                r#type: "password",
-                                class: "w-full sm:w-64 h-8 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                placeholder: t("Optional tripcode secret…"),
-                                value: "{trip_secret}",
-                                oninput: move |e| trip_secret.set(e.value()),
+                            IbTripcodeInput {
+                                secret: trip_secret,
+                                nick: trip_nick,
                             }
                         }
                         div { class: "flex flex-wrap items-center justify-between gap-2",
@@ -5368,10 +6094,10 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 onclick: move |_| {
                                     let txt = reply_body.peek().clone();
                                     let is_sage = *sage.peek();
-                                    let tc = {
-                                        let s = trip_secret.peek().trim().to_string();
-                                        if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
-                                    };
+                                    let tc = build_tripcode_field(
+                                        &trip_secret.peek(),
+                                        &trip_nick.peek(),
+                                    );
                                     let is_nsfw = *media_nsfw.peek();
                                     let med = pending_media
                                         .peek()
@@ -5417,5 +6143,48 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                 rules: board.config.rules.clone(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tripcode_field_supports_plain_secret_progressive_nick_and_hash_syntax() {
+        assert_eq!(build_tripcode_field("", ""), None);
+        assert_eq!(build_tripcode_field("   ", "Alice"), None);
+
+        let plain = build_tripcode_field("mysecret", "").unwrap();
+        assert!(plain.starts_with('!'));
+        assert_eq!(plain.len(), 9);
+        assert_eq!(split_display_tripcode(&plain), (None, plain.as_str()));
+
+        let with_nick = build_tripcode_field("mysecret", "Marco").unwrap();
+        assert!(with_nick.len() <= fora_imageboard_core::MAX_TRIPCODE_LEN);
+        assert_eq!(split_display_tripcode(&with_nick), (Some("Marco"), plain.as_str()));
+
+        // Classic 4chan `Name#secret` syntax in the secret box produces identical output.
+        let hash_syntax = build_tripcode_field("Marco#mysecret", "").unwrap();
+        assert_eq!(hash_syntax, with_nick);
+
+        // Long UTF-8 nickname truncates safely on char boundaries within MAX_TRIPCODE_LEN (24).
+        let long_utf8 = build_tripcode_field("sec", "日本語の長い名前テスト!#").unwrap();
+        assert!(long_utf8.len() <= fora_imageboard_core::MAX_TRIPCODE_LEN);
+        let (nick, code) = split_display_tripcode(&long_utf8);
+        assert!(nick.is_some());
+        assert!(code.starts_with('!'));
+        assert!(!nick.unwrap().contains('!'));
+    }
+
+    #[test]
+    fn per_thread_id_pill_style_is_deterministic_and_high_contrast() {
+        let dark_bg = per_thread_id_pill_style("102030");
+        assert!(dark_bg.contains("rgb(16, 32, 48)"));
+        assert!(dark_bg.contains("#ffffff"));
+
+        let light_bg = per_thread_id_pill_style("f0f0c0");
+        assert!(light_bg.contains("rgb(240, 240, 192)"));
+        assert!(light_bg.contains("#111827"));
     }
 }

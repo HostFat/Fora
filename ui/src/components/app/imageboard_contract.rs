@@ -56,6 +56,15 @@ pub enum IbViewMode {
     Catalog,
 }
 
+/// How clicking an imageboard image thumbnail opens it (default: expand inline
+/// first, then click again or press Expand for the Calliope-style lightbox).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IbMediaOpenMode {
+    #[default]
+    InlineFirst,
+    DirectLightbox,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalIbBoardRecord {
     pub board_instance: [u8; 32],
@@ -88,9 +97,17 @@ pub struct LocalIbPrefs {
     #[serde(default)]
     pub view_mode: IbViewMode,
     #[serde(default)]
+    pub media_open_mode: IbMediaOpenMode,
+    #[serde(default)]
     pub favorites: BTreeSet<String>,
+    /// LWW updates/tombstones for `favorites`: `board_id -> (is_favorite, updated_at_ms)`.
+    #[serde(default)]
+    pub favorites_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub hidden_boards: BTreeSet<String>,
+    /// LWW updates/tombstones for `hidden_boards`: `board_id -> (is_hidden, updated_at_ms)`.
+    #[serde(default)]
+    pub hidden_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
     #[serde(default)]
@@ -134,7 +151,11 @@ pub struct VaultIbPrefsV1 {
     #[serde(default)]
     pub favorites: BTreeSet<String>,
     #[serde(default)]
+    pub favorites_lww: BTreeMap<String, (bool, u64)>,
+    #[serde(default)]
     pub hidden_boards: BTreeSet<String>,
+    #[serde(default)]
+    pub hidden_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
     #[serde(default)]
@@ -153,6 +174,7 @@ const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
 
 static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
 static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
@@ -182,6 +204,90 @@ fn merge_board_record(cur: &mut LocalIbBoardRecord, incoming: &LocalIbBoardRecor
     changed
 }
 
+fn set_lww_flag(
+    set: &mut BTreeSet<String>,
+    lww: &mut BTreeMap<String, (bool, u64)>,
+    key: &str,
+    active: bool,
+    now: u64,
+) {
+    let prev_ts = lww.get(key).map(|(_, ts)| *ts).unwrap_or(0);
+    let ts = now.max(prev_ts.saturating_add(1));
+    lww.insert(key.to_string(), (active, ts));
+    if active {
+        set.insert(key.to_string());
+    } else {
+        set.remove(key);
+    }
+}
+
+fn merge_lww_set(
+    cur_set: &mut BTreeSet<String>,
+    cur_lww: &mut BTreeMap<String, (bool, u64)>,
+    inc_set: &BTreeSet<String>,
+    inc_lww: &BTreeMap<String, (bool, u64)>,
+) -> bool {
+    let mut changed = false;
+    for (k, &(inc_active, inc_ts)) in inc_lww {
+        let take = match cur_lww.get(k) {
+            Some(&(_, cur_ts)) => inc_ts > cur_ts,
+            None => true,
+        };
+        if take {
+            cur_lww.insert(k.clone(), (inc_active, inc_ts));
+            if inc_active {
+                cur_set.insert(k.clone());
+            } else {
+                cur_set.remove(k);
+            }
+            changed = true;
+        }
+    }
+    // Legacy snapshots without LWW entries: only add if we do not already have
+    // an explicit LWW decision (e.g. an unfavorite/unhide tombstone) for that ID.
+    for k in inc_set {
+        if cur_lww.contains_key(k) {
+            continue;
+        }
+        if cur_set.insert(k.clone()) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Collect any legacy board IDs in `known_boards` (or `LEGACY_BOARD_INSTANCE_MAP`)
+/// that map onto `target_b58` so unfavoriting / hiding cleans up legacy keys too.
+fn legacy_ids_for_board(prefs: &LocalIbPrefs, target_b58: &str) -> Vec<String> {
+    let Ok(decoded) = bs58::decode(target_b58).into_vec() else {
+        return Vec::new();
+    };
+    let Ok(target_inst) = <[u8; 32]>::try_from(decoded) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (k, rec) in &prefs.known_boards {
+        if k == target_b58 {
+            continue;
+        }
+        let cur = ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
+        if cur == target_inst || rec.board_instance == target_inst {
+            out.push(k.clone());
+        }
+    }
+    if let Ok(map) = LEGACY_BOARD_INSTANCE_MAP.lock() {
+        for (&old_inst, &cur_inst) in map.iter() {
+            if cur_inst == target_inst && old_inst != target_inst {
+                let old_b58 = bs58::encode(old_inst).into_string();
+                if !out.contains(&old_b58) {
+                    out.push(old_b58);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Apply persisted `LocalIbPrefs` loaded from `chat_delegate` at startup,
 /// merging non-destructively with any state already mutated in memory.
 pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
@@ -205,18 +311,30 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         {
             cur.view_mode = loaded.view_mode;
         }
+        if !IB_MEDIA_OPEN_MODE_TOUCHED.load(Ordering::SeqCst)
+            && cur.media_open_mode == IbMediaOpenMode::default()
+            && loaded.media_open_mode != IbMediaOpenMode::default()
+        {
+            cur.media_open_mode = loaded.media_open_mode;
+        }
         if !IB_SHOW_ABANDONED_TOUCHED.load(Ordering::SeqCst)
             && !cur.show_abandoned
             && loaded.show_abandoned
         {
             cur.show_abandoned = true;
         }
-        for fav in loaded.favorites {
-            cur.favorites.insert(fav);
-        }
-        for hid in loaded.hidden_boards {
-            cur.hidden_boards.insert(hid);
-        }
+        merge_lww_set(
+            &mut cur.favorites,
+            &mut cur.favorites_lww,
+            &loaded.favorites,
+            &loaded.favorites_lww,
+        );
+        merge_lww_set(
+            &mut cur.hidden_boards,
+            &mut cur.hidden_lww,
+            &loaded.hidden_boards,
+            &loaded.hidden_lww,
+        );
         for (k, v) in loaded.aliases {
             cur.aliases.entry(k).or_insert(v);
         }
@@ -266,7 +384,9 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
     if owned_boards.is_empty()
         && p.device_mod_seed.is_none()
         && p.favorites.is_empty()
+        && p.favorites_lww.is_empty()
         && p.hidden_boards.is_empty()
+        && p.hidden_lww.is_empty()
         && p.aliases.is_empty()
         && p.local_blocked_hashes.is_empty()
         && !p.show_abandoned
@@ -277,7 +397,9 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
     Some(VaultIbPrefsV1 {
         view_mode: p.view_mode,
         favorites: p.favorites.clone(),
+        favorites_lww: p.favorites_lww.clone(),
         hidden_boards: p.hidden_boards.clone(),
+        hidden_lww: p.hidden_lww.clone(),
         aliases: p.aliases.clone(),
         local_blocked_hashes: p.local_blocked_hashes.clone(),
         owned_boards,
@@ -286,8 +408,9 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
     })
 }
 
-/// Pure CRDT union of local and remote [`VaultIbPrefsV1`], preserving every
-/// `owner_seed` and `safety_mod_seed` from both devices.
+/// Pure CRDT merge of local and remote [`VaultIbPrefsV1`], preserving every
+/// `owner_seed` and `safety_mod_seed` from both devices while honoring LWW
+/// unfavorite / unhide tombstones.
 pub fn merge_vault_ib_prefs(
     local: Option<&VaultIbPrefsV1>,
     remote: Option<&VaultIbPrefsV1>,
@@ -304,12 +427,18 @@ pub fn merge_vault_ib_prefs(
             // Note: `view_mode` and `show_abandoned` are strictly device-local UI preferences
             // persisted in `chat_delegate` so switching back to Classic / hiding abandoned boards
             // is never snapped back by an older remote Vault snapshot.
-            for f in &r.favorites {
-                out.favorites.insert(f.clone());
-            }
-            for h in &r.hidden_boards {
-                out.hidden_boards.insert(h.clone());
-            }
+            merge_lww_set(
+                &mut out.favorites,
+                &mut out.favorites_lww,
+                &r.favorites,
+                &r.favorites_lww,
+            );
+            merge_lww_set(
+                &mut out.hidden_boards,
+                &mut out.hidden_lww,
+                &r.hidden_boards,
+                &r.hidden_lww,
+            );
             for (k, v) in &r.aliases {
                 out.aliases.entry(k.clone()).or_insert_with(|| v.clone());
             }
@@ -342,15 +471,21 @@ pub fn merge_ib_prefs_from_vault(remote: Option<&VaultIbPrefsV1>) -> bool {
         }
         // Keep `view_mode` and `show_abandoned` strictly device-local so remote
         // Vault sync never reverts the active layout or filter toggle.
-        for f in &r.favorites {
-            if cur.favorites.insert(f.clone()) {
-                changed = true;
-            }
+        if merge_lww_set(
+            &mut cur.favorites,
+            &mut cur.favorites_lww,
+            &r.favorites,
+            &r.favorites_lww,
+        ) {
+            changed = true;
         }
-        for h in &r.hidden_boards {
-            if cur.hidden_boards.insert(h.clone()) {
-                changed = true;
-            }
+        if merge_lww_set(
+            &mut cur.hidden_boards,
+            &mut cur.hidden_lww,
+            &r.hidden_boards,
+            &r.hidden_lww,
+        ) {
+            changed = true;
         }
         for (k, v) in &r.aliases {
             if !cur.aliases.contains_key(k) {
@@ -470,10 +605,49 @@ fn migrate_ib_prefs_records_to_current_wasm(prefs: &mut LocalIbPrefs) -> bool {
             prefs.known_boards.insert(cur_b58.clone(), migrated_rec);
             changed = true;
         }
-        if prefs.favorites.contains(&old_b58) && prefs.favorites.insert(cur_b58.clone()) {
+        // Migrate favorites/hidden from `old_b58` -> `cur_b58` AND remove `old_b58`
+        // so unfavoriting/unhiding `cur_b58` is never resurrected by a stale legacy ID.
+        if let Some(&(old_active, old_ts)) = prefs.favorites_lww.get(&old_b58) {
+            let take = match prefs.favorites_lww.get(&cur_b58) {
+                Some(&(_, cur_ts)) => old_ts > cur_ts,
+                None => true,
+            };
+            if take {
+                prefs.favorites_lww.insert(cur_b58.clone(), (old_active, old_ts));
+                if old_active {
+                    prefs.favorites.insert(cur_b58.clone());
+                } else {
+                    prefs.favorites.remove(&cur_b58);
+                }
+                changed = true;
+            }
+        }
+        if prefs.favorites.remove(&old_b58) {
+            if !prefs.favorites_lww.contains_key(&cur_b58) {
+                prefs.favorites.insert(cur_b58.clone());
+            }
             changed = true;
         }
-        if prefs.hidden_boards.contains(&old_b58) && prefs.hidden_boards.insert(cur_b58.clone()) {
+
+        if let Some(&(old_active, old_ts)) = prefs.hidden_lww.get(&old_b58) {
+            let take = match prefs.hidden_lww.get(&cur_b58) {
+                Some(&(_, cur_ts)) => old_ts > cur_ts,
+                None => true,
+            };
+            if take {
+                prefs.hidden_lww.insert(cur_b58.clone(), (old_active, old_ts));
+                if old_active {
+                    prefs.hidden_boards.insert(cur_b58.clone());
+                } else {
+                    prefs.hidden_boards.remove(&cur_b58);
+                }
+                changed = true;
+            }
+        }
+        if prefs.hidden_boards.remove(&old_b58) {
+            if !prefs.hidden_lww.contains_key(&cur_b58) {
+                prefs.hidden_boards.insert(cur_b58.clone());
+            }
             changed = true;
         }
         if let Some(alias) = prefs.aliases.get(&old_b58).cloned() {
@@ -592,6 +766,14 @@ pub fn set_ib_view_mode(mode: IbViewMode) {
     });
 }
 
+pub fn set_ib_media_open_mode(mode: IbMediaOpenMode) {
+    IB_MEDIA_OPEN_MODE_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.media_open_mode = mode;
+        save_ib_prefs(p);
+    });
+}
+
 pub fn set_ib_show_abandoned(show: bool) {
     IB_SHOW_ABANDONED_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
@@ -601,23 +783,33 @@ pub fn set_ib_show_abandoned(show: bool) {
 }
 
 pub fn toggle_ib_favorite(board_id_b58: &str) {
+    let ts = now_ms();
     IB_PREFS.with_mut(|p| {
-        if p.favorites.contains(board_id_b58) {
-            p.favorites.remove(board_id_b58);
-        } else {
-            p.favorites.insert(board_id_b58.to_string());
+        let next = !p.favorites.contains(board_id_b58);
+        set_lww_flag(&mut p.favorites, &mut p.favorites_lww, board_id_b58, next, ts);
+        if !next {
+            for old_id in legacy_ids_for_board(p, board_id_b58) {
+                set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
+            }
         }
         save_ib_prefs_and_sync_vault(p);
     });
 }
 
 pub fn toggle_ib_hidden(board_id_b58: &str) {
+    let ts = now_ms();
     IB_PREFS.with_mut(|p| {
-        if p.hidden_boards.contains(board_id_b58) {
-            p.hidden_boards.remove(board_id_b58);
+        let next = !p.hidden_boards.contains(board_id_b58);
+        set_lww_flag(&mut p.hidden_boards, &mut p.hidden_lww, board_id_b58, next, ts);
+        if next {
+            set_lww_flag(&mut p.favorites, &mut p.favorites_lww, board_id_b58, false, ts);
+            for old_id in legacy_ids_for_board(p, board_id_b58) {
+                set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
+            }
         } else {
-            p.hidden_boards.insert(board_id_b58.to_string());
-            p.favorites.remove(board_id_b58);
+            for old_id in legacy_ids_for_board(p, board_id_b58) {
+                set_lww_flag(&mut p.hidden_boards, &mut p.hidden_lww, &old_id, false, ts);
+            }
         }
         save_ib_prefs_and_sync_vault(p);
     });
@@ -1389,17 +1581,36 @@ pub async fn fetch_beta_directory() {
                 continue;
             }
             if let Ok(raw) = get_ib_contract_with_timeout(legacy_dir_id, false, 7).await {
-                if let Ok(ImageboardStateV1::BetaDirectory(legacy_dir)) =
+                if let Ok(ImageboardStateV1::BetaDirectory(mut legacy_dir)) =
                     fora_core::cbor_de::decode_slice::<ImageboardStateV1>(&raw)
                 {
                     if legacy_dir.validate().is_ok() && !legacy_dir.entries.is_empty() {
-                        IB_DIRECTORY.with_mut(|cur| {
-                            if cur.merge(&legacy_dir).is_ok() {
-                                carried_any = true;
-                            }
+                        // Drop legacy v1 entries whose active v2 board is already delisted
+                        // or already represented in the live v2 directory (prevents delisted
+                        // test boards or stepped-down boards from resurrecting across reloads).
+                        let live_snapshot = IB_DIRECTORY.peek().clone();
+                        legacy_dir.entries.retain(|raw_inst, entry| {
+                            let cur_inst = ib_board_instance_from_parts(
+                                entry.owner_founding,
+                                entry.salt,
+                                entry.fork_of,
+                            );
+                            !live_snapshot.delisted.contains_key(raw_inst)
+                                && !live_snapshot.delisted.contains_key(&cur_inst)
+                                && !live_snapshot.entries.contains_key(&cur_inst)
                         });
-                        // Populate known_boards + legacy map from carried-forward entries
-                        apply_live_ib_state(dir_id, &to_cbor_vec(&ImageboardStateV1::BetaDirectory(legacy_dir)));
+                        if !legacy_dir.entries.is_empty() {
+                            IB_DIRECTORY.with_mut(|cur| {
+                                if cur.merge(&legacy_dir).is_ok() {
+                                    carried_any = true;
+                                }
+                            });
+                            // Populate known_boards + legacy map from carried-forward entries
+                            apply_live_ib_state(
+                                dir_id,
+                                &to_cbor_vec(&ImageboardStateV1::BetaDirectory(legacy_dir)),
+                            );
+                        }
                     }
                 }
             }
@@ -1731,7 +1942,7 @@ pub async fn create_imageboard_with_replies(
                 safety_mod_seed: None,
             },
         );
-        p.favorites.insert(board_b58.clone());
+        set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, true, now_ms());
         save_ib_prefs_and_sync_vault(p);
     });
 
@@ -1866,28 +2077,58 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
         .unwrap_or(0);
 
     if new_posts == 0 && dir_entry_posts == 0 {
+        let ts = now_ms();
         let tomb = IbDirectoryDelistTombstoneV1::sign(
             board_instance,
             rec.owner_founding,
-            now_ms(),
-            owner_vk,
+            ts,
+            owner_vk.clone(),
             &owner_sk,
         )?;
         let mut dir = IB_DIRECTORY.peek().clone();
+        // Also delist any carried-forward legacy (v1) directory key for the same
+        // `(owner_founding, salt, fork_of)` so older WASM entries cannot resurrect it.
+        let matching_legacy: Vec<[u8; 32]> = dir
+            .entries
+            .iter()
+            .filter(|(k, e)| {
+                **k != board_instance
+                    && e.owner_founding == rec.owner_founding
+                    && e.salt == rec.salt
+                    && e.fork_of == rec.fork_of
+            })
+            .map(|(k, _)| *k)
+            .collect();
         dir.entries.remove(&board_instance);
         dir.delisted.insert(board_instance, tomb);
+        for leg_inst in matching_legacy {
+            if let Ok(leg_tomb) = IbDirectoryDelistTombstoneV1::sign(
+                leg_inst,
+                rec.owner_founding,
+                ts,
+                owner_vk.clone(),
+                &owner_sk,
+            ) {
+                dir.entries.remove(&leg_inst);
+                dir.delisted.insert(leg_inst, leg_tomb);
+            }
+        }
         *IB_DIRECTORY.write() = dir.clone();
-        let _ = update_ib_contract(
+        update_ib_contract(
             &beta_directory_params(),
             &ImageboardStateV1::BetaDirectory(dir),
         )
-        .await;
+        .await?;
         IB_PREFS.with_mut(|p| {
-            p.favorites.remove(&board_b58);
+            set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, false, ts);
+            for old_id in legacy_ids_for_board(p, &board_b58) {
+                set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
+            }
             save_ib_prefs_and_sync_vault(p);
         });
         Ok(false)
     } else {
+        let ts = now_ms();
         let mut new_cfg = board.config.clone();
         new_cfg.owner_stepped_down = true;
         board.sign_config_update(
@@ -1915,7 +2156,7 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
             rec.salt,
             rec.fork_of,
             &board,
-            now_ms(),
+            ts,
             owner_vk,
             &owner_sk,
         ) {
@@ -1928,6 +2169,15 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
             )
             .await;
         }
+        // Unfavorite on step-down so abandoned boards actually disappear from the
+        // default directory listing instead of staying pinned by auto-favorite.
+        IB_PREFS.with_mut(|p| {
+            set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, false, ts);
+            for old_id in legacy_ids_for_board(p, &board_b58) {
+                set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
+            }
+            save_ib_prefs_and_sync_vault(p);
+        });
         Ok(true)
     }
 }
@@ -2161,34 +2411,90 @@ pub async fn publish_ib_thread(
     Ok(bs58::encode(thread_id).into_string())
 }
 
+#[cfg(target_arch = "wasm32")]
+const IB_THREAD_SEEDS_STORAGE_KEY: &str = "fora-ib-thread-seeds-v1";
+#[cfg(target_arch = "wasm32")]
+const MAX_LOCAL_THREAD_SEEDS: usize = 120;
+
+#[cfg(target_arch = "wasm32")]
+fn load_local_thread_seeds_map() -> BTreeMap<String, (String, u64)> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(IB_THREAD_SEEDS_STORAGE_KEY).ok().flatten())
+        .and_then(|raw| freenet_stdlib::prelude::serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_local_thread_seeds_map(mut map: BTreeMap<String, (String, u64)>) {
+    while map.len() > MAX_LOCAL_THREAD_SEEDS {
+        if let Some(oldest_k) = map
+            .iter()
+            .min_by_key(|(_, (_, ts))| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_k);
+        } else {
+            break;
+        }
+    }
+    if let Ok(raw) = freenet_stdlib::prelude::serde_json::to_string(&map) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(IB_THREAD_SEEDS_STORAGE_KEY, &raw);
+        }
+    }
+}
+
+/// Device-local, thread-scoped ephemeral seed (capped LRU in `localStorage`, never
+/// synced to Vault). Unlinkable across different threads while preserving the same
+/// per-thread colored ID across reloads and tabs on this device.
 fn load_or_create_session_thread_seed(thread_id: &[u8; 32]) -> [u8; 32] {
     #[cfg(target_arch = "wasm32")]
     {
-        let key = format!("fora-ib-eph-{}", bs58::encode(thread_id).into_string());
+        let tid_b58 = bs58::encode(thread_id).into_string();
+        let mut map = load_local_thread_seeds_map();
+        if let Some((seed_b58, _)) = map.get(&tid_b58).cloned() {
+            if let Ok(decoded) = bs58::decode(&seed_b58).into_vec() {
+                if let Ok(arr) = <[u8; 32]>::try_from(decoded) {
+                    map.insert(tid_b58, (seed_b58, now_ms()));
+                    save_local_thread_seeds_map(map);
+                    return arr;
+                }
+            }
+        }
+        // Fallback: migrate an active sessionStorage seed if present.
+        let legacy_key = format!("fora-ib-eph-{tid_b58}");
         if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
-            if let Ok(Some(raw)) = storage.get_item(&key) {
+            if let Ok(Some(raw)) = storage.get_item(&legacy_key) {
                 if let Ok(decoded) = bs58::decode(&raw).into_vec() {
                     if let Ok(arr) = <[u8; 32]>::try_from(decoded) {
+                        map.insert(tid_b58, (raw, now_ms()));
+                        save_local_thread_seeds_map(map);
                         return arr;
                     }
                 }
             }
-            let fresh = random_32();
-            let _ = storage.set_item(&key, &bs58::encode(fresh).into_string());
-            return fresh;
         }
+        let fresh = random_32();
+        map.insert(tid_b58, (bs58::encode(fresh).into_string(), now_ms()));
+        save_local_thread_seeds_map(map);
+        return fresh;
     }
-    let _ = thread_id;
-    random_32()
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = thread_id;
+        random_32()
+    }
 }
 
 fn save_session_thread_seed(thread_id: &[u8; 32], seed: &[u8; 32]) {
     #[cfg(target_arch = "wasm32")]
     {
-        let key = format!("fora-ib-eph-{}", bs58::encode(thread_id).into_string());
-        if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
-            let _ = storage.set_item(&key, &bs58::encode(seed).into_string());
-        }
+        let tid_b58 = bs58::encode(thread_id).into_string();
+        let seed_b58 = bs58::encode(seed).into_string();
+        let mut map = load_local_thread_seeds_map();
+        map.insert(tid_b58, (seed_b58, now_ms()));
+        save_local_thread_seeds_map(map);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -3040,6 +3346,64 @@ mod tests {
             merged.owned_boards.get("boardB").and_then(|r| r.owner_seed),
             Some([23u8; 32])
         );
+    }
+
+    #[test]
+    fn merge_vault_ib_prefs_honors_unfavorite_and_unhide_lww_tombstones() {
+        // Older remote vault still has `boardA` favorited (legacy snapshot without LWW).
+        let mut remote_legacy = VaultIbPrefsV1::default();
+        remote_legacy.favorites.insert("boardA".to_string());
+        remote_legacy.hidden_boards.insert("boardH".to_string());
+
+        // Local user explicitly unfavorited `boardA` and unhid `boardH`.
+        let mut local = VaultIbPrefsV1::default();
+        set_lww_flag(&mut local.favorites, &mut local.favorites_lww, "boardA", false, 5_000);
+        set_lww_flag(&mut local.hidden_boards, &mut local.hidden_lww, "boardH", false, 5_000);
+
+        let merged = merge_vault_ib_prefs(Some(&local), Some(&remote_legacy)).unwrap();
+        assert!(!merged.favorites.contains("boardA"));
+        assert!(!merged.hidden_boards.contains("boardH"));
+
+        // Re-favoriting later with a higher timestamp wins over the older tombstone.
+        let mut remote_refav = merged.clone();
+        set_lww_flag(&mut remote_refav.favorites, &mut remote_refav.favorites_lww, "boardA", true, 9_000);
+        let merged2 = merge_vault_ib_prefs(Some(&merged), Some(&remote_refav)).unwrap();
+        assert!(merged2.favorites.contains("boardA"));
+    }
+
+    #[test]
+    fn migrate_ib_prefs_removes_legacy_favorite_so_unfavorite_persists() {
+        let mut prefs = LocalIbPrefs::default();
+        let owner_founding = [7u8; 32];
+        let salt = [9u8; 16];
+        let cur_inst = ib_board_instance_from_parts(owner_founding, salt, None);
+        let cur_b58 = bs58::encode(cur_inst).into_string();
+        let old_inst = [55u8; 32];
+        let old_b58 = bs58::encode(old_inst).into_string();
+
+        prefs.known_boards.insert(
+            old_b58.clone(),
+            LocalIbBoardRecord {
+                board_instance: old_inst,
+                owner_founding,
+                salt,
+                fork_of: None,
+                owner_seed: Some([3u8; 32]),
+                safety_mod_seed: None,
+            },
+        );
+        prefs.favorites.insert(old_b58.clone());
+        assert!(migrate_ib_prefs_records_to_current_wasm(&mut prefs));
+        assert!(prefs.favorites.contains(&cur_b58));
+        assert!(!prefs.favorites.contains(&old_b58));
+
+        // Now unfavorite `cur_b58` and run migration again (e.g. after a stale Vault merge):
+        // `cur_b58` must stay unfavorited!
+        set_lww_flag(&mut prefs.favorites, &mut prefs.favorites_lww, &cur_b58, false, 10_000);
+        prefs.favorites.insert(old_b58.clone()); // simulated stale legacy favorite
+        let _ = migrate_ib_prefs_records_to_current_wasm(&mut prefs);
+        assert!(!prefs.favorites.contains(&cur_b58));
+        assert!(!prefs.favorites.contains(&old_b58));
     }
 
     #[test]
