@@ -13,6 +13,7 @@ pub mod canary_contract;
 pub mod mod_overlay_contract;
 pub mod media_v2_contract;
 pub mod imageboard_contract;
+pub mod ib_time_machine;
 pub mod time_machine;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod vault_contract;
@@ -2986,6 +2987,7 @@ pub fn App() -> Element {
                 crate::components::proof_verifier_modal::ProofVerifierModal {}
                 crate::components::attestation_modal::AttestationModal {}
                 crate::components::mod_overlay_modal::ModOverlayModal {}
+                crate::components::mod_overlay_modal::IbModOverlayModal {}
                 crate::components::mod_overlay_modal::PostRedactionModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}

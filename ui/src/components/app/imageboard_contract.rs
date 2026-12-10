@@ -462,6 +462,7 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
             });
         }
         ImageboardStateV1::Board(board) => {
+            crate::components::app::ib_time_machine::record_board_observation(instance, &board);
             IB_BOARDS.with_mut(|m| {
                 m.insert(instance, board);
             });
@@ -608,9 +609,30 @@ pub async fn fetch_beta_directory() {
 /// and optionally register it in the Beta Directory.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_imageboard(
+    config: BoardConfigV1,
+    fork_of: Option<[u8; 32]>,
+    initial_threads: BTreeMap<[u8; 32], IbThreadSummaryV1>,
+    publish_to_directory: bool,
+) -> Result<String, String> {
+    create_imageboard_with_replies(
+        config,
+        fork_of,
+        initial_threads,
+        BTreeMap::new(),
+        publish_to_directory,
+    )
+    .await
+}
+
+/// Like [`create_imageboard`], additionally seeding forked standalone Thread
+/// contracts with locally preserved replies (e.g. from the local Time Machine
+/// snapshot when rescuing a board wiped by a rogue owner).
+#[allow(clippy::too_many_arguments)]
+pub async fn create_imageboard_with_replies(
     mut config: BoardConfigV1,
     fork_of: Option<[u8; 32]>,
     initial_threads: BTreeMap<[u8; 32], IbThreadSummaryV1>,
+    extra_replies: BTreeMap<[u8; 32], Vec<IbPostV1>>,
     publish_to_directory: bool,
 ) -> Result<String, String> {
     let owner_seed = random_32();
@@ -682,9 +704,15 @@ pub async fn create_imageboard(
             };
             let parent_t_inst = ib_instance_bytes(&parent_t_params);
             let mut replies_map: BTreeMap<[u8; 32], IbPostV1> = BTreeMap::new();
-            // Seed from preview replies first, then merge full parent thread replies if cached/reachable.
+            // Seed from preview replies + any Time Machine rescued full replies first,
+            // then merge live parent thread replies if cached/reachable.
             for r in &summary.last_replies {
                 replies_map.insert(r.post_id, r.clone());
+            }
+            if let Some(rescued) = extra_replies.get(tid) {
+                for r in rescued {
+                    replies_map.insert(r.post_id, r.clone());
+                }
             }
             if !IB_THREADS.peek().contains_key(&parent_t_inst) {
                 let _ = get_ib_contract(parent_t_inst, false).await;

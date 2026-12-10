@@ -170,6 +170,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Polished Imageboards UX: uniform button heights across directory cards & board headers, click-to-copy Board ID, disabled empty Open button + Enter-to-open, compact mobile '+ Imageboard' button next to Show NSFW and My Safety Mod ID, and removed redundant Refresh buttons.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 921,
+        items: &[
+            "Full Mod Filters (user-chosen Moderators & Moderation Teams) on Imageboards: subscribe with 1-of-N / 2-of-N thresholds, volunteer as a Moderator or Team using your separate moderation identity while keeping posts 100% anonymous, hide/recommend threads & replies, view Transparency Logs, and copy your Safety Mod ID directly inside Mod Filters.",
+            "Local Time Machine for Imageboards: automatic IndexedDB board snapshots, sudden mass-deletion detection & automatic snapshot freeze, JSON export, and 1-Click Fork from healthy snapshot (excluding any blocked illegal media hashes).",
+            "Mobile layout polish across Forums & Imageboards: uniform toolbar & card button heights, left-side Forums/Imageboards icons inside mobile forums, compact 2-row Imageboards directory toolbar with inline open arrow, and mobile 3-dots board menu + icon-only New thread & Mod Filters.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

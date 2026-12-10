@@ -954,39 +954,44 @@ pub fn BoardList() -> Element {
             //   - Inside forum: [avatar + nick] | [centered forum switcher] | [sync + 6 icon-only nav tabs]
             //   - Home / Explore: [spacer]      | [centered switcher (+ i)] | [This device]
             div { class: "w-full px-2 sm:px-4 lg:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
-                // Left slot: user avatar + nickname (inside a forum on desktop) or Forums | Imageboards buttons (Explore/Imageboards)
+                // Left slot:
+                // - Inside a forum: mobile Forums | Imageboards icons (`md:hidden`) + desktop avatar & nickname (`hidden md:inline-flex`)
+                // - Explore / Imageboards: Forums | Imageboards buttons across all viewports
                 if on_forum_view {
-                    if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
-                        button {
-                            r#type: "button",
-                            class: "hidden md:inline-flex items-center gap-2 -ml-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full justify-self-start",
-                            title: t("Identities and backup"),
-                            aria_label: t("Open identities"),
-                            onclick: move |_| {
-                                is_open.set(false);
-                                open_device(DeviceTab::Identities);
-                            },
-                            img {
-                                src: "{active_avatar}",
-                                alt: t("Your avatar"),
-                                class: "w-8 h-8 rounded-full flex-shrink-0",
-                            }
-                            span { class: "text-sm lg:text-base font-medium text-text truncate",
-                                "{active_nickname}"
-                            }
-                            if active_is_owner {
-                                span { class: "flex-shrink-0 inline-flex items-center", title: t("Forum Owner"),
-                                    Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
-                                }
-                            } else if active_is_admin {
-                                span { class: "flex-shrink-0 inline-flex items-center", title: t("Admin"),
-                                    Ld { icon: LdCrown, size: 15, class: "text-accent" }
-                                }
-                            }
-                            span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
+                    div { class: "flex items-center min-w-0 justify-self-start flex-shrink-0 md:flex-shrink",
+                        div { class: "md:hidden",
+                            ForumsImageboardsToggle { on_explore: false, on_imageboards: false }
                         }
-                    } else {
-                        div { class: "hidden md:block" }
+                        if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
+                            button {
+                                r#type: "button",
+                                class: "hidden md:inline-flex items-center gap-2 -ml-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full justify-self-start",
+                                title: t("Identities and backup"),
+                                aria_label: t("Open identities"),
+                                onclick: move |_| {
+                                    is_open.set(false);
+                                    open_device(DeviceTab::Identities);
+                                },
+                                img {
+                                    src: "{active_avatar}",
+                                    alt: t("Your avatar"),
+                                    class: "w-8 h-8 rounded-full flex-shrink-0",
+                                }
+                                span { class: "text-sm lg:text-base font-medium text-text truncate",
+                                    "{active_nickname}"
+                                }
+                                if active_is_owner {
+                                    span { class: "flex-shrink-0 inline-flex items-center", title: t("Forum Owner"),
+                                        Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
+                                    }
+                                } else if active_is_admin {
+                                    span { class: "flex-shrink-0 inline-flex items-center", title: t("Admin"),
+                                        Ld { icon: LdCrown, size: 15, class: "text-accent" }
+                                    }
+                                }
+                                span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
+                            }
+                        }
                     }
                 } else {
                     ForumsImageboardsToggle { on_explore, on_imageboards }

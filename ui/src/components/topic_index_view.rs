@@ -1136,7 +1136,7 @@ pub fn TopicIndexView(
                                             if can_compose && (!topic_sections.is_empty() || can_manage_sections) {
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                                    class: "h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
                                                     title: t("New Topic"),
                                                     aria_label: t("New Topic"),
                                                     onclick: move |_| compose_open.set(true),
@@ -1151,14 +1151,14 @@ pub fn TopicIndexView(
                                                     .map(|p| p.subscribed_founders.len())
                                                     .unwrap_or(0);
                                                 let mod_filter_badge_class = if active_mod_filter_count > 0 {
-                                                    "px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 text-accent border border-accent/30"
+                                                    "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-accent/15 text-accent border border-accent/30"
                                                 } else {
-                                                    "px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-panel text-text-muted border border-border/70"
+                                                    "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-medium bg-panel text-text-muted border border-border/70"
                                                 };
                                                 rsx! {
                                                     button {
                                                         r#type: "button",
-                                                        class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                        class: "h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
                                                         title: t("Optional user-chosen moderators & teams — separate from official forum staff"),
                                                         aria_label: t("Mod Filters"),
                                                         onclick: move |_| crate::components::mod_overlay_modal::open_mod_overlay_modal(owner),
@@ -1177,7 +1177,7 @@ pub fn TopicIndexView(
                                             if can_reorder {
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                    class: "h-8 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
                                                     title: t("Reorder sections & groups"),
                                                     aria_label: t("Reorder"),
                                                     onclick: {
@@ -1211,7 +1211,7 @@ pub fn TopicIndexView(
                                             if can_manage_sections {
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                    class: "h-8 inline-flex items-center justify-center px-2.5 sm:px-3 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
                                                     title: t("Create group"),
                                                     aria_label: t("+ Group"),
                                                     onclick: move |_| {
@@ -1229,7 +1229,7 @@ pub fn TopicIndexView(
                                                 }
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                    class: "h-8 inline-flex items-center justify-center px-2.5 sm:px-3 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
                                                     title: t("Create section"),
                                                     aria_label: t("+ Section"),
                                                     onclick: move |_| {
