@@ -918,6 +918,23 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
     }
 }
 
+/// Input for attaching media to an Imageboard thread or reply: either fresh bytes
+/// to upload to Freenet Media v2, or an existing `MediaRefV2` already stored on
+/// Freenet under the same `owner_founding` (0-byte instant reuse).
+#[derive(Clone, Debug)]
+pub enum IbMediaUploadInput {
+    Fresh {
+        filename: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        nsfw: bool,
+        thumb_webp: Option<Vec<u8>>,
+        bytes: Vec<u8>,
+    },
+    Reuse(MediaRefV2),
+}
+
 /// Publish a new anonymous thread (with optional Media v2 attachment + WebP thumbnail) on `board_instance`.
 #[allow(clippy::too_many_arguments)]
 pub async fn publish_ib_thread(
@@ -925,7 +942,7 @@ pub async fn publish_ib_thread(
     subject: String,
     body: String,
     tripcode: Option<String>,
-    media_input: Option<(String, String, u32, u32, bool, Option<Vec<u8>>, Vec<u8>)>,
+    media_input: Option<IbMediaUploadInput>,
 ) -> Result<String, String> {
     let board_b58 = bs58::encode(board_instance).into_string();
     let rec = IB_PREFS
@@ -955,16 +972,24 @@ pub async fn publish_ib_thread(
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
 
-    let media_ref: Option<MediaRefV2> =
-        if let Some((fname, mime, w, h, nsfw, thumb_webp, bytes)) = media_input {
+    let media_ref: Option<MediaRefV2> = match media_input {
+        Some(IbMediaUploadInput::Fresh {
+            filename,
+            mime,
+            width,
+            height,
+            nsfw,
+            thumb_webp,
+            bytes,
+        }) => {
             let mref = upload_media_v2(
                 rec.owner_founding,
                 rec.owner_founding,
                 &eph_sk,
-                fname,
+                filename,
                 mime,
-                w,
-                h,
+                width,
+                height,
                 nsfw,
                 thumb_webp,
                 bytes,
@@ -973,9 +998,10 @@ pub async fn publish_ib_thread(
             .await?;
             record_local_media_upload(mref.instance, rec.owner_founding, rec.owner_founding, eph_seed);
             Some(mref)
-        } else {
-            None
-        };
+        }
+        Some(IbMediaUploadInput::Reuse(mref)) => Some(mref),
+        None => None,
+    };
 
     let thread_id = random_32();
     let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
@@ -1096,7 +1122,7 @@ pub async fn publish_ib_reply(
     body: String,
     tripcode: Option<String>,
     sage: bool,
-    media_input: Option<(String, String, u32, u32, bool, Option<Vec<u8>>, Vec<u8>)>,
+    media_input: Option<IbMediaUploadInput>,
 ) -> Result<(), String> {
     let board_b58 = bs58::encode(board_instance).into_string();
     let rec = IB_PREFS
@@ -1121,16 +1147,24 @@ pub async fn publish_ib_reply(
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
 
-    let media_ref: Option<MediaRefV2> =
-        if let Some((fname, mime, w, h, nsfw, thumb_webp, bytes)) = media_input {
+    let media_ref: Option<MediaRefV2> = match media_input {
+        Some(IbMediaUploadInput::Fresh {
+            filename,
+            mime,
+            width,
+            height,
+            nsfw,
+            thumb_webp,
+            bytes,
+        }) => {
             let mref = upload_media_v2(
                 rec.owner_founding,
                 rec.owner_founding,
                 &eph_sk,
-                fname,
+                filename,
                 mime,
-                w,
-                h,
+                width,
+                height,
                 nsfw,
                 thumb_webp,
                 bytes,
@@ -1139,9 +1173,10 @@ pub async fn publish_ib_reply(
             .await?;
             record_local_media_upload(mref.instance, rec.owner_founding, rec.owner_founding, eph_seed);
             Some(mref)
-        } else {
-            None
-        };
+        }
+        Some(IbMediaUploadInput::Reuse(mref)) => Some(mref),
+        None => None,
+    };
 
     let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
     let pow_bits = board.required_pow_for_post(false, media_ref.is_some());

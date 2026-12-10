@@ -21,8 +21,8 @@ use crate::components::app::imageboard_contract::{
     get_local_media_upload_record, ib_instance_bytes, is_media_hash_locally_blocked, now_ms,
     presidio_advance_and_cleanup, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
     resolve_presidio_signer, set_ib_alias, set_ib_view_mode, short_id_b58, submit_ib_report,
-    sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden, IbViewMode, IB_BOARDS,
-    IB_DIRECTORY, IB_PREFS, IB_THREADS,
+    sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden, IbMediaUploadInput,
+    IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -63,13 +63,69 @@ fn is_canary_expired(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool
     now.saturating_sub(last_heartbeat_ms) > window_ms
 }
 
-type PreparedIbMedia = (String, String, u32, u32, bool, Option<Vec<u8>>, Vec<u8>);
+#[derive(Clone, Debug, PartialEq)]
+struct PreparedIbMedia {
+    filename: String,
+    mime: String,
+    width: u32,
+    height: u32,
+    nsfw: bool,
+    thumb_webp: Option<Vec<u8>>,
+    thumb_data_url: Option<String>,
+    bytes: Vec<u8>,
+    is_video: bool,
+    duplicates: Vec<crate::util::media_dedup::MediaDuplicateHit>,
+    reuse_existing: bool,
+}
 
-/// Prepare a picked Dioxus `FileData` for Media v2 upload (validates image/video bytes
-/// and automatically extracts a lightweight WebP thumbnail + dimensions for videos).
+impl PreparedIbMedia {
+    fn into_upload_input(self, nsfw: bool) -> IbMediaUploadInput {
+        if self.reuse_existing {
+            if let Some(mut mref) = self
+                .duplicates
+                .into_iter()
+                .find_map(|h| h.reusable_media_v2)
+            {
+                mref.nsfw = nsfw;
+                if mref.thumb_webp.is_none() && self.thumb_webp.is_some() {
+                    mref.thumb_webp = self.thumb_webp;
+                }
+                if mref.width == 0 && self.width > 0 {
+                    mref.width = self.width;
+                    mref.height = self.height;
+                }
+                return IbMediaUploadInput::Reuse(mref);
+            }
+        }
+        IbMediaUploadInput::Fresh {
+            filename: self.filename,
+            mime: self.mime,
+            width: self.width,
+            height: self.height,
+            nsfw,
+            thumb_webp: self.thumb_webp,
+            bytes: self.bytes,
+        }
+    }
+}
+
+fn ib_owner_founding_for_board(board_inst: [u8; 32]) -> Option<[u8; 32]> {
+    let bid_b58 = bs58::encode(board_inst).into_string();
+    IB_PREFS
+        .peek()
+        .known_boards
+        .get(&bid_b58)
+        .map(|r| r.owner_founding)
+        .or_else(|| IB_DIRECTORY.peek().entries.get(&board_inst).map(|e| e.owner_founding))
+}
+
+/// Prepare a picked Dioxus `FileData` for Media v2 upload:
+/// validates image/video bytes, extracts a compact WebP thumbnail + dimensions,
+/// and scans locally known Forums & Imageboards by SHA-256 for duplicates / reuse.
 async fn prepare_media_v2_upload(
     file: dioxus::html::FileData,
     nsfw: bool,
+    target_ib_owner: Option<[u8; 32]>,
 ) -> Result<PreparedIbMedia, String> {
     let fname = file.name();
     let raw_mime = file.content_type().unwrap_or_default();
@@ -88,6 +144,10 @@ async fn prepare_media_v2_upload(
     if bytes.len() as u64 > fora_media_v2_core::MAX_TOTAL_MEDIA_BYTES {
         return Err(t("Media file exceeds the 20 MiB maximum limit."));
     }
+    let sha = crate::util::media_dedup::sha256_bytes(&bytes);
+    let duplicates = crate::util::media_dedup::find_media_duplicates(sha, None, target_ib_owner);
+    let has_reusable = duplicates.iter().any(|h| h.reusable_media_v2.is_some());
+
     if is_video_declared(&fname, &raw_mime) {
         let verified = detect_video_mime_from_bytes(&fname, &bytes).ok_or_else(|| {
             t("Unrecognized or corrupted video file. Supported inline videos: WebM, MP4, M4V, OGV, MOV.")
@@ -96,7 +156,22 @@ async fn prepare_media_v2_upload(
             Some((tbytes, w, h)) => (Some(tbytes), w, h),
             None => (None, 0, 0),
         };
-        return Ok((fname, verified.to_string(), vw, vh, nsfw, thumb_webp, bytes));
+        let thumb_data_url = thumb_webp
+            .as_ref()
+            .map(|b| format!("data:image/webp;base64,{}", BASE64.encode(b)));
+        return Ok(PreparedIbMedia {
+            filename: fname,
+            mime: verified.to_string(),
+            width: vw,
+            height: vh,
+            nsfw,
+            thumb_webp,
+            thumb_data_url,
+            bytes,
+            is_video: true,
+            duplicates,
+            reuse_existing: has_reusable,
+        });
     }
     // Images: verify safe raster MIME (PNG, JPEG, WebP, GIF, AVIF)
     let safe_img_mime = match raw_mime
@@ -135,7 +210,114 @@ async fn prepare_media_v2_upload(
         Some((tbytes, w, h)) => (Some(tbytes), w, h),
         None => (None, 0, 0),
     };
-    Ok((fname, safe_img_mime.to_string(), iw, ih, nsfw, thumb_webp, bytes))
+    let thumb_data_url = thumb_webp
+        .as_ref()
+        .map(|b| format!("data:image/webp;base64,{}", BASE64.encode(b)));
+    Ok(PreparedIbMedia {
+        filename: fname,
+        mime: safe_img_mime.to_string(),
+        width: iw,
+        height: ih,
+        nsfw,
+        thumb_webp,
+        thumb_data_url,
+        bytes,
+        is_video: false,
+        duplicates,
+        reuse_existing: has_reusable,
+    })
+}
+
+/// Live preview + duplicate notice + instant Freenet reuse toggle for staged Imageboard media.
+#[component]
+fn IbStagedMediaPreview(mut media: Signal<Option<PreparedIbMedia>>) -> Element {
+    let Some(staged) = media.read().clone() else {
+        return rsx! {};
+    };
+    let size_label = format_file_size(staged.bytes.len() as u64);
+    let has_reusable = staged
+        .duplicates
+        .iter()
+        .any(|h| h.reusable_media_v2.is_some());
+    let dims = if staged.width > 0 && staged.height > 0 {
+        format!(" · {}×{}", staged.width, staged.height)
+    } else {
+        String::new()
+    };
+
+    rsx! {
+        div { class: "rounded-lg border border-border bg-surface/70 p-2 space-y-2 text-[11px]",
+            div { class: "flex items-start gap-2.5",
+                if let Some(ref url) = staged.thumb_data_url {
+                    img {
+                        src: "{url}",
+                        alt: "{staged.filename}",
+                        class: "max-w-[96px] max-h-[84px] w-auto h-auto object-contain rounded border border-border/60 bg-black/60 flex-shrink-0",
+                    }
+                }
+                div { class: "flex-1 min-w-0 space-y-0.5",
+                    div { class: "flex items-center justify-between gap-2",
+                        span { class: "font-medium text-text truncate", title: "{staged.filename}", "{staged.filename}" }
+                        button {
+                            r#type: "button",
+                            class: "px-1.5 py-0.5 rounded hover:bg-red-500/15 text-text-muted hover:text-red-400 flex-shrink-0",
+                            title: t("Remove"),
+                            aria_label: t("Remove"),
+                            onclick: move |_| media.set(None),
+                            "✕"
+                        }
+                    }
+                    div { class: "text-text-muted", "{size_label}{dims}" }
+                    if staged.is_video && staged.thumb_data_url.is_none() {
+                        p { class: "text-amber-500 leading-snug",
+                            {t("Your browser could not decode a preview frame for this video codec (it can still be uploaded).")}
+                        }
+                    }
+                }
+            }
+            if !staged.duplicates.is_empty() {
+                div { class: "rounded-md border border-amber-500/40 bg-warning-bg px-2.5 py-1.5 space-y-1 text-warn-fg",
+                    div { class: "font-semibold",
+                        {t("This file was already posted in:")}
+                    }
+                    ul { class: "list-disc list-inside space-y-0.5",
+                        for hit in staged.duplicates.iter() {
+                            li { class: "truncate",
+                                a {
+                                    href: "{hit.hash_route}",
+                                    class: "underline hover:opacity-80",
+                                    "{hit.label}"
+                                }
+                                if hit.is_private {
+                                    span { class: "ml-1.5 px-1 py-0.2 rounded bg-surface/80 border border-border text-[10px] text-text-muted",
+                                        {t("Private")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if has_reusable {
+                        label { class: "inline-flex items-center gap-1.5 pt-0.5 cursor-pointer select-none font-medium",
+                            input {
+                                r#type: "checkbox",
+                                class: "accent-accent",
+                                checked: staged.reuse_existing,
+                                onchange: move |e| {
+                                    let checked = e.checked();
+                                    media.with_mut(|slot| {
+                                        if let Some(s) = slot.as_mut() {
+                                            s.reuse_existing = checked;
+                                        }
+                                    });
+                                },
+                            }
+                            span { {t("Reuse existing file on Freenet (instant, no re-upload)")} }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Click-to-load Media v2 card (supports both inline images & inline HTML5 videos,
@@ -1893,7 +2075,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         Ld { icon: LdImage, size: 13, class: "text-accent" }
                                         span {
                                             {match pending_media.read().as_ref() {
-                                                Some((name, _, _, _, _, _, _)) => name.clone(),
+                                                Some(m) => m.filename.clone(),
                                                 None => t("Attach Image / WebM / MP4"),
                                             }}
                                         }
@@ -1905,8 +2087,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             onchange: move |evt| {
                                                 let Some(file) = evt.files().into_iter().next() else { return; };
                                                 let is_nsfw = *media_nsfw.peek();
+                                                let target_owner = ib_owner_founding_for_board(board_inst);
                                                 spawn(async move {
-                                                    match prepare_media_v2_upload(file, is_nsfw).await {
+                                                    match prepare_media_v2_upload(file, is_nsfw, target_owner).await {
                                                         Ok(prep) => pending_media.set(Some(prep)),
                                                         Err(err) => crate::components::app::toasts::show_error(err),
                                                     }
@@ -1935,10 +2118,11 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             let s = trip_secret.peek().trim().to_string();
                                             if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
                                         };
-                                        let mut med = pending_media.peek().clone();
-                                        if let Some(ref mut m) = med {
-                                            m.4 = *media_nsfw.peek();
-                                        }
+                                        let is_nsfw = *media_nsfw.peek();
+                                        let med = pending_media
+                                            .peek()
+                                            .clone()
+                                            .map(|m| m.into_upload_input(is_nsfw));
                                         let b_id_nav = board_id_for_post.clone();
                                         let nav = navigator();
                                         posting.set(true);
@@ -1967,6 +2151,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     }}
                                 }
                             }
+                            IbStagedMediaPreview { media: pending_media }
                         }
                     }
 
@@ -2090,7 +2275,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 Ld { icon: LdImage, size: 12, class: "text-accent" }
                                                                 span {
                                                                     {match inline_reply_media.read().as_ref() {
-                                                                        Some((name, _, _, _, _, _, _)) => name.clone(),
+                                                                        Some(m) => m.filename.clone(),
                                                                         None => t("Attach media"),
                                                                     }}
                                                                 }
@@ -2102,8 +2287,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     onchange: move |evt| {
                                                                         let Some(file) = evt.files().into_iter().next() else { return; };
                                                                         let is_nsfw = *inline_reply_nsfw.peek();
+                                                                        let target_owner = ib_owner_founding_for_board(board_inst);
                                                                         spawn(async move {
-                                                                            match prepare_media_v2_upload(file, is_nsfw).await {
+                                                                            match prepare_media_v2_upload(file, is_nsfw, target_owner).await {
                                                                                 Ok(prep) => inline_reply_media.set(Some(prep)),
                                                                                 Err(err) => crate::components::app::toasts::show_error(err),
                                                                             }
@@ -2148,10 +2334,11 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                         let s = inline_reply_trip.peek().trim().to_string();
                                                                         if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
                                                                     };
-                                                                    let mut med = inline_reply_media.peek().clone();
-                                                                    if let Some(ref mut m) = med {
-                                                                        m.4 = *inline_reply_nsfw.peek();
-                                                                    }
+                                                                    let is_nsfw = *inline_reply_nsfw.peek();
+                                                                    let med = inline_reply_media
+                                                                        .peek()
+                                                                        .clone()
+                                                                        .map(|m| m.into_upload_input(is_nsfw));
                                                                     inline_reply_posting.set(true);
                                                                     spawn(async move {
                                                                         match publish_ib_reply(board_inst, tid, txt, tc, is_sage, med).await {
@@ -2174,6 +2361,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             }
                                                         }
                                                     }
+                                                    IbStagedMediaPreview { media: inline_reply_media }
                                                 }
                                             }
                                         }
@@ -2326,7 +2514,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 Ld { icon: LdImage, size: 12, class: "text-accent" }
                                                                 span {
                                                                     {match inline_reply_media.read().as_ref() {
-                                                                        Some((name, _, _, _, _, _, _)) => name.clone(),
+                                                                        Some(m) => m.filename.clone(),
                                                                         None => t("Attach media"),
                                                                     }}
                                                                 }
@@ -2338,8 +2526,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     onchange: move |evt| {
                                                                         let Some(file) = evt.files().into_iter().next() else { return; };
                                                                         let is_nsfw = *inline_reply_nsfw.peek();
+                                                                        let target_owner = ib_owner_founding_for_board(board_inst);
                                                                         spawn(async move {
-                                                                            match prepare_media_v2_upload(file, is_nsfw).await {
+                                                                            match prepare_media_v2_upload(file, is_nsfw, target_owner).await {
                                                                                 Ok(prep) => inline_reply_media.set(Some(prep)),
                                                                                 Err(err) => crate::components::app::toasts::show_error(err),
                                                                             }
@@ -2384,10 +2573,11 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                         let s = inline_reply_trip.peek().trim().to_string();
                                                                         if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
                                                                     };
-                                                                    let mut med = inline_reply_media.peek().clone();
-                                                                    if let Some(ref mut m) = med {
-                                                                        m.4 = *inline_reply_nsfw.peek();
-                                                                    }
+                                                                    let is_nsfw = *inline_reply_nsfw.peek();
+                                                                    let med = inline_reply_media
+                                                                        .peek()
+                                                                        .clone()
+                                                                        .map(|m| m.into_upload_input(is_nsfw));
                                                                     inline_reply_posting.set(true);
                                                                     spawn(async move {
                                                                         match publish_ib_reply(board_inst, tid, txt, tc, is_sage, med).await {
@@ -2410,6 +2600,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             }
                                                         }
                                                     }
+                                                    IbStagedMediaPreview { media: inline_reply_media }
                                                 }
                                             }
                                         }
@@ -2863,7 +3054,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 Ld { icon: LdImage, size: 13, class: "text-accent" }
                                 span {
                                     {match pending_media.read().as_ref() {
-                                        Some((name, _, _, _, _, _, _)) => name.clone(),
+                                        Some(m) => m.filename.clone(),
                                         None => t("Attach Image / WebM / MP4"),
                                     }}
                                 }
@@ -2875,8 +3066,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                     onchange: move |evt| {
                                         let Some(file) = evt.files().into_iter().next() else { return; };
                                         let is_nsfw = *media_nsfw.peek();
+                                        let target_owner = ib_owner_founding_for_board(board_inst);
                                         spawn(async move {
-                                            match prepare_media_v2_upload(file, is_nsfw).await {
+                                            match prepare_media_v2_upload(file, is_nsfw, target_owner).await {
                                                 Ok(prep) => pending_media.set(Some(prep)),
                                                 Err(err) => crate::components::app::toasts::show_error(err),
                                             }
@@ -2895,10 +3087,11 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                         let s = trip_secret.peek().trim().to_string();
                                         if s.is_empty() { None } else { Some(derive_tripcode(&s)) }
                                     };
-                                    let mut med = pending_media.peek().clone();
-                                    if let Some(ref mut m) = med {
-                                        m.4 = *media_nsfw.peek();
-                                    }
+                                    let is_nsfw = *media_nsfw.peek();
+                                    let med = pending_media
+                                        .peek()
+                                        .clone()
+                                        .map(|m| m.into_upload_input(is_nsfw));
                                     posting.set(true);
                                     spawn(async move {
                                         match publish_ib_reply(board_inst, tid, txt, tc, is_sage, med).await {
@@ -2922,6 +3115,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 }}
                             }
                         }
+                        IbStagedMediaPreview { media: pending_media }
                     }
                 }
                 AppFooter {}

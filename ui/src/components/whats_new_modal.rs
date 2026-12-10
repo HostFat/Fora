@@ -142,6 +142,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed and upgraded WebP thumbnails for videos and images across Forums (including drag-and-drop / paste / media button) and Imageboards, with compact 4chan-style thumbnail sizing and reliable compression for vertical phone videos.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 917,
+        items: &[
+            "Fixed Chromium/Brave video thumbnail decoding (temporary offscreen mount + seek/play nudge) and Imageboard image thumbnail URL handling, plus live composer thumbnail previews and Forum cold-boot thumbnail retry.",
+            "Local SHA-256 duplicate media detection across all known Forums and Imageboards: shows non-blocking links to where an image or video was already posted, and automatically reuses the existing Freenet file (0-byte instant upload) when posting in the same board or forum.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

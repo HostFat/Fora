@@ -10,6 +10,8 @@ use crate::constants::load_contract_code;
 use crate::constants::{contract_key_for, WasmAsset};
 use crate::util::ecies::{decrypt_with_symmetric_key, encrypt_with_symmetric_key};
 use crate::util::to_cbor_vec;
+#[cfg(target_arch = "wasm32")]
+use dioxus::logger::tracing;
 use dioxus::prelude::*;
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::crypto::{ForaSigningKey, KeySetId};
@@ -409,12 +411,20 @@ pub fn detect_video_mime_from_bytes(filename: &str, bytes: &[u8]) -> Option<&'st
     None
 }
 
-/// Create a browser `blob:` URL for verified video bytes (caller must revoke it on cleanup).
+/// Create a browser `blob:` URL for verified media bytes (caller must revoke it on cleanup).
 #[cfg(target_arch = "wasm32")]
-pub fn video_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
+pub fn blob_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
     if !matches!(
         verified_mime,
-        "video/webm" | "video/mp4" | "video/ogg" | "video/quicktime"
+        "video/webm"
+            | "video/mp4"
+            | "video/ogg"
+            | "video/quicktime"
+            | "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "image/avif"
     ) {
         return None;
     }
@@ -427,6 +437,18 @@ pub fn video_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
     web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
+/// Create a browser `blob:` URL for verified video bytes (caller must revoke it on cleanup).
+#[cfg(target_arch = "wasm32")]
+pub fn video_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
+    if !matches!(
+        verified_mime,
+        "video/webm" | "video/mp4" | "video/ogg" | "video/quicktime"
+    ) {
+        return None;
+    }
+    blob_object_url(bytes, verified_mime)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn video_object_url(_bytes: &[u8], _verified_mime: &str) -> Option<String> {
     None
@@ -434,7 +456,11 @@ pub fn video_object_url(_bytes: &[u8], _verified_mime: &str) -> Option<String> {
 
 /// Generate a lightweight WebP thumbnail (<= 16 KiB, max 240px on the longest side)
 /// and detect intrinsic `(width, height)` for an HTML5 video in the browser using
-/// an offscreen `<video>` + `<canvas>`. Steps down both dimensions and WebP quality
+/// a temporarily mounted hidden `<video>` + `<canvas>`.
+///
+/// Mounting offscreen + triggering seek/muted-play once `readyState >= 1` ensures
+/// Chromium/Brave/mobile decoders actually produce a frame instead of stalling at
+/// `HAVE_METADATA` (`readyState == 1`). Steps down both dimensions and WebP quality
 /// so tall vertical phone videos (9:16) also fit reliably inside the 16 KiB budget.
 #[cfg(target_arch = "wasm32")]
 pub async fn generate_video_thumbnail_webp(
@@ -445,44 +471,111 @@ pub async fn generate_video_thumbnail_webp(
     use wasm_bindgen::{JsCast, JsValue};
 
     let obj_url = video_object_url(bytes, verified_mime)?;
+    let document = web_sys::window().and_then(|w| w.document());
+    let Some(document) = document else {
+        let _ = web_sys::Url::revoke_object_url(&obj_url);
+        return None;
+    };
+    let Ok(video_el) = document.create_element("video") else {
+        let _ = web_sys::Url::revoke_object_url(&obj_url);
+        return None;
+    };
+    let Ok(video) = video_el.dyn_into::<web_sys::HtmlVideoElement>() else {
+        let _ = web_sys::Url::revoke_object_url(&obj_url);
+        return None;
+    };
+
+    video.set_muted(true);
+    video.set_preload("auto");
+    let _ = video.set_attribute("playsinline", "true");
+    let _ = video.set_attribute("muted", "true");
+    let _ = video.set_attribute(
+        "style",
+        "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;",
+    );
+    let mounted = document
+        .body()
+        .and_then(|b| b.append_child(&video).ok())
+        .is_some();
+
     let result = async {
-        let document = web_sys::window()?.document()?;
-        let video: web_sys::HtmlVideoElement = document.create_element("video").ok()?.dyn_into().ok()?;
-        video.set_muted(true);
-        video.set_preload("auto");
-        let _ = video.set_attribute("playsinline", "true");
         video.set_src(&obj_url);
         video.load();
 
-        // Wait up to 4s for first decodable frame (`readyState >= 2`, HAVE_CURRENT_DATA).
-        for _ in 0..40 {
-            if video.ready_state() >= 2 && video.video_width() > 0 && video.video_height() > 0 {
+        // Phase 1: wait up to 6s for metadata (`readyState >= 1`) and dimensions.
+        for _ in 0..120 {
+            if video.ready_state() >= 1 && video.video_width() > 0 && video.video_height() > 0 {
                 break;
             }
             if video.network_state() == 3 {
+                tracing::warn!(
+                    "Video thumbnail aborted: NETWORK_NO_SOURCE (mime={verified_mime}, ready={})",
+                    video.ready_state()
+                );
                 return None;
             }
-            crate::util::sleep(std::time::Duration::from_millis(100)).await;
+            crate::util::sleep(std::time::Duration::from_millis(50)).await;
         }
         let vw = video.video_width();
         let vh = video.video_height();
-        if vw == 0 || vh == 0 || video.ready_state() < 2 {
+        if vw == 0 || vh == 0 || video.ready_state() < 1 {
+            tracing::warn!(
+                "Video thumbnail failed metadata decode (mime={verified_mime}, ready={}, net={}, dims={}x{})",
+                video.ready_state(),
+                video.network_state(),
+                vw,
+                vh
+            );
             return None;
         }
 
-        // Seek slightly into the video (~0.5s or 10% of duration) to avoid black frame 0.
-        // If seeking doesn't complete in time, still capture whatever frame is decoded.
+        // Phase 2: force frame decoding via seek + muted play() -> pause().
         let dur = video.duration();
-        if dur.is_finite() && dur > 0.6 {
-            let target = (dur * 0.1).min(0.5);
-            video.set_current_time(target);
+        let target = if dur.is_finite() && dur > 0.4 {
+            (dur * 0.1).min(0.5)
+        } else {
+            0.01
+        };
+        video.set_current_time(target);
+        if let Ok(play_promise) = video.play() {
+            // Swallow autoplay rejection cleanly; we only want to nudge the decoder.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(play_promise).await;
+            });
+        }
+        for _ in 0..70 {
+            if video.ready_state() >= 2 && !video.seeking() {
+                break;
+            }
+            if video.network_state() == 3 {
+                break;
+            }
+            crate::util::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let _ = video.pause();
+
+        // Fallback to frame 0 if seeking didn't land cleanly.
+        if video.ready_state() < 2 {
+            video.set_current_time(0.0);
             for _ in 0..20 {
-                if !video.seeking() && video.ready_state() >= 2 {
+                if video.ready_state() >= 2 && !video.seeking() {
                     break;
                 }
-                crate::util::sleep(std::time::Duration::from_millis(75)).await;
+                crate::util::sleep(std::time::Duration::from_millis(50)).await;
             }
         }
+        if video.ready_state() < 2 {
+            tracing::warn!(
+                "Video thumbnail failed frame decode (mime={verified_mime}, ready={}, net={}, dims={}x{})",
+                video.ready_state(),
+                video.network_state(),
+                vw,
+                vh
+            );
+            return None;
+        }
+        // Let the decoded frame settle into the backing store before drawImage.
+        crate::util::sleep(std::time::Duration::from_millis(60)).await;
 
         let canvas: web_sys::HtmlCanvasElement =
             document.create_element("canvas").ok()?.dyn_into().ok()?;
@@ -530,10 +623,16 @@ pub async fn generate_video_thumbnail_webp(
                 }
             }
         }
+        tracing::warn!("Video thumbnail WebP encoding exceeded 16 KiB or unsupported by browser");
         None
     }
     .await;
 
+    let _ = video.pause();
+    video.set_src("");
+    if mounted {
+        let _ = video.remove();
+    }
     let _ = web_sys::Url::revoke_object_url(&obj_url);
     result
 }
@@ -556,18 +655,20 @@ pub async fn generate_image_thumbnail_webp(
     use base64::{engine::general_purpose::STANDARD as STD_B64, Engine as _};
     use wasm_bindgen::{JsCast, JsValue};
 
-    let obj_url = video_object_url(bytes, verified_mime)?;
+    let obj_url = blob_object_url(bytes, verified_mime)?;
     let result = async {
         let document = web_sys::window()?.document()?;
-        let img: web_sys::HtmlImageElement = document.create_element("img").ok()?.dyn_into().ok()?;
+        let img = web_sys::HtmlImageElement::new().ok()?;
         img.set_src(&obj_url);
+        let _ = wasm_bindgen_futures::JsFuture::from(img.decode()).await;
 
-        // Wait up to 3s for browser image decode.
-        for _ in 0..60 {
-            if img.complete() {
-                break;
+        if !img.complete() {
+            for _ in 0..40 {
+                if img.complete() {
+                    break;
+                }
+                crate::util::sleep(std::time::Duration::from_millis(50)).await;
             }
-            crate::util::sleep(std::time::Duration::from_millis(50)).await;
         }
         let iw = img.natural_width();
         let ih = img.natural_height();

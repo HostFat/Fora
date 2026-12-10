@@ -2526,5 +2526,12 @@
   "Inline 'Identities ›' button inside the 24-word backup reminder bar on mobile, and cleaner progressive disclosure (info icons & collapsible advanced sections) across This Device, Backup, Create Imageboard, and Create Forum.": "行動端 24 詞備份提醒列內嵌顯示「身分 ›」按鈕，並在「此裝置」、備份、建立貼圖版與建立論壇中以資訊圖示與可摺疊進階選項簡化介面。",
   "Unified smart timestamps across Forums, topic lists (showing only the latest message time), and Imageboards: time only today, weekday + time within the week, full date + time when older.": "統一論壇、主題列表（僅顯示最新回覆時間）與貼圖版的智慧時間戳記：當天僅顯示時間，一週內顯示星期+時間，更早顯示完整日期+時間。",
   "Unified top bar on Explore ('Select or Create Forum' with no extra globe icon) and dedicated Imageboards header ('Imageboards' in directory, '/slug/ · Title' inside a board, hiding previous forum controls).": "統一探索頁頂欄（顯示「選擇或建立論壇」並移除多餘地球圖示）以及貼圖版專用標題列（目錄顯示「Imageboards」，板塊內顯示「/slug/ · 標題」並隱藏上一個論壇的控制項）。",
-  "Fixed and upgraded WebP thumbnails for videos and images across Forums (including drag-and-drop / paste / media button) and Imageboards, with compact 4chan-style thumbnail sizing and reliable compression for vertical phone videos.": "修復並升級了論壇（含拖放、貼上與媒體按鈕）及貼圖版的影片和圖片 WebP 縮圖，採用精簡的 4chan 風格尺寸，並確保手機直式影片也能可靠壓縮。"
+  "Fixed and upgraded WebP thumbnails for videos and images across Forums (including drag-and-drop / paste / media button) and Imageboards, with compact 4chan-style thumbnail sizing and reliable compression for vertical phone videos.": "修復並升級了論壇（含拖放、貼上與媒體按鈕）及貼圖版的影片和圖片 WebP 縮圖，採用精簡的 4chan 風格尺寸，並確保手機直式影片也能可靠壓縮。",
+  "Your browser could not decode a preview frame for this video codec (it can still be uploaded).": "您的瀏覽器無法為此影片編解碼器解碼預覽影格（仍可正常上傳）。",
+  "This file was already posted in:": "此檔案已發佈於：",
+  "Reuse existing file on Freenet (instant, no re-upload)": "重複使用 Freenet 上現有檔案（瞬間完成，無需重新上傳）",
+  "Reused existing file on Freenet (instant, no re-upload).": "已重複使用 Freenet 上現有檔案（瞬間完成，無需重新上傳）。",
+  "Note: this file was already posted in {where}.": "提示：此檔案已發佈於 {where}。",
+  "Fixed Chromium/Brave video thumbnail decoding (temporary offscreen mount + seek/play nudge) and Imageboard image thumbnail URL handling, plus live composer thumbnail previews and Forum cold-boot thumbnail retry.": "修復了 Chromium/Brave 影片縮圖解碼與貼圖版圖片縮圖 URL 處理，並新增編輯器即時縮圖預覽與論壇冷啟動自動重試。",
+  "Local SHA-256 duplicate media detection across all known Forums and Imageboards: shows non-blocking links to where an image or video was already posted, and automatically reuses the existing Freenet file (0-byte instant upload) when posting in the same board or forum.": "跨所有已知論壇與貼圖版的本地 SHA-256 重複媒體偵測：非阻斷式顯示檔案已發佈位置的連結，並在同一板塊或論壇中自動重複使用 Freenet 上現有檔案（0 位元組秒傳）。"
 }

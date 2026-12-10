@@ -85,6 +85,22 @@ pub fn AttachFileButton(
                                     progress_text.set(String::new());
                                     return;
                                 }
+                                let is_private = crate::components::app::BOARDS
+                                    .peek()
+                                    .map
+                                    .get(&owner)
+                                    .is_some_and(|b| {
+                                        b.board_state.configuration.configuration.privacy_mode
+                                            == fora_core::board_state::privacy::PrivacyMode::Private
+                                    });
+                                let sha = crate::util::media_dedup::sha256_bytes(&raw_vec);
+                                let dup_hits = crate::util::media_dedup::find_media_duplicates(
+                                    sha,
+                                    Some((owner, is_private)),
+                                    None,
+                                );
+                                let reusable_file =
+                                    dup_hits.iter().find_map(|h| h.reusable_file.clone());
                                 let thumb_webp = if let Some(vmime) = verified_vid_mime {
                                     generate_video_thumbnail_webp(&raw_vec, vmime)
                                         .await
@@ -92,6 +108,45 @@ pub fn AttachFileButton(
                                 } else {
                                     None
                                 };
+                                if let Some((existing_att, existing_thumb)) = reusable_file {
+                                    let final_thumb = if existing_thumb.is_some() {
+                                        existing_thumb
+                                    } else if let Some(tbytes) = thumb_webp {
+                                        upload_file_attachment(
+                                            owner,
+                                            "thumb.webp".to_string(),
+                                            "application/octet-stream".to_string(),
+                                            tbytes,
+                                            |_, _| {},
+                                        )
+                                        .await
+                                        .ok()
+                                    } else {
+                                        None
+                                    };
+                                    let tok = if final_thumb.is_some() {
+                                        encode_file_token_full(
+                                            &existing_att,
+                                            final_thumb.as_ref(),
+                                            false,
+                                        )
+                                    } else {
+                                        encode_file_token(&existing_att)
+                                    };
+                                    on_attached.call(tok);
+                                    crate::components::app::toasts::show(t(
+                                        "Reused existing file on Freenet (instant, no re-upload).",
+                                    ));
+                                    uploading.set(false);
+                                    progress_text.set(String::new());
+                                    return;
+                                }
+                                if let Some(first_hit) = dup_hits.first() {
+                                    crate::components::app::toasts::show(tf(
+                                        "Note: this file was already posted in {where}.",
+                                        &[("where", &first_hit.label)],
+                                    ));
+                                }
                                 match upload_file_attachment(
                                     owner,
                                     filename,
@@ -178,13 +233,22 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
     let size_auto_ok = max_mb > 0 && total_bytes <= (max_mb as u64) * 1024 * 1024;
     let auto_eligible = size_auto_ok && nsfw_auto_ok;
 
-    // Fetch lightweight WebP video thumbnail automatically (blurred in UI when NSFW).
+    // Fetch lightweight WebP video thumbnail automatically once connected (blurred in UI when NSFW).
     let thumb_for_effect = thumb_att.clone();
     use_effect(move || {
+        let connected = *crate::components::app::SYNC_STATUS.read()
+            == crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus::Connected
+            && crate::components::app::WEB_API.read().is_some();
+        if !connected {
+            return;
+        }
         let Some(tref) = thumb_for_effect.clone() else {
             return;
         };
-        if FILE_DOWNLOADS.peek().contains_key(&tref.instance) {
+        if matches!(
+            FILE_DOWNLOADS.peek().get(&tref.instance),
+            Some(FileDownloadStatus::Ready(_) | FileDownloadStatus::Loading { .. })
+        ) {
             return;
         }
         spawn(async move {

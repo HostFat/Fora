@@ -596,12 +596,26 @@ pub fn upload_files(
     owner: KeySetId,
     section_id: Option<MessageId>,
     mode: ImageMode,
+    attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+) {
+    upload_files_with_dedup(files, owner, section_id, mode, attachments, next_id, None);
+}
+
+fn upload_files_with_dedup(
+    files: Vec<web_sys::File>,
+    owner: KeySetId,
+    section_id: Option<MessageId>,
+    mode: ImageMode,
     mut attachments: Signal<Vec<ComposerAttachment>>,
     mut next_id: Signal<u64>,
+    dup_notices: Option<Signal<Vec<(String, Vec<crate::util::media_dedup::MediaDuplicateHit>)>>>,
 ) {
     let Some(board_data) = BOARDS.read().map.get(&owner).cloned() else {
         return;
     };
+    let is_private = board_data.board_state.configuration.configuration.privacy_mode
+        == fora_core::board_state::privacy::PrivacyMode::Private;
     let secret = board_data.image_upload_secret(section_id.as_ref(), None);
     let now = crate::util::get_current_system_time()
         .duration_since(std::time::UNIX_EPOCH)
@@ -626,9 +640,46 @@ pub fn upload_files(
                 state: ComposerAttachmentState::Uploading,
             });
         });
+        let dup_sig = dup_notices;
         spawn(async move {
             match prepare_image(&file, mode).await {
                 Ok(prepared) => {
+                    let sha = crate::util::media_dedup::sha256_bytes(&prepared.bytes);
+                    let hits = crate::util::media_dedup::find_media_duplicates(
+                        sha,
+                        Some((owner, is_private)),
+                        None,
+                    );
+                    let reusable_img = hits
+                        .iter()
+                        .find_map(|h| h.reusable_image_ref.clone());
+                    if !hits.is_empty() {
+                        if let Some(mut sig) = dup_sig {
+                            sig.with_mut(|list| {
+                                list.retain(|(n, _)| n != &name);
+                                list.push((name.clone(), hits.clone()));
+                            });
+                        }
+                    }
+                    if let Some(existing_img) = reusable_img {
+                        let src_copy = std::rc::Rc::new(AttachmentSource {
+                            bytes: prepared.bytes,
+                            mime: prepared.mime,
+                            width: prepared.width,
+                            height: prepared.height,
+                            animated: prepared.animated,
+                        });
+                        attachments.with_mut(|list| {
+                            if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
+                                slot.source_bytes = Some(src_copy);
+                                slot.state = ComposerAttachmentState::Ready(existing_img);
+                            }
+                        });
+                        crate::components::app::toasts::show(t(
+                            "Reused existing file on Freenet (instant, no re-upload).",
+                        ));
+                        return;
+                    }
                     let record = PendingUpload {
                         id: id.clone(),
                         name: name.clone(),
@@ -661,6 +712,7 @@ pub fn upload_files(
 /// Images use `fora-blob` (`upload_files`); supported videos (`WebM`, `MP4`, `M4V`,
 /// `OGV`, `MOV`) upload via `fora-file-contract` (1 MiB chunks up to 20 MiB) and
 /// append a `[fora-file:...]` token directly into `body_text`.
+#[allow(clippy::too_many_arguments)]
 fn upload_media_files(
     files: Vec<web_sys::File>,
     owner: KeySetId,
@@ -670,7 +722,16 @@ fn upload_media_files(
     next_id: Signal<u64>,
     mut body_text: Signal<String>,
     mut video_progress: Signal<Option<String>>,
+    mut dup_notices: Signal<Vec<(String, Vec<crate::util::media_dedup::MediaDuplicateHit>)>>,
 ) {
+    let is_private = BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .is_some_and(|b| {
+            b.board_state.configuration.configuration.privacy_mode
+                == fora_core::board_state::privacy::PrivacyMode::Private
+        });
     let mut image_files = Vec::new();
     let mut video_files = Vec::new();
     for file in files {
@@ -683,7 +744,15 @@ fn upload_media_files(
         }
     }
     if !image_files.is_empty() {
-        upload_files(image_files, owner, section_id, mode, attachments, next_id);
+        upload_files_with_dedup(
+            image_files,
+            owner,
+            section_id,
+            mode,
+            attachments,
+            next_id,
+            Some(dup_notices),
+        );
     }
     for file in video_files {
         let fname = file.name();
@@ -703,6 +772,19 @@ fn upload_media_files(
                         video_progress.set(None);
                         return;
                     };
+                    let sha = crate::util::media_dedup::sha256_bytes(&bytes);
+                    let hits = crate::util::media_dedup::find_media_duplicates(
+                        sha,
+                        Some((owner, is_private)),
+                        None,
+                    );
+                    let reusable_file = hits.iter().find_map(|h| h.reusable_file.clone());
+                    if !hits.is_empty() {
+                        dup_notices.with_mut(|list| {
+                            list.retain(|(n, _)| n != &fname);
+                            list.push((fname.clone(), hits.clone()));
+                        });
+                    }
                     let thumb_webp =
                         crate::components::app::file_contract::generate_video_thumbnail_webp(
                             &bytes,
@@ -710,6 +792,45 @@ fn upload_media_files(
                         )
                         .await
                         .map(|(tbytes, _, _)| tbytes);
+
+                    if let Some((existing_att, existing_thumb)) = reusable_file {
+                        let final_thumb = if existing_thumb.is_some() {
+                            existing_thumb
+                        } else if let Some(tbytes) = thumb_webp {
+                            crate::components::app::file_contract::upload_file_attachment(
+                                owner,
+                                "thumb.webp".to_string(),
+                                "application/octet-stream".to_string(),
+                                tbytes,
+                                |_, _| {},
+                            )
+                            .await
+                            .ok()
+                        } else {
+                            None
+                        };
+                        let token = if final_thumb.is_some() {
+                            crate::components::app::file_contract::encode_file_token_full(
+                                &existing_att,
+                                final_thumb.as_ref(),
+                                false,
+                            )
+                        } else {
+                            crate::components::app::file_contract::encode_file_token(&existing_att)
+                        };
+                        body_text.with_mut(|cur| {
+                            if !cur.is_empty() && !cur.ends_with('\n') {
+                                cur.push('\n');
+                            }
+                            cur.push_str(&token);
+                        });
+                        crate::components::app::toasts::show(t(
+                            "Reused existing file on Freenet (instant, no re-upload).",
+                        ));
+                        video_progress.set(None);
+                        return;
+                    }
+
                     match crate::components::app::file_contract::upload_file_attachment(
                         owner,
                         fname,
@@ -905,6 +1026,8 @@ pub fn ImageComposerPanel(
     let mut crop_render = use_signal(|| (0.0f64, 0.0f64));
     let mut crop_natural = use_signal(|| (0u32, 0u32));
     let video_progress = use_signal(|| None::<String>);
+    let mut dup_notices =
+        use_signal(Vec::<(String, Vec<crate::util::media_dedup::MediaDuplicateHit>)>::new);
 
     use_drop(move || {
         if let Ok(guard) = crop_url.try_peek() {
@@ -956,6 +1079,7 @@ pub fn ImageComposerPanel(
                             next_id,
                             body_text,
                             video_progress,
+                            dup_notices,
                         );
                     }
                 });
@@ -1039,6 +1163,7 @@ pub fn ImageComposerPanel(
                             next_id,
                             body_text,
                             video_progress,
+                            dup_notices,
                         );
                     }
                 },
@@ -1051,6 +1176,45 @@ pub fn ImageComposerPanel(
             if let Some(v_status) = video_progress.read().clone() {
                 div { class: "px-3 py-1.5 rounded-lg bg-accent/10 border border-accent/30 text-xs text-accent font-medium",
                     "{v_status}"
+                }
+            }
+
+            if !dup_notices.read().is_empty() {
+                div { class: "rounded-lg border border-amber-500/40 bg-warning-bg px-3 py-2 space-y-1.5 text-[11px] text-warn-fg",
+                    div { class: "flex items-center justify-between gap-2",
+                        span { class: "font-semibold",
+                            {t("This file was already posted in:")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-1.5 py-0.5 rounded hover:bg-amber-500/20 text-warn-fg/80 hover:text-warn-fg",
+                            title: t("Dismiss notice"),
+                            aria_label: t("Dismiss notice"),
+                            onclick: move |_| dup_notices.set(Vec::new()),
+                            "×"
+                        }
+                    }
+                    for (fname, hits) in dup_notices.read().iter() {
+                        div { class: "space-y-0.5",
+                            div { class: "font-medium truncate opacity-90", title: "{fname}", "{fname}" }
+                            ul { class: "list-disc list-inside space-y-0.5",
+                                for hit in hits.iter() {
+                                    li { class: "truncate",
+                                        a {
+                                            href: "{hit.hash_route}",
+                                            class: "underline hover:opacity-80",
+                                            "{hit.label}"
+                                        }
+                                        if hit.is_private {
+                                            span { class: "ml-1.5 px-1 py-0.2 rounded bg-surface/80 border border-border text-[10px] text-text-muted",
+                                                {t("Private")}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1084,11 +1248,37 @@ pub fn ImageComposerPanel(
                                     );
                                     let v_name = vid.att.filename.clone();
                                     let v_nsfw = vid.nsfw;
+                                    let v_thumb_url: Option<String> = vid.thumb.as_ref().and_then(|tref| {
+                                        if let Some(
+                                            crate::components::app::file_contract::FileDownloadStatus::Ready(bytes),
+                                        ) = crate::components::app::file_contract::FILE_DOWNLOADS
+                                            .read()
+                                            .get(&tref.instance)
+                                        {
+                                            if fora_media_v2_core::is_valid_webp_thumb(bytes) {
+                                                return Some(format!(
+                                                    "data:image/webp;base64,{}",
+                                                    base64::Engine::encode(
+                                                        &base64::engine::general_purpose::STANDARD,
+                                                        bytes
+                                                    )
+                                                ));
+                                            }
+                                        }
+                                        None
+                                    });
                                     rsx! {
                                         div {
                                             key: "composer-vid-{v_key}",
                                             class: "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border bg-surface/70 text-xs",
                                             div { class: "flex items-center gap-2 min-w-0",
+                                                if let Some(turl) = v_thumb_url {
+                                                    img {
+                                                        src: "{turl}",
+                                                        alt: "{v_name}",
+                                                        class: "w-14 h-10 object-cover rounded border border-border/60 bg-black/70 flex-shrink-0",
+                                                    }
+                                                }
                                                 span { class: "font-medium text-text truncate", title: "{v_name}", "{v_name}" }
                                                 span { class: "text-[11px] text-text-muted flex-shrink-0", "{v_size}" }
                                             }
