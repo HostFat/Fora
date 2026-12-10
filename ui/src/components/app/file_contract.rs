@@ -432,10 +432,10 @@ pub fn video_object_url(_bytes: &[u8], _verified_mime: &str) -> Option<String> {
     None
 }
 
-/// Generate a lightweight WebP thumbnail (<= 16 KiB, max 320px wide) and detect
-/// intrinsic `(width, height)` for an HTML5 video in the browser using an offscreen
-/// `<video>` + `<canvas>`. Returns `None` cleanly if the browser cannot decode
-/// the codec or cannot encode WebP within the 16 KiB budget.
+/// Generate a lightweight WebP thumbnail (<= 16 KiB, max 240px on the longest side)
+/// and detect intrinsic `(width, height)` for an HTML5 video in the browser using
+/// an offscreen `<video>` + `<canvas>`. Steps down both dimensions and WebP quality
+/// so tall vertical phone videos (9:16) also fit reliably inside the 16 KiB budget.
 #[cfg(target_arch = "wasm32")]
 pub async fn generate_video_thumbnail_webp(
     bytes: &[u8],
@@ -471,6 +471,7 @@ pub async fn generate_video_thumbnail_webp(
         }
 
         // Seek slightly into the video (~0.5s or 10% of duration) to avoid black frame 0.
+        // If seeking doesn't complete in time, still capture whatever frame is decoded.
         let dur = video.duration();
         if dur.is_finite() && dur > 0.6 {
             let target = (dur * 0.1).min(0.5);
@@ -483,34 +484,39 @@ pub async fn generate_video_thumbnail_webp(
             }
         }
 
-        let max_w: f64 = 320.0;
-        let scale = if (vw as f64) > max_w {
-            max_w / (vw as f64)
-        } else {
-            1.0
-        };
-        let cw = ((vw as f64) * scale).round().max(1.0) as u32;
-        let ch = ((vh as f64) * scale).round().max(1.0) as u32;
-
         let canvas: web_sys::HtmlCanvasElement =
             document.create_element("canvas").ok()?.dyn_into().ok()?;
-        canvas.set_width(cw);
-        canvas.set_height(ch);
-        let ctx: web_sys::CanvasRenderingContext2d = canvas
-            .get_context("2d")
-            .ok()??
-            .dyn_into()
+        let longest = (vw.max(vh)) as f64;
+        for (max_dim, quality) in [
+            (240.0f64, 0.72f64),
+            (240.0f64, 0.50f64),
+            (180.0f64, 0.50f64),
+            (150.0f64, 0.38f64),
+            (128.0f64, 0.35f64),
+        ] {
+            let scale = if longest > max_dim {
+                max_dim / longest
+            } else {
+                1.0
+            };
+            let cw = ((vw as f64) * scale).round().max(1.0) as u32;
+            let ch = ((vh as f64) * scale).round().max(1.0) as u32;
+            canvas.set_width(cw);
+            canvas.set_height(ch);
+            let ctx: web_sys::CanvasRenderingContext2d = canvas
+                .get_context("2d")
+                .ok()??
+                .dyn_into()
+                .ok()?;
+            ctx.draw_image_with_html_video_element_and_dw_and_dh(
+                &video,
+                0.0,
+                0.0,
+                cw as f64,
+                ch as f64,
+            )
             .ok()?;
-        ctx.draw_image_with_html_video_element_and_dw_and_dh(
-            &video,
-            0.0,
-            0.0,
-            cw as f64,
-            ch as f64,
-        )
-        .ok()?;
 
-        for quality in [0.72f64, 0.50f64, 0.35f64] {
             if let Ok(data_url) = canvas.to_data_url_with_type_and_encoder_options(
                 "image/webp",
                 &JsValue::from_f64(quality),
@@ -534,6 +540,97 @@ pub async fn generate_video_thumbnail_webp(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn generate_video_thumbnail_webp(
+    _bytes: &[u8],
+    _verified_mime: &str,
+) -> Option<(Vec<u8>, u32, u32)> {
+    None
+}
+
+/// Generate a compact 4chan-style WebP thumbnail (<= 16 KiB, max 240px on the longest side)
+/// and detect intrinsic `(width, height)` for a raster image in the browser.
+#[cfg(target_arch = "wasm32")]
+pub async fn generate_image_thumbnail_webp(
+    bytes: &[u8],
+    verified_mime: &str,
+) -> Option<(Vec<u8>, u32, u32)> {
+    use base64::{engine::general_purpose::STANDARD as STD_B64, Engine as _};
+    use wasm_bindgen::{JsCast, JsValue};
+
+    let obj_url = video_object_url(bytes, verified_mime)?;
+    let result = async {
+        let document = web_sys::window()?.document()?;
+        let img: web_sys::HtmlImageElement = document.create_element("img").ok()?.dyn_into().ok()?;
+        img.set_src(&obj_url);
+
+        // Wait up to 3s for browser image decode.
+        for _ in 0..60 {
+            if img.complete() {
+                break;
+            }
+            crate::util::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let iw = img.natural_width();
+        let ih = img.natural_height();
+        if iw == 0 || ih == 0 {
+            return None;
+        }
+
+        let canvas: web_sys::HtmlCanvasElement =
+            document.create_element("canvas").ok()?.dyn_into().ok()?;
+        let longest = (iw.max(ih)) as f64;
+        for (max_dim, quality) in [
+            (240.0f64, 0.72f64),
+            (240.0f64, 0.50f64),
+            (180.0f64, 0.50f64),
+            (150.0f64, 0.38f64),
+            (128.0f64, 0.35f64),
+        ] {
+            let scale = if longest > max_dim {
+                max_dim / longest
+            } else {
+                1.0
+            };
+            let cw = ((iw as f64) * scale).round().max(1.0) as u32;
+            let ch = ((ih as f64) * scale).round().max(1.0) as u32;
+            canvas.set_width(cw);
+            canvas.set_height(ch);
+            let ctx: web_sys::CanvasRenderingContext2d = canvas
+                .get_context("2d")
+                .ok()??
+                .dyn_into()
+                .ok()?;
+            ctx.draw_image_with_html_image_element_and_dw_and_dh(
+                &img,
+                0.0,
+                0.0,
+                cw as f64,
+                ch as f64,
+            )
+            .ok()?;
+
+            if let Ok(data_url) = canvas.to_data_url_with_type_and_encoder_options(
+                "image/webp",
+                &JsValue::from_f64(quality),
+            ) {
+                if let Some(b64) = data_url.strip_prefix("data:image/webp;base64,") {
+                    if let Ok(raw) = STD_B64.decode(b64) {
+                        if fora_media_v2_core::is_valid_webp_thumb(&raw) {
+                            return Some((raw, iw, ih));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+    .await;
+
+    let _ = web_sys::Url::revoke_object_url(&obj_url);
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn generate_image_thumbnail_webp(
     _bytes: &[u8],
     _verified_mime: &str,
 ) -> Option<(Vec<u8>, u32, u32)> {

@@ -178,12 +178,9 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
     let size_auto_ok = max_mb > 0 && total_bytes <= (max_mb as u64) * 1024 * 1024;
     let auto_eligible = size_auto_ok && nsfw_auto_ok;
 
-    // Fetch lightweight WebP video thumbnail automatically when allowed (non-NSFW or NSFW auto-load enabled).
+    // Fetch lightweight WebP video thumbnail automatically (blurred in UI when NSFW).
     let thumb_for_effect = thumb_att.clone();
     use_effect(move || {
-        if !nsfw_auto_ok {
-            return;
-        }
         let Some(tref) = thumb_for_effect.clone() else {
             return;
         };
@@ -375,37 +372,39 @@ fn InlineVideoAttachment(owner: KeySetId, item: ParsedFileAttachment) -> Element
             }
             if !is_showing {
                 if let Some(poster_url) = thumb_data_url {
-                    button {
-                        r#type: "button",
-                        class: "relative w-full max-w-[360px] bg-black/80 overflow-hidden group cursor-pointer block text-left",
-                        onclick: move |_| {
-                            user_hidden.set(false);
-                            revealed.set(true);
-                            if !matches!(
-                                FILE_DOWNLOADS.peek().get(&instance),
-                                Some(FileDownloadStatus::Ready(_) | FileDownloadStatus::Loading { .. })
-                            ) {
-                                let req_att = att_load_poster.clone();
-                                spawn(async move {
-                                    if let Err(err) = download_file_attachment(owner, req_att).await {
-                                        crate::components::app::toasts::show_error(err);
-                                    }
-                                });
-                            }
-                        },
-                        img {
-                            src: "{poster_url}",
-                            alt: "{filename}",
-                            class: if nsfw {
-                                "w-full max-h-[220px] object-cover blur-xl opacity-50"
-                            } else {
-                                "w-full max-h-[220px] object-cover group-hover:opacity-90 transition-opacity"
+                    div { class: "p-2 flex justify-start",
+                        button {
+                            r#type: "button",
+                            class: "relative inline-block rounded-lg bg-black/80 overflow-hidden group cursor-pointer border border-border/60",
+                            onclick: move |_| {
+                                user_hidden.set(false);
+                                revealed.set(true);
+                                if !matches!(
+                                    FILE_DOWNLOADS.peek().get(&instance),
+                                    Some(FileDownloadStatus::Ready(_) | FileDownloadStatus::Loading { .. })
+                                ) {
+                                    let req_att = att_load_poster.clone();
+                                    spawn(async move {
+                                        if let Err(err) = download_file_attachment(owner, req_att).await {
+                                            crate::components::app::toasts::show_error(err);
+                                        }
+                                    });
+                                }
                             },
-                        }
-                        div { class: "absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/40 transition-colors",
-                            div { class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 text-white text-xs font-semibold shadow-lg",
-                                Ld { icon: LdPlay, size: 13, class: "text-accent" }
-                                span { "{badge} · {size_label}" }
+                            img {
+                                src: "{poster_url}",
+                                alt: "{filename}",
+                                class: if nsfw {
+                                    "max-w-[240px] max-h-[160px] w-auto h-auto object-contain blur-xl opacity-50 block"
+                                } else {
+                                    "max-w-[240px] max-h-[160px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block"
+                                },
+                            }
+                            div { class: "absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/35 transition-colors",
+                                div { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/75 text-white text-[11px] font-semibold shadow-lg",
+                                    Ld { icon: LdPlay, size: 12, class: "text-accent" }
+                                    span { "{badge} · {size_label}" }
+                                }
                             }
                         }
                     }

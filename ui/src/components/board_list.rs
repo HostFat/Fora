@@ -740,10 +740,56 @@ pub fn BoardList() -> Element {
     let sidebar_mode_on_desktop =
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
     let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
-    let on_explore = active_hash.starts_with("/explore");
-    let on_forum_view = !on_explore && current_entry.is_some();
+    let on_explore =
+        active_hash.is_empty() || active_hash == "/" || active_hash.starts_with("/explore");
+    let on_imageboards = active_hash == "/ib" || active_hash.starts_with("/ib/");
+    let on_forum_view = !on_explore && !on_imageboards && current_entry.is_some();
+    let active_ib_header = if on_imageboards {
+        let board_b58 = active_hash
+            .strip_prefix("/ib/")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|s| !s.is_empty());
+        if let Some(bid) = board_b58 {
+            let parsed_id: Option<[u8; 32]> = bs58::decode(bid)
+                .into_vec()
+                .ok()
+                .and_then(|v| v.try_into().ok());
+            let alias = crate::components::app::imageboard_contract::IB_PREFS
+                .read()
+                .aliases
+                .get(bid)
+                .cloned();
+            let slug_title = parsed_id.and_then(|id| {
+                if let Some(st) = crate::components::app::imageboard_contract::IB_BOARDS
+                    .read()
+                    .get(&id)
+                {
+                    return Some((st.config.slug.clone(), st.config.title.clone()));
+                }
+                crate::components::app::imageboard_contract::IB_DIRECTORY
+                    .read()
+                    .entries
+                    .get(&id)
+                    .map(|e| (e.slug.clone(), e.title.clone()))
+            });
+            match (slug_title, alias) {
+                (Some((slug, _title)), Some(al)) if !al.trim().is_empty() => {
+                    format!("/{slug}/ · {}", al.trim())
+                }
+                (Some((slug, title)), _) => format!("/{slug}/ · {title}"),
+                (None, Some(al)) if !al.trim().is_empty() => al.trim().to_string(),
+                _ => t("Imageboards"),
+            }
+        } else {
+            t("Imageboards")
+        }
+    } else {
+        String::new()
+    };
     let header_title = if on_explore {
-        t("Explore Public Forums")
+        t("Select or Create Forum")
+    } else if on_imageboards {
+        active_ib_header
     } else {
         current_board_name.clone()
     };
@@ -877,13 +923,13 @@ pub fn BoardList() -> Element {
                             class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
                             alt: "",
                         }
-                        if on_explore {
-                            Ld { icon: LdGlobe, size: 20, class: "text-accent flex-shrink-0" }
-                        } else if let Some(ref cur) = current_entry {
-                            BoardMonogram {
-                                initials: cur.initials.clone(),
-                                badge_style: cur.badge_style,
-                                compact: true,
+                        if on_forum_view {
+                            if let Some(ref cur) = current_entry {
+                                BoardMonogram {
+                                    initials: cur.initials.clone(),
+                                    badge_style: cur.badge_style,
+                                    compact: true,
+                                }
                             }
                         }
                         span {
@@ -892,7 +938,7 @@ pub fn BoardList() -> Element {
                             title: "{header_title}",
                             "{header_title}"
                         }
-                        if !on_explore && other_unread_total > 0 {
+                        if on_forum_view && other_unread_total > 0 {
                             span {
                                 class: "px-1.5 py-0.5 rounded-full bg-accent text-text-inverse text-[10px] font-semibold flex-shrink-0",
                                 title: tf("{count} unread topic(s) in other forums", &[("count", &other_unread_total.to_string())]),

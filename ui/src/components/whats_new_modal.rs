@@ -135,6 +135,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Unified smart timestamps across Forums, topic lists (showing only the latest message time), and Imageboards: time only today, weekday + time within the week, full date + time when older.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 916,
+        items: &[
+            "Unified top bar on Explore ('Select or Create Forum' with no extra globe icon) and dedicated Imageboards header ('Imageboards' in directory, '/slug/ · Title' inside a board, hiding previous forum controls).",
+            "Fixed and upgraded WebP thumbnails for videos and images across Forums (including drag-and-drop / paste / media button) and Imageboards, with compact 4chan-style thumbnail sizing and reliable compression for vertical phone videos.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

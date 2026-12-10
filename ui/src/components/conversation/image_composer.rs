@@ -692,17 +692,24 @@ fn upload_media_files(
         spawn(async move {
             match crate::util::image_processing::read_file_bytes(&file).await {
                 Ok(bytes) => {
-                    if crate::components::app::file_contract::detect_video_mime_from_bytes(
-                        &fname, &bytes,
-                    )
-                    .is_none()
-                    {
+                    let Some(verified_vid_mime) =
+                        crate::components::app::file_contract::detect_video_mime_from_bytes(
+                            &fname, &bytes,
+                        )
+                    else {
                         crate::components::app::toasts::show_error(t(
                             "Unrecognized or corrupted video file. Supported inline videos: WebM, MP4, M4V, OGV, MOV.",
                         ));
                         video_progress.set(None);
                         return;
-                    }
+                    };
+                    let thumb_webp =
+                        crate::components::app::file_contract::generate_video_thumbnail_webp(
+                            &bytes,
+                            verified_vid_mime,
+                        )
+                        .await
+                        .map(|(tbytes, _, _)| tbytes);
                     match crate::components::app::file_contract::upload_file_attachment(
                         owner,
                         fname,
@@ -718,8 +725,28 @@ fn upload_media_files(
                     .await
                     {
                         Ok(att) => {
-                            let token =
-                                crate::components::app::file_contract::encode_file_token(&att);
+                            let thumb_ref = if let Some(tbytes) = thumb_webp {
+                                crate::components::app::file_contract::upload_file_attachment(
+                                    owner,
+                                    "thumb.webp".to_string(),
+                                    "application/octet-stream".to_string(),
+                                    tbytes,
+                                    |_, _| {},
+                                )
+                                .await
+                                .ok()
+                            } else {
+                                None
+                            };
+                            let token = if thumb_ref.is_some() {
+                                crate::components::app::file_contract::encode_file_token_full(
+                                    &att,
+                                    thumb_ref.as_ref(),
+                                    false,
+                                )
+                            } else {
+                                crate::components::app::file_contract::encode_file_token(&att)
+                            };
                             body_text.with_mut(|cur| {
                                 if !cur.is_empty() && !cur.ends_with('\n') {
                                     cur.push('\n');

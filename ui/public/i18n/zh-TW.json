@@ -2524,5 +2524,7 @@
   "About public forum listing": "關於公開論壇收錄",
   "Fixed update banner overlapping the 'This device' drawer and made it compact ('New version vNNN' + clickable info icon).": "修復了更新橫幅覆蓋「此裝置」抽屜的問題，並改為精簡樣式（「新版本 vNNN」+ 可點擊的資訊圖示）。",
   "Inline 'Identities ›' button inside the 24-word backup reminder bar on mobile, and cleaner progressive disclosure (info icons & collapsible advanced sections) across This Device, Backup, Create Imageboard, and Create Forum.": "行動端 24 詞備份提醒列內嵌顯示「身分 ›」按鈕，並在「此裝置」、備份、建立貼圖版與建立論壇中以資訊圖示與可摺疊進階選項簡化介面。",
-  "Unified smart timestamps across Forums, topic lists (showing only the latest message time), and Imageboards: time only today, weekday + time within the week, full date + time when older.": "統一論壇、主題列表（僅顯示最新回覆時間）與貼圖版的智慧時間戳記：當天僅顯示時間，一週內顯示星期+時間，更早顯示完整日期+時間。"
+  "Unified smart timestamps across Forums, topic lists (showing only the latest message time), and Imageboards: time only today, weekday + time within the week, full date + time when older.": "統一論壇、主題列表（僅顯示最新回覆時間）與貼圖版的智慧時間戳記：當天僅顯示時間，一週內顯示星期+時間，更早顯示完整日期+時間。",
+  "Unified top bar on Explore ('Select or Create Forum' with no extra globe icon) and dedicated Imageboards header ('Imageboards' in directory, '/slug/ · Title' inside a board, hiding previous forum controls).": "統一探索頁頂欄（顯示「選擇或建立論壇」並移除多餘地球圖示）以及貼圖版專用標題列（目錄顯示「Imageboards」，板塊內顯示「/slug/ · 標題」並隱藏上一個論壇的控制項）。",
+  "Fixed and upgraded WebP thumbnails for videos and images across Forums (including drag-and-drop / paste / media button) and Imageboards, with compact 4chan-style thumbnail sizing and reliable compression for vertical phone videos.": "修復並升級了論壇（含拖放、貼上與媒體按鈕）及貼圖版的影片和圖片 WebP 縮圖，採用精簡的 4chan 風格尺寸，並確保手機直式影片也能可靠壓縮。"
 }

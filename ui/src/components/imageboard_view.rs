@@ -12,8 +12,8 @@
 //!   (click-to-load), anonymous PoW reports, and Owner/Safety Mod physical retire.
 
 use crate::components::app::file_contract::{
-    detect_video_mime_from_bytes, generate_video_thumbnail_webp, is_video_declared,
-    trigger_binary_download, video_format_badge,
+    detect_video_mime_from_bytes, generate_image_thumbnail_webp, generate_video_thumbnail_webp,
+    is_video_declared, trigger_binary_download, video_format_badge,
 };
 use crate::components::app::imageboard_contract::{
     add_safety_mod_to_board, board_color_hex, create_imageboard, delist_or_step_down_imageboard,
@@ -131,7 +131,11 @@ async fn prepare_media_v2_upload(
     .ok_or_else(|| {
         t("Unsupported media type. Use PNG, JPEG, WebP, GIF, AVIF, WebM, MP4, M4V, OGV, or MOV.")
     })?;
-    Ok((fname, safe_img_mime.to_string(), 0, 0, nsfw, None, bytes))
+    let (thumb_webp, iw, ih) = match generate_image_thumbnail_webp(&bytes, safe_img_mime).await {
+        Some((tbytes, w, h)) => (Some(tbytes), w, h),
+        None => (None, 0, 0),
+    };
+    Ok((fname, safe_img_mime.to_string(), iw, ih, nsfw, thumb_webp, bytes))
 }
 
 /// Click-to-load Media v2 card (supports both inline images & inline HTML5 videos,
@@ -385,36 +389,47 @@ fn IbMediaCard(
             }
             if !*revealed.read() {
                 if let Some(poster_url) = thumb_data_url {
-                    button {
-                        r#type: "button",
-                        class: "relative w-full max-w-[320px] bg-black/80 overflow-hidden group cursor-pointer block text-left",
-                        onclick: move |_| {
-                            revealed.set(true);
-                            if !matches!(
-                                MEDIA_V2_DOWNLOADS.peek().get(&instance),
-                                Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
-                            ) {
-                                let mreq = media_for_poster.clone();
-                                spawn(async move {
-                                    if let Err(err) = download_media_v2(&mreq).await {
-                                        crate::components::app::toasts::show_error(err);
-                                    }
-                                });
-                            }
-                        },
-                        img {
-                            src: "{poster_url}",
-                            alt: "{filename}",
-                            class: if media.nsfw {
-                                "w-full max-h-[190px] object-cover blur-xl opacity-50"
-                            } else {
-                                "w-full max-h-[190px] object-cover group-hover:opacity-90 transition-opacity"
+                    div { class: "p-1.5 flex justify-start",
+                        button {
+                            r#type: "button",
+                            class: "relative inline-block rounded bg-black/80 overflow-hidden group cursor-pointer border border-border/60",
+                            onclick: move |_| {
+                                revealed.set(true);
+                                if !matches!(
+                                    MEDIA_V2_DOWNLOADS.peek().get(&instance),
+                                    Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
+                                ) {
+                                    let mreq = media_for_poster.clone();
+                                    spawn(async move {
+                                        if let Err(err) = download_media_v2(&mreq).await {
+                                            crate::components::app::toasts::show_error(err);
+                                        }
+                                    });
+                                }
                             },
-                        }
-                        div { class: "absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/40 transition-colors",
-                            div { class: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/75 text-white text-[11px] font-semibold shadow-lg",
-                                Ld { icon: LdPlay, size: 12, class: "text-accent" }
-                                span { "{badge} · {size_label}" }
+                            img {
+                                src: "{poster_url}",
+                                alt: "{filename}",
+                                class: match (compact, media.nsfw) {
+                                    (true, true) => "max-w-[125px] max-h-[125px] w-auto h-auto object-contain blur-xl opacity-50 block",
+                                    (true, false) => "max-w-[125px] max-h-[125px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block",
+                                    (false, true) => "max-w-[160px] sm:max-w-[200px] max-h-[160px] sm:max-h-[200px] w-auto h-auto object-contain blur-xl opacity-50 block",
+                                    (false, false) => "max-w-[160px] sm:max-w-[200px] max-h-[160px] sm:max-h-[200px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block",
+                                },
+                            }
+                            if is_vid {
+                                div { class: "absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/35 transition-colors",
+                                    div { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 text-white text-[10px] font-semibold shadow",
+                                        Ld { icon: LdPlay, size: 11, class: "text-accent" }
+                                        span { "{badge}" }
+                                    }
+                                }
+                            } else if media.nsfw {
+                                div { class: "absolute inset-0 flex items-center justify-center bg-black/25",
+                                    span { class: "px-2 py-0.5 rounded-full bg-red-600/85 text-white text-[10px] font-semibold shadow",
+                                        "NSFW"
+                                    }
+                                }
                             }
                         }
                     }
