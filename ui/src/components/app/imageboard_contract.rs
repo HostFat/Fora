@@ -16,7 +16,8 @@ use fora_imageboard_core::{
     IbDirectoryDelistTombstoneV1, IbDirectoryEntryV1, IbDirectoryStateV1, IbPostV1, IbReportV1,
     IbThreadStateV1, IbThreadSummaryV1, ImageboardParamsV1, ImageboardStateV1, MediaRefV2,
     OwnerDelegatorRole, PresidioStateV1, SafetyModDelegationPayloadV1, SafetyModDelegationV1,
-    SigningKeySet, ThreadModerationStateV1, HYBRID_DEFAULT, MAX_PREVIEW_REPLIES, PROTOCOL_VERSION,
+    SigningKeySet, ThreadModerationStateV1, HYBRID_DEFAULT, MAX_PREVIEW_REPLIES,
+    MAX_REPLIES_PER_THREAD, PROTOCOL_VERSION,
 };
 #[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
@@ -29,7 +30,7 @@ use freenet_stdlib::prelude::{
 use freenet_stdlib::prelude::{ContractKey, Parameters};
 use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -699,6 +700,236 @@ pub fn handle_contract_response(response: &ContractResponse) -> bool {
     }
 }
 
+/// Tracks `(thread_instance, reply_post_id)` pairs already pushed for background
+/// Thread self-healing during this session so we never loop on repeated renders.
+static HEALED_IB_THREAD_REPLIES: LazyLock<Mutex<HashSet<([u8; 32], [u8; 32])>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Pure CRDT merge of two `IbBoardStateV1` snapshots for client live cache:
+/// never discards newer local replies or threads when an older Freenet snapshot arrives.
+pub(crate) fn merge_live_board_state(
+    cur: &mut IbBoardStateV1,
+    incoming: IbBoardStateV1,
+    board_rec: Option<&LocalIbBoardRecord>,
+) {
+    if let Some(rec) = board_rec {
+        if cur
+            .merge(rec.owner_founding, rec.salt, rec.fork_of, &incoming)
+            .is_ok()
+        {
+            return;
+        }
+    }
+    // Fallback lossless union if board parameters aren't hydrated yet.
+    if incoming.config_version > cur.config_version {
+        cur.config = incoming.config;
+        cur.config_version = incoming.config_version;
+        cur.config_owner_keys = incoming.config_owner_keys;
+        cur.config_signature = incoming.config_signature;
+    }
+    if (
+        incoming.presidio.epoch,
+        incoming.presidio.last_heartbeat_ms,
+        incoming.presidio.last_signer,
+    ) > (
+        cur.presidio.epoch,
+        cur.presidio.last_heartbeat_ms,
+        cur.presidio.last_signer,
+    ) {
+        cur.presidio = incoming.presidio;
+    }
+    cur.created_at_ms = cur.created_at_ms.min(incoming.created_at_ms);
+    for (tid, ot) in incoming.threads {
+        match cur.threads.get_mut(&tid) {
+            None => {
+                cur.threads.insert(tid, ot);
+            }
+            Some(existing) => {
+                existing.reply_count = existing.reply_count.max(ot.reply_count);
+                existing.media_count = existing.media_count.max(ot.media_count);
+                existing.last_bump_ms = existing.last_bump_ms.max(ot.last_bump_ms);
+                existing.locked = existing.locked || ot.locked;
+                let mut by_id: BTreeMap<[u8; 32], IbPostV1> = BTreeMap::new();
+                for r in existing
+                    .last_replies
+                    .iter()
+                    .chain(ot.last_replies.iter())
+                {
+                    by_id.entry(r.post_id).or_insert_with(|| r.clone());
+                }
+                let mut merged_reps: Vec<IbPostV1> = by_id.into_values().collect();
+                merged_reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
+                if merged_reps.len() > MAX_PREVIEW_REPLIES {
+                    let drop_n = merged_reps.len() - MAX_PREVIEW_REPLIES;
+                    merged_reps.drain(0..drop_n);
+                }
+                existing.last_replies = merged_reps;
+            }
+        }
+    }
+    for (rid, rep) in incoming.reports {
+        cur.reports.entry(rid).or_insert(rep);
+    }
+    cur.enforce_caps();
+}
+
+/// Pure CRDT merge of two `IbThreadStateV1` snapshots for client live cache:
+/// preserves the union of all non-removed replies and adopts newer moderation state.
+pub(crate) fn merge_live_thread_state(cur: &mut IbThreadStateV1, incoming: IbThreadStateV1) {
+    if cur.fork_origin_scope.is_none() && incoming.fork_origin_scope.is_some() {
+        cur.fork_origin_scope = incoming.fork_origin_scope;
+    }
+    if cur.op.is_none() && incoming.op.is_some() {
+        cur.op = incoming.op;
+    }
+    cur.pow_bits_reply = cur.pow_bits_reply.max(incoming.pow_bits_reply);
+    cur.pow_bits_media = cur.pow_bits_media.max(incoming.pow_bits_media);
+    if let Some(om) = incoming.moderation {
+        let take = match &cur.moderation {
+            None => true,
+            Some(cm) => om.version > cm.version,
+        };
+        if take {
+            cur.moderation = Some(om);
+        }
+    }
+    for (pid, rep) in incoming.replies {
+        cur.replies.entry(pid).or_insert(rep);
+    }
+    if let Some(m) = &cur.moderation {
+        cur.replies.retain(|pid, _| !m.removed_posts.contains(pid));
+    }
+    if cur.replies.len() > MAX_REPLIES_PER_THREAD {
+        let mut order: Vec<(u64, [u8; 32])> = cur
+            .replies
+            .iter()
+            .map(|(pid, r)| (r.created_at_ms, *pid))
+            .collect();
+        order.sort();
+        for (_, pid) in order.into_iter().skip(MAX_REPLIES_PER_THREAD) {
+            cur.replies.remove(&pid);
+        }
+    }
+}
+
+/// Assemble deterministic ordered posts (`#1` OP, `#2..` replies) for a thread by
+/// union-merging the standalone `Thread` contract with `Board.threads[tid].last_replies`
+/// (deduplicated by `post_id` and respecting both Board presidio and Thread moderation removals).
+/// Also returns any valid non-removed preview replies present on `Board` that are missing
+/// from `Thread`, enabling silent background self-healing of split-brain threads.
+pub fn assemble_thread_posts(
+    board: &IbBoardStateV1,
+    thread_state: Option<&IbThreadStateV1>,
+    tid: [u8; 32],
+) -> (Vec<(u64, IbPostV1)>, Vec<IbPostV1>) {
+    let mut ordered_posts: Vec<(u64, IbPostV1)> = Vec::new();
+    let op_opt = thread_state
+        .and_then(|ts| ts.op.clone())
+        .or_else(|| board.threads.get(&tid).map(|s| s.op.clone()));
+    if let Some(op) = op_opt {
+        ordered_posts.push((1, op));
+    }
+
+    let thread_removed = thread_state
+        .and_then(|ts| ts.moderation.as_ref())
+        .map(|m| &m.removed_posts);
+    let board_removed = &board.presidio.removed_posts;
+    let blocked_hashes = &board.presidio.blocked_media_hashes;
+
+    let is_removed = |rep: &IbPostV1| -> bool {
+        board_removed.contains(&rep.post_id)
+            || thread_removed.is_some_and(|s| s.contains(&rep.post_id))
+            || rep
+                .media
+                .as_ref()
+                .is_some_and(|m| blocked_hashes.contains(&m.sha256))
+    };
+
+    let mut by_id: BTreeMap<[u8; 32], IbPostV1> = BTreeMap::new();
+    if let Some(ts) = thread_state {
+        for (pid, rep) in &ts.replies {
+            if !is_removed(rep) {
+                by_id.insert(*pid, rep.clone());
+            }
+        }
+    }
+
+    let mut missing_from_thread: Vec<IbPostV1> = Vec::new();
+    if let Some(summary) = board.threads.get(&tid) {
+        for rep in &summary.last_replies {
+            if is_removed(rep) {
+                continue;
+            }
+            if thread_state.is_some_and(|ts| !ts.replies.contains_key(&rep.post_id)) {
+                missing_from_thread.push(rep.clone());
+            }
+            by_id.entry(rep.post_id).or_insert_with(|| rep.clone());
+        }
+    }
+
+    let mut reps: Vec<IbPostV1> = by_id.into_values().collect();
+    reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
+    for (idx, r) in reps.into_iter().enumerate() {
+        ordered_posts.push(((idx + 2) as u64, r));
+    }
+
+    (ordered_posts, missing_from_thread)
+}
+
+/// Background self-heal: when a loaded standalone `Thread` contract is missing valid
+/// replies that already exist in `Board.threads[tid].last_replies` (e.g. from an earlier
+/// cross-node inline reply whose Thread `Update` missed), merge and republish them once.
+pub async fn heal_ib_thread_from_board_preview(board_instance: [u8; 32], thread_id: [u8; 32]) {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let Some(rec) = IB_PREFS.peek().known_boards.get(&board_b58).cloned() else {
+        return;
+    };
+    let Some(board) = IB_BOARDS.peek().get(&board_instance).cloned() else {
+        return;
+    };
+    let thread_params = ImageboardParamsV1::Thread {
+        protocol_version: PROTOCOL_VERSION,
+        board_instance,
+        owner_founding: rec.owner_founding,
+        thread_id,
+    };
+    let thread_inst = ib_instance_bytes(&thread_params);
+    let Some(mut ts) = IB_THREADS.peek().get(&thread_inst).cloned() else {
+        return;
+    };
+    let (_, missing) = assemble_thread_posts(&board, Some(&ts), thread_id);
+    if missing.is_empty() {
+        return;
+    }
+
+    let mut to_push: Vec<IbPostV1> = Vec::new();
+    if let Ok(mut healed) = HEALED_IB_THREAD_REPLIES.lock() {
+        for rep in missing {
+            if healed.insert((thread_inst, rep.post_id)) {
+                to_push.push(rep);
+            }
+        }
+    }
+    if to_push.is_empty() {
+        return;
+    }
+
+    for rep in to_push {
+        ts.replies.entry(rep.post_id).or_insert(rep);
+    }
+    if ts.op.is_none() {
+        ts.op = board.threads.get(&thread_id).map(|s| s.op.clone());
+    }
+    IB_THREADS.with_mut(|m| {
+        if let Some(cur) = m.get_mut(&thread_inst) {
+            merge_live_thread_state(cur, ts.clone());
+        } else {
+            m.insert(thread_inst, ts.clone());
+        }
+    });
+    let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(ts)).await;
+}
+
 fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
     if raw.is_empty() {
         return;
@@ -737,14 +968,31 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
             });
         }
         ImageboardStateV1::Board(board) => {
-            crate::components::app::ib_time_machine::record_board_observation(instance, &board);
+            let board_b58 = bs58::encode(instance).into_string();
+            let rec_opt = IB_PREFS.peek().known_boards.get(&board_b58).cloned();
+            let mut merged_for_tm: Option<IbBoardStateV1> = None;
             IB_BOARDS.with_mut(|m| {
-                m.insert(instance, board);
+                if let Some(cur) = m.get_mut(&instance) {
+                    merge_live_board_state(cur, board, rec_opt.as_ref());
+                    merged_for_tm = Some(cur.clone());
+                } else {
+                    merged_for_tm = Some(board.clone());
+                    m.insert(instance, board);
+                }
             });
+            if let Some(snapshot) = merged_for_tm {
+                crate::components::app::ib_time_machine::record_board_observation(
+                    instance, &snapshot,
+                );
+            }
         }
         ImageboardStateV1::Thread(thread) => {
             IB_THREADS.with_mut(|m| {
-                m.insert(instance, thread);
+                if let Some(cur) = m.get_mut(&instance) {
+                    merge_live_thread_state(cur, thread);
+                } else {
+                    m.insert(instance, thread);
+                }
             });
         }
     }
@@ -821,11 +1069,19 @@ async fn update_ib_contract(
         let _ = put_ib_contract(params, state, true).await;
         return Err(err.to_string());
     }
-    let timeout = crate::util::sleep(std::time::Duration::from_secs(20));
+    let timeout = crate::util::sleep(std::time::Duration::from_secs(10));
     futures::pin_mut!(rx, timeout);
-    let _ = futures::future::select(rx, timeout).await;
-    if let Ok(mut m) = PENDING_IB_PUTS.lock() {
-        m.remove(&instance);
+    let confirmed = matches!(
+        futures::future::select(rx, timeout).await,
+        futures::future::Either::Left((Ok(()), _))
+    );
+    if !confirmed {
+        if let Ok(mut m) = PENDING_IB_PUTS.lock() {
+            m.remove(&instance);
+        }
+        // If Update wasn't acknowledged (e.g. node didn't hold the contract locally yet),
+        // fall back to PUT so Freenet fetches/merges the CRDT state on the network.
+        let _ = put_ib_contract(params, state, true).await;
     }
     Ok(())
 }
@@ -840,6 +1096,15 @@ async fn update_ib_contract(
 
 #[cfg(not(feature = "no-sync"))]
 pub async fn get_ib_contract(instance: [u8; 32], subscribe: bool) -> Result<Vec<u8>, String> {
+    get_ib_contract_with_timeout(instance, subscribe, 20).await
+}
+
+#[cfg(not(feature = "no-sync"))]
+async fn get_ib_contract_with_timeout(
+    instance: [u8; 32],
+    subscribe: bool,
+    timeout_secs: u64,
+) -> Result<Vec<u8>, String> {
     let (tx, rx) = oneshot::channel();
     if let Ok(mut m) = PENDING_IB_GETS.lock() {
         m.entry(instance).or_default().push(tx);
@@ -856,7 +1121,7 @@ pub async fn get_ib_contract(instance: [u8; 32], subscribe: bool) -> Result<Vec<
         }
         return Err(err.to_string());
     }
-    let timeout = crate::util::sleep(std::time::Duration::from_secs(20));
+    let timeout = crate::util::sleep(std::time::Duration::from_secs(timeout_secs));
     futures::pin_mut!(rx, timeout);
     match futures::future::select(rx, timeout).await {
         futures::future::Either::Left((Ok(res), _)) => res,
@@ -871,6 +1136,15 @@ pub async fn get_ib_contract(instance: [u8; 32], subscribe: bool) -> Result<Vec<
 
 #[cfg(feature = "no-sync")]
 pub async fn get_ib_contract(_instance: [u8; 32], _subscribe: bool) -> Result<Vec<u8>, String> {
+    Err("Offline preview mode.".to_string())
+}
+
+#[cfg(feature = "no-sync")]
+async fn get_ib_contract_with_timeout(
+    _instance: [u8; 32],
+    _subscribe: bool,
+    _timeout_secs: u64,
+) -> Result<Vec<u8>, String> {
     Err("Offline preview mode.".to_string())
 }
 
@@ -1565,7 +1839,8 @@ pub async fn publish_ib_reply(
         &eph_sk,
     )?;
 
-    // 1. Update Thread contract
+    // 1. Update Thread contract (fetch/subscribe first if replying inline from another node
+    // that hasn't opened the full Thread contract yet, and fall back to PUT if GET misses!)
     let thread_params = ImageboardParamsV1::Thread {
         protocol_version: PROTOCOL_VERSION,
         board_instance,
@@ -1573,22 +1848,48 @@ pub async fn publish_ib_reply(
         thread_id,
     };
     let thread_inst = ib_instance_bytes(&thread_params);
+    let mut thread_cached_on_node = IB_THREADS.peek().contains_key(&thread_inst);
+    if !thread_cached_on_node {
+        thread_cached_on_node = get_ib_contract_with_timeout(thread_inst, true, 8)
+            .await
+            .is_ok();
+    }
     let mut thread_state = IB_THREADS.peek().get(&thread_inst).cloned().unwrap_or_else(|| {
+        let mut seeded_replies = BTreeMap::new();
+        if let Some(summary) = board.threads.get(&thread_id) {
+            for prev in &summary.last_replies {
+                if !board.presidio.removed_posts.contains(&prev.post_id) {
+                    seeded_replies.insert(prev.post_id, prev.clone());
+                }
+            }
+        }
         IbThreadStateV1 {
             board_scope: scope,
             fork_origin_scope: board.config.fork_origin_scope,
             pow_bits_reply: board.config.pow_bits_reply,
             pow_bits_media: board.config.pow_bits_media,
             op: board.threads.get(&thread_id).map(|s| s.op.clone()),
-            replies: BTreeMap::new(),
+            replies: seeded_replies,
             moderation: None,
         }
     });
+    if thread_state.op.is_none() {
+        thread_state.op = board.threads.get(&thread_id).map(|s| s.op.clone());
+    }
     thread_state.replies.insert(reply.post_id, reply.clone());
     IB_THREADS.with_mut(|m| {
-        m.insert(thread_inst, thread_state.clone());
+        if let Some(cur) = m.get_mut(&thread_inst) {
+            merge_live_thread_state(cur, thread_state.clone());
+        } else {
+            m.insert(thread_inst, thread_state.clone());
+        }
     });
-    let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state)).await;
+    if thread_cached_on_node {
+        let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state)).await;
+    } else {
+        let _ =
+            put_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state), true).await;
+    }
 
     // 2. Update Board Index summary (preview last 3 replies + bump if !sage and < bump_limit)
     if let Some(summary) = board.threads.get_mut(&thread_id) {
@@ -1991,5 +2292,127 @@ mod tests {
             merged.owned_boards.get("boardB").and_then(|r| r.owner_seed),
             Some([23u8; 32])
         );
+    }
+
+    #[test]
+    fn assemble_thread_posts_unions_board_preview_replies_and_flags_missing_for_self_heal() {
+        let owner_sk = SigningKeySet::from_seed(&[7u8; 32], HYBRID_DEFAULT).unwrap();
+        let owner_vk = owner_sk.verifying_keys();
+        let owner_founding = identity_key_set_id(&owner_vk);
+        let salt = [8u8; 16];
+        let scope = board_scope_id(&owner_founding, &salt, None);
+
+        let cfg = BoardConfigV1 {
+            slug: "test".to_string(),
+            title: "Testing".to_string(),
+            description: String::new(),
+            nsfw: false,
+            max_threads: 100,
+            bump_limit: 200,
+            require_media_for_thread: false,
+            anonymity_mode: fora_imageboard_core::AnonymityMode::PerThreadId,
+            pow_bits_reply: 0,
+            pow_bits_thread: 0,
+            pow_bits_media: 0,
+            quarantine_after_media: 20,
+            freeze_after_media: 40,
+            canary_window_days: 14,
+            safety_mod_quorum: 1,
+            safety_mods: Vec::new(),
+            owner_stepped_down: false,
+            fork_origin_scope: None,
+        };
+        let mut board = IbBoardStateV1::sign_new(
+            owner_founding,
+            salt,
+            None,
+            cfg,
+            1_000,
+            owner_vk,
+            &owner_sk,
+        )
+        .unwrap();
+
+        let tid = [42u8; 32];
+        let eph_a = SigningKeySet::from_seed(&[1u8; 32], HYBRID_DEFAULT).unwrap();
+        let eph_b = SigningKeySet::from_seed(&[2u8; 32], HYBRID_DEFAULT).unwrap();
+        let op = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            true,
+            None,
+            "Testing the video files".to_string(),
+            "OP body".to_string(),
+            None,
+            0,
+            false,
+            2_000,
+            0,
+            &eph_a,
+        )
+        .unwrap();
+        let rep_from_other_node = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "Sent from a different node".to_string(),
+            None,
+            0,
+            false,
+            3_000,
+            0,
+            &eph_b,
+        )
+        .unwrap();
+
+        board.threads.insert(
+            tid,
+            IbThreadSummaryV1 {
+                thread_id: tid,
+                op: op.clone(),
+                last_replies: vec![rep_from_other_node.clone()],
+                reply_count: 1,
+                media_count: 0,
+                last_bump_ms: 3_000,
+                locked: false,
+            },
+        );
+
+        // Simulate split-brain: Thread contract exists on Freenet with OP only (0 replies)
+        let empty_thread = IbThreadStateV1 {
+            board_scope: scope,
+            fork_origin_scope: None,
+            pow_bits_reply: 0,
+            pow_bits_media: 0,
+            op: Some(op.clone()),
+            replies: BTreeMap::new(),
+            moderation: None,
+        };
+
+        let (ordered, missing) = assemble_thread_posts(&board, Some(&empty_thread), tid);
+        assert_eq!(ordered.len(), 2, "OP + preview reply must both be visible");
+        assert_eq!(ordered[0].0, 1);
+        assert_eq!(ordered[0].1.post_id, op.post_id);
+        assert_eq!(ordered[1].0, 2);
+        assert_eq!(ordered[1].1.post_id, rep_from_other_node.post_id);
+        assert_eq!(missing.len(), 1, "missing reply must be flagged for self-heal");
+        assert_eq!(missing[0].post_id, rep_from_other_node.post_id);
+
+        // Merging incoming stale empty snapshot into a populated local thread preserves local replies!
+        let mut local_thread = empty_thread.clone();
+        local_thread
+            .replies
+            .insert(rep_from_other_node.post_id, rep_from_other_node.clone());
+        merge_live_thread_state(&mut local_thread, empty_thread);
+        assert!(local_thread.replies.contains_key(&rep_from_other_node.post_id));
+
+        // Moderation removal on Board still hides the reply cleanly
+        board.presidio.removed_posts.insert(rep_from_other_node.post_id);
+        let (ordered_after_mod, missing_after_mod) =
+            assemble_thread_posts(&board, Some(&local_thread), tid);
+        assert_eq!(ordered_after_mod.len(), 1);
+        assert!(missing_after_mod.is_empty());
     }
 }

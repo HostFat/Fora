@@ -192,6 +192,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Redesigned Imageboards UI inspired by classic imageboards: borderless click-to-play thumbnails with centered play button & format/size badge, side-by-side floated thumbnails on desktop with clean full-width stacking on mobile, compact square-thumbnail Feed rows, thick OP accent stripe with indented replies, and a quick 'Bottom' jump button in thread headers.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 924,
+        items: &[
+            "Fixed cross-node Imageboard reply sync between Board and Thread contracts: inline replies now fetch/fallback-PUT the standalone Thread contract reliably, live updates CRDT-merge without clobbering newer replies, and Thread view automatically merges and self-heals any replies present in Board previews.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

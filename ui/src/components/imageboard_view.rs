@@ -20,14 +20,14 @@ use crate::components::app::ib_time_machine::{
     rescue_threads_for_fork, IB_TIME_MACHINE_RECORDS,
 };
 use crate::components::app::imageboard_contract::{
-    add_safety_mod_to_board, board_color_hex, create_imageboard, create_imageboard_with_replies,
-    delist_or_step_down_imageboard, fetch_beta_directory,
-    get_ib_contract, get_local_media_upload_record, ib_instance_bytes,
-    is_media_hash_locally_blocked, now_ms, presidio_advance_and_cleanup, publish_ib_reply,
-    publish_ib_thread, repair_ib_media_from_file, resolve_presidio_signer, resume_owner_imageboard,
-    set_ib_alias, set_ib_show_abandoned, set_ib_view_mode, short_id_b58, submit_ib_report,
-    sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden, IbMediaUploadInput,
-    IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS,
+    add_safety_mod_to_board, assemble_thread_posts, board_color_hex, create_imageboard,
+    create_imageboard_with_replies, delist_or_step_down_imageboard, fetch_beta_directory,
+    get_ib_contract, get_local_media_upload_record, heal_ib_thread_from_board_preview,
+    ib_instance_bytes, is_media_hash_locally_blocked, now_ms, presidio_advance_and_cleanup,
+    publish_ib_reply, publish_ib_thread, repair_ib_media_from_file, resolve_presidio_signer,
+    resume_owner_imageboard, set_ib_alias, set_ib_show_abandoned, set_ib_view_mode, short_id_b58,
+    submit_ib_report, sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden,
+    IbMediaUploadInput, IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -3453,6 +3453,42 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         }
     });
 
+    // Background self-heal: if Board.last_replies holds valid non-removed replies missing from
+    // the loaded standalone Thread contract, silently merge & republish them once for all peers.
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if !ready {
+            return;
+        }
+        let (Some(b_inst), Some(tid)) = (board_bytes, thread_bytes) else {
+            return;
+        };
+        let b_b58 = bs58::encode(b_inst).into_string();
+        let Some(board) = IB_BOARDS.read().get(&b_inst).cloned() else {
+            return;
+        };
+        let Some(rec) = IB_PREFS.read().known_boards.get(&b_b58).cloned() else {
+            return;
+        };
+        let t_inst = ib_instance_bytes(&ImageboardParamsV1::Thread {
+            protocol_version: PROTOCOL_VERSION,
+            board_instance: b_inst,
+            owner_founding: rec.owner_founding,
+            thread_id: tid,
+        });
+        let Some(ts) = IB_THREADS.read().get(&t_inst).cloned() else {
+            return;
+        };
+        let (_, missing) = assemble_thread_posts(&board, Some(&ts), tid);
+        if !missing.is_empty() {
+            spawn(async move {
+                heal_ib_thread_from_board_preview(b_inst, tid).await;
+            });
+        }
+    });
+
     let (Some(board_inst), Some(tid)) = (board_bytes, thread_bytes) else {
         return rsx! {
             div { class: "p-6 text-center text-sm text-red-400", {t("Invalid thread link.")} }
@@ -3485,27 +3521,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         });
     let thread_state = t_inst_opt.and_then(|ti| IB_THREADS.read().get(&ti).cloned());
 
-    // Assemble ordered posts (#1 = OP, #2.. = replies sorted deterministically by created_at_ms, post_id)
-    let mut ordered_posts: Vec<(u64, IbPostV1)> = Vec::new();
-    let op_opt = thread_state
-        .as_ref()
-        .and_then(|ts| ts.op.clone())
-        .or_else(|| board.threads.get(&tid).map(|s| s.op.clone()));
-    if let Some(op) = op_opt {
-        ordered_posts.push((1, op));
-    }
-    let mut reps: Vec<IbPostV1> = match thread_state {
-        Some(ts) => ts.replies.into_values().collect(),
-        None => board
-            .threads
-            .get(&tid)
-            .map(|s| s.last_replies.clone())
-            .unwrap_or_default(),
-    };
-    reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
-    for (idx, r) in reps.into_iter().enumerate() {
-        ordered_posts.push(((idx + 2) as u64, r));
-    }
+    // Assemble ordered posts (#1 = OP, #2.. = union of standalone Thread replies + Board preview replies,
+    // respecting Board presidio & Thread moderation removals so split-brain replies never vanish!)
+    let (ordered_posts, _) = assemble_thread_posts(&board, thread_state.as_ref(), tid);
 
     // Build backlinks map: target_post_no -> Vec<citing_post_no>
     let mut backlinks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
