@@ -2610,5 +2610,10 @@
   "Ownership resumed. Board is active in the directory again.": "已恢复管理。板块在目录中重新激活。",
   "Resume ownership": "恢复管理",
   "Fixed sandboxed-iframe persistence across Freenet reloads: Imageboards ownership keys, Safety Mod ID, favorites, aliases, filters, Bookmarks/Following fallback, and both Forum & Imageboard Local Time Machines now persist inside the Freenet delegate and sync E2E-encrypted inside your Personal Vault (24-word recovery phrase).": "修复了 Freenet 沙盒 iframe 刷新后的数据持久化问题：图板所有者密钥、安全版主 ID、收藏、别名、过滤器、书签/关注本地备份以及论坛与图板的本地时光机现已持久化至 Freenet Delegate，并通过您的个人加密保险库（24 词助记词）端到端加密同步。",
-  "Fresh Beta Imageboards directory (`v02`) removing pre-fix orphaned test boards, plus automatic filtering of abandoned boards where the owner officially stepped down (locally toggleable via 'Show abandoned'), reversible 'Resume ownership', and a distinct Owner crown icon on Presidio.": "全新 Beta 图板目录（`v02`）清理了修复前的孤立测试板块，新增所有者正式退出板块的自动隐藏过滤（可在本地通过“显示已弃用”切换）、可逆的“恢复管理”操作，以及值守按钮上醒目的所有者皇冠图标。"
+  "Fresh Beta Imageboards directory (`v02`) removing pre-fix orphaned test boards, plus automatic filtering of abandoned boards where the owner officially stepped down (locally toggleable via 'Show abandoned'), reversible 'Resume ownership', and a distinct Owner crown icon on Presidio.": "全新 Beta 图板目录（`v02`）清理了修复前的孤立测试板块，新增所有者正式退出板块的自动隐藏过滤（可在本地通过“显示已弃用”切换）、可逆的“恢复管理”操作，以及值守按钮上醒目的所有者皇冠图标。",
+  "Bottom": "底部",
+  "Click to collapse": "点击收起",
+  "Jump to reply box": "跳转到回复框",
+  "Fixed Imageboards view-mode selector ('Classic Board' / 'Feed' / 'Catalog') snapping back after 1–2 seconds by keeping view mode and abandoned-board toggle strictly device-local.": "修复了图板视图切换（'Classic Board' / 'Feed' / 'Catalog'）在 1–2 秒后自动跳回的问题：视图模式与已放弃图板开关现严格仅保存在本地设备。",
+  "Redesigned Imageboards UI inspired by classic imageboards: borderless click-to-play thumbnails with centered play button & format/size badge, side-by-side floated thumbnails on desktop with clean full-width stacking on mobile, compact square-thumbnail Feed rows, thick OP accent stripe with indented replies, and a quick 'Bottom' jump button in thread headers.": "参考经典图板重新设计图板界面：无边框点击播放缩略图（含居中播放按钮与格式/大小徽章）、桌面端图文环绕与移动端全宽堆叠、方形缩略图紧凑信息流行、粗体 OP 强调条配缩进回复，以及帖子顶部快捷“底部”跳转按钮。"
 }

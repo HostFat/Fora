@@ -136,6 +136,8 @@ pub struct VaultIbPrefsV1 {
 const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
 
 static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
+static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
 pub static IB_DIRECTORY: GlobalSignal<IbDirectoryStateV1> = Global::new(IbDirectoryStateV1::default);
@@ -181,10 +183,16 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         if cur.device_mod_seed.is_none() {
             cur.device_mod_seed = loaded.device_mod_seed;
         }
-        if cur.view_mode == IbViewMode::default() && loaded.view_mode != IbViewMode::default() {
+        if !IB_VIEW_MODE_TOUCHED.load(Ordering::SeqCst)
+            && cur.view_mode == IbViewMode::default()
+            && loaded.view_mode != IbViewMode::default()
+        {
             cur.view_mode = loaded.view_mode;
         }
-        if !cur.show_abandoned && loaded.show_abandoned {
+        if !IB_SHOW_ABANDONED_TOUCHED.load(Ordering::SeqCst)
+            && !cur.show_abandoned
+            && loaded.show_abandoned
+        {
             cur.show_abandoned = true;
         }
         for fav in loaded.favorites {
@@ -260,10 +268,9 @@ pub fn merge_vault_ib_prefs(
             if out.device_mod_seed.is_none() {
                 out.device_mod_seed = r.device_mod_seed;
             }
-            if out.view_mode == IbViewMode::default() && r.view_mode != IbViewMode::default() {
-                out.view_mode = r.view_mode;
-            }
-            out.show_abandoned |= r.show_abandoned;
+            // Note: `view_mode` and `show_abandoned` are strictly device-local UI preferences
+            // persisted in `chat_delegate` so switching back to Classic / hiding abandoned boards
+            // is never snapped back by an older remote Vault snapshot.
             for f in &r.favorites {
                 out.favorites.insert(f.clone());
             }
@@ -300,14 +307,8 @@ pub fn merge_ib_prefs_from_vault(remote: Option<&VaultIbPrefsV1>) -> bool {
             cur.device_mod_seed = r.device_mod_seed;
             changed = true;
         }
-        if cur.view_mode == IbViewMode::default() && r.view_mode != IbViewMode::default() {
-            cur.view_mode = r.view_mode;
-            changed = true;
-        }
-        if !cur.show_abandoned && r.show_abandoned {
-            cur.show_abandoned = true;
-            changed = true;
-        }
+        // Keep `view_mode` and `show_abandoned` strictly device-local so remote
+        // Vault sync never reverts the active layout or filter toggle.
         for f in &r.favorites {
             if cur.favorites.insert(f.clone()) {
                 changed = true;
@@ -443,16 +444,18 @@ pub fn ensure_device_mod_identity() -> Result<([u8; 32], String), String> {
 }
 
 pub fn set_ib_view_mode(mode: IbViewMode) {
+    IB_VIEW_MODE_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
         p.view_mode = mode;
-        save_ib_prefs_and_sync_vault(p);
+        save_ib_prefs(p);
     });
 }
 
 pub fn set_ib_show_abandoned(show: bool) {
+    IB_SHOW_ABANDONED_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
         p.show_abandoned = show;
-        save_ib_prefs_and_sync_vault(p);
+        save_ib_prefs(p);
     });
 }
 
@@ -1958,6 +1961,7 @@ mod tests {
 
         let mut dev_b = VaultIbPrefsV1::default();
         dev_b.device_mod_seed = Some([2u8; 32]);
+        dev_b.view_mode = IbViewMode::Feed;
         dev_b.show_abandoned = true;
         dev_b.favorites.insert("boardB".to_string());
         dev_b.owned_boards.insert(
@@ -1974,7 +1978,9 @@ mod tests {
 
         let merged = merge_vault_ib_prefs(Some(&dev_a), Some(&dev_b)).expect("merged");
         assert_eq!(merged.device_mod_seed, Some([1u8; 32]));
-        assert!(merged.show_abandoned);
+        // Local device view_mode & show_abandoned must NOT be overwritten by remote Vault!
+        assert_eq!(merged.view_mode, IbViewMode::Classic);
+        assert!(!merged.show_abandoned);
         assert!(merged.favorites.contains("boardA"));
         assert!(merged.favorites.contains("boardB"));
         assert_eq!(

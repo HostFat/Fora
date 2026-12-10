@@ -49,9 +49,9 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowLeft, LdArrowRight, LdCrown, LdDownload, LdEllipsisVertical, LdEyeOff, LdFilm, LdFlag,
-    LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdMessageSquare, LdPlay, LdPlus, LdRefreshCw,
-    LdShieldCheck, LdSparkles, LdStar, LdTrash2, LdX,
+    LdArrowDown, LdArrowLeft, LdArrowRight, LdCrown, LdDownload, LdEllipsisVertical, LdEyeOff,
+    LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdMessageSquare, LdPlay, LdPlus,
+    LdRefreshCw, LdShieldCheck, LdSparkles, LdStar, LdTrash2, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -336,14 +336,28 @@ fn IbStagedMediaPreview(mut media: Signal<Option<PreparedIbMedia>>) -> Element {
     }
 }
 
-/// Click-to-load Media v2 card (supports both inline images & inline HTML5 videos,
-/// respects Auto-Quarantine, local hash blocks, and revokes `blob:` URLs on unmount).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IbMediaLayout {
+    /// Natural-aspect thumbnail for Classic Board & Thread posts (floats left on desktop `sm:+`
+    /// while collapsed so text wraps beside it like Calliope, and expands cleanly when clicked).
+    Inline,
+    /// Fixed square thumbnail (`76×76` mobile / `96×96` desktop) for Calliope-style Feed rows.
+    FeedSquare,
+    /// Full-width 4:3 cover tile for Catalog grid cards.
+    CatalogTile,
+}
+
+/// Click-to-load Media v2 card (Calliope-style borderless thumbnail when collapsed,
+/// auto-expanding inline image or HTML5 video player when clicked; respects Auto-Quarantine,
+/// local hash blocks, author self-repair, and revokes `blob:` URLs on unmount).
 #[component]
 fn IbMediaCard(
     media: MediaRefV2,
     quarantined: bool,
     board_blocked: bool,
     compact: bool,
+    #[props(default = IbMediaLayout::Inline)] layout: IbMediaLayout,
+    #[props(default = false)] float_desktop: bool,
 ) -> Element {
     let mut revealed = use_signal(|| false);
     let mut autoplay_requested = use_signal(|| false);
@@ -392,7 +406,7 @@ fn IbMediaCard(
 
     if blocked {
         return rsx! {
-            div { class: "px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 text-[11px] text-red-400",
+            div { class: "px-2.5 py-1.5 rounded-lg border border-red-500/30 bg-red-500/10 text-[11px] text-red-400",
                 {t("Media blocked by moderation or local report.")}
             }
         };
@@ -400,7 +414,7 @@ fn IbMediaCard(
 
     if quarantined {
         return rsx! {
-            div { class: "px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-500",
+            div { class: "px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-500",
                 {t("Temporarily quarantined (unreviewed media batch) — hidden until Owner or Safety Mod reviews this epoch.")}
             }
         };
@@ -408,8 +422,8 @@ fn IbMediaCard(
 
     let status = MEDIA_V2_DOWNLOADS.read().get(&instance).cloned();
     let current_url = blob_url.read().clone();
+    let is_revealed = *revealed.read();
     let media_for_load = media.clone();
-    let media_for_poster = media.clone();
     let media_for_retry = media.clone();
     let media_for_repair = media.clone();
     let media_for_dl = media.clone();
@@ -427,101 +441,168 @@ fn IbMediaCard(
     } else {
         "IMG"
     };
+    let tooltip = format!("{filename} ({size_label})");
+    let is_loading = is_revealed && matches!(status, Some(MediaV2DownloadStatus::Loading { .. }));
+    let is_failed = matches!(
+        status,
+        Some(MediaV2DownloadStatus::Failed { .. } | MediaV2DownloadStatus::Retired)
+    );
+    let is_ready_shown = is_revealed && current_url.is_some();
+
+    let outer_class = if !is_ready_shown && !is_failed && float_desktop {
+        "sm:float-left sm:mr-3.5 sm:mb-1.5 mb-2 max-w-full"
+    } else if layout == IbMediaLayout::FeedSquare {
+        if !is_ready_shown && !is_failed {
+            "flex-shrink-0"
+        } else {
+            "w-full"
+        }
+    } else if layout == IbMediaLayout::CatalogTile {
+        "w-full"
+    } else {
+        "mb-2 max-w-full"
+    };
 
     rsx! {
-        div { class: if compact {
-            "rounded-lg border border-border bg-panel/80 overflow-hidden inline-flex flex-col max-w-full"
-        } else {
-            "rounded-xl border border-border bg-panel/80 overflow-hidden flex flex-col max-w-full"
-        },
-            div { class: "px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap border-b border-border/40 text-[11px]",
-                div { class: "flex items-center gap-1.5 min-w-0",
-                    if is_vid {
-                        Ld { icon: LdFilm, size: 13, class: "text-accent flex-shrink-0" }
-                    } else {
-                        Ld { icon: LdImage, size: 13, class: "text-accent flex-shrink-0" }
-                    }
-                    span { class: "font-mono px-1 py-0.2 rounded bg-surface border border-border/60 text-[10px]", "{badge}" }
-                    span { class: "truncate text-text font-medium max-w-[180px]", title: "{filename}", "{filename}" }
-                    span { class: "text-text-muted flex-shrink-0", "{size_label}" }
-                    if media.nsfw {
-                        span { class: "px-1 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/30 font-semibold text-[10px]", "NSFW" }
-                    }
-                }
-                div { class: "flex items-center gap-1.5 flex-shrink-0",
-                    if *revealed.read() {
-                        if let Some(MediaV2DownloadStatus::Ready(bytes)) = status.clone() {
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text text-[11px]",
-                                onclick: move |_| {
-                                    revealed.set(false);
-                                    autoplay_requested.set(false);
-                                },
-                                Ld { icon: LdEyeOff, size: 11 }
-                                span { {t("Hide")} }
+        div { class: "{outer_class}",
+            // 1. Collapsed or downloading thumbnail (clean Calliope-style, zero wasted box!)
+            if !is_ready_shown && !is_failed {
+                if let Some(poster_url) = thumb_data_url {
+                    button {
+                        r#type: "button",
+                        title: "{tooltip}",
+                        aria_label: if media.nsfw {
+                            t("Reveal NSFW media")
+                        } else if is_vid {
+                            t("Load video")
+                        } else {
+                            t("Load image")
+                        },
+                        class: match layout {
+                            IbMediaLayout::FeedSquare => "relative block w-[76px] h-[76px] sm:w-[96px] sm:h-[96px] rounded-lg overflow-hidden bg-black/80 border border-border/60 group cursor-pointer flex-shrink-0",
+                            IbMediaLayout::CatalogTile => "relative block w-full aspect-[4/3] rounded-lg overflow-hidden bg-black/80 border border-border/60 group cursor-pointer",
+                            IbMediaLayout::Inline => "relative inline-block rounded-lg overflow-hidden bg-black/80 border border-border/60 group cursor-pointer align-top max-w-full",
+                        },
+                        onclick: move |_| {
+                            revealed.set(true);
+                            autoplay_requested.set(true);
+                            if !matches!(
+                                MEDIA_V2_DOWNLOADS.peek().get(&instance),
+                                Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
+                            ) {
+                                let mreq = media_for_load.clone();
+                                spawn(async move {
+                                    if let Err(err) = download_media_v2(&mreq).await {
+                                        crate::components::app::toasts::show_error(err);
+                                    }
+                                });
                             }
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-accent hover:bg-accent-hover text-white text-[11px]",
-                                onclick: move |_| {
-                                    let _ = trigger_binary_download(&media_for_dl.filename, &media_for_dl.mime, &bytes);
-                                },
-                                Ld { icon: LdDownload, size: 11 }
-                                span { {t("Save file")} }
-                            }
-                        } else if let Some(MediaV2DownloadStatus::Loading { done, total }) = status.clone() {
-                            span { class: "text-accent font-medium",
-                                {tf("Downloading ({done}/{total})…", &[("done", &done.to_string()), ("total", &total.to_string())])}
-                            }
-                        }
-                    } else {
-                        button {
-                            r#type: "button",
-                            class: if media.nsfw {
-                                "inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 font-medium text-[11px]"
-                            } else {
-                                "inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border bg-surface hover:bg-surface-hover text-text font-medium text-[11px]"
-                            },
-                            onclick: move |_| {
-                                revealed.set(true);
-                                autoplay_requested.set(true);
-                                if !matches!(
-                                    MEDIA_V2_DOWNLOADS.peek().get(&instance),
-                                    Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
-                                ) {
-                                    let mreq = media_for_load.clone();
-                                    spawn(async move {
-                                        if let Err(err) = download_media_v2(&mreq).await {
-                                            crate::components::app::toasts::show_error(err);
-                                        }
-                                    });
+                        },
+                        img {
+                            src: "{poster_url}",
+                            alt: "{filename}",
+                            class: match (layout, compact, media.nsfw) {
+                                (IbMediaLayout::FeedSquare, _, true) | (IbMediaLayout::CatalogTile, _, true) => {
+                                    "w-full h-full object-cover blur-xl opacity-50 block"
+                                }
+                                (IbMediaLayout::FeedSquare, _, false) | (IbMediaLayout::CatalogTile, _, false) => {
+                                    "w-full h-full object-cover group-hover:opacity-90 transition-opacity block"
+                                }
+                                (IbMediaLayout::Inline, true, true) => {
+                                    "max-w-[180px] sm:max-w-[210px] max-h-[160px] sm:max-h-[180px] w-auto h-auto object-contain blur-xl opacity-50 block"
+                                }
+                                (IbMediaLayout::Inline, true, false) => {
+                                    "max-w-[180px] sm:max-w-[210px] max-h-[160px] sm:max-h-[180px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block"
+                                }
+                                (IbMediaLayout::Inline, false, true) => {
+                                    "max-w-[210px] sm:max-w-[240px] max-h-[180px] sm:max-h-[200px] w-auto h-auto object-contain blur-xl opacity-50 block"
+                                }
+                                (IbMediaLayout::Inline, false, false) => {
+                                    "max-w-[210px] sm:max-w-[240px] max-h-[180px] sm:max-h-[200px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block"
                                 }
                             },
-                            if is_vid {
-                                Ld { icon: LdPlay, size: 11, class: "text-accent" }
-                            } else {
-                                Ld { icon: LdImage, size: 11, class: "text-accent" }
+                        }
+                        if is_loading {
+                            div { class: "absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60 text-white text-[10px] font-medium px-1 text-center",
+                                span { class: "h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" }
+                                if let Some(MediaV2DownloadStatus::Loading { done, total }) = status.clone() {
+                                    span { "{done}/{total}" }
+                                }
                             }
+                        } else if media.nsfw {
+                            div { class: "absolute inset-0 flex items-center justify-center bg-black/30",
+                                span { class: "px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold shadow",
+                                    "NSFW"
+                                }
+                            }
+                        } else if is_vid {
+                            div { class: "absolute inset-0 flex items-center justify-center bg-black/15 group-hover:bg-black/30 transition-colors",
+                                div {
+                                    class: if layout == IbMediaLayout::FeedSquare {
+                                        "w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center shadow-lg"
+                                    } else {
+                                        "w-10 h-10 rounded-full bg-black/65 text-white flex items-center justify-center shadow-lg"
+                                    },
+                                    Ld { icon: LdPlay, size: if layout == IbMediaLayout::FeedSquare { 14 } else { 17 }, class: "translate-x-0.5" }
+                                }
+                            }
+                        }
+                        // Subtle bottom-right format/size badge (like Calliope's duration pill!)
+                        if !is_loading {
                             span {
-                                {if media.nsfw {
-                                    t("Reveal NSFW media")
-                                } else if is_vid {
-                                    t("Load video")
+                                class: "absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white/95 font-mono text-[9px] sm:text-[10px] leading-none pointer-events-none",
+                                {if layout == IbMediaLayout::FeedSquare {
+                                    badge.to_string()
                                 } else {
-                                    t("Load image")
+                                    format!("{badge} · {size_label}")
                                 }}
                             }
                         }
                     }
+                } else {
+                    // Fallback when media has no inline WebP thumbnail
+                    button {
+                        r#type: "button",
+                        title: "{tooltip}",
+                        class: match layout {
+                            IbMediaLayout::FeedSquare => "w-[76px] h-[76px] sm:w-[96px] sm:h-[96px] rounded-lg border border-border bg-surface hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted hover:text-text transition-colors cursor-pointer flex-shrink-0",
+                            IbMediaLayout::CatalogTile => "w-full aspect-[4/3] rounded-lg border border-border bg-surface hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted hover:text-text transition-colors cursor-pointer",
+                            IbMediaLayout::Inline => "inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs text-text transition-colors cursor-pointer max-w-full",
+                        },
+                        onclick: move |_| {
+                            revealed.set(true);
+                            autoplay_requested.set(true);
+                            if !matches!(
+                                MEDIA_V2_DOWNLOADS.peek().get(&instance),
+                                Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
+                            ) {
+                                let mreq = media_for_load.clone();
+                                spawn(async move {
+                                    if let Err(err) = download_media_v2(&mreq).await {
+                                        crate::components::app::toasts::show_error(err);
+                                    }
+                                });
+                            }
+                        },
+                        if is_loading {
+                            span { class: "h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" }
+                        } else if is_vid {
+                            Ld { icon: LdPlay, size: 16, class: "text-accent flex-shrink-0" }
+                        } else {
+                            Ld { icon: LdImage, size: 16, class: "text-accent flex-shrink-0" }
+                        }
+                        span { class: "font-mono text-[10px] truncate max-w-[140px]", "{badge} · {size_label}" }
+                    }
                 }
             }
+
+            // 2. Retired or Failed download state (with Retry + Author Self-Repair)
             if let Some(MediaV2DownloadStatus::Retired) = status.clone() {
-                p { class: "px-2.5 py-1.5 text-[11px] text-amber-500",
+                div { class: "px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-500",
                     {t("This media was physically retired by moderation.")}
                 }
             } else if let Some(MediaV2DownloadStatus::Failed { message, not_found }) = status.clone() {
-                div { class: "px-2.5 py-2 bg-red-500/10 border-t border-red-500/30 space-y-1.5 text-[11px]",
+                div { class: "px-2.5 py-2 rounded-lg bg-red-500/10 border border-red-500/30 space-y-1.5 text-[11px] max-w-md",
                     p { class: "text-red-400 font-medium break-words",
                         {if not_found {
                             t("Media not found on Freenet peers (incomplete upload or peers offline).")
@@ -590,67 +671,20 @@ fn IbMediaCard(
                     }
                 }
             }
-            if !*revealed.read() {
-                if let Some(poster_url) = thumb_data_url {
-                    div { class: "p-1.5 flex justify-start",
-                        button {
-                            r#type: "button",
-                            class: "relative inline-block rounded bg-black/80 overflow-hidden group cursor-pointer border border-border/60",
-                            onclick: move |_| {
-                                revealed.set(true);
-                                autoplay_requested.set(true);
-                                if !matches!(
-                                    MEDIA_V2_DOWNLOADS.peek().get(&instance),
-                                    Some(MediaV2DownloadStatus::Ready(_) | MediaV2DownloadStatus::Loading { .. })
-                                ) {
-                                    let mreq = media_for_poster.clone();
-                                    spawn(async move {
-                                        if let Err(err) = download_media_v2(&mreq).await {
-                                            crate::components::app::toasts::show_error(err);
-                                        }
-                                    });
-                                }
-                            },
-                            img {
-                                src: "{poster_url}",
-                                alt: "{filename}",
-                                class: match (compact, media.nsfw) {
-                                    (true, true) => "max-w-[125px] max-h-[125px] w-auto h-auto object-contain blur-xl opacity-50 block",
-                                    (true, false) => "max-w-[125px] max-h-[125px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block",
-                                    (false, true) => "max-w-[160px] sm:max-w-[200px] max-h-[160px] sm:max-h-[200px] w-auto h-auto object-contain blur-xl opacity-50 block",
-                                    (false, false) => "max-w-[160px] sm:max-w-[200px] max-h-[160px] sm:max-h-[200px] w-auto h-auto object-contain group-hover:opacity-90 transition-opacity block",
-                                },
-                            }
-                            if is_vid {
-                                div { class: "absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/35 transition-colors",
-                                    div { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 text-white text-[10px] font-semibold shadow",
-                                        Ld { icon: LdPlay, size: 11, class: "text-accent" }
-                                        span { "{badge}" }
-                                    }
-                                }
-                            } else if media.nsfw {
-                                div { class: "absolute inset-0 flex items-center justify-center bg-black/25",
-                                    span { class: "px-2 py-0.5 rounded-full bg-red-600/85 text-white text-[10px] font-semibold shadow",
-                                        "NSFW"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if *revealed.read() {
+
+            // 3. Expanded player / full-size image (with compact footer bar underneath)
+            if is_ready_shown {
                 if let Some(url) = current_url {
-                    if is_vid {
-                        {
-                            let dom_id = format!(
-                                "fora-vid-ib-{}",
-                                bs58::encode(&instance[..8]).into_string()
-                            );
-                            let dom_id_mount = dom_id.clone();
-                            let should_autoplay = *autoplay_requested.read();
-                            rsx! {
-                                div { class: "p-1.5 bg-black/80 flex justify-center",
+                    div { class: "rounded-lg border border-border/70 bg-black/85 overflow-hidden inline-flex flex-col max-w-full",
+                        if is_vid {
+                            {
+                                let dom_id = format!(
+                                    "fora-vid-ib-{}",
+                                    bs58::encode(&instance[..8]).into_string()
+                                );
+                                let dom_id_mount = dom_id.clone();
+                                let should_autoplay = *autoplay_requested.read();
+                                rsx! {
                                     video {
                                         id: "{dom_id}",
                                         controls: true,
@@ -658,9 +692,9 @@ fn IbMediaCard(
                                         autoplay: should_autoplay,
                                         preload: "auto",
                                         class: if compact {
-                                            "max-h-[300px] w-full rounded bg-black"
+                                            "max-h-[340px] max-w-full bg-black block"
                                         } else {
-                                            "max-h-[540px] w-full rounded bg-black"
+                                            "max-h-[540px] max-w-full bg-black block"
                                         },
                                         src: "{url}",
                                         onmounted: move |_| {
@@ -671,17 +705,54 @@ fn IbMediaCard(
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        div { class: "p-1.5 bg-bg/40 flex justify-center",
+                        } else {
                             img {
                                 src: "{url}",
                                 alt: "{filename}",
                                 class: if compact {
-                                    "max-h-[260px] max-w-full rounded object-contain"
+                                    "max-h-[320px] max-w-full object-contain block cursor-pointer"
                                 } else {
-                                    "max-h-[540px] max-w-full rounded object-contain"
+                                    "max-h-[540px] max-w-full object-contain block cursor-pointer"
                                 },
+                                title: t("Click to collapse"),
+                                onclick: move |_| {
+                                    revealed.set(false);
+                                    autoplay_requested.set(false);
+                                },
+                            }
+                        }
+                        div { class: "px-2 py-1 bg-panel/95 border-t border-border/50 flex items-center justify-between gap-2 text-[11px]",
+                            div { class: "flex items-center gap-1.5 min-w-0 text-text-muted",
+                                if is_vid {
+                                    Ld { icon: LdFilm, size: 12, class: "text-accent flex-shrink-0" }
+                                } else {
+                                    Ld { icon: LdImage, size: 12, class: "text-accent flex-shrink-0" }
+                                }
+                                span { class: "truncate max-w-[160px] text-text", title: "{filename}", "{filename}" }
+                                span { class: "flex-shrink-0", "{size_label}" }
+                            }
+                            div { class: "flex items-center gap-1 flex-shrink-0",
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text",
+                                    onclick: move |_| {
+                                        revealed.set(false);
+                                        autoplay_requested.set(false);
+                                    },
+                                    Ld { icon: LdEyeOff, size: 11 }
+                                    span { {t("Hide")} }
+                                }
+                                if let Some(MediaV2DownloadStatus::Ready(bytes)) = status.clone() {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-accent hover:bg-accent-hover text-white",
+                                        onclick: move |_| {
+                                            let _ = trigger_binary_download(&media_for_dl.filename, &media_for_dl.mime, &bytes);
+                                        },
+                                        Ld { icon: LdDownload, size: 11 }
+                                        span { {t("Save file")} }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2553,7 +2624,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 key: "cat-{tid_b58}",
                                                 class: "rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 flex flex-col gap-2 transition-colors",
                                                 if let Some(m) = thr.op.media.clone() {
-                                                    IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true }
+                                                    IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true, layout: IbMediaLayout::CatalogTile }
                                                 }
                                                 div { class: "flex items-center justify-between gap-1 text-[11px] font-mono text-text-muted",
                                                     span { "R: {thr.reply_count} / I: {thr.media_count}" }
@@ -2627,101 +2698,109 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         rsx! {
                                             div {
                                                 key: "feed-{tid_b58}",
-                                                class: "rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 sm:p-3.5 transition-colors space-y-2",
-                                                div { class: "flex items-start justify-between gap-2",
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "text-left min-w-0 flex-1 space-y-0.5",
-                                                        onclick: move |_| {
-                                                            navigator().push(Route::ImageboardThread {
-                                                                board_id: nav_b.clone(),
-                                                                thread_id: nav_t.clone(),
-                                                            });
-                                                        },
-                                                        div { class: "flex items-center gap-1.5 flex-wrap",
-                                                            h3 { class: "text-sm font-bold text-text hover:text-accent break-words",
-                                                                {if thr.op.subject.is_empty() { short_id_b58(&tid) } else { thr.op.subject.clone() }}
-                                                            }
-                                                            if has_endorse {
-                                                                span { class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-[10px] font-semibold",
-                                                                    {t("★ Recommended")}
-                                                                }
-                                                            }
-                                                        }
-                                                        p { class: "text-xs text-text-muted line-clamp-2 break-words", "{thr.op.body}" }
+                                                class: "rounded-xl border border-border bg-panel hover:border-accent/60 p-2.5 sm:p-3 transition-colors space-y-2",
+                                                div { class: "flex flex-wrap items-start gap-2.5 sm:gap-3.5",
+                                                    if let Some(m) = thr.op.media.clone() {
+                                                        IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true, layout: IbMediaLayout::FeedSquare }
                                                     }
-                                                    div { class: "flex items-center gap-1.5 flex-shrink-0",
-                                                        span { class: "text-[11px] font-mono text-text-muted",
-                                                            "{thr.reply_count}R · {thr.media_count}I"
-                                                        }
-                                                        if let (Some((fvk, _, _, _, _)), Some(seed)) = (primary_writable.clone(), my_mod_seed) {
-                                                            {
-                                                                let vk_h = fvk.clone();
-                                                                let vk_e = fvk.clone();
-                                                                rsx! {
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-amber-400",
-                                                                        title: t("Hide thread for your Mod Filter subscribers"),
-                                                                        aria_label: t("Hide"),
-                                                                        onclick: move |_| {
-                                                                            let vk = vk_h.clone();
-                                                                            spawn(async move {
-                                                                                let kind = OverlayActionKindV1::HideTopic { topic_id: tid };
-                                                                                match publish_public_overlay_action_with_seed(scope, &seed, vk, kind, true, None).await {
-                                                                                    Ok(()) => crate::components::app::toasts::show(t("Thread hidden for your subscribers.")),
-                                                                                    Err(e) => crate::components::app::toasts::show_error(e),
-                                                                                }
-                                                                            });
-                                                                        },
-                                                                        Ld { icon: LdEyeOff, size: 12 }
+                                                    div { class: "flex-1 min-w-[180px] space-y-1.5",
+                                                        div { class: "flex items-start justify-between gap-2",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "text-left min-w-0 flex-1 space-y-0.5",
+                                                                onclick: move |_| {
+                                                                    navigator().push(Route::ImageboardThread {
+                                                                        board_id: nav_b.clone(),
+                                                                        thread_id: nav_t.clone(),
+                                                                    });
+                                                                },
+                                                                div { class: "flex items-center gap-1.5 flex-wrap",
+                                                                    h3 { class: "text-sm font-bold text-text hover:text-accent break-words",
+                                                                        {if thr.op.subject.is_empty() { short_id_b58(&tid) } else { thr.op.subject.clone() }}
                                                                     }
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-emerald-400",
-                                                                        title: t("Recommend thread for your Mod Filter subscribers"),
-                                                                        aria_label: t("Recommend"),
-                                                                        onclick: move |_| {
-                                                                            let vk = vk_e.clone();
-                                                                            spawn(async move {
-                                                                                let kind = OverlayActionKindV1::EndorseTopic { topic_id: tid, label: None };
-                                                                                match publish_public_overlay_action_with_seed(scope, &seed, vk, kind, true, None).await {
-                                                                                    Ok(()) => crate::components::app::toasts::show(t("Thread recommended for your subscribers.")),
-                                                                                    Err(e) => crate::components::app::toasts::show_error(e),
-                                                                                }
-                                                                            });
-                                                                        },
-                                                                        Ld { icon: LdSparkles, size: 12 }
+                                                                    if has_endorse {
+                                                                        span { class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-[10px] font-semibold",
+                                                                            {t("★ Recommended")}
+                                                                        }
                                                                     }
                                                                 }
+                                                                p { class: "text-xs text-text-muted line-clamp-2 break-words", "{thr.op.body}" }
+                                                            }
+                                                            div { class: "flex items-center gap-1 flex-shrink-0",
+                                                                if let (Some((fvk, _, _, _, _)), Some(seed)) = (primary_writable.clone(), my_mod_seed) {
+                                                                    {
+                                                                        let vk_h = fvk.clone();
+                                                                        let vk_e = fvk.clone();
+                                                                        rsx! {
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-amber-400",
+                                                                                title: t("Hide thread for your Mod Filter subscribers"),
+                                                                                aria_label: t("Hide"),
+                                                                                onclick: move |_| {
+                                                                                    let vk = vk_h.clone();
+                                                                                    spawn(async move {
+                                                                                        let kind = OverlayActionKindV1::HideTopic { topic_id: tid };
+                                                                                        match publish_public_overlay_action_with_seed(scope, &seed, vk, kind, true, None).await {
+                                                                                            Ok(()) => crate::components::app::toasts::show(t("Thread hidden for your subscribers.")),
+                                                                                            Err(e) => crate::components::app::toasts::show_error(e),
+                                                                                        }
+                                                                                    });
+                                                                                },
+                                                                                Ld { icon: LdEyeOff, size: 12 }
+                                                                            }
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-emerald-400",
+                                                                                title: t("Recommend thread for your Mod Filter subscribers"),
+                                                                                aria_label: t("Recommend"),
+                                                                                onclick: move |_| {
+                                                                                    let vk = vk_e.clone();
+                                                                                    spawn(async move {
+                                                                                        let kind = OverlayActionKindV1::EndorseTopic { topic_id: tid, label: None };
+                                                                                        match publish_public_overlay_action_with_seed(scope, &seed, vk, kind, true, None).await {
+                                                                                            Ok(()) => crate::components::app::toasts::show(t("Thread recommended for your subscribers.")),
+                                                                                            Err(e) => crate::components::app::toasts::show_error(e),
+                                                                                        }
+                                                                                    });
+                                                                                },
+                                                                                Ld { icon: LdSparkles, size: 12 }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: if is_replying_here {
+                                                                        "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent/15 border border-accent text-accent text-[11px] font-semibold"
+                                                                    } else {
+                                                                        "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text"
+                                                                    },
+                                                                    title: t("Quick reply without leaving this page"),
+                                                                    aria_label: t("Reply"),
+                                                                    onclick: move |_| {
+                                                                        if *inline_reply_thread.peek() == Some(tid) {
+                                                                            inline_reply_thread.set(None);
+                                                                        } else {
+                                                                            inline_reply_thread.set(Some(tid));
+                                                                        }
+                                                                    },
+                                                                    Ld { icon: LdMessageSquare, size: 11, class: "text-accent" }
+                                                                    span { {t("Reply")} }
+                                                                }
                                                             }
                                                         }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text",
-                                                            title: t("Quick reply without leaving this page"),
-                                                            aria_label: t("Reply"),
-                                                            onclick: move |_| {
-                                                                if *inline_reply_thread.peek() == Some(tid) {
-                                                                    inline_reply_thread.set(None);
-                                                                } else {
-                                                                    inline_reply_thread.set(Some(tid));
-                                                                }
-                                                            },
-                                                            Ld { icon: LdMessageSquare, size: 11, class: "text-accent" }
-                                                            span { {t("Reply")} }
+                                                        div { class: "text-[11px] text-text-muted flex items-center gap-2 flex-wrap",
+                                                            span { class: "font-mono text-text-muted",
+                                                                "{thr.reply_count}R · {thr.media_count}I"
+                                                            }
+                                                            span { "Anonymous" }
+                                                            if board.config.anonymity_mode == AnonymityMode::PerThreadId {
+                                                                span { class: "font-mono px-1.5 py-0.2 rounded bg-surface border border-border", "ID:{tag}" }
+                                                            }
+                                                            span { class: "whitespace-nowrap", "{format_age_short(thr.last_bump_ms, now)}" }
                                                         }
                                                     }
-                                                }
-                                                if let Some(m) = thr.op.media.clone() {
-                                                    IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true }
-                                                }
-                                                div { class: "text-[11px] text-text-muted flex items-center gap-2 flex-wrap",
-                                                    span { "Anonymous" }
-                                                    if board.config.anonymity_mode == AnonymityMode::PerThreadId {
-                                                        span { class: "font-mono px-1.5 py-0.2 rounded bg-surface border border-border", "ID:{tag}" }
-                                                    }
-                                                    span { "{format_age_short(thr.last_bump_ms, now)}" }
                                                 }
                                                 if is_replying_here {
                                                     div { class: "rounded-lg border border-accent/40 bg-surface/60 p-2.5 space-y-2 text-xs",
@@ -2879,7 +2958,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         rsx! {
                                             article {
                                                 key: "classic-{tid_b58}",
-                                                class: "rounded-xl border border-border bg-panel p-2.5 sm:p-4 space-y-2 sm:space-y-2.5",
+                                                class: "rounded-xl border border-border border-l-4 border-l-accent bg-panel p-2.5 sm:p-3.5 space-y-2",
                                                 // Compact OP Header + Reply + Open thread actions
                                                 div { class: "flex flex-wrap items-center justify-between gap-1.5 text-xs",
                                                     div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
@@ -2899,7 +2978,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         if let Some(ref tc) = thr.op.tripcode {
                                                             span { class: "font-mono text-[11px] text-emerald-500", "{tc}" }
                                                         }
-                                                        span { class: "text-text-muted text-[11px]", "{format_age_short(thr.op.created_at_ms, now)}" }
+                                                        span { class: "text-text-muted text-[11px] whitespace-nowrap", "{format_age_short(thr.op.created_at_ms, now)}" }
                                                     }
                                                     div { class: "flex items-center gap-1.5 flex-shrink-0",
                                                         if let (Some((fvk, _, _, _, _)), Some(seed)) = (primary_writable.clone(), my_mod_seed) {
@@ -2976,10 +3055,12 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         }
                                                     }
                                                 }
-                                                if let Some(m) = thr.op.media.clone() {
-                                                    IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true }
+                                                div { class: "flow-root",
+                                                    if let Some(m) = thr.op.media.clone() {
+                                                        IbMediaCard { media: m, quarantined: q_op, board_blocked: b_op, compact: true, float_desktop: true }
+                                                    }
+                                                    IbPostBody { text: thr.op.body.clone(), on_hover_quote: None, on_click_quote: None }
                                                 }
-                                                IbPostBody { text: thr.op.body.clone(), on_hover_quote: None, on_click_quote: None }
 
                                                 if omitted > 0 {
                                                     p { class: "text-[11px] text-text-muted",
@@ -2987,9 +3068,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     }
                                                 }
 
-                                                // Last 3 replies inline preview (tighter on mobile for maximum message room)
+                                                // Last 3 replies inline preview (Calliope-style indented cards, full-width media on mobile)
                                                 if !thr.last_replies.is_empty() {
-                                                    div { class: "pl-2 sm:pl-5 border-l-2 border-border/60 space-y-1.5",
+                                                    div { class: "ml-2 sm:ml-5 space-y-1.5",
                                                         for rep in thr.last_replies.iter() {
                                                             {
                                                                 let rpid = rep.post_id;
@@ -3044,12 +3125,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                         {t("★ Recommended")}
                                                                                     }
                                                                                 }
-                                                                                span { "{format_age_short(rep.created_at_ms, now)}" }
+                                                                                span { class: "whitespace-nowrap", "{format_age_short(rep.created_at_ms, now)}" }
                                                                             }
-                                                                            if let Some(m) = rep.media.clone() {
-                                                                                IbMediaCard { media: m, quarantined: q_rep, board_blocked: b_rep, compact: true }
+                                                                            div { class: "flow-root",
+                                                                                if let Some(m) = rep.media.clone() {
+                                                                                    IbMediaCard { media: m, quarantined: q_rep, board_blocked: b_rep, compact: true, float_desktop: true }
+                                                                                }
+                                                                                IbPostBody { text: rep.body.clone(), on_hover_quote: None, on_click_quote: None }
                                                                             }
-                                                                            IbPostBody { text: rep.body.clone(), on_hover_quote: None, on_click_quote: None }
                                                                         }
                                                                     }
                                                                 }
@@ -3499,7 +3582,24 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                     }
                                 }
                             }
-                            span { class: "text-xs text-text-muted",
+                            button {
+                                r#type: "button",
+                                class: "h-8 inline-flex items-center gap-1 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                                title: t("Jump to reply box"),
+                                aria_label: t("Bottom"),
+                                onclick: move |_| {
+                                    #[cfg(target_arch = "wasm32")]
+                                    if let Some(el) = web_sys::window()
+                                        .and_then(|w| w.document())
+                                        .and_then(|d| d.get_element_by_id("ib-thread-reply-box"))
+                                    {
+                                        el.scroll_into_view();
+                                    }
+                                },
+                                Ld { icon: LdArrowDown, size: 13, class: "text-accent flex-shrink-0" }
+                                span { class: "hidden sm:inline", {t("Bottom")} }
+                            }
+                            span { class: "text-xs text-text-muted whitespace-nowrap",
                                 {tf("{n} posts", &[("n", &ordered_posts.len().to_string())])}
                             }
                         }
@@ -3563,9 +3663,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                     article {
                                         key: "post-{post_no}-{bs58::encode(pid).into_string()}",
                                         class: if is_op_post {
-                                            "rounded-xl border border-accent/40 bg-panel p-4 space-y-2.5"
+                                            "rounded-xl border border-border border-l-4 border-l-accent bg-panel p-3 sm:p-4 space-y-2"
                                         } else {
-                                            "rounded-xl border border-border bg-panel p-3.5 space-y-2"
+                                            "ml-2 sm:ml-5 rounded-xl border border-border bg-panel/95 p-2.5 sm:p-3.5 space-y-1.5"
                                         },
                                         div { class: "flex flex-wrap items-center justify-between gap-2 text-xs",
                                             div { class: "flex items-center gap-2 flex-wrap",
@@ -3587,7 +3687,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                         {t("★ Recommended")}
                                                     }
                                                 }
-                                                span { class: "text-text-muted", "{format_age_short(post.created_at_ms, now)}" }
+                                                span { class: "text-text-muted whitespace-nowrap", "{format_age_short(post.created_at_ms, now)}" }
                                                 button {
                                                     r#type: "button",
                                                     class: "font-mono text-accent hover:underline font-semibold",
@@ -3605,7 +3705,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                             }
                                             div { class: "flex items-center gap-2 flex-wrap",
                                                 if !post_backlinks.is_empty() {
-                                                    div { class: "flex items-center gap-1 text-[11px]",
+                                                    div { class: "flex items-center gap-1 flex-wrap text-[11px]",
                                                         for bl in post_backlinks {
                                                             button {
                                                                 key: "bl-{post_no}-{bl}",
@@ -3711,20 +3811,22 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                 }
                                             }
                                         }
-                                        if let Some(m) = post.media.clone() {
-                                            IbMediaCard { media: m, quarantined: q_media, board_blocked: b_media, compact: false }
-                                        }
-                                        IbPostBody {
-                                            text: post.body.clone(),
-                                            on_hover_quote: Some(EventHandler::new(move |q| hovered_quote.set(q))),
-                                            on_click_quote: Some(EventHandler::new(move |q| {
-                                                reply_body.with_mut(|cur| {
-                                                    if !cur.is_empty() && !cur.ends_with('\n') {
-                                                        cur.push('\n');
-                                                    }
-                                                    cur.push_str(&format!(">>{q}\n"));
-                                                });
-                                            })),
+                                        div { class: "flow-root",
+                                            if let Some(m) = post.media.clone() {
+                                                IbMediaCard { media: m, quarantined: q_media, board_blocked: b_media, compact: false, float_desktop: true }
+                                            }
+                                            IbPostBody {
+                                                text: post.body.clone(),
+                                                on_hover_quote: Some(EventHandler::new(move |q| hovered_quote.set(q))),
+                                                on_click_quote: Some(EventHandler::new(move |q| {
+                                                    reply_body.with_mut(|cur| {
+                                                        if !cur.is_empty() && !cur.ends_with('\n') {
+                                                            cur.push('\n');
+                                                        }
+                                                        cur.push_str(&format!(">>{q}\n"));
+                                                    });
+                                                })),
+                                            }
                                         }
                                     }
                                 }
@@ -3733,7 +3835,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                     }
 
                     // Anonymous Quick Reply Box
-                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-2.5 text-xs",
+                    div {
+                        id: "ib-thread-reply-box",
+                        class: "rounded-xl border border-border bg-panel p-4 space-y-2.5 text-xs",
                         div { class: "flex flex-wrap items-center justify-between gap-2",
                             span { class: "font-semibold text-text", {t("Anonymous Quick Reply")} }
                             div { class: "flex items-center gap-3 flex-wrap",

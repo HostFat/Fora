@@ -185,6 +185,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fresh Beta Imageboards directory (`v02`) removing pre-fix orphaned test boards, plus automatic filtering of abandoned boards where the owner officially stepped down (locally toggleable via 'Show abandoned'), reversible 'Resume ownership', and a distinct Owner crown icon on Presidio.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 923,
+        items: &[
+            "Fixed Imageboards view-mode selector ('Classic Board' / 'Feed' / 'Catalog') snapping back after 1–2 seconds by keeping view mode and abandoned-board toggle strictly device-local.",
+            "Redesigned Imageboards UI inspired by classic imageboards: borderless click-to-play thumbnails with centered play button & format/size badge, side-by-side floated thumbnails on desktop with clean full-width stacking on mobile, compact square-thumbnail Feed rows, thick OP accent stripe with indented replies, and a quick 'Bottom' jump button in thread headers.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
