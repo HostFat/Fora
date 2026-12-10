@@ -2596,5 +2596,19 @@
   "No moderation actions logged by your subscribed moderators/teams yet.": "您订阅的版主/团队暂未记录任何审核操作。",
   "Full Mod Filters (user-chosen Moderators & Moderation Teams) on Imageboards: subscribe with 1-of-N / 2-of-N thresholds, volunteer as a Moderator or Team using your separate moderation identity while keeping posts 100% anonymous, hide/recommend threads & replies, view Transparency Logs, and copy your Safety Mod ID directly inside Mod Filters.": "图板完整支持审核过滤器（用户自选版主与审核团队）：支持 1-of-N / 2-of-N 阈值订阅，使用独立审核身份志愿担任版主或组建团队且发帖保持 100% 匿名，支持隐藏/推荐主题与回复、查看透明度日志，并可直接在审核过滤器内复制您的安全版主 ID。",
   "Local Time Machine for Imageboards: automatic IndexedDB board snapshots, sudden mass-deletion detection & automatic snapshot freeze, JSON export, and 1-Click Fork from healthy snapshot (excluding any blocked illegal media hashes).": "图板本地时光机：IndexedDB 自动保存板块快照、突发大规模删除检测与自动冻结、JSON 导出，以及从健康快照一键分叉（自动排除被封禁的非法媒体哈希）。",
-  "Mobile layout polish across Forums & Imageboards: uniform toolbar & card button heights, left-side Forums/Imageboards icons inside mobile forums, compact 2-row Imageboards directory toolbar with inline open arrow, and mobile 3-dots board menu + icon-only New thread & Mod Filters.": "论坛与图板移动端界面优化：统一工具栏与卡片按钮高度，移动端论坛左上角常驻论坛/图板切换图标，图板目录精简为 2 行并在输入框内嵌打开箭头，以及移动端三点菜单和图标化的新建主题与审核过滤器按钮。"
+  "Mobile layout polish across Forums & Imageboards: uniform toolbar & card button heights, left-side Forums/Imageboards icons inside mobile forums, compact 2-row Imageboards directory toolbar with inline open arrow, and mobile 3-dots board menu + icon-only New thread & Mod Filters.": "论坛与图板移动端界面优化：统一工具栏与卡片按钮高度，移动端论坛左上角常驻论坛/图板切换图标，图板目录精简为 2 行并在输入框内嵌打开箭头，以及移动端三点菜单和图标化的新建主题与审核过滤器按钮。",
+  "Owner left": "所有者已退出",
+  "Showing abandoned boards (where the owner officially stepped down).": "正在显示已弃用的板块（所有者已正式退出）。",
+  "{n} abandoned board(s) (owner stepped down) hidden by default.": "默认隐藏了 {n} 个已弃用板块（所有者已退出）。",
+  "Hide abandoned": "隐藏已弃用",
+  "Show abandoned": "显示已弃用",
+  "Owner & Presidio control": "所有者与值守控制",
+  "Safety Mod Presidio control": "安全版主值守控制",
+  "Active communities cannot be deleted from the directory. Stepping down marks the board as abandoned (hidden by default in the directory), keeps all threads intact, and invites users to Fork.": "活跃社区无法从目录中删除。退出管理会将板块标记为已弃用（目录中默认隐藏），保留所有主题并引导用户进行分叉。",
+  "You stepped down as Owner": "您已退出所有者管理",
+  "This board is currently marked as abandoned and hidden by default in the directory. You can resume active ownership anytime.": "此板块当前被标记为已弃用并在目录中默认隐藏。您可以随时恢复活跃管理。",
+  "Ownership resumed. Board is active in the directory again.": "已恢复管理。板块在目录中重新激活。",
+  "Resume ownership": "恢复管理",
+  "Fixed sandboxed-iframe persistence across Freenet reloads: Imageboards ownership keys, Safety Mod ID, favorites, aliases, filters, Bookmarks/Following fallback, and both Forum & Imageboard Local Time Machines now persist inside the Freenet delegate and sync E2E-encrypted inside your Personal Vault (24-word recovery phrase).": "修复了 Freenet 沙盒 iframe 刷新后的数据持久化问题：图板所有者密钥、安全版主 ID、收藏、别名、过滤器、书签/关注本地备份以及论坛与图板的本地时光机现已持久化至 Freenet Delegate，并通过您的个人加密保险库（24 词助记词）端到端加密同步。",
+  "Fresh Beta Imageboards directory (`v02`) removing pre-fix orphaned test boards, plus automatic filtering of abandoned boards where the owner officially stepped down (locally toggleable via 'Show abandoned'), reversible 'Resume ownership', and a distinct Owner crown icon on Presidio.": "全新 Beta 图板目录（`v02`）清理了修复前的孤立测试板块，新增所有者正式退出板块的自动隐藏过滤（可在本地通过“显示已弃用”切换）、可逆的“恢复管理”操作，以及值守按钮上醒目的所有者皇冠图标。"
 }

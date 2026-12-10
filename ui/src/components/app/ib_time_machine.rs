@@ -15,11 +15,96 @@ use fora_imageboard_core::{
 use freenet_stdlib::prelude::serde_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const SNAPSHOT_VERSION: u16 = 1;
 const MIN_REFRESH_SPACING_MS: u64 = 15_000;
 const MAX_SNAPSHOT_REPLIES_PER_THREAD: usize = 200;
+const MAX_PERSISTED_BOARDS: usize = 20;
+
+static IB_TIME_MACHINE_LOADED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_ib_time_machine_loaded() -> bool {
+    IB_TIME_MACHINE_LOADED.load(Ordering::SeqCst)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PersistedIbTimeMachineV1 {
+    #[serde(default)]
+    records: BTreeMap<String, IbTimeMachineRecord>,
+}
+
+/// Apply Imageboard Time Machine snapshots persisted in `chat_delegate` (survives
+/// Freenet's opaque-origin sandboxed iframe where IndexedDB is blocked).
+pub fn apply_persisted_ib_time_machine(raw: Option<Vec<u8>>) {
+    IB_TIME_MACHINE_LOADED.store(true, Ordering::SeqCst);
+    let Some(bytes) = raw else {
+        return;
+    };
+    let Ok(loaded) =
+        serde_json::from_slice::<PersistedIbTimeMachineV1>(&bytes)
+    else {
+        return;
+    };
+    IB_TIME_MACHINE_RECORDS.with_mut(|map| {
+        for (b58, rec) in loaded.records {
+            if let Ok(raw_id) = bs58::decode(&b58).into_vec() {
+                if let Ok(inst) = <[u8; 32]>::try_from(raw_id) {
+                    if let Ok(mut h) = HYDRATED_IB_BOARDS.lock() {
+                        h.insert(inst);
+                    }
+                    // Keep any active frozen alert or newer snapshot already in memory.
+                    let should_insert = match map.get(&inst) {
+                        None => true,
+                        Some(existing) => {
+                            if rec.alert.is_some() && existing.alert.is_none() {
+                                true
+                            } else if existing.alert.is_some() {
+                                false
+                            } else {
+                                rec.healthy.captured_at_ms > existing.healthy.captured_at_ms
+                            }
+                        }
+                    };
+                    if should_insert {
+                        map.insert(inst, rec);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn persist_ib_time_machine_to_delegate() {
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let mut entries: Vec<(String, IbTimeMachineRecord)> = IB_TIME_MACHINE_RECORDS
+            .peek()
+            .iter()
+            .map(|(inst, rec)| (bs58::encode(inst).into_string(), rec.clone()))
+            .collect();
+        entries.sort_by(|a, b| {
+            b.1.alert
+                .is_some()
+                .cmp(&a.1.alert.is_some())
+                .then_with(|| b.1.healthy.captured_at_ms.cmp(&a.1.healthy.captured_at_ms))
+        });
+        entries.truncate(MAX_PERSISTED_BOARDS);
+        let payload = PersistedIbTimeMachineV1 {
+            records: entries.into_iter().collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            crate::util::safe_spawn_local(async move {
+                crate::components::app::chat_delegate::store_auxiliary_key(
+                    crate::components::app::chat_delegate::IB_TIME_MACHINE_STORAGE_KEY,
+                    bytes,
+                )
+                .await;
+            });
+        }
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 const IDB_NAME: &str = "fora_ib_time_machine_v1";
@@ -232,7 +317,11 @@ pub fn record_board_observation(board_instance: [u8; 32], board: &IbBoardStateV1
             let live_snap = capture_live_snapshot(board_instance, board, now_ms());
             let key_str = bs58::encode(board_instance).into_string();
             crate::util::safe_spawn_local(async move {
-                let stored = idb_load_record(&key_str).await;
+                let stored = IB_TIME_MACHINE_RECORDS
+                    .peek()
+                    .get(&board_instance)
+                    .cloned()
+                    .or(idb_load_record(&key_str).await);
                 if let Ok(mut h) = HYDRATED_IB_BOARDS.lock() {
                     h.insert(board_instance);
                 }
@@ -246,6 +335,7 @@ pub fn record_board_observation(board_instance: [u8; 32], board: &IbBoardStateV1
                         m.insert(board_instance, rec.clone());
                     });
                     if updated.is_some() {
+                        persist_ib_time_machine_to_delegate();
                         idb_save_record(&key_str, &rec).await;
                     }
                 }
@@ -260,6 +350,7 @@ pub fn record_board_observation(board_instance: [u8; 32], board: &IbBoardStateV1
         IB_TIME_MACHINE_RECORDS.with_mut(|m| {
             m.insert(board_instance, next_rec.clone());
         });
+        persist_ib_time_machine_to_delegate();
         let key_str = bs58::encode(board_instance).into_string();
         crate::util::safe_spawn_local(async move {
             idb_save_record(&key_str, &next_rec).await;
@@ -279,6 +370,7 @@ pub fn dismiss_alert_and_accept_current(board_instance: [u8; 32], board: &IbBoar
     IB_TIME_MACHINE_RECORDS.with_mut(|m| {
         m.insert(board_instance, rec.clone());
     });
+    persist_ib_time_machine_to_delegate();
     let key_str = bs58::encode(board_instance).into_string();
     crate::util::safe_spawn_local(async move {
         idb_save_record(&key_str, &rec).await;

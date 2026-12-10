@@ -13,6 +13,63 @@ use fora_core::sort::CompactSort;
 use freenet_stdlib::prelude::serde_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static BOOKMARKS_FOLLOWS_LOADED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_bookmarks_follows_loaded() -> bool {
+    BOOKMARKS_FOLLOWS_LOADED.load(Ordering::SeqCst)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PersistedBookmarksFollowsV1 {
+    #[serde(default)]
+    bookmarks: Vec<SavedBookmarkV1>,
+    #[serde(default)]
+    removed_bookmarks: BTreeMap<String, i64>,
+    #[serde(default)]
+    following: Vec<SavedFollowV1>,
+    #[serde(default)]
+    removed_following: BTreeMap<String, i64>,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn persist_bookmarks_follows_to_delegate() {
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let payload = PersistedBookmarksFollowsV1 {
+            bookmarks: BOOKMARKS.peek().clone(),
+            removed_bookmarks: REMOVED_BOOKMARKS.peek().clone(),
+            following: FOLLOWING.peek().clone(),
+            removed_following: REMOVED_FOLLOWING.peek().clone(),
+        };
+        if let Ok(bytes) = freenet_stdlib::prelude::serde_json::to_vec(&payload) {
+            crate::util::safe_spawn_local(async move {
+                crate::components::app::chat_delegate::store_auxiliary_key(
+                    crate::components::app::chat_delegate::BOOKMARKS_FOLLOWS_STORAGE_KEY,
+                    bytes,
+                )
+                .await;
+            });
+        }
+    }
+}
+
+/// Apply bookmarks & follows persisted in `chat_delegate` at startup (survives
+/// Freenet's opaque-origin sandboxed iframe where `localStorage` is blocked).
+pub fn apply_persisted_bookmarks_follows(raw: Option<Vec<u8>>) {
+    BOOKMARKS_FOLLOWS_LOADED.store(true, Ordering::SeqCst);
+    let Some(bytes) = raw else {
+        return;
+    };
+    let Ok(loaded) =
+        freenet_stdlib::prelude::serde_json::from_slice::<PersistedBookmarksFollowsV1>(&bytes)
+    else {
+        return;
+    };
+    let _ = merge_from_vault(&loaded.bookmarks, &loaded.removed_bookmarks);
+    let _ = merge_follows_from_vault(&loaded.following, &loaded.removed_following);
+}
 
 #[cfg(target_arch = "wasm32")]
 const BOOKMARKS_STORAGE_KEY: &str = "fora_bookmarks_v1";
@@ -220,6 +277,7 @@ fn save_following_to_storage(list: &[SavedFollowV1]) {
             let _ = storage.set_item(FOLLOWING_STORAGE_KEY, &json);
         }
     }
+    persist_bookmarks_follows_to_delegate();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -473,6 +531,7 @@ fn save_bookmarks_to_storage(list: &[SavedBookmarkV1]) {
             let _ = storage.set_item(BOOKMARKS_STORAGE_KEY, &json);
         }
     }
+    persist_bookmarks_follows_to_delegate();
 }
 
 #[cfg(not(target_arch = "wasm32"))]

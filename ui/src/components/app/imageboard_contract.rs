@@ -30,7 +30,19 @@ use freenet_stdlib::prelude::{ContractKey, Parameters};
 use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+/// Active Beta Imageboards directory salt (bumped to `v02` in v922 so pre-delegate
+/// orphaned test boards disappear cleanly without modifying any contract WASM).
+pub const ACTIVE_BETA_DIRECTORY_SALT: [u8; 16] = *b"fora-ib-beta-v02";
+
+pub fn beta_directory_params() -> ImageboardParamsV1 {
+    ImageboardParamsV1::BetaDirectory {
+        protocol_version: PROTOCOL_VERSION,
+        salt: ACTIVE_BETA_DIRECTORY_SALT,
+    }
+}
 
 /// Display layout inside an Imageboard (Classic Board is the default).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -89,16 +101,250 @@ pub struct LocalIbPrefs {
     /// Recent Media v2 upload keys (capped to 50) for author self-repair / re-seed.
     #[serde(default)]
     pub recent_media_uploads: BTreeMap<String, LocalMediaUploadRecord>,
+    /// Whether boards whose Owner officially stepped down (`owner_stepped_down`)
+    /// are shown in the `#/ib` directory list (default: hidden, unless favorited).
+    #[serde(default)]
+    pub show_abandoned: bool,
+}
+
+/// Compact subset of [`LocalIbPrefs`] synced E2E-encrypted inside `VaultPayloadV1`
+/// (tied to the user's 24-word recovery phrase) so Imageboard ownership (`owner_seed`),
+/// Safety Mod identity (`device_mod_seed`), favorites, aliases, and local filters
+/// persist across devices and browser wipes!
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultIbPrefsV1 {
+    #[serde(default)]
+    pub view_mode: IbViewMode,
+    #[serde(default)]
+    pub favorites: BTreeSet<String>,
+    #[serde(default)]
+    pub hidden_boards: BTreeSet<String>,
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub local_blocked_hashes: BTreeSet<String>,
+    /// Only boards where this user holds `owner_seed` or `safety_mod_seed`.
+    #[serde(default)]
+    pub owned_boards: BTreeMap<String, LocalIbBoardRecord>,
+    #[serde(default)]
+    pub device_mod_seed: Option<[u8; 32]>,
+    #[serde(default)]
+    pub show_abandoned: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
 const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
+
+static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
 pub static IB_DIRECTORY: GlobalSignal<IbDirectoryStateV1> = Global::new(IbDirectoryStateV1::default);
 pub static IB_BOARDS: GlobalSignal<HashMap<[u8; 32], IbBoardStateV1>> = Global::new(HashMap::new);
 pub static IB_THREADS: GlobalSignal<HashMap<[u8; 32], IbThreadStateV1>> =
     Global::new(HashMap::new);
+
+pub fn is_ib_prefs_loaded() -> bool {
+    IB_PREFS_LOADED.load(Ordering::SeqCst)
+}
+
+fn merge_board_record(cur: &mut LocalIbBoardRecord, incoming: &LocalIbBoardRecord) -> bool {
+    let mut changed = false;
+    if cur.owner_seed.is_none() && incoming.owner_seed.is_some() {
+        cur.owner_seed = incoming.owner_seed;
+        changed = true;
+    }
+    if cur.safety_mod_seed.is_none() && incoming.safety_mod_seed.is_some() {
+        cur.safety_mod_seed = incoming.safety_mod_seed;
+        changed = true;
+    }
+    if cur.fork_of.is_none() && incoming.fork_of.is_some() {
+        cur.fork_of = incoming.fork_of;
+        changed = true;
+    }
+    changed
+}
+
+/// Apply persisted `LocalIbPrefs` loaded from `chat_delegate` at startup,
+/// merging non-destructively with any state already mutated in memory.
+pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
+    IB_PREFS_LOADED.store(true, Ordering::SeqCst);
+    let Some(bytes) = raw else {
+        return;
+    };
+    let parsed = freenet_stdlib::prelude::serde_json::from_slice::<LocalIbPrefs>(&bytes)
+        .ok()
+        .or_else(|| fora_core::cbor_de::decode_slice::<LocalIbPrefs>(&bytes).ok());
+    let Some(loaded) = parsed else {
+        return;
+    };
+    IB_PREFS.with_mut(|cur| {
+        if cur.device_mod_seed.is_none() {
+            cur.device_mod_seed = loaded.device_mod_seed;
+        }
+        if cur.view_mode == IbViewMode::default() && loaded.view_mode != IbViewMode::default() {
+            cur.view_mode = loaded.view_mode;
+        }
+        if !cur.show_abandoned && loaded.show_abandoned {
+            cur.show_abandoned = true;
+        }
+        for fav in loaded.favorites {
+            cur.favorites.insert(fav);
+        }
+        for hid in loaded.hidden_boards {
+            cur.hidden_boards.insert(hid);
+        }
+        for (k, v) in loaded.aliases {
+            cur.aliases.entry(k).or_insert(v);
+        }
+        for h in loaded.local_blocked_hashes {
+            cur.local_blocked_hashes.insert(h);
+        }
+        for (k, rec) in loaded.known_boards {
+            if let Some(existing) = cur.known_boards.get_mut(&k) {
+                merge_board_record(existing, &rec);
+            } else {
+                cur.known_boards.insert(k, rec);
+            }
+        }
+        for (k, rec) in loaded.recent_media_uploads {
+            cur.recent_media_uploads.entry(k).or_insert(rec);
+        }
+    });
+}
+
+/// Snapshot owned board seeds, Safety Mod identity, and user preferences for
+/// E2E-encrypted sync inside `VaultPayloadV1`.
+pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
+    let p = IB_PREFS.peek();
+    let owned_boards: BTreeMap<String, LocalIbBoardRecord> = p
+        .known_boards
+        .iter()
+        .filter(|(_, r)| r.owner_seed.is_some() || r.safety_mod_seed.is_some())
+        .map(|(k, r)| (k.clone(), r.clone()))
+        .collect();
+    if owned_boards.is_empty()
+        && p.device_mod_seed.is_none()
+        && p.favorites.is_empty()
+        && p.hidden_boards.is_empty()
+        && p.aliases.is_empty()
+        && p.local_blocked_hashes.is_empty()
+        && !p.show_abandoned
+        && p.view_mode == IbViewMode::default()
+    {
+        return None;
+    }
+    Some(VaultIbPrefsV1 {
+        view_mode: p.view_mode,
+        favorites: p.favorites.clone(),
+        hidden_boards: p.hidden_boards.clone(),
+        aliases: p.aliases.clone(),
+        local_blocked_hashes: p.local_blocked_hashes.clone(),
+        owned_boards,
+        device_mod_seed: p.device_mod_seed,
+        show_abandoned: p.show_abandoned,
+    })
+}
+
+/// Pure CRDT union of local and remote [`VaultIbPrefsV1`], preserving every
+/// `owner_seed` and `safety_mod_seed` from both devices.
+pub fn merge_vault_ib_prefs(
+    local: Option<&VaultIbPrefsV1>,
+    remote: Option<&VaultIbPrefsV1>,
+) -> Option<VaultIbPrefsV1> {
+    match (local, remote) {
+        (None, None) => None,
+        (Some(l), None) => Some(l.clone()),
+        (None, Some(r)) => Some(r.clone()),
+        (Some(l), Some(r)) => {
+            let mut out = l.clone();
+            if out.device_mod_seed.is_none() {
+                out.device_mod_seed = r.device_mod_seed;
+            }
+            if out.view_mode == IbViewMode::default() && r.view_mode != IbViewMode::default() {
+                out.view_mode = r.view_mode;
+            }
+            out.show_abandoned |= r.show_abandoned;
+            for f in &r.favorites {
+                out.favorites.insert(f.clone());
+            }
+            for h in &r.hidden_boards {
+                out.hidden_boards.insert(h.clone());
+            }
+            for (k, v) in &r.aliases {
+                out.aliases.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            for h in &r.local_blocked_hashes {
+                out.local_blocked_hashes.insert(h.clone());
+            }
+            for (k, rec) in &r.owned_boards {
+                if let Some(existing) = out.owned_boards.get_mut(k) {
+                    merge_board_record(existing, rec);
+                } else {
+                    out.owned_boards.insert(k.clone(), rec.clone());
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
+/// Merge decrypted Imageboards keys & preferences from the Personal Encrypted Vault
+/// into local `IB_PREFS` and persist to `chat_delegate`.
+pub fn merge_ib_prefs_from_vault(remote: Option<&VaultIbPrefsV1>) -> bool {
+    let Some(r) = remote else {
+        return false;
+    };
+    let mut changed = false;
+    IB_PREFS.with_mut(|cur| {
+        if cur.device_mod_seed.is_none() && r.device_mod_seed.is_some() {
+            cur.device_mod_seed = r.device_mod_seed;
+            changed = true;
+        }
+        if cur.view_mode == IbViewMode::default() && r.view_mode != IbViewMode::default() {
+            cur.view_mode = r.view_mode;
+            changed = true;
+        }
+        if !cur.show_abandoned && r.show_abandoned {
+            cur.show_abandoned = true;
+            changed = true;
+        }
+        for f in &r.favorites {
+            if cur.favorites.insert(f.clone()) {
+                changed = true;
+            }
+        }
+        for h in &r.hidden_boards {
+            if cur.hidden_boards.insert(h.clone()) {
+                changed = true;
+            }
+        }
+        for (k, v) in &r.aliases {
+            if !cur.aliases.contains_key(k) {
+                cur.aliases.insert(k.clone(), v.clone());
+                changed = true;
+            }
+        }
+        for h in &r.local_blocked_hashes {
+            if cur.local_blocked_hashes.insert(h.clone()) {
+                changed = true;
+            }
+        }
+        for (k, rec) in &r.owned_boards {
+            if let Some(existing) = cur.known_boards.get_mut(k) {
+                if merge_board_record(existing, rec) {
+                    changed = true;
+                }
+            } else {
+                cur.known_boards.insert(k.clone(), rec.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            save_ib_prefs(cur);
+        }
+    });
+    changed
+}
 
 static PENDING_IB_GETS: LazyLock<
     Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>,
@@ -123,18 +369,37 @@ fn load_ib_prefs() -> LocalIbPrefs {
 }
 
 pub fn save_ib_prefs(prefs: &LocalIbPrefs) {
+    let json_bytes = freenet_stdlib::prelude::serde_json::to_vec(prefs).ok();
     #[cfg(target_arch = "wasm32")]
     {
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(prefs) {
-                let _ = storage.set_item(IB_PREFS_STORAGE_KEY, &json);
+        if let Some(ref bytes) = json_bytes {
+            if let Ok(json_str) = std::str::from_utf8(bytes) {
+                if let Some(storage) =
+                    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+                {
+                    let _ = storage.set_item(IB_PREFS_STORAGE_KEY, json_str);
+                }
             }
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = prefs;
+    #[cfg(not(feature = "no-sync"))]
+    if let Some(bytes) = json_bytes {
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::chat_delegate::store_auxiliary_key(
+                crate::components::app::chat_delegate::IB_PREFS_STORAGE_KEY,
+                bytes,
+            )
+            .await;
+        });
     }
+    #[cfg(feature = "no-sync")]
+    let _ = json_bytes;
+}
+
+fn save_ib_prefs_and_sync_vault(prefs: &LocalIbPrefs) {
+    save_ib_prefs(prefs);
+    #[cfg(not(feature = "no-sync"))]
+    crate::components::app::vault_contract::schedule_vault_publish();
 }
 
 pub fn random_32() -> [u8; 32] {
@@ -166,7 +431,7 @@ pub fn ensure_device_mod_identity() -> Result<([u8; 32], String), String> {
             let s = random_32();
             IB_PREFS.with_mut(|p| {
                 p.device_mod_seed = Some(s);
-                save_ib_prefs(p);
+                save_ib_prefs_and_sync_vault(p);
             });
             s
         }
@@ -180,7 +445,14 @@ pub fn ensure_device_mod_identity() -> Result<([u8; 32], String), String> {
 pub fn set_ib_view_mode(mode: IbViewMode) {
     IB_PREFS.with_mut(|p| {
         p.view_mode = mode;
-        save_ib_prefs(p);
+        save_ib_prefs_and_sync_vault(p);
+    });
+}
+
+pub fn set_ib_show_abandoned(show: bool) {
+    IB_PREFS.with_mut(|p| {
+        p.show_abandoned = show;
+        save_ib_prefs_and_sync_vault(p);
     });
 }
 
@@ -191,7 +463,7 @@ pub fn toggle_ib_favorite(board_id_b58: &str) {
         } else {
             p.favorites.insert(board_id_b58.to_string());
         }
-        save_ib_prefs(p);
+        save_ib_prefs_and_sync_vault(p);
     });
 }
 
@@ -203,7 +475,7 @@ pub fn toggle_ib_hidden(board_id_b58: &str) {
             p.hidden_boards.insert(board_id_b58.to_string());
             p.favorites.remove(board_id_b58);
         }
-        save_ib_prefs(p);
+        save_ib_prefs_and_sync_vault(p);
     });
 }
 
@@ -292,7 +564,7 @@ pub fn set_ib_alias(board_id_b58: &str, alias: String) {
         } else {
             p.aliases.insert(board_id_b58.to_string(), trimmed);
         }
-        save_ib_prefs(p);
+        save_ib_prefs_and_sync_vault(p);
     });
 }
 
@@ -300,7 +572,7 @@ pub fn block_media_hash_locally(sha256: &[u8; 32]) {
     let b58 = bs58::encode(sha256).into_string();
     IB_PREFS.with_mut(|p| {
         p.local_blocked_hashes.insert(b58);
-        save_ib_prefs(p);
+        save_ib_prefs_and_sync_vault(p);
     });
 }
 
@@ -344,7 +616,7 @@ pub fn is_imageboard_contract_response(response: &ContractResponse) -> bool {
         .lock()
         .ok()
         .is_some_and(|m| m.contains_key(&bytes));
-    let dir_id = ib_instance_bytes(&ImageboardParamsV1::beta_directory());
+    let dir_id = ib_instance_bytes(&beta_directory_params());
     in_gets
         || in_puts
         || bytes == dir_id
@@ -600,7 +872,7 @@ pub async fn get_ib_contract(_instance: [u8; 32], _subscribe: bool) -> Result<Ve
 }
 
 pub async fn fetch_beta_directory() {
-    let dir_id = ib_instance_bytes(&ImageboardParamsV1::beta_directory());
+    let dir_id = ib_instance_bytes(&beta_directory_params());
     let _ = get_ib_contract(dir_id, true).await;
 }
 
@@ -767,12 +1039,12 @@ pub async fn create_imageboard_with_replies(
             },
         );
         p.favorites.insert(board_b58.clone());
-        save_ib_prefs(p);
+        save_ib_prefs_and_sync_vault(p);
     });
 
     // Publish to Beta Directory when requested
     if publish_to_directory {
-        let dir_params = ImageboardParamsV1::beta_directory();
+        let dir_params = beta_directory_params();
         let entry = IbDirectoryEntryV1::sign_and_mine(
             board_instance,
             owner_founding,
@@ -838,7 +1110,7 @@ pub async fn sync_directory_entry_if_owner(board_instance: [u8; 32]) {
         dir.entries.insert(board_instance, entry);
         *IB_DIRECTORY.write() = dir.clone();
         let _ = update_ib_contract(
-            &ImageboardParamsV1::beta_directory(),
+            &beta_directory_params(),
             &ImageboardStateV1::BetaDirectory(dir),
         )
         .await;
@@ -892,13 +1164,13 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
         dir.delisted.insert(board_instance, tomb);
         *IB_DIRECTORY.write() = dir.clone();
         let _ = update_ib_contract(
-            &ImageboardParamsV1::beta_directory(),
+            &beta_directory_params(),
             &ImageboardStateV1::BetaDirectory(dir),
         )
         .await;
         IB_PREFS.with_mut(|p| {
             p.favorites.remove(&board_b58);
-            save_ib_prefs(p);
+            save_ib_prefs_and_sync_vault(p);
         });
         Ok(false)
     } else {
@@ -937,13 +1209,79 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
             dir.entries.insert(board_instance, entry);
             *IB_DIRECTORY.write() = dir.clone();
             let _ = update_ib_contract(
-                &ImageboardParamsV1::beta_directory(),
+                &beta_directory_params(),
                 &ImageboardStateV1::BetaDirectory(dir),
             )
             .await;
         }
         Ok(true)
     }
+}
+
+/// Owner action (reversible step-down): clear `owner_stepped_down` back to `false`
+/// on both the Board contract and Beta Directory if the Owner decides to resume
+/// active management of the imageboard.
+pub async fn resume_owner_imageboard(board_instance: [u8; 32]) -> Result<(), String> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let owner_seed = rec
+        .owner_seed
+        .ok_or_else(|| "Only the board Owner can resume ownership.".to_string())?;
+    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Owner key error: {e:?}"))?;
+    let owner_vk = owner_sk.verifying_keys();
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded.".to_string())?;
+
+    let mut new_cfg = board.config.clone();
+    new_cfg.owner_stepped_down = false;
+    board.sign_config_update(
+        rec.owner_founding,
+        rec.salt,
+        rec.fork_of,
+        new_cfg,
+        owner_vk.clone(),
+        &owner_sk,
+    )?;
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board.clone());
+    });
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
+
+    if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
+        board_instance,
+        rec.owner_founding,
+        rec.salt,
+        rec.fork_of,
+        &board,
+        now_ms(),
+        owner_vk,
+        &owner_sk,
+    ) {
+        let mut dir = IB_DIRECTORY.peek().clone();
+        dir.entries.insert(board_instance, entry);
+        *IB_DIRECTORY.write() = dir.clone();
+        let _ = update_ib_contract(
+            &beta_directory_params(),
+            &ImageboardStateV1::BetaDirectory(dir),
+        )
+        .await;
+    }
+    Ok(())
 }
 
 /// Input for attaching media to an Imageboard thread or reply: either fresh bytes
@@ -1498,7 +1836,7 @@ pub async fn presidio_advance_and_cleanup(
             dir.entries.insert(board_instance, entry);
             *IB_DIRECTORY.write() = dir.clone();
             let _ = update_ib_contract(
-                &ImageboardParamsV1::beta_directory(),
+                &beta_directory_params(),
                 &ImageboardStateV1::BetaDirectory(dir),
             )
             .await;
@@ -1594,5 +1932,58 @@ pub fn short_id_b58(bytes: &[u8; 32]) -> String {
         format!("#{}…{}", &full[..4], &full[full.len() - 3..])
     } else {
         format!("#{full}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_vault_ib_prefs_preserves_owner_seeds_from_both_devices() {
+        let mut dev_a = VaultIbPrefsV1::default();
+        dev_a.device_mod_seed = Some([1u8; 32]);
+        dev_a.favorites.insert("boardA".to_string());
+        dev_a.owned_boards.insert(
+            "boardA".to_string(),
+            LocalIbBoardRecord {
+                board_instance: [10u8; 32],
+                owner_founding: [11u8; 32],
+                salt: [12u8; 16],
+                fork_of: None,
+                owner_seed: Some([13u8; 32]),
+                safety_mod_seed: None,
+            },
+        );
+
+        let mut dev_b = VaultIbPrefsV1::default();
+        dev_b.device_mod_seed = Some([2u8; 32]);
+        dev_b.show_abandoned = true;
+        dev_b.favorites.insert("boardB".to_string());
+        dev_b.owned_boards.insert(
+            "boardB".to_string(),
+            LocalIbBoardRecord {
+                board_instance: [20u8; 32],
+                owner_founding: [21u8; 32],
+                salt: [22u8; 16],
+                fork_of: Some([10u8; 32]),
+                owner_seed: Some([23u8; 32]),
+                safety_mod_seed: None,
+            },
+        );
+
+        let merged = merge_vault_ib_prefs(Some(&dev_a), Some(&dev_b)).expect("merged");
+        assert_eq!(merged.device_mod_seed, Some([1u8; 32]));
+        assert!(merged.show_abandoned);
+        assert!(merged.favorites.contains("boardA"));
+        assert!(merged.favorites.contains("boardB"));
+        assert_eq!(
+            merged.owned_boards.get("boardA").and_then(|r| r.owner_seed),
+            Some([13u8; 32])
+        );
+        assert_eq!(
+            merged.owned_boards.get("boardB").and_then(|r| r.owner_seed),
+            Some([23u8; 32])
+        );
     }
 }

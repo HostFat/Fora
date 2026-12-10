@@ -24,10 +24,10 @@ use crate::components::app::imageboard_contract::{
     delist_or_step_down_imageboard, fetch_beta_directory,
     get_ib_contract, get_local_media_upload_record, ib_instance_bytes,
     is_media_hash_locally_blocked, now_ms, presidio_advance_and_cleanup, publish_ib_reply,
-    publish_ib_thread, repair_ib_media_from_file, resolve_presidio_signer, set_ib_alias,
-    set_ib_view_mode, short_id_b58, submit_ib_report, sync_directory_entry_if_owner,
-    toggle_ib_favorite, toggle_ib_hidden, IbMediaUploadInput, IbViewMode, IB_BOARDS, IB_DIRECTORY,
-    IB_PREFS, IB_THREADS,
+    publish_ib_thread, repair_ib_media_from_file, resolve_presidio_signer, resume_owner_imageboard,
+    set_ib_alias, set_ib_show_abandoned, set_ib_view_mode, short_id_b58, submit_ib_report,
+    sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden, IbMediaUploadInput,
+    IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -49,7 +49,7 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowLeft, LdArrowRight, LdDownload, LdEllipsisVertical, LdEyeOff, LdFilm, LdFlag,
+    LdArrowLeft, LdArrowRight, LdCrown, LdDownload, LdEllipsisVertical, LdEyeOff, LdFilm, LdFlag,
     LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdMessageSquare, LdPlay, LdPlus, LdRefreshCw,
     LdShieldCheck, LdSparkles, LdStar, LdTrash2, LdX,
 };
@@ -827,6 +827,7 @@ pub fn ImageboardsBetaView() -> Element {
     let q = search_q.read().trim().to_ascii_lowercase();
     let allow_nsfw = *show_nsfw.read();
     let include_hidden = *show_hidden.read();
+    let show_abandoned = prefs.show_abandoned;
 
     let mut entries: Vec<_> = dir.entries.values().cloned().collect();
     let hidden_nsfw_count = entries.iter().filter(|e| e.nsfw && !allow_nsfw).count();
@@ -834,12 +835,34 @@ pub fn ImageboardsBetaView() -> Element {
         .iter()
         .filter(|e| prefs.hidden_boards.contains(&bs58::encode(e.board_instance).into_string()))
         .count();
+    let hidden_abandoned_count = entries
+        .iter()
+        .filter(|e| {
+            let b58 = bs58::encode(e.board_instance).into_string();
+            let stepped = e.owner_stepped_down
+                || live_boards
+                    .get(&e.board_instance)
+                    .is_some_and(|lb| lb.config.owner_stepped_down);
+            stepped
+                && !show_abandoned
+                && !prefs.favorites.contains(&b58)
+                && (include_hidden || !prefs.hidden_boards.contains(&b58))
+                && (allow_nsfw || !e.nsfw)
+        })
+        .count();
     entries.retain(|e| {
         let b58 = bs58::encode(e.board_instance).into_string();
         if !include_hidden && prefs.hidden_boards.contains(&b58) {
             return false;
         }
         if e.nsfw && !allow_nsfw {
+            return false;
+        }
+        let stepped = e.owner_stepped_down
+            || live_boards
+                .get(&e.board_instance)
+                .is_some_and(|lb| lb.config.owner_stepped_down);
+        if stepped && !show_abandoned && !prefs.favorites.contains(&b58) {
             return false;
         }
         if q.is_empty() {
@@ -1125,6 +1148,11 @@ pub fn ImageboardsBetaView() -> Element {
                                                                 "SFW"
                                                             }
                                                         }
+                                                        if stepped_down {
+                                                            span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold",
+                                                                {t("Owner left")}
+                                                            }
+                                                        }
                                                         if let Some(orig) = entry.fork_of {
                                                             span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
                                                                 Ld { icon: LdGitFork, size: 10 }
@@ -1234,6 +1262,24 @@ pub fn ImageboardsBetaView() -> Element {
                     if hidden_nsfw_count > 0 {
                         div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted",
                             {tf("{n} NSFW board(s) hidden by default. Enable 'Show NSFW' above to view them.", &[("n", &hidden_nsfw_count.to_string())])}
+                        }
+                    }
+
+                    if hidden_abandoned_count > 0 || show_abandoned {
+                        div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2",
+                            span {
+                                {if show_abandoned {
+                                    t("Showing abandoned boards (where the owner officially stepped down).")
+                                } else {
+                                    tf("{n} abandoned board(s) (owner stepped down) hidden by default.", &[("n", &hidden_abandoned_count.to_string())])
+                                }}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0",
+                                onclick: move |_| set_ib_show_abandoned(!show_abandoned),
+                                {if show_abandoned { t("Hide abandoned") } else { t("Show abandoned") }}
+                            }
                         }
                     }
                 }
@@ -1828,14 +1874,18 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 if can_presidio {
                                     button {
                                         r#type: "button",
-                                        class: "h-8 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-accent/50 text-xs text-accent font-medium",
-                                        title: t("Presidio"),
+                                        class: "h-8 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-xs text-amber-500 font-semibold transition-colors",
+                                        title: if is_owner { t("Owner & Presidio control") } else { t("Safety Mod Presidio control") },
                                         aria_label: t("Presidio"),
                                         onclick: move |_| {
                                             let cur = *show_presidio.peek();
                                             show_presidio.set(!cur);
                                         },
-                                        Ld { icon: LdShieldCheck, size: 13 }
+                                        if is_owner {
+                                            Ld { icon: LdCrown, size: 14 }
+                                        } else {
+                                            Ld { icon: LdShieldCheck, size: 14 }
+                                        }
                                         span { class: "hidden sm:inline", {t("Presidio")} }
                                         if !board.reports.is_empty() {
                                             span { class: "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none", "{board.reports.len()}" }
@@ -2264,7 +2314,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         {t("Step down as Owner")}
                                                     }
                                                     p { class: "text-[11px] text-text-muted",
-                                                        {t("Active communities cannot be deleted from the directory. Stepping down keeps all threads intact and invites users to Fork.")}
+                                                        {t("Active communities cannot be deleted from the directory. Stepping down marks the board as abandoned (hidden by default in the directory), keeps all threads intact, and invites users to Fork.")}
                                                     }
                                                 }
                                                 if *confirm_owner_close.read() {
@@ -2300,6 +2350,33 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         onclick: move |_| confirm_owner_close.set(true),
                                                         {t("Step down as Owner")}
                                                     }
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "flex flex-wrap items-center justify-between gap-2",
+                                                div { class: "min-w-0",
+                                                    p { class: "font-semibold text-amber-500",
+                                                        {t("You stepped down as Owner")}
+                                                    }
+                                                    p { class: "text-[11px] text-text-muted",
+                                                        {t("This board is currently marked as abandoned and hidden by default in the directory. You can resume active ownership anytime.")}
+                                                    }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: *closing_board.read(),
+                                                    class: "h-8 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-500 font-semibold flex-shrink-0 disabled:opacity-50",
+                                                    onclick: move |_| {
+                                                        closing_board.set(true);
+                                                        spawn(async move {
+                                                            match resume_owner_imageboard(board_inst).await {
+                                                                Ok(()) => crate::components::app::toasts::show(t("Ownership resumed. Board is active in the directory again.")),
+                                                                Err(e) => crate::components::app::toasts::show_error(e),
+                                                            }
+                                                            closing_board.set(false);
+                                                        });
+                                                    },
+                                                    {t("Resume ownership")}
                                                 }
                                             }
                                         }

@@ -48,6 +48,21 @@ pub const MEMBER_FAVORITES_STORAGE_KEY: &[u8] = b"member_favorites_v1";
 /// so display settings survive reloads inside Freenet's sandboxed iframe.
 pub const UI_PREFS_STORAGE_KEY: &[u8] = b"ui_prefs_v1";
 
+/// Imageboards (Beta) local preferences, owner seeds, Safety Mod identity,
+/// favorites, aliases, and filters persisted in the delegate (and synced to Vault).
+pub const IB_PREFS_STORAGE_KEY: &[u8] = b"ib_prefs_v1";
+
+/// Personal bookmarks & following fallback persisted in the delegate so even
+/// devices without an active Vault keep them across sandbox reloads.
+pub const BOOKMARKS_FOLLOWS_STORAGE_KEY: &[u8] = b"bookmarks_follows_v1";
+
+/// Local Time Machine forum snapshots persisted in the delegate (IndexedDB is
+/// blocked inside Freenet's opaque-origin sandboxed iframe).
+pub const TIME_MACHINE_STORAGE_KEY: &[u8] = b"time_machine_v1";
+
+/// Local Time Machine imageboard snapshots persisted in the delegate.
+pub const IB_TIME_MACHINE_STORAGE_KEY: &[u8] = b"ib_time_machine_v1";
+
 /// Set by the test reset page. The deployed shell runs the app in a sandboxed
 /// frame with no same-origin storage, so a delegate key is the only place the
 /// test can persist this choice across the reload.
@@ -574,6 +589,18 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             if !crate::components::app::is_ui_prefs_loaded() {
                 fire_load_ui_prefs_request().await;
             }
+            if !crate::components::app::imageboard_contract::is_ib_prefs_loaded() {
+                fire_load_ib_prefs_request().await;
+            }
+            if !crate::components::bookmarks_modal::is_bookmarks_follows_loaded() {
+                fire_load_bookmarks_follows_request().await;
+            }
+            if !crate::components::app::time_machine::is_time_machine_loaded() {
+                fire_load_time_machine_request().await;
+            }
+            if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
+                fire_load_ib_time_machine_request().await;
+            }
 
             // Retry auxiliary delegate reads (including HD master seed) if the
             // initial Get raced registration, then release UI startup gates.
@@ -591,6 +618,18 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 if !crate::components::app::is_ui_prefs_loaded() {
                     fire_load_ui_prefs_request().await;
                 }
+                if !crate::components::app::imageboard_contract::is_ib_prefs_loaded() {
+                    fire_load_ib_prefs_request().await;
+                }
+                if !crate::components::bookmarks_modal::is_bookmarks_follows_loaded() {
+                    fire_load_bookmarks_follows_request().await;
+                }
+                if !crate::components::app::time_machine::is_time_machine_loaded() {
+                    fire_load_time_machine_request().await;
+                }
+                if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
+                    fire_load_ib_time_machine_request().await;
+                }
                 futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
                 if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
                     fire_load_master_seed_request().await;
@@ -603,6 +642,18 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 }
                 if !crate::components::app::is_ui_prefs_loaded() {
                     crate::components::app::apply_persisted_ui_prefs(None);
+                }
+                if !crate::components::app::imageboard_contract::is_ib_prefs_loaded() {
+                    crate::components::app::imageboard_contract::apply_persisted_ib_prefs(None);
+                }
+                if !crate::components::bookmarks_modal::is_bookmarks_follows_loaded() {
+                    crate::components::bookmarks_modal::apply_persisted_bookmarks_follows(None);
+                }
+                if !crate::components::app::time_machine::is_time_machine_loaded() {
+                    crate::components::app::time_machine::apply_persisted_time_machine(None);
+                }
+                if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
+                    crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(None);
                 }
                 // Give the second HD master seed retry a final grace window,
                 // then release the HD_STORE_LOADED gate so startup never hangs.
@@ -923,6 +974,38 @@ pub(crate) async fn fire_load_ui_prefs_request() {
     .await;
 }
 
+/// Load persisted Imageboards preferences & owner/mod keys from delegate.
+pub(crate) async fn fire_load_ib_prefs_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(IB_PREFS_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Load persisted bookmarks & following list from delegate.
+pub(crate) async fn fire_load_bookmarks_follows_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(BOOKMARKS_FOLLOWS_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Load persisted Forum Time Machine snapshots from delegate.
+pub(crate) async fn fire_load_time_machine_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(TIME_MACHINE_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Load persisted Imageboards Time Machine snapshots from delegate.
+pub(crate) async fn fire_load_ib_time_machine_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(IB_TIME_MACHINE_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
 /// Store an arbitrary auxiliary key-value blob in the chat delegate.
 pub(crate) async fn store_auxiliary_key(key: &'static [u8], value: Vec<u8>) {
     if LOCAL_RESET.load(Ordering::SeqCst) {
@@ -998,7 +1081,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         *guard = None;
     }
     clear_pending_scrubbed_boards();
-    let keys_to_clear: [&[u8]; 11] = [
+    let keys_to_clear: [&[u8]; 15] = [
         BOARDS_STORAGE_KEY,
         SIGNING_KEYS_VAULT_STORAGE_KEY,
         crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
@@ -1009,6 +1092,10 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         DM_UI_STATE_STORAGE_KEY,
         MEMBER_FAVORITES_STORAGE_KEY,
         UI_PREFS_STORAGE_KEY,
+        IB_PREFS_STORAGE_KEY,
+        BOOKMARKS_FOLLOWS_STORAGE_KEY,
+        TIME_MACHINE_STORAGE_KEY,
+        IB_TIME_MACHINE_STORAGE_KEY,
         crate::util::viso::VISO_PENDING_STORAGE_KEY,
     ];
     for key in keys_to_clear {
@@ -2005,6 +2092,10 @@ const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
     DM_UI_STATE_STORAGE_KEY,
     MEMBER_FAVORITES_STORAGE_KEY,
     UI_PREFS_STORAGE_KEY,
+    IB_PREFS_STORAGE_KEY,
+    BOOKMARKS_FOLLOWS_STORAGE_KEY,
+    TIME_MACHINE_STORAGE_KEY,
+    IB_TIME_MACHINE_STORAGE_KEY,
 ];
 
 /// Check if legacy migration has already been done for this delegate generation.
@@ -2837,6 +2928,30 @@ async fn fire_legacy_migration_request() {
                             } else if key_bytes == UI_PREFS_STORAGE_KEY {
                                 crate::util::defer(move || {
                                     crate::components::app::apply_persisted_ui_prefs(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == IB_PREFS_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::app::imageboard_contract::apply_persisted_ib_prefs(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == BOOKMARKS_FOLLOWS_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::bookmarks_modal::apply_persisted_bookmarks_follows(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == TIME_MACHINE_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::app::time_machine::apply_persisted_time_machine(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == IB_TIME_MACHINE_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(Some(
                                         value_for_ui,
                                     ));
                                 });

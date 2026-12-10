@@ -827,6 +827,38 @@ impl ResponseHandler {
                                                     .await;
                                                 crate::components::app::apply_persisted_ui_prefs(value);
                                             });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::IB_PREFS_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::app::imageboard_contract::apply_persisted_ib_prefs(value);
+                                            });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::BOOKMARKS_FOLLOWS_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::bookmarks_modal::apply_persisted_bookmarks_follows(value);
+                                            });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::TIME_MACHINE_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::app::time_machine::apply_persisted_time_machine(value);
+                                            });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::IB_TIME_MACHINE_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(value);
+                                            });
                                         } else {
                                             warn!(
                                                 "Unexpected key in GetResponse: {:?}",

@@ -2596,5 +2596,19 @@
   "No moderation actions logged by your subscribed moderators/teams yet.": "購読中のモデレーター／チームによるモデレーション履歴はまだありません。",
   "Full Mod Filters (user-chosen Moderators & Moderation Teams) on Imageboards: subscribe with 1-of-N / 2-of-N thresholds, volunteer as a Moderator or Team using your separate moderation identity while keeping posts 100% anonymous, hide/recommend threads & replies, view Transparency Logs, and copy your Safety Mod ID directly inside Mod Filters.": "イメージボードでフル機能のモデレーションフィルター（ユーザー選択のモデレーター＆チーム）に対応：1-of-N / 2-of-N しきい値での購読、投稿を100%匿名に保ったまま独立したモデレーター ID で立候補・チーム結成、スレッド／返信の非表示・おすすめ、透明性ログ、さらに Mod Filters 内からセーフティモッド ID を直接コピー可能に。",
   "Local Time Machine for Imageboards: automatic IndexedDB board snapshots, sudden mass-deletion detection & automatic snapshot freeze, JSON export, and 1-Click Fork from healthy snapshot (excluding any blocked illegal media hashes).": "イメージボード向けローカル Time Machine：IndexedDB への自動スナップショット保存、急激な大量削除の検出と自動保護、JSON 書き出し、健全スナップショットからのワンクリックフォーク（ブロック済み違法メディアハッシュは自動除外）。",
-  "Mobile layout polish across Forums & Imageboards: uniform toolbar & card button heights, left-side Forums/Imageboards icons inside mobile forums, compact 2-row Imageboards directory toolbar with inline open arrow, and mobile 3-dots board menu + icon-only New thread & Mod Filters.": "モバイル表示の洗練（フォーラム＆イメージボード）：ツールバーとカードのボタン高さを統一、モバイルのフォーラム内でも左上にフォーラム／イメージボード切替アイコンを表示、インライン矢印付きの2段コンパクトなイメージボード一覧バー、3点メニューとアイコン化された新規スレッド＆モデレーションフィルター。"
+  "Mobile layout polish across Forums & Imageboards: uniform toolbar & card button heights, left-side Forums/Imageboards icons inside mobile forums, compact 2-row Imageboards directory toolbar with inline open arrow, and mobile 3-dots board menu + icon-only New thread & Mod Filters.": "モバイル表示の洗練（フォーラム＆イメージボード）：ツールバーとカードのボタン高さを統一、モバイルのフォーラム内でも左上にフォーラム／イメージボード切替アイコンを表示、インライン矢印付きの2段コンパクトなイメージボード一覧バー、3点メニューとアイコン化された新規スレッド＆モデレーションフィルター。",
+  "Owner left": "所有者退任済み",
+  "Showing abandoned boards (where the owner officially stepped down).": "所有者が正式に退任した放棄ボードを表示しています。",
+  "{n} abandoned board(s) (owner stepped down) hidden by default.": "所有者が退任した {n} 件の放棄ボードがデフォルトで非表示です。",
+  "Hide abandoned": "放棄ボードを隠す",
+  "Show abandoned": "放棄ボードを表示",
+  "Owner & Presidio control": "所有者・Presidio 管理",
+  "Safety Mod Presidio control": "セーフティモッド Presidio 管理",
+  "Active communities cannot be deleted from the directory. Stepping down marks the board as abandoned (hidden by default in the directory), keeps all threads intact, and invites users to Fork.": "アクティブなコミュニティはディレクトリから削除できません。退任するとボードは放棄済み（デフォルト非表示）としてマークされ、全スレッドを保持したままフォークを案内します。",
+  "You stepped down as Owner": "所有者を退任済みです",
+  "This board is currently marked as abandoned and hidden by default in the directory. You can resume active ownership anytime.": "このボードは現在放棄済みとしてマークされ、ディレクトリではデフォルト非表示です。いつでも所有権管理を再開できます。",
+  "Ownership resumed. Board is active in the directory again.": "所有権管理を再開しました。ボードはディレクトリで再びアクティブです。",
+  "Resume ownership": "管理を再開する",
+  "Fixed sandboxed-iframe persistence across Freenet reloads: Imageboards ownership keys, Safety Mod ID, favorites, aliases, filters, Bookmarks/Following fallback, and both Forum & Imageboard Local Time Machines now persist inside the Freenet delegate and sync E2E-encrypted inside your Personal Vault (24-word recovery phrase).": "Freenet サンドボックス iframe のリロード時永続化を修正：イメージボード所有鍵、セーフティモッド ID、お気に入り、エイリアス、フィルター、ブックマーク／フォローのローカル保存、さらにフォーラム＆イメージボード両方のローカル Time Machine を Freenet デリゲートに永続化し、24語の個人暗号化 Vault でも同期するようにしました。",
+  "Fresh Beta Imageboards directory (`v02`) removing pre-fix orphaned test boards, plus automatic filtering of abandoned boards where the owner officially stepped down (locally toggleable via 'Show abandoned'), reversible 'Resume ownership', and a distinct Owner crown icon on Presidio.": "修正前の孤立テストボードを一掃した新しいベータディレクトリ（`v02`）、所有者が正式退任した放棄ボードの自動非表示フィルター（「放棄ボードを表示」でローカル切替可能）、元に戻せる「管理を再開する」、そして Presidio の所有者向け王冠アイコンを追加しました。"
 }

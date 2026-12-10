@@ -575,6 +575,9 @@ pub struct VaultPayloadV1 {
     /// Epoch-ms deletion tombstones for unfollowed items so unfollows win across devices.
     #[serde(default)]
     pub removed_following: BTreeMap<String, i64>,
+    /// Imageboards (Beta) owned board seeds, Safety Mod identity, favorites, aliases & filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ib_prefs: Option<crate::components::app::imageboard_contract::VaultIbPrefsV1>,
 }
 
 fn default_payload_version() -> u16 {
@@ -598,6 +601,7 @@ impl Default for VaultPayloadV1 {
             removed_bookmarks: BTreeMap::new(),
             following: Vec::new(),
             removed_following: BTreeMap::new(),
+            ib_prefs: None,
         }
     }
 }
@@ -750,6 +754,15 @@ pub fn build_vault_payload(
         (Vec::new(), BTreeMap::new())
     };
 
+    let ib_prefs = if dioxus::core::Runtime::try_current().is_some() || cfg!(target_arch = "wasm32")
+    {
+        crate::util::with_runtime(
+            crate::components::app::imageboard_contract::snapshot_ib_prefs_for_vault,
+        )
+    } else {
+        None
+    };
+
     VaultPayloadV1 {
         format_version: VAULT_PAYLOAD_VERSION,
         next_profile_index: store.next_profile_index,
@@ -765,6 +778,7 @@ pub fn build_vault_payload(
         removed_bookmarks,
         following,
         removed_following,
+        ib_prefs,
     }
 }
 
@@ -1149,6 +1163,10 @@ pub fn merge_vault_payloads_with_seed(
         removed_bookmarks: merged_removed_bookmarks,
         following: merged_following,
         removed_following: merged_removed_following,
+        ib_prefs: crate::components::app::imageboard_contract::merge_vault_ib_prefs(
+            local.ib_prefs.as_ref(),
+            remote.ib_prefs.as_ref(),
+        ),
     }
 }
 
@@ -1617,6 +1635,11 @@ fn apply_vault_payload_to_local_inner(
     ) {
         stats.changed = true;
     }
+    if crate::components::app::imageboard_contract::merge_ib_prefs_from_vault(
+        payload.ib_prefs.as_ref(),
+    ) {
+        stats.changed = true;
+    }
 
     if removed_current_board {
         crate::components::app::select_board(None);
@@ -1718,6 +1741,7 @@ mod tests {
             removed_bookmarks: BTreeMap::new(),
             following: Vec::new(),
             removed_following: BTreeMap::new(),
+            ib_prefs: None,
         };
 
         let (nonce, ct) = seal_vault_payload(&master, &payload).expect("seal");
@@ -1845,6 +1869,7 @@ mod tests {
             removed_bookmarks: BTreeMap::new(),
             following: Vec::new(),
             removed_following: BTreeMap::new(),
+            ib_prefs: None,
         };
         let dev_b = VaultPayloadV1 {
             format_version: VAULT_PAYLOAD_VERSION,
@@ -1890,6 +1915,7 @@ mod tests {
             removed_bookmarks: BTreeMap::new(),
             following: Vec::new(),
             removed_following: BTreeMap::new(),
+            ib_prefs: None,
         };
 
         let merged = merge_vault_payloads(&dev_a, &dev_b);

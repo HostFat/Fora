@@ -16,7 +16,8 @@ use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::crypto::KeySetId;
 use freenet_stdlib::prelude::serde_json;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const SNAPSHOT_VERSION: u16 = 1;
@@ -25,6 +26,85 @@ const MAX_SNAPSHOT_SECTIONS: usize = 128;
 const MAX_SNAPSHOT_TOPICS: usize = 200;
 const MAX_SNAPSHOT_REPLIES_PER_TOPIC: usize = 50;
 const MAX_SNAPSHOT_MEMBERS: usize = 500;
+const MAX_PERSISTED_FORUMS: usize = 20;
+
+static TIME_MACHINE_LOADED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_time_machine_loaded() -> bool {
+    TIME_MACHINE_LOADED.load(Ordering::SeqCst)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PersistedForumTimeMachineV1 {
+    #[serde(default)]
+    records: BTreeMap<String, BoardTimeMachineRecord>,
+}
+
+/// Apply Forum Time Machine snapshots persisted in `chat_delegate` (survives
+/// Freenet's opaque-origin sandboxed iframe where IndexedDB is blocked).
+pub fn apply_persisted_time_machine(raw: Option<Vec<u8>>) {
+    TIME_MACHINE_LOADED.store(true, Ordering::SeqCst);
+    let Some(bytes) = raw else {
+        return;
+    };
+    let Ok(loaded) = serde_json::from_slice::<PersistedForumTimeMachineV1>(&bytes) else {
+        return;
+    };
+    TIME_MACHINE_RECORDS.with_mut(|map| {
+        for (b58, rec) in loaded.records {
+            if let Ok(owner) = KeySetId::from_base58(&b58) {
+                if let Ok(mut h) = HYDRATED_BOARDS.lock() {
+                    h.insert(b58.clone());
+                }
+                let should_insert = match map.get(&owner) {
+                    None => true,
+                    Some(existing) => {
+                        if rec.alert.is_some() && existing.alert.is_none() {
+                            true
+                        } else if existing.alert.is_some() {
+                            false
+                        } else {
+                            rec.healthy.captured_at_ms > existing.healthy.captured_at_ms
+                        }
+                    }
+                };
+                if should_insert {
+                    map.insert(owner, rec);
+                }
+            }
+        }
+    });
+}
+
+fn persist_time_machine_to_delegate() {
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let mut entries: Vec<(String, BoardTimeMachineRecord)> = TIME_MACHINE_RECORDS
+            .peek()
+            .iter()
+            .map(|(owner, rec)| (owner.to_base58(), rec.clone()))
+            .collect();
+        entries.sort_by(|a, b| {
+            b.1.alert
+                .is_some()
+                .cmp(&a.1.alert.is_some())
+                .then_with(|| b.1.healthy.captured_at_ms.cmp(&a.1.healthy.captured_at_ms))
+        });
+        entries.truncate(MAX_PERSISTED_FORUMS);
+        let payload = PersistedForumTimeMachineV1 {
+            records: entries.into_iter().collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            crate::util::safe_spawn_local(async move {
+                crate::components::app::chat_delegate::store_auxiliary_key(
+                    crate::components::app::chat_delegate::TIME_MACHINE_STORAGE_KEY,
+                    bytes,
+                )
+                .await;
+            });
+        }
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 const IDB_NAME: &str = "fora_time_machine_v1";
@@ -467,6 +547,7 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
                     m.insert(owner, next_rec.clone());
                 });
                 if dirty {
+                    persist_time_machine_to_delegate();
                     idb_save_record(&key_clone, &next_rec).await;
                 }
             }
@@ -486,6 +567,7 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
             TIME_MACHINE_RECORDS.with_mut(|m| {
                 m.insert(owner, next_rec.clone());
             });
+            persist_time_machine_to_delegate();
             crate::util::safe_spawn_local(async move {
                 idb_save_record(&key_b58, &next_rec).await;
             });
@@ -510,6 +592,7 @@ pub fn dismiss_mass_deletion_alert(owner: KeySetId) {
     TIME_MACHINE_RECORDS.with_mut(|m| {
         m.insert(owner, rec.clone());
     });
+    persist_time_machine_to_delegate();
     let key_b58 = owner.to_base58();
     crate::util::safe_spawn_local(async move {
         idb_save_record(&key_b58, &rec).await;
