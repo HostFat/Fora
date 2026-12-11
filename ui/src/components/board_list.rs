@@ -104,9 +104,7 @@ pub(crate) fn ForumsImageboardsToggle(on_explore: bool, on_imageboards: bool) ->
                 },
                 onclick: move |_| {
                     crate::components::device_drawer::close();
-                    if let Some(win) = window() {
-                        let _ = win.location().set_hash("/explore");
-                    }
+                    crate::components::app::navigate_hash("/explore");
                 },
                 svg {
                     xmlns: "http://www.w3.org/2000/svg",
@@ -142,9 +140,7 @@ pub(crate) fn ForumsImageboardsToggle(on_explore: bool, on_imageboards: bool) ->
                 },
                 onclick: move |_| {
                     crate::components::device_drawer::close();
-                    if let Some(win) = window() {
-                        let _ = win.location().set_hash("/ib");
-                    }
+                    crate::components::app::navigate_hash("/ib");
                 },
                 Ld {
                     icon: LdImage,
@@ -1033,9 +1029,7 @@ pub fn BoardList() -> Element {
                             aria_label: t("Back to Imageboards"),
                             onclick: move |_| {
                                 is_open.set(false);
-                                if let Some(win) = window() {
-                                    let _ = win.location().set_hash("/ib");
-                                }
+                                crate::components::app::navigate_hash("/ib");
                             },
                             Ld { icon: LdArrowLeft, size: 14 }
                         }

@@ -262,6 +262,10 @@ static IB_POW_SIGNAL_ENGINE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
+/// Dedicated view-mode signal (`Classic` / `Feed` / `Catalog`) decoupled from `IB_PREFS`
+/// so switching tabs never re-renders top bar or re-triggers board/directory network effects.
+/// Initialized independently from local storage so it never re-entrantly borrows `IB_PREFS`.
+pub static IB_VIEW_MODE: GlobalSignal<IbViewMode> = Global::new(|| load_ib_prefs().view_mode);
 pub static IB_DIRECTORY: GlobalSignal<IbDirectoryStateV1> = Global::new(IbDirectoryStateV1::default);
 pub static IB_BOARDS: GlobalSignal<HashMap<[u8; 32], IbBoardStateV1>> = Global::new(HashMap::new);
 pub static IB_THREADS: GlobalSignal<HashMap<[u8; 32], IbThreadStateV1>> =
@@ -609,6 +613,8 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
     let Some(loaded) = parsed else {
         return;
     };
+    let mut new_view_mode_to_sync: Option<IbViewMode> = None;
+    let cur_view_mode_before = *IB_VIEW_MODE.peek();
     IB_PREFS.with_mut(|cur| {
         let mut needs_persist = false;
         if cur.device_mod_seed.is_none() {
@@ -620,10 +626,11 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             needs_persist = true;
         }
         if !IB_VIEW_MODE_TOUCHED.load(Ordering::SeqCst)
-            && cur.view_mode == IbViewMode::default()
+            && cur_view_mode_before == IbViewMode::default()
             && loaded.view_mode != IbViewMode::default()
         {
             cur.view_mode = loaded.view_mode;
+            new_view_mode_to_sync = Some(loaded.view_mode);
         }
         if !IB_MEDIA_OPEN_MODE_TOUCHED.load(Ordering::SeqCst)
             && cur.media_open_mode == IbMediaOpenMode::default()
@@ -711,6 +718,9 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             save_ib_prefs(cur);
         }
     });
+    if let Some(vm) = new_view_mode_to_sync {
+        *IB_VIEW_MODE.write() = vm;
+    }
 }
 
 /// Snapshot owned board seeds, Safety Mod identity, and user preferences for
@@ -723,6 +733,7 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         .filter(|(_, r)| r.owner_seed.is_some() || r.safety_mod_seed.is_some())
         .map(|(k, r)| (k.clone(), r.clone()))
         .collect();
+    let cur_view_mode = *IB_VIEW_MODE.peek();
     if owned_boards.is_empty()
         && p.device_mod_seed.is_none()
         && p.favorites.is_empty()
@@ -735,12 +746,12 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         && p.burn_salts.is_empty()
         && p.burned_owner_hashes.is_empty()
         && !p.show_abandoned
-        && p.view_mode == IbViewMode::default()
+        && cur_view_mode == IbViewMode::default()
     {
         return None;
     }
     let mut snap = VaultIbPrefsV1 {
-        view_mode: p.view_mode,
+        view_mode: cur_view_mode,
         favorites: p.favorites.clone(),
         favorites_lww: p.favorites_lww.clone(),
         hidden_boards: p.hidden_boards.clone(),
@@ -906,6 +917,18 @@ static LEGACY_BOARD_PROBED: LazyLock<Mutex<HashSet<[u8; 32]>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static LEGACY_THREAD_PROBED: LazyLock<Mutex<HashSet<[u8; 32]>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// In-flight deduplication and short cooldown timestamps so rapid navigation between
+/// `/#/ib`, `/#/ib/:id`, and `/explore` never floods the WebSocket with duplicate GETs
+/// (live updates already stream in via `subscribe: true`).
+static BETA_DIR_FETCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_BETA_DIR_FETCH_MS: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
+static IN_FLIGHT_IB_BOARD_FETCH: LazyLock<Mutex<HashSet<[u8; 32]>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+static LAST_IB_BOARD_FETCH_MS: LazyLock<Mutex<HashMap<[u8; 32], u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const BETA_DIR_FETCH_COOLDOWN_MS: u64 = 20_000;
+const IB_BOARD_FETCH_COOLDOWN_MS: u64 = 15_000;
 
 pub fn ib_board_instance_from_parts(
     owner_founding: [u8; 32],
@@ -1089,7 +1112,9 @@ fn load_ib_prefs() -> LocalIbPrefs {
 }
 
 pub fn save_ib_prefs(prefs: &LocalIbPrefs) {
-    let json_bytes = freenet_stdlib::prelude::serde_json::to_vec(prefs).ok();
+    let mut to_save = prefs.clone();
+    to_save.view_mode = *IB_VIEW_MODE.peek();
+    let json_bytes = freenet_stdlib::prelude::serde_json::to_vec(&to_save).ok();
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(ref bytes) = json_bytes {
@@ -1164,9 +1189,16 @@ pub fn ensure_device_mod_identity() -> Result<([u8; 32], String), String> {
 
 pub fn set_ib_view_mode(mode: IbViewMode) {
     IB_VIEW_MODE_TOUCHED.store(true, Ordering::SeqCst);
-    IB_PREFS.with_mut(|p| {
-        p.view_mode = mode;
-        save_ib_prefs(p);
+    if *IB_VIEW_MODE.peek() == mode {
+        return;
+    }
+    *IB_VIEW_MODE.write() = mode;
+    // Persist off the click frame without mutating `IB_PREFS` (avoids re-rendering
+    // top bar and re-running board/directory network effects on tab switches).
+    crate::util::defer(move || {
+        let mut snap = IB_PREFS.peek().clone();
+        snap.view_mode = mode;
+        save_ib_prefs(&snap);
     });
 }
 
@@ -2137,9 +2169,25 @@ async fn get_ib_contract_with_timeout(
 }
 
 pub async fn fetch_beta_directory() {
+    let now = now_ms();
+    let has_cached = !IB_DIRECTORY.peek().entries.is_empty();
+    let recent = LAST_BETA_DIR_FETCH_MS
+        .lock()
+        .ok()
+        .is_some_and(|last| *last > 0 && now.saturating_sub(*last) < BETA_DIR_FETCH_COOLDOWN_MS);
+    if has_cached && recent {
+        return;
+    }
+    if BETA_DIR_FETCH_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let dir_params = beta_directory_params();
     let dir_id = ib_instance_bytes(&dir_params);
-    let _ = get_ib_contract(dir_id, true).await;
+    if get_ib_contract(dir_id, true).await.is_ok() {
+        if let Ok(mut last) = LAST_BETA_DIR_FETCH_MS.lock() {
+            *last = now_ms();
+        }
+    }
 
     // Lazy backward probe across legacy Imageboard WASM generations (e.g. v1 -> v2)
     // once per session so existing Beta Directory boards carry forward automatically.
@@ -2190,6 +2238,7 @@ pub async fn fetch_beta_directory() {
             let _ = put_ib_contract(&dir_params, &ImageboardStateV1::BetaDirectory(merged), true).await;
         }
     }
+    BETA_DIR_FETCH_IN_FLIGHT.store(false, Ordering::SeqCst);
 }
 
 /// Fetch a board contract on the active WASM; on `NotFound` / miss, lazily probe
@@ -2200,6 +2249,38 @@ pub async fn fetch_ib_board_with_migration(
     subscribe: bool,
 ) -> Result<Vec<u8>, String> {
     let cur_inst = resolve_current_board_instance(board_instance);
+    let now = now_ms();
+    let has_cached = IB_BOARDS.peek().contains_key(&cur_inst);
+    let recent = LAST_IB_BOARD_FETCH_MS.lock().ok().is_some_and(|m| {
+        m.get(&cur_inst)
+            .is_some_and(|&ts| now.saturating_sub(ts) < IB_BOARD_FETCH_COOLDOWN_MS)
+    });
+    if has_cached && recent {
+        return Ok(Vec::new());
+    }
+    let acquired = IN_FLIGHT_IB_BOARD_FETCH
+        .lock()
+        .ok()
+        .is_some_and(|mut s| s.insert(cur_inst));
+    if !acquired {
+        return Ok(Vec::new());
+    }
+    let res = fetch_ib_board_with_migration_inner(cur_inst, subscribe).await;
+    if let Ok(mut s) = IN_FLIGHT_IB_BOARD_FETCH.lock() {
+        s.remove(&cur_inst);
+    }
+    if res.is_ok() {
+        if let Ok(mut m) = LAST_IB_BOARD_FETCH_MS.lock() {
+            m.insert(cur_inst, now_ms());
+        }
+    }
+    res
+}
+
+async fn fetch_ib_board_with_migration_inner(
+    cur_inst: [u8; 32],
+    subscribe: bool,
+) -> Result<Vec<u8>, String> {
     if let Ok(raw) = get_ib_contract_with_timeout(cur_inst, subscribe, 10).await {
         if !raw.is_empty() {
             return Ok(raw);

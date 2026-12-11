@@ -686,15 +686,27 @@ pub fn ExploreView() -> Element {
     let mut show_deboosted = use_signal(|| false);
 
     use_effect(move || {
+        crate::components::app::sync_current_hash("/explore");
+    });
+
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            spawn(async {
+                let _ = directory_contract::load_directory(false).await;
+            });
+        }
+    });
+
+    use_effect(move || {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
         let pow_engine = DIRECTORY_FILTER_PREFS.read().pow_signal_engine;
         if ready {
             ensure_recent_pow_signal_shards_loaded(PowSignalScope::ForumsDirectory, pow_engine);
-            spawn(async {
-                let _ = directory_contract::load_directory(false).await;
-            });
         }
     });
 
@@ -735,9 +747,7 @@ pub fn ExploreView() -> Element {
                         .listing_gk_usd
                         .map(|u| ((u / 5).max(2)) as u64)
                         .unwrap_or(0);
-                    let activity_mass = (item.score_30d as u64)
-                        .saturating_mul(2)
-                        .saturating_add(gk_mass);
+                    let activity_mass = gk_mass;
                     item.pow_eval = evaluate_signal(
                         PowSignalScope::ForumsDirectory,
                         &pow_snapshot,
@@ -1344,8 +1354,19 @@ pub fn ExploreView() -> Element {
                             }
                             if show_deboosted_open {
                                 div { class: "px-3.5 pb-3.5 pt-1.5 border-t border-border/50 space-y-2.5",
-                                    p { class: "text-[11px] text-text-muted",
-                                        {t("De-emphasized after a 72-hour contested window via Proof-of-Work signals. Still accessible — open or defend anytime.")}
+                                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                        p { class: "text-[11px] text-text-muted",
+                                            {t("De-emphasized via community Proof-of-Work signals. Still accessible — open or defend anytime.")}
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors flex-shrink-0",
+                                            title: t("How the Community PoW filter works"),
+                                            aria_label: t("How the Community PoW filter works"),
+                                            onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
+                                            Ld { icon: LdInfo, size: 12 }
+                                            span { {t("How it works")} }
+                                        }
                                     }
                                     div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
                                         for item in deboosted_forums.iter() {
@@ -1455,26 +1476,36 @@ pub fn ExploreView() -> Element {
                                     }
                                 }
 
-                                label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
-                                    input {
-                                        id: "explore-pow-signal-filter",
-                                        name: "pow_signal_filter",
-                                        r#type: "checkbox",
-                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
-                                        checked: filter_prefs.pow_signal_filter,
-                                        onchange: move |evt| {
-                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
-                                            next.pow_signal_filter = evt.checked();
-                                            set_directory_filter_prefs(next);
-                                        },
+                                div { class: "flex items-start justify-between gap-2 pt-2 border-t border-border/50",
+                                    label { class: "flex items-start gap-2.5 cursor-pointer flex-1 min-w-0",
+                                        input {
+                                            id: "explore-pow-signal-filter",
+                                            name: "pow_signal_filter",
+                                            r#type: "checkbox",
+                                            class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                            checked: filter_prefs.pow_signal_filter,
+                                            onchange: move |evt| {
+                                                let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                next.pow_signal_filter = evt.checked();
+                                                set_directory_filter_prefs(next);
+                                            },
+                                        }
+                                        div { class: "min-w-0",
+                                            p { class: "text-xs sm:text-sm font-medium text-text",
+                                                {t("Community PoW filter (Deboosted / Contested)")}
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                {t("On by default. Moves contested forums to a collapsed section after community PoW review.")}
+                                            }
+                                        }
                                     }
-                                    div { class: "min-w-0",
-                                        p { class: "text-xs sm:text-sm font-medium text-text",
-                                            {t("Community PoW filter (Deboosted / Contested)")}
-                                        }
-                                        p { class: "text-[11px] text-text-muted",
-                                            {t("On by default. Moves contested forums to a collapsed section after a 72-hour review window.")}
-                                        }
+                                    button {
+                                        r#type: "button",
+                                        class: "p-1 rounded-full text-text-muted hover:text-text hover:bg-surface-hover transition-colors flex-shrink-0",
+                                        title: t("How the Community PoW filter works"),
+                                        aria_label: t("How the Community PoW filter works"),
+                                        onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
+                                        Ld { icon: LdInfo, size: 15 }
                                     }
                                 }
 

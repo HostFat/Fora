@@ -2385,6 +2385,39 @@ pub static LIGHTBOX: GlobalSignal<Option<LightboxState>> = Global::new(|| None);
 /// Current hash route, used to highlight the active top-bar tab.
 pub static CURRENT_HASH: GlobalSignal<String> = Global::new(String::new);
 
+/// Navigate to an in-app hash route (e.g. `"/ib"`, `"/ib/<id>"`, `"/explore"`)
+/// safely across both direct pages and opaque-origin Freenet sandboxed iframes
+/// (where `history.pushState` with a path throws `SecurityError`).
+pub fn navigate_hash(route_path: &str) {
+    let clean = if route_path.starts_with('/') {
+        route_path.to_string()
+    } else {
+        format!("/{route_path}")
+    };
+    let target_hash = format!("#{clean}");
+    if *CURRENT_HASH.peek() != target_hash {
+        *CURRENT_HASH.write() = target_hash;
+    }
+    if let Some(win) = window() {
+        let _ = win.location().set_hash(&clean);
+    }
+}
+
+/// Synchronize `CURRENT_HASH` with a mounted route without mutating `window.location`.
+/// Prevents top-bar desync if a route changes via browser history or router navigation.
+pub fn sync_current_hash(route_path: &str) {
+    let target_hash = if route_path.starts_with('#') {
+        route_path.to_string()
+    } else if route_path.starts_with('/') {
+        format!("#{route_path}")
+    } else {
+        format!("#/{route_path}")
+    };
+    if *CURRENT_HASH.peek() != target_hash {
+        *CURRENT_HASH.write() = target_hash;
+    }
+}
+
 /// One quoted message collected from the topic list or topic view, waiting to
 /// be inserted into the next reply.
 #[derive(Clone, PartialEq, Debug)]
@@ -3105,6 +3138,7 @@ pub fn App() -> Element {
                 toasts::ToastContainer {}
                 crate::components::lightbox::Lightbox {}
                 crate::components::imageboard_view::IbLightbox {}
+                crate::components::imageboard_view::PowSignalInfoModal {}
                 EditBoardModal {}
                 MemberInfoModal {}
                 CreateBoardModal {}

@@ -35,7 +35,7 @@ use crate::components::app::imageboard_contract::{
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
     update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
-    IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS, STABLE_POST_NO_MIN,
+    IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS, IB_VIEW_MODE, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -52,8 +52,8 @@ use crate::components::app::pow_signal_contract::{
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::{
-    AppFooter, BoardSwitcherLayout, Route, BOARD_SWITCHER_LAYOUT, MOD_OVERLAY_PREFS,
-    READING_WIDTH, SYNC_STATUS, WEB_API,
+    navigate_hash, sync_current_hash, AppFooter, BoardSwitcherLayout, BOARD_SWITCHER_LAYOUT,
+    MOD_OVERLAY_PREFS, READING_WIDTH, SYNC_STATUS, WEB_API,
 };
 use crate::components::file_attachments::format_file_size;
 use crate::components::icons::Ld;
@@ -966,6 +966,7 @@ fn IbMediaCard(
     quarantined: bool,
     board_blocked: bool,
     compact: bool,
+    #[props(default = false)] hide_preview: bool,
     #[props(default = IbMediaLayout::Inline)] layout: IbMediaLayout,
     #[props(default = false)] float_desktop: bool,
     #[props(default)] gallery: Vec<IbLightboxItem>,
@@ -1054,13 +1055,17 @@ fn IbMediaCard(
     let link_for_btn = link_path.clone();
     let can_repair_as_author = get_local_media_upload_record(&instance).is_some();
     let short_sha = short_id_b58(&sha);
-    let thumb_data_url: Option<String> = media.thumb_webp.as_ref().and_then(|bytes| {
-        if fora_media_v2_core::is_valid_webp_thumb(bytes) {
-            Some(format!("data:image/webp;base64,{}", BASE64.encode(bytes)))
-        } else {
-            None
-        }
-    });
+    let thumb_data_url: Option<String> = if hide_preview {
+        None
+    } else {
+        media.thumb_webp.as_ref().and_then(|bytes| {
+            if fora_media_v2_core::is_valid_webp_thumb(bytes) {
+                Some(format!("data:image/webp;base64,{}", BASE64.encode(bytes)))
+            } else {
+                None
+            }
+        })
+    };
     let badge = if is_vid {
         video_format_badge(&filename, &mime)
     } else {
@@ -1127,8 +1132,15 @@ fn IbMediaCard(
                 } else {
                     div {
                         title: "{tooltip}",
-                        class: "w-full aspect-[4/3] rounded-lg border border-border bg-surface group-hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted group-hover:text-text transition-colors",
-                        if is_vid {
+                        class: if hide_preview {
+                            "w-full aspect-[4/3] rounded-lg border border-amber-500/40 bg-amber-500/5 group-hover:bg-amber-500/10 flex flex-col items-center justify-center gap-1 text-amber-500 transition-colors px-2 text-center"
+                        } else {
+                            "w-full aspect-[4/3] rounded-lg border border-border bg-surface group-hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted group-hover:text-text transition-colors"
+                        },
+                        if hide_preview {
+                            Ld { icon: LdTriangleAlert, size: 16, class: "text-amber-500 flex-shrink-0" }
+                            span { class: "text-[10px] font-semibold", {t("Preview hidden")} }
+                        } else if is_vid {
                             Ld { icon: LdPlay, size: 16, class: "text-accent flex-shrink-0" }
                         } else {
                             Ld { icon: LdImage, size: 16, class: "text-accent flex-shrink-0" }
@@ -1249,17 +1261,21 @@ fn IbMediaCard(
                         }
                     }
                 } else {
-                    // Fallback when media has no inline WebP thumbnail
+                    // Fallback when media has no inline WebP thumbnail (or preview is hidden on a contested board)
                     button {
                         r#type: "button",
-                        title: "{tooltip}",
-                        class: match layout {
-                            IbMediaLayout::FeedSquare => "w-[76px] h-[76px] sm:w-[96px] sm:h-[96px] rounded-lg border border-border bg-surface hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted hover:text-text transition-colors cursor-pointer flex-shrink-0",
-                            IbMediaLayout::CatalogTile => "w-full aspect-[4/3] rounded-lg border border-border bg-surface hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted hover:text-text transition-colors cursor-pointer",
-                            IbMediaLayout::Inline => "inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs text-text transition-colors cursor-pointer max-w-full",
+                        title: if hide_preview { t("Contested board — click to load media") } else { tooltip.clone() },
+                        class: match (layout, hide_preview) {
+                            (IbMediaLayout::FeedSquare, true) => "w-[76px] h-[76px] sm:w-[96px] sm:h-[96px] rounded-lg border border-amber-500/40 bg-amber-500/5 hover:bg-amber-500/10 flex flex-col items-center justify-center gap-1 text-amber-500 transition-colors cursor-pointer flex-shrink-0 px-1 text-center",
+                            (IbMediaLayout::FeedSquare, false) => "w-[76px] h-[76px] sm:w-[96px] sm:h-[96px] rounded-lg border border-border bg-surface hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted hover:text-text transition-colors cursor-pointer flex-shrink-0",
+                            (IbMediaLayout::CatalogTile, true) => "w-full aspect-[4/3] rounded-lg border border-amber-500/40 bg-amber-500/5 hover:bg-amber-500/10 flex flex-col items-center justify-center gap-1 text-amber-500 transition-colors cursor-pointer px-2 text-center",
+                            (IbMediaLayout::CatalogTile, false) => "w-full aspect-[4/3] rounded-lg border border-border bg-surface hover:bg-surface-hover flex flex-col items-center justify-center gap-1 text-text-muted hover:text-text transition-colors cursor-pointer",
+                            (IbMediaLayout::Inline, true) => "inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/5 hover:bg-amber-500/10 text-xs text-amber-500 transition-colors cursor-pointer max-w-full",
+                            (IbMediaLayout::Inline, false) => "inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs text-text transition-colors cursor-pointer max-w-full",
                         },
                         onclick: move |_| {
                             let direct_lb = !is_vid
+                                && !hide_preview
                                 && IB_PREFS.peek().media_open_mode == IbMediaOpenMode::DirectLightbox;
                             if direct_lb {
                                 open_ib_lightbox(
@@ -1285,10 +1301,15 @@ fn IbMediaCard(
                         },
                         if is_loading {
                             span { class: "h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" }
+                        } else if hide_preview {
+                            Ld { icon: LdTriangleAlert, size: 15, class: "text-amber-500 flex-shrink-0" }
                         } else if is_vid {
                             Ld { icon: LdPlay, size: 16, class: "text-accent flex-shrink-0" }
                         } else {
                             Ld { icon: LdImage, size: 16, class: "text-accent flex-shrink-0" }
+                        }
+                        if hide_preview && !is_loading {
+                            span { class: "text-[10px] font-semibold truncate max-w-[140px]", {t("Preview hidden")} }
                         }
                         span { class: "font-mono text-[10px] truncate max-w-[140px]", "{badge} · {size_label}" }
                     }
@@ -1769,18 +1790,11 @@ pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbB
     let pow_eval = {
         let snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
         let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &snapshot);
-        let t_cnt = board.threads.len() as u64;
-        let r_cnt = board
-            .threads
-            .values()
-            .map(|t| t.reply_count as u64)
-            .sum::<u64>();
-        let activity_mass = t_cnt.saturating_add(r_cnt / 3);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &snapshot,
             board_inst,
-            activity_mass,
+            0,
             median_deboost,
         )
     };
@@ -1799,6 +1813,81 @@ pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbB
         active_mod_filter_count,
         pow_eval,
     })
+}
+
+/// Shared open state for the Community PoW Signal explanation modal (`(i)` button on `/#/ib` and `/explore`).
+pub static POW_SIGNAL_INFO_MODAL: GlobalSignal<bool> = Global::new(|| false);
+
+/// Concise explanation modal for how the Community PoW Signal filter (`Contested` / `Deboosted`) works.
+#[component]
+pub fn PowSignalInfoModal() -> Element {
+    if !*POW_SIGNAL_INFO_MODAL.read() {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: t("How the Community PoW filter works"),
+            onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = false,
+            div {
+                class: "w-full max-w-lg rounded-2xl border border-border bg-panel shadow-2xl overflow-hidden flex flex-col max-h-[85vh]",
+                onclick: move |e| e.stop_propagation(),
+                div { class: "flex items-center justify-between gap-2 px-4 py-3 border-b border-border",
+                    div { class: "flex items-center gap-2 min-w-0",
+                        Ld { icon: LdInfo, size: 16, class: "text-accent flex-shrink-0" }
+                        h3 { class: "text-sm font-semibold text-text truncate",
+                            {t("How the Community PoW filter works")}
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "p-1 rounded-lg text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
+                        aria_label: t("Close"),
+                        title: t("Close"),
+                        onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = false,
+                        Ld { icon: LdX, size: 16 }
+                    }
+                }
+                div { class: "p-4 overflow-y-auto space-y-3 text-xs text-text-muted leading-relaxed",
+                    p { class: "text-text",
+                        {t("Fora has no central moderators. Community Proof-of-Work (PoW) signals let users collectively lower spam or illegal boards in public directories without ever deleting them.")}
+                    }
+                    ul { class: "space-y-2.5 list-disc pl-4",
+                        li {
+                            strong { class: "text-text", {t("Adaptive threshold:")} }
+                            " "
+                            {t("At least 6 work units (~3 clicks) are needed to contest a listing, scaling with network activity so a single click never hides a board.")}
+                        }
+                        li {
+                            strong { class: "text-text", {t("Immediate protection (Contested):")} }
+                            " "
+                            {t("Once contested, the board stays visible with a Contested badge while media previews are hidden automatically until clicked.")}
+                        }
+                        li {
+                            strong { class: "text-text", {t("When it moves to Deboosted:")} }
+                            " "
+                            {t("Overwhelming uncontested reports (4× threshold, 6+ votes, no real defense) collapse to Deboosted / Contested immediately. Otherwise, sustained contestation across 3 consecutive 72-hour epochs (3–6 days) moves it there.")}
+                        }
+                        li {
+                            strong { class: "text-text", {t("2× Defense & always reversible:")} }
+                            " "
+                            {t("Defend votes carry 2× weight and restore Normal status immediately. Favorites and joined forums are never hidden, and you can view the unfiltered directory anytime.")}
+                        }
+                    }
+                }
+                div { class: "px-4 py-2.5 border-t border-border flex justify-end",
+                    button {
+                        r#type: "button",
+                        class: "h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer",
+                        onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = false,
+                        {t("Got it")}
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
@@ -2022,6 +2111,21 @@ pub fn ImageboardsBetaView() -> Element {
     let mut confirm_forget_for = use_signal(|| None::<String>);
 
     use_effect(move || {
+        sync_current_hash("/ib");
+    });
+
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            spawn(async {
+                fetch_beta_directory().await;
+            });
+        }
+    });
+
+    use_effect(move || {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
@@ -2031,9 +2135,6 @@ pub fn ImageboardsBetaView() -> Element {
                 PowSignalScope::ImageboardsDirectory,
                 pow_engine,
             );
-            spawn(async {
-                fetch_beta_directory().await;
-            });
         }
     });
 
@@ -2359,19 +2460,11 @@ pub fn ImageboardsBetaView() -> Element {
         PowSignalEvaluation,
     )> = Vec::new();
     for (live_inst, entry) in entries {
-        let (t_cnt, r_cnt) = match live_boards.get(&live_inst) {
-            Some(lb) => (
-                lb.threads.len() as u64,
-                lb.threads.values().map(|t| t.reply_count as u64).sum::<u64>(),
-            ),
-            None => (entry.thread_count as u64, entry.reply_count as u64),
-        };
-        let activity_mass = t_cnt.saturating_add(r_cnt / 3);
         let eval = evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
             live_inst,
-            activity_mass,
+            0,
             median_deboost,
         );
         let b58 = bs58::encode(live_inst).into_string();
@@ -2432,7 +2525,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                     }
                                                     evt.prevent_default();
                                                     if parse_32_b58(&raw).is_some() {
-                                                        navigator().push(Route::ImageboardBoard { board_id: raw });
+                                                        navigate_hash(&format!("/ib/{raw}"));
                                                     } else {
                                                         crate::components::app::toasts::show_error(t("Invalid base58 board ID."));
                                                     }
@@ -2451,7 +2544,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                         return;
                                                     }
                                                     if parse_32_b58(&raw).is_some() {
-                                                        navigator().push(Route::ImageboardBoard { board_id: raw });
+                                                        navigate_hash(&format!("/ib/{raw}"));
                                                     } else {
                                                         crate::components::app::toasts::show_error(t("Invalid base58 board ID."));
                                                     }
@@ -2602,7 +2695,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                 r#type: "button",
                                                 class: "px-2.5 py-1 hover:bg-surface-hover",
                                                 onclick: move |_| {
-                                                    navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                    navigate_hash(&format!("/ib/{nav_id}"));
                                                 },
                                                 "⭐ {label}"
                                             }
@@ -2648,7 +2741,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                 class: "inline-flex items-center gap-1 px-2.5 py-1 hover:bg-surface-hover",
                                                 title: "{unlisted_id}",
                                                 onclick: move |_| {
-                                                    navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                    navigate_hash(&format!("/ib/{nav_id}"));
                                                 },
                                                 Ld { icon: LdLock, size: 11, class: "text-text-muted flex-shrink-0" }
                                                 span { "{label}" }
@@ -2784,7 +2877,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                 class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 hover:bg-surface-hover text-xs sm:text-sm cursor-pointer min-w-0 max-w-full transition-colors",
                                                 title: "{tooltip}",
                                                 onclick: move |_| {
-                                                    navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                    navigate_hash(&format!("/ib/{nav_id}"));
                                                 },
                                                 span {
                                                     class: "w-2 h-2 rounded-full flex-shrink-0",
@@ -2930,7 +3023,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                             r#type: "button",
                                                             class: "font-bold text-sm text-text hover:text-accent text-left",
                                                             onclick: move |_| {
-                                                                navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                                navigate_hash(&format!("/ib/{nav_id}"));
                                                             },
                                                             "/{entry.slug}/ · {entry.title}"
                                                         }
@@ -3205,7 +3298,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                                     r#type: "button",
                                                                     class: "font-semibold text-xs text-text hover:text-accent text-left cursor-pointer",
                                                                     onclick: move |_| {
-                                                                        navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                                        navigate_hash(&format!("/ib/{nav_id}"));
                                                                     },
                                                                     "/{entry.slug}/ · {entry.title}"
                                                                 }
@@ -3237,20 +3330,30 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                     }
 
-                    div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2",
-                        span {
-                            {if pow_filter_on {
-                                t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
-                            } else {
-                                t("Showing raw unfiltered directory (Community PoW filter disabled).")
-                            }}
+                    div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2 min-w-0",
+                        div { class: "flex items-center gap-1.5 min-w-0",
+                            span { class: "min-w-0",
+                                {if pow_filter_on {
+                                    t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
+                                } else {
+                                    t("Showing raw unfiltered directory (Community PoW filter disabled).")
+                                }}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "h-6 w-6 inline-flex items-center justify-center rounded-md text-accent hover:bg-surface transition-colors flex-shrink-0 cursor-pointer",
+                                title: t("How the Community PoW filter works"),
+                                aria_label: t("How the Community PoW filter works"),
+                                onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                Ld { icon: LdInfo, size: 14 }
+                            }
                         }
-                        div { class: "flex flex-wrap items-center gap-2 flex-shrink-0",
-                            label { class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted",
-                                span { {t("PoW Signal engine")} }
+                        div { class: "w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-2",
+                            label { class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted min-w-0 max-w-full",
+                                span { class: "flex-shrink-0", {t("PoW Signal engine")} }
                                 select {
                                     aria_label: t("PoW Signal engine"),
-                                    class: "h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text focus:outline-none focus:border-accent",
+                                    class: "h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text focus:outline-none focus:border-accent max-w-full min-w-0",
                                     value: "{pow_engine.as_str()}",
                                     onchange: move |evt| {
                                         set_ib_pow_signal_engine(PowSignalEngine::from_str(&evt.value()));
@@ -3261,7 +3364,7 @@ pub fn ImageboardsBetaView() -> Element {
                             }
                             button {
                                 r#type: "button",
-                                class: "h-7 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0 cursor-pointer",
+                                class: "h-7 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors max-w-full cursor-pointer",
                                 onclick: move |_| set_ib_pow_signal_filter(!pow_filter_on),
                                 {if pow_filter_on { t("Show unfiltered directory") } else { t("Enable PoW filter") }}
                             }
@@ -3577,13 +3680,12 @@ pub fn ImageboardsBetaView() -> Element {
                                     };
                                     let list_public = *publish_to_dir.peek();
                                     creating.set(true);
-                                    let nav = navigator();
                                     spawn(async move {
                                         match create_imageboard(cfg, None, BTreeMap::new(), list_public).await {
                                             Ok(new_id) => {
                                                 show_create.set(false);
                                                 crate::components::app::toasts::show(t("Imageboard created."));
-                                                nav.push(Route::ImageboardBoard { board_id: new_id });
+                                                navigate_hash(&format!("/ib/{new_id}"));
                                             }
                                             Err(err) => crate::components::app::toasts::show_error(err),
                                         }
@@ -4352,11 +4454,39 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let mut revealed_hidden_posts = use_signal(HashSet::<[u8; 32]>::new);
 
     let board_bytes = parse_32_b58(&board_id).map(resolve_current_board_instance);
+    let route_board_id_sync = board_id.clone();
+    use_effect(use_reactive!(|route_board_id_sync| {
+        sync_current_hash(&format!("/ib/{route_board_id_sync}"));
+    }));
     let mut tracked_ib_board = use_signal(|| board_bytes);
-    use_effect(move || {
+    use_effect(use_reactive!(|board_bytes| {
         if *tracked_ib_board.peek() != board_bytes {
             tracked_ib_board.set(board_bytes);
             *IB_BOARD_INFO_OPEN.write() = false;
+        }
+    }));
+
+    let mut last_fetched_board = use_signal(|| None::<[u8; 32]>);
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if ready {
+            if let Some(inst) = board_bytes {
+                if *last_fetched_board.peek() == Some(inst) {
+                    return;
+                }
+                last_fetched_board.set(Some(inst));
+                ensure_subscribed_overlays_loaded(KeySetId::from_bytes(inst));
+                if let Some(cached) = IB_BOARDS.peek().get(&inst).cloned() {
+                    record_board_observation(inst, &cached);
+                }
+                spawn(async move {
+                    fetch_beta_directory().await;
+                    let _ = fetch_ib_board_with_migration(inst, true).await;
+                    sync_directory_entry_if_owner(inst).await;
+                });
+            }
         }
     });
     use_effect(move || {
@@ -4369,17 +4499,6 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                 PowSignalScope::ImageboardsDirectory,
                 pow_engine,
             );
-            if let Some(inst) = board_bytes {
-                ensure_subscribed_overlays_loaded(KeySetId::from_bytes(inst));
-                if let Some(cached) = IB_BOARDS.peek().get(&inst).cloned() {
-                    record_board_observation(inst, &cached);
-                }
-                spawn(async move {
-                    fetch_beta_directory().await;
-                    let _ = fetch_ib_board_with_migration(inst, true).await;
-                    sync_directory_entry_if_owner(inst).await;
-                });
-            }
         }
     });
     use_effect(move || {
@@ -4430,7 +4549,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let cur_board_id = bs58::encode(board_inst).into_string();
     let width_class = READING_WIDTH.read().container_class();
     let board_opt = IB_BOARDS.read().get(&board_inst).cloned();
-    let view_mode = IB_PREFS.read().view_mode;
+    let view_mode = *IB_VIEW_MODE.read();
     let is_fav = IB_PREFS.read().favorites.contains(&cur_board_id)
         || IB_PREFS.read().favorites.contains(&board_id);
     let now = now_ms();
@@ -4443,7 +4562,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                     r#type: "button",
                     class: "px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                     onclick: move |_| {
-                        navigator().push(Route::ImageboardsBeta);
+                        navigate_hash("/ib");
                     },
                     {t("Back to Imageboards")}
                 }
@@ -4594,21 +4713,15 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
         let median_deboost =
             recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
-        let t_cnt = board.threads.len() as u64;
-        let r_cnt = board
-            .threads
-            .values()
-            .map(|t| t.reply_count as u64)
-            .sum::<u64>();
-        let activity_mass = t_cnt.saturating_add(r_cnt / 3);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
             board_inst,
-            activity_mass,
+            0,
             median_deboost,
         )
     };
+    let hide_contested_previews = board_pow_eval.status != PowSignalStatus::Normal;
 
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
@@ -4630,7 +4743,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
                                         title: t("Back to Imageboards"),
                                         aria_label: t("Back to Imageboards"),
-                                        onclick: move |_| { navigator().push(Route::ImageboardsBeta); },
+                                        onclick: move |_| { navigate_hash("/ib"); },
                                         Ld { icon: LdArrowLeft, size: 14 }
                                     }
                                     span { class: "w-2.5 h-2.5 rounded-full flex-shrink-0", style: "background-color: {dot_color};" }
@@ -4825,7 +4938,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
                                     title: t("Back to Imageboards"),
                                     aria_label: t("Back to Imageboards"),
-                                    onclick: move |_| { navigator().push(Route::ImageboardsBeta); },
+                                    onclick: move |_| { navigate_hash("/ib"); },
                                     Ld { icon: LdArrowLeft, size: 14 }
                                 }
                                 div {
@@ -5221,6 +5334,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 PowSignalStatus::Normal => t("Directory prominence: Normal"),
                                             }}
                                         }
+                                        button {
+                                            r#type: "button",
+                                            class: "h-5 w-5 inline-flex items-center justify-center rounded text-accent hover:bg-surface transition-colors flex-shrink-0 cursor-pointer",
+                                            title: t("How the Community PoW filter works"),
+                                            aria_label: t("How the Community PoW filter works"),
+                                            onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                            Ld { icon: LdInfo, size: 12 }
+                                        }
                                     }
                                     IbPowSignalActions {
                                         target_id: board_inst,
@@ -5228,6 +5349,25 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         always_show_defend: true,
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if hide_contested_previews {
+                        div { class: "rounded-xl border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs text-amber-500 flex items-center justify-between gap-2",
+                            div { class: "flex items-center gap-2 min-w-0",
+                                Ld { icon: LdTriangleAlert, size: 14, class: "flex-shrink-0" }
+                                span { class: "min-w-0",
+                                    {t("Media previews are hidden automatically because this board is contested by community PoW signals.")}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "h-6 w-6 inline-flex items-center justify-center rounded-md hover:bg-amber-500/15 flex-shrink-0 cursor-pointer",
+                                title: t("How the Community PoW filter works"),
+                                aria_label: t("How the Community PoW filter works"),
+                                onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                Ld { icon: LdInfo, size: 14 }
                             }
                         }
                     }
@@ -5456,10 +5596,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 r#type: "button",
                                                                 class: "px-2 py-1 rounded bg-panel hover:bg-surface-hover border border-border text-text font-medium",
                                                                 onclick: move |_| {
-                                                                    navigator().push(Route::ImageboardThread {
-                                                                        board_id: nav_b_rep.clone(),
-                                                                        thread_id: nav_t_rep.clone(),
-                                                                    });
+                                                                    navigate_hash(&format!("/ib/{nav_b_rep}/thread/{nav_t_rep}"));
                                                                 },
                                                                 {t("Open thread")}
                                                             }
@@ -5668,16 +5805,15 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         class: "h-8 px-3 rounded-lg bg-red-500 hover:bg-red-600 text-white font-semibold disabled:opacity-50",
                                                         onclick: move |_| {
                                                             closing_board.set(true);
-                                                            let nav = navigator();
                                                             spawn(async move {
                                                                 match step_down_and_burn_imageboard(board_inst).await {
                                                                     Ok(false) => {
                                                                         crate::components::app::toasts::show(t("Owner key destroyed and board removed from your page."));
-                                                                        nav.push(Route::ImageboardsBeta);
+                                                                        navigate_hash("/ib");
                                                                     }
                                                                     Ok(true) => {
                                                                         crate::components::app::toasts::show(t("Stepped down permanently. Owner key destroyed and board removed from your page."));
-                                                                        nav.push(Route::ImageboardsBeta);
+                                                                        navigate_hash("/ib");
                                                                     }
                                                                     Err(e) => crate::components::app::toasts::show_error(e),
                                                                 }
@@ -5798,7 +5934,6 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             .clone()
                                             .map(|m| m.into_upload_input(is_nsfw));
                                         let b_id_nav = board_id_for_post.clone();
-                                        let nav = navigator();
                                         posting.set(true);
                                         spawn(async move {
                                             match publish_ib_thread(board_inst, sub, txt, tc, med).await {
@@ -5808,10 +5943,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     pending_media.set(None);
                                                     show_new_thread.set(false);
                                                     crate::components::app::toasts::show(t("Thread published."));
-                                                    nav.push(Route::ImageboardThread {
-                                                        board_id: b_id_nav,
-                                                        thread_id: tid_b58,
-                                                    });
+                                                    navigate_hash(&format!("/ib/{b_id_nav}/thread/{tid_b58}"));
                                                 }
                                                 Err(e) => crate::components::app::toasts::show_error(e),
                                             }
@@ -5903,10 +6035,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     if has_active_text_selection() {
                                                         return;
                                                     }
-                                                    navigator().push(Route::ImageboardThread {
-                                                        board_id: nav_b.clone(),
-                                                        thread_id: nav_t.clone(),
-                                                    });
+                                                    navigate_hash(&format!("/ib/{nav_b}/thread/{nav_t}"));
                                                 },
                                                 if let Some(m) = thr.op.media.clone() {
                                                     IbMediaCard {
@@ -5914,6 +6043,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         quarantined: q_op,
                                                         board_blocked: b_op,
                                                         compact: true,
+                                                        hide_preview: hide_contested_previews,
                                                         layout: IbMediaLayout::CatalogTile,
                                                         link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
                                                     }
@@ -6060,10 +6190,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     if has_active_text_selection() {
                                                         return;
                                                     }
-                                                    navigator().push(Route::ImageboardThread {
-                                                        board_id: nav_b.clone(),
-                                                        thread_id: nav_t.clone(),
-                                                    });
+                                                    navigate_hash(&format!("/ib/{nav_b}/thread/{nav_t}"));
                                                 },
                                                 div { class: "flex flex-wrap items-start gap-2.5 sm:gap-3.5",
                                                     if let Some(m) = thr.op.media.clone() {
@@ -6072,6 +6199,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             quarantined: q_op,
                                                             board_blocked: b_op,
                                                             compact: true,
+                                                            hide_preview: hide_contested_previews,
                                                             layout: IbMediaLayout::FeedSquare,
                                                             link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
                                                         }
@@ -6431,10 +6559,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     if has_active_text_selection() {
                                                         return;
                                                     }
-                                                    navigator().push(Route::ImageboardThread {
-                                                        board_id: nav_b_card.clone(),
-                                                        thread_id: nav_t_card.clone(),
-                                                    });
+                                                    navigate_hash(&format!("/ib/{nav_b_card}/thread/{nav_t_card}"));
                                                 },
                                                 // Compact OP Header + Reply + Open thread actions
                                                 div { class: "flex flex-wrap items-center justify-between gap-1.5 text-xs",
@@ -6594,10 +6719,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             r#type: "button",
                                                             class: "px-2 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold flex-shrink-0",
                                                             onclick: move |_| {
-                                                                navigator().push(Route::ImageboardThread {
-                                                                    board_id: nav_b.clone(),
-                                                                    thread_id: nav_t.clone(),
-                                                                });
+                                                                navigate_hash(&format!("/ib/{nav_b}/thread/{nav_t}"));
                                                             },
                                                             {tf("Open ({n})", &[("n", &thr.reply_count.to_string())])}
                                                         }
@@ -6610,6 +6732,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             quarantined: q_op,
                                                             board_blocked: b_op,
                                                             compact: true,
+                                                            hide_preview: hide_contested_previews,
                                                             float_desktop: true,
                                                             link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
                                                         }
@@ -6760,6 +6883,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                         quarantined: q_rep,
                                                                                         board_blocked: b_rep,
                                                                                         compact: true,
+                                                                                        hide_preview: hide_contested_previews,
                                                                                         float_desktop: true,
                                                                                         link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
                                                                                     }
@@ -7031,7 +7155,6 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             let list_public = *fork_publish_dir.peek();
                                             let inherited = rescued_threads.clone();
                                             let extra_reps = rescued_replies.clone();
-                                            let nav = navigator();
                                             forking.set(true);
                                             spawn(async move {
                                                 match create_imageboard_with_replies(
@@ -7046,7 +7169,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     Ok(new_id) => {
                                                         show_fork_modal.set(false);
                                                         crate::components::app::toasts::show(t("Community Fork created with all threads inherited."));
-                                                        nav.push(Route::ImageboardBoard { board_id: new_id });
+                                                        navigate_hash(&format!("/ib/{new_id}"));
                                                     }
                                                     Err(err) => crate::components::app::toasts::show_error(err),
                                                 }
@@ -7104,6 +7227,10 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
 
     let board_bytes = parse_32_b58(&board_id).map(resolve_current_board_instance);
     let thread_bytes = parse_32_b58(&thread_id);
+    let route_thread_hash = format!("/ib/{board_id}/thread/{thread_id}");
+    use_effect(use_reactive!(|route_thread_hash| {
+        sync_current_hash(&route_thread_hash);
+    }));
 
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")
@@ -7280,6 +7407,21 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
             *reported_posts_t.entry(r.post_id).or_default() += 1;
         }
     }
+    let thread_hide_contested_previews = {
+        let pow_engine = IB_PREFS.read().pow_signal_engine;
+        let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
+        let median_deboost =
+            recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
+        evaluate_signal(
+            PowSignalScope::ImageboardsDirectory,
+            &pow_snapshot,
+            board_inst,
+            0,
+            median_deboost,
+        )
+        .status
+            != PowSignalStatus::Normal
+    };
 
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0 relative",
@@ -7292,7 +7434,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 r#type: "button",
                                 class: "h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text flex-shrink-0",
                                 onclick: move |_| {
-                                    navigator().push(Route::ImageboardBoard { board_id: board_id_back.clone() });
+                                    navigate_hash(&format!("/ib/{board_id_back}"));
                                 },
                                 Ld { icon: LdArrowLeft, size: 14 }
                                 span { "/{board.config.slug}/" }
@@ -7390,6 +7532,25 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                         }
                     }
 
+                    if thread_hide_contested_previews {
+                        div { class: "rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-300",
+                            div { class: "flex items-center gap-2 min-w-0",
+                                Ld { icon: LdTriangleAlert, size: 14, class: "text-amber-400 flex-shrink-0" }
+                                span { class: "min-w-0 break-words",
+                                    {t("Media previews are hidden automatically because this board is contested by community PoW signals.")}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "p-1 rounded-full text-amber-300 hover:bg-amber-500/20 flex-shrink-0 transition-colors",
+                                title: t("How the Community PoW filter works"),
+                                aria_label: t("How the Community PoW filter works"),
+                                onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                Ld { icon: LdInfo, size: 14 }
+                            }
+                        }
+                    }
+
                     // Floating >>quote Hover Preview Bar (clean, zero viewport clipping!)
                     if let Some(qno) = *hovered_quote.read() {
                         if let Some(preview_post) = by_no.get(&qno) {
@@ -7420,7 +7581,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                         r#type: "button",
                                         class: "h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
                                         onclick: move |_| {
-                                            navigator().push(Route::ImageboardBoard { board_id: back_board_removed.clone() });
+                                            navigate_hash(&format!("/ib/{back_board_removed}"));
                                         },
                                         Ld { icon: LdArrowLeft, size: 13 }
                                         span { {t("Back to board")} }
@@ -7673,7 +7834,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                                                     Ok(_) => {
                                                                                         if is_op_post {
                                                                                             crate::components::app::toasts::show(t("Thread removed."));
-                                                                                            navigator().push(Route::ImageboardBoard { board_id: nav_board });
+                                                                                            navigate_hash(&format!("/ib/{nav_board}"));
                                                                                         } else {
                                                                                             crate::components::app::toasts::show(t("Post removed & media retired."));
                                                                                         }
@@ -7719,6 +7880,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                     quarantined: q_media,
                                                     board_blocked: b_media,
                                                     compact: false,
+                                                    hide_preview: thread_hide_contested_previews,
                                                     float_desktop: true,
                                                     gallery: thread_media_gallery.clone(),
                                                     link_path: Some(thread_link_path.clone()),

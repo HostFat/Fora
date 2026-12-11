@@ -15,10 +15,9 @@ use crate::util::to_cbor_vec;
 use dioxus::prelude::*;
 use fora_pow_signal_argon2_core as a2;
 use fora_pow_signal_core::{
-    epoch_id_for_ms, evaluate_target_signal, median_recent_deboost_units, mine_ballot,
-    PowSignalBallotV1, PowSignalDirection, PowSignalEvaluation, PowSignalParamsV1, PowSignalScope,
-    PowSignalStateV1, PowSignalStatus, DEFAULT_CLIENT_POW_BITS, MAX_STATE_BYTES, MIN_POW_BITS,
-    RECENT_EPOCH_WINDOW,
+    epoch_id_for_ms, mine_ballot, PowSignalBallotV1, PowSignalDirection, PowSignalEvaluation,
+    PowSignalParamsV1, PowSignalScope, PowSignalStateV1, PowSignalStatus, DEFAULT_CLIENT_POW_BITS,
+    MAX_STATE_BYTES, MIN_POW_BITS, RECENT_EPOCH_WINDOW,
 };
 #[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
@@ -70,6 +69,16 @@ pub static POW_SIGNAL_IB_SHARDS: GlobalSignal<BTreeMap<u32, PowSignalStateV1>> =
 pub static POW_SIGNAL_FORUM_SHARDS: GlobalSignal<BTreeMap<u32, PowSignalStateV1>> =
     Global::new(BTreeMap::new);
 
+/// Precomputed BLAKE3 bucket summaries for O(1) UI evaluation without rehashing on render.
+pub static POW_SIGNAL_IB_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
+/// Precomputed BLAKE3 bucket summaries for O(1) UI evaluation without rehashing on render.
+pub static POW_SIGNAL_FORUM_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
 /// Dormant Argon2id epoch shards (`epoch_id -> raw state`) for Imageboards.
 pub static POW_SIGNAL_ARGON2_IB_SHARDS: GlobalSignal<BTreeMap<u32, a2::PowSignalArgon2StateV1>> =
     Global::new(BTreeMap::new);
@@ -94,11 +103,31 @@ pub static POW_SIGNAL_ARGON2_FORUM_SUMMARIES: GlobalSignal<
 pub static POW_SIGNAL_MINING: GlobalSignal<Option<(PowSignalScope, [u8; 32], PowSignalDirection)>> =
     Global::new(|| None);
 
-/// Reactive snapshot of the selected engine's shards for evaluation in UI components.
+/// Reactive snapshot of the selected engine's precomputed bucket summaries for O(1) UI evaluation.
 #[derive(Clone)]
-pub enum PowSignalReadSnapshot {
-    Blake3(BTreeMap<u32, PowSignalStateV1>),
-    Argon2id(BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>),
+pub struct PowSignalReadSnapshot {
+    summaries: BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+}
+
+fn summarize_blake3_shard(
+    params: &PowSignalParamsV1,
+    state: &PowSignalStateV1,
+) -> BTreeMap<[u8; 32], a2::PrecomputedBucketSummary> {
+    state
+        .targets
+        .iter()
+        .map(|(&target_id, bucket)| {
+            (
+                target_id,
+                a2::PrecomputedBucketSummary {
+                    deboost_work: bucket.deboost_work(params),
+                    defend_work: bucket.defend_work(params),
+                    deboost_ballots: bucket.deboost.len(),
+                    defend_ballots: bucket.defend.len(),
+                },
+            )
+        })
+        .collect()
 }
 
 static INSTANCE_TO_SHARD: LazyLock<
@@ -284,14 +313,36 @@ fn merge_incoming_bytes(cid: ContractInstanceId, raw: &[u8]) {
             }
             match scope {
                 PowSignalScope::ImageboardsDirectory => {
-                    let mut shards = POW_SIGNAL_IB_SHARDS.write();
-                    let entry = shards.entry(epoch_id).or_default();
-                    let _ = entry.merge(&params, &incoming);
+                    let summary_opt = {
+                        let mut shards = POW_SIGNAL_IB_SHARDS.write();
+                        let entry = shards.entry(epoch_id).or_default();
+                        if entry.merge(&params, &incoming).is_ok() {
+                            Some(summarize_blake3_shard(&params, entry))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(summary_map) = summary_opt {
+                        POW_SIGNAL_IB_SUMMARIES
+                            .write()
+                            .insert(epoch_id, summary_map);
+                    }
                 }
                 PowSignalScope::ForumsDirectory => {
-                    let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
-                    let entry = shards.entry(epoch_id).or_default();
-                    let _ = entry.merge(&params, &incoming);
+                    let summary_opt = {
+                        let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
+                        let entry = shards.entry(epoch_id).or_default();
+                        if entry.merge(&params, &incoming).is_ok() {
+                            Some(summarize_blake3_shard(&params, entry))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(summary_map) = summary_opt {
+                        POW_SIGNAL_FORUM_SUMMARIES
+                            .write()
+                            .insert(epoch_id, summary_map);
+                    }
                 }
             }
         }
@@ -362,64 +413,85 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     Ok(())
 }
 
-/// Reactively read the active engine's shards for `scope`.
+/// Reactively read the active engine's precomputed summaries for `scope` (O(1), zero rehashing).
 pub fn read_pow_signal_snapshot(
     scope: PowSignalScope,
     engine: PowSignalEngine,
 ) -> PowSignalReadSnapshot {
-    match (engine, scope) {
+    let summaries = match (engine, scope) {
         (PowSignalEngine::Blake3, PowSignalScope::ImageboardsDirectory) => {
-            PowSignalReadSnapshot::Blake3(POW_SIGNAL_IB_SHARDS.read().clone())
+            POW_SIGNAL_IB_SUMMARIES.read().clone()
         }
         (PowSignalEngine::Blake3, PowSignalScope::ForumsDirectory) => {
-            PowSignalReadSnapshot::Blake3(POW_SIGNAL_FORUM_SHARDS.read().clone())
+            POW_SIGNAL_FORUM_SUMMARIES.read().clone()
         }
         (PowSignalEngine::Argon2id, PowSignalScope::ImageboardsDirectory) => {
-            PowSignalReadSnapshot::Argon2id(POW_SIGNAL_ARGON2_IB_SUMMARIES.read().clone())
+            POW_SIGNAL_ARGON2_IB_SUMMARIES.read().clone()
         }
         (PowSignalEngine::Argon2id, PowSignalScope::ForumsDirectory) => {
-            PowSignalReadSnapshot::Argon2id(POW_SIGNAL_ARGON2_FORUM_SUMMARIES.read().clone())
+            POW_SIGNAL_ARGON2_FORUM_SUMMARIES.read().clone()
         }
-    }
+    };
+    PowSignalReadSnapshot { summaries }
 }
 
 /// Compute the adaptive network median deboost work across the 4 recent shards for `scope`.
-pub fn recent_median_deboost(scope: PowSignalScope, snapshot: &PowSignalReadSnapshot) -> u64 {
+pub fn recent_median_deboost(_scope: PowSignalScope, snapshot: &PowSignalReadSnapshot) -> u64 {
     let cur = current_pow_signal_epoch();
-    match snapshot {
-        PowSignalReadSnapshot::Blake3(shards) => median_recent_deboost_units(scope, shards, cur),
-        PowSignalReadSnapshot::Argon2id(summaries) => {
-            a2::median_recent_deboost_units(summaries, cur)
-        }
-    }
+    a2::median_recent_deboost_units(&snapshot.summaries, cur)
 }
 
-/// Evaluate a target Imageboard or Forum under the 72h anti-trick limbo rule.
+/// Fast-track threshold multiplier (4× threshold = at least 24 units ≈ 12 standard clicks)
+/// required to collapse an uncontested target immediately without waiting 3–6 days.
+pub const FAST_TRACK_THRESHOLD_MULTIPLIER: u64 = 4;
+
+/// Minimum distinct deboost ballots required for immediate fast-track collapse
+/// (prevents a single lucky high-bit ballot from collapsing a target alone).
+pub const FAST_TRACK_MIN_BALLOTS: usize = 6;
+
+/// Minimum deboost-to-defend ratio required for fast-track when any defense exists.
+pub const FAST_TRACK_UNCONTESTED_RATIO: u64 = 10;
+
+/// Apply the client-side fast-track deboost rule on top of standard 3-epoch evaluation:
+/// if a target is `Contested` with overwhelming, multi-ballot negative PoW and virtually
+/// no defense, promote it to `Deboosted` immediately without relying on self-declared age.
+pub fn apply_fast_track_deboost(mut eval: PowSignalEvaluation) -> PowSignalEvaluation {
+    if eval.status == PowSignalStatus::Contested {
+        let fast_track_work = eval
+            .threshold_units
+            .saturating_mul(FAST_TRACK_THRESHOLD_MULTIPLIER);
+        let uncontested = eval.defend_units == 0
+            || eval.deboost_units
+                >= eval
+                    .defend_units
+                    .saturating_mul(FAST_TRACK_UNCONTESTED_RATIO);
+        if eval.deboost_units >= fast_track_work
+            && eval.deboost_ballots >= FAST_TRACK_MIN_BALLOTS
+            && uncontested
+        {
+            eval.status = PowSignalStatus::Deboosted;
+        }
+    }
+    eval
+}
+
+/// Evaluate a target Imageboard or Forum under the 72h anti-trick limbo + fast-track rule.
 pub fn evaluate_signal(
-    scope: PowSignalScope,
+    _scope: PowSignalScope,
     snapshot: &PowSignalReadSnapshot,
     target_id: [u8; 32],
     activity_mass_units: u64,
     median_recent_deboost: u64,
 ) -> PowSignalEvaluation {
     let cur = current_pow_signal_epoch();
-    match snapshot {
-        PowSignalReadSnapshot::Blake3(shards) => evaluate_target_signal(
-            scope,
-            shards,
-            cur,
-            target_id,
-            activity_mass_units,
-            median_recent_deboost,
-        ),
-        PowSignalReadSnapshot::Argon2id(summaries) => from_a2_eval(a2::evaluate_target_signal(
-            summaries,
-            cur,
-            target_id,
-            activity_mass_units,
-            median_recent_deboost,
-        )),
-    }
+    let base = from_a2_eval(a2::evaluate_target_signal(
+        &snapshot.summaries,
+        cur,
+        target_id,
+        activity_mass_units,
+        median_recent_deboost,
+    ));
+    apply_fast_track_deboost(base)
 }
 
 async fn yield_to_browser() {
@@ -544,16 +616,28 @@ async fn submit_blake3_vote_inner(
 
     let merged = match scope {
         PowSignalScope::ImageboardsDirectory => {
-            let mut shards = POW_SIGNAL_IB_SHARDS.write();
-            let entry = shards.entry(epoch_id).or_default();
-            entry.merge(&params, &delta)?;
-            entry.clone()
+            let (summary_map, cloned) = {
+                let mut shards = POW_SIGNAL_IB_SHARDS.write();
+                let entry = shards.entry(epoch_id).or_default();
+                entry.merge(&params, &delta)?;
+                (summarize_blake3_shard(&params, entry), entry.clone())
+            };
+            POW_SIGNAL_IB_SUMMARIES
+                .write()
+                .insert(epoch_id, summary_map);
+            cloned
         }
         PowSignalScope::ForumsDirectory => {
-            let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
-            let entry = shards.entry(epoch_id).or_default();
-            entry.merge(&params, &delta)?;
-            entry.clone()
+            let (summary_map, cloned) = {
+                let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
+                let entry = shards.entry(epoch_id).or_default();
+                entry.merge(&params, &delta)?;
+                (summarize_blake3_shard(&params, entry), entry.clone())
+            };
+            POW_SIGNAL_FORUM_SUMMARIES
+                .write()
+                .insert(epoch_id, summary_map);
+            cloned
         }
     };
 
@@ -692,5 +776,60 @@ async fn publish_shard_state(
                 Ok(achieved_bits)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_eval(
+        status: PowSignalStatus,
+        deboost_units: u64,
+        defend_units: u64,
+        threshold_units: u64,
+        deboost_ballots: usize,
+    ) -> PowSignalEvaluation {
+        PowSignalEvaluation {
+            status,
+            deboost_units,
+            defend_units,
+            threshold_units,
+            deboost_ballots,
+            defend_ballots: usize::from(defend_units > 0),
+        }
+    }
+
+    #[test]
+    fn fast_track_collapses_overwhelming_uncontested_target() {
+        // 4x threshold (24 >= 6*4), 6+ ballots, 0 defend => immediate Deboosted
+        let ev = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 24, 0, 6, 6));
+        assert_eq!(ev.status, PowSignalStatus::Deboosted);
+
+        // Still fast-tracks if defend is negligible (< 1/10 of deboost)
+        let ev2 = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 40, 4, 6, 8));
+        assert_eq!(ev2.status, PowSignalStatus::Deboosted);
+    }
+
+    #[test]
+    fn fast_track_requires_multi_ballot_and_threshold_multiplier() {
+        // Single lucky high-bit ballot (128 units, 1 ballot) stays Contested
+        let lucky = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 128, 0, 6, 1));
+        assert_eq!(lucky.status, PowSignalStatus::Contested);
+
+        // Below 4x threshold (22 < 24) stays Contested even with 10 ballots
+        let low_work = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 22, 0, 6, 10));
+        assert_eq!(low_work.status, PowSignalStatus::Contested);
+    }
+
+    #[test]
+    fn real_defense_cancels_fast_track_immediately() {
+        // 4 units of defense against 24 units of deboost (24 < 4*10) cancels fast-track
+        let defended = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 24, 4, 6, 8));
+        assert_eq!(defended.status, PowSignalStatus::Contested);
+
+        // Normal status is never promoted
+        let normal = apply_fast_track_deboost(mk_eval(PowSignalStatus::Normal, 30, 16, 6, 10));
+        assert_eq!(normal.status, PowSignalStatus::Normal);
     }
 }
