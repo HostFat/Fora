@@ -28,11 +28,11 @@ use crate::components::app::imageboard_contract::{
     is_ib_report_active, is_media_hash_locally_blocked, is_post_locally_hidden, now_ms,
     presidio_advance_and_cleanup, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
     resolve_current_board_instance, resolve_presidio_role, resume_owner_imageboard, set_ib_alias,
-    set_ib_media_open_mode, set_ib_show_abandoned, set_ib_view_mode, short_id_b58,
+    set_ib_media_open_mode, set_ib_show_abandoned, set_ib_view_mode, short_id_b58, stable_post_no,
     submit_ib_report, sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden,
     toggle_pin_ib_thread, unhide_reported_post_locally, update_ib_board_settings,
     IbMediaOpenMode, IbMediaUploadInput, IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS,
-    IB_THREADS,
+    IB_THREADS, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -1467,12 +1467,77 @@ fn IbMediaCard(
     }
 }
 
+/// Context for resolving `>>N` citations inside an imageboard post body
+/// (annotating `(OP)`, marking mod-removed targets as `(Removed)`, and preserving
+/// legacy small sequential `>>1`, `>>2` quotes on pre-v933 threads).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct IbQuoteContext {
+    op_post_no: Option<u64>,
+    present_post_nos: Option<BTreeSet<u64>>,
+    removed_post_nos: BTreeSet<u64>,
+    legacy_index_to_no: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IbQuoteTarget {
+    Live { post_no: u64, is_op: bool },
+    Removed,
+    Unresolved(u64),
+}
+
+impl IbQuoteContext {
+    fn resolve_quote(&self, raw: u64) -> IbQuoteTarget {
+        if raw >= 1 && raw < STABLE_POST_NO_MIN {
+            if let Some(mapped) = self.legacy_index_to_no.get((raw - 1) as usize).copied() {
+                return IbQuoteTarget::Live {
+                    post_no: mapped,
+                    is_op: self.op_post_no == Some(mapped),
+                };
+            }
+            if raw == 1 {
+                if let Some(op_no) = self.op_post_no {
+                    return IbQuoteTarget::Live {
+                        post_no: op_no,
+                        is_op: true,
+                    };
+                }
+            }
+            return if self.present_post_nos.is_some() {
+                IbQuoteTarget::Removed
+            } else {
+                IbQuoteTarget::Unresolved(raw)
+            };
+        }
+        if self.removed_post_nos.contains(&raw) {
+            return IbQuoteTarget::Removed;
+        }
+        if let Some(ref present) = self.present_post_nos {
+            if present.contains(&raw) {
+                IbQuoteTarget::Live {
+                    post_no: raw,
+                    is_op: self.op_post_no == Some(raw),
+                }
+            } else {
+                IbQuoteTarget::Removed
+            }
+        } else if self.op_post_no == Some(raw) {
+            IbQuoteTarget::Live {
+                post_no: raw,
+                is_op: true,
+            }
+        } else {
+            IbQuoteTarget::Unresolved(raw)
+        }
+    }
+}
+
 /// Render an imageboard post body with `>greentext` lines and clickable `>>N` citations.
 #[component]
 fn IbPostBody(
     text: String,
     on_hover_quote: Option<EventHandler<Option<u64>>>,
     on_click_quote: Option<EventHandler<u64>>,
+    #[props(default)] quote_ctx: Option<IbQuoteContext>,
 ) -> Element {
     let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
     rsx! {
@@ -1488,38 +1553,96 @@ fn IbPostBody(
                             for (tidx, tok) in tokens.into_iter().enumerate() {
                                 {
                                     let sep = if tidx == 0 { "" } else { " " };
-                                    let quote_num = tok
-                                        .strip_prefix(">>")
-                                        .and_then(|rest| {
-                                            let digits: String =
-                                                rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                                            digits.parse::<u64>().ok()
-                                        });
-                                    if let Some(qnum) = quote_num {
-                                        let on_h = on_hover_quote;
-                                        let on_c = on_click_quote;
-                                        rsx! {
-                                            span { key: "q-{tidx}",
-                                                "{sep}"
-                                                button {
-                                                    r#type: "button",
-                                                    class: "font-mono text-accent underline underline-offset-2 hover:opacity-80",
-                                                    onmouseenter: move |_| {
-                                                        if let Some(h) = on_h {
-                                                            h.call(Some(qnum));
+                                    let parsed_quote = tok.strip_prefix(">>").and_then(|rest| {
+                                        let digits: String =
+                                            rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                                        let num = digits.parse::<u64>().ok()?;
+                                        let suffix = rest[digits.len()..].to_string();
+                                        Some((num, digits, suffix))
+                                    });
+                                    if let Some((qnum, digits, suffix)) = parsed_quote {
+                                        let target = quote_ctx
+                                            .as_ref()
+                                            .map(|ctx| ctx.resolve_quote(qnum))
+                                            .unwrap_or(IbQuoteTarget::Unresolved(qnum));
+                                        match target {
+                                            IbQuoteTarget::Removed => {
+                                                let removed_lbl = t("Removed");
+                                                rsx! {
+                                                    span { key: "q-{tidx}",
+                                                        "{sep}"
+                                                        span {
+                                                            class: "font-mono text-text-muted/70 line-through",
+                                                            title: t("Removed post"),
+                                                            ">>{digits} ({removed_lbl})"
                                                         }
-                                                    },
-                                                    onmouseleave: move |_| {
-                                                        if let Some(h) = on_h {
-                                                            h.call(None);
+                                                        "{suffix}"
+                                                    }
+                                                }
+                                            }
+                                            IbQuoteTarget::Live { post_no, is_op } => {
+                                                let on_h = on_hover_quote;
+                                                let on_c = on_click_quote;
+                                                let label = if is_op {
+                                                    format!(">>{digits} (OP)")
+                                                } else {
+                                                    format!(">>{digits}")
+                                                };
+                                                rsx! {
+                                                    span { key: "q-{tidx}",
+                                                        "{sep}"
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "font-mono text-accent underline underline-offset-2 hover:opacity-80",
+                                                            onmouseenter: move |_| {
+                                                                if let Some(h) = on_h {
+                                                                    h.call(Some(post_no));
+                                                                }
+                                                            },
+                                                            onmouseleave: move |_| {
+                                                                if let Some(h) = on_h {
+                                                                    h.call(None);
+                                                                }
+                                                            },
+                                                            onclick: move |_| {
+                                                                if let Some(c) = on_c {
+                                                                    c.call(post_no);
+                                                                }
+                                                            },
+                                                            "{label}"
                                                         }
-                                                    },
-                                                    onclick: move |_| {
-                                                        if let Some(c) = on_c {
-                                                            c.call(qnum);
+                                                        "{suffix}"
+                                                    }
+                                                }
+                                            }
+                                            IbQuoteTarget::Unresolved(raw_no) => {
+                                                let on_h = on_hover_quote;
+                                                let on_c = on_click_quote;
+                                                rsx! {
+                                                    span { key: "q-{tidx}",
+                                                        "{sep}"
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "font-mono text-accent underline underline-offset-2 hover:opacity-80",
+                                                            onmouseenter: move |_| {
+                                                                if let Some(h) = on_h {
+                                                                    h.call(Some(raw_no));
+                                                                }
+                                                            },
+                                                            onmouseleave: move |_| {
+                                                                if let Some(h) = on_h {
+                                                                    h.call(None);
+                                                                }
+                                                            },
+                                                            onclick: move |_| {
+                                                                if let Some(c) = on_c {
+                                                                    c.call(raw_no);
+                                                                }
+                                                            },
+                                                            ">>{digits}"
                                                         }
-                                                    },
-                                                    "{tok}"
+                                                        "{suffix}"
+                                                    }
                                                 }
                                             }
                                         }
@@ -5029,6 +5152,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 .unwrap_or((None, None));
                                                             let author_label = tc_nick.unwrap_or("Anonymous");
                                                             let op_tag_style = per_thread_id_pill_style(&op_tag);
+                                                            let op_no = stable_post_no(&thr.op.post_id);
                                                             rsx! {
                                                                 span { class: "font-semibold text-text", "{author_label}" }
                                                                 if show_per_thread_ids {
@@ -5042,6 +5166,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 if let Some(code) = tc_code {
                                                                     span { class: "font-mono text-[11px] text-emerald-500", "{code}" }
                                                                 }
+                                                                span { class: "font-mono text-[11px] text-text-muted whitespace-nowrap", "No. {op_no}" }
                                                             }
                                                         }
                                                         span { class: "text-text-muted text-[11px] whitespace-nowrap", "{format_age_short(thr.op.created_at_ms, now)}" }
@@ -5172,7 +5297,17 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
                                                         }
                                                     }
-                                                    IbPostBody { text: thr.op.body.clone(), on_hover_quote: None, on_click_quote: None }
+                                                    IbPostBody {
+                                                        text: thr.op.body.clone(),
+                                                        on_hover_quote: None,
+                                                        on_click_quote: None,
+                                                        quote_ctx: Some(IbQuoteContext {
+                                                            op_post_no: Some(stable_post_no(&thr.op.post_id)),
+                                                            present_post_nos: None,
+                                                            removed_post_nos: board.presidio.removed_posts.iter().map(stable_post_no).collect(),
+                                                            legacy_index_to_no: Vec::new(),
+                                                        }),
+                                                    }
                                                 }
 
                                                 if omitted > 0 {
@@ -5281,6 +5416,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                         }
                                                                                     }
                                                                                     span { class: "whitespace-nowrap", "{format_age_short(rep.created_at_ms, now)}" }
+                                                                                    span { class: "font-mono text-text-muted whitespace-nowrap", "No. {stable_post_no(&rep.post_id)}" }
                                                                                 }
                                                                                 button {
                                                                                     r#type: "button",
@@ -5311,7 +5447,17 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                         link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
                                                                                     }
                                                                                 }
-                                                                                IbPostBody { text: rep.body.clone(), on_hover_quote: None, on_click_quote: None }
+                                                                                IbPostBody {
+                                                                                    text: rep.body.clone(),
+                                                                                    on_hover_quote: None,
+                                                                                    on_click_quote: None,
+                                                                                    quote_ctx: Some(IbQuoteContext {
+                                                                                        op_post_no: Some(stable_post_no(&thr.op.post_id)),
+                                                                                        present_post_nos: None,
+                                                                                        removed_post_nos: board.presidio.removed_posts.iter().map(stable_post_no).collect(),
+                                                                                        legacy_index_to_no: Vec::new(),
+                                                                                    }),
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
@@ -5726,9 +5872,30 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         });
     let thread_state = t_inst_opt.and_then(|ti| IB_THREADS.read().get(&ti).cloned());
 
-    // Assemble ordered posts (#1 = OP, #2.. = union of standalone Thread replies + Board preview replies,
-    // respecting Board presidio & Thread moderation removals so split-brain replies never vanish!)
+    // Assemble ordered posts (OP + chronological replies, each keyed by its immutable
+    // 7-digit `stable_post_no`, union-merged from Thread + Board preview replies).
     let (ordered_posts, _) = assemble_thread_posts(&board, thread_state.as_ref(), tid);
+
+    let op_post_no = ordered_posts.first().filter(|(_, p)| p.is_op).map(|(no, _)| *no);
+    let mut removed_post_nos: BTreeSet<u64> = board
+        .presidio
+        .removed_posts
+        .iter()
+        .map(stable_post_no)
+        .collect();
+    if let Some(ref ts) = thread_state {
+        if let Some(ref m) = ts.moderation {
+            for pid in &m.removed_posts {
+                removed_post_nos.insert(stable_post_no(pid));
+            }
+        }
+    }
+    let quote_ctx = IbQuoteContext {
+        op_post_no,
+        present_post_nos: Some(ordered_posts.iter().map(|(no, _)| *no).collect()),
+        removed_post_nos,
+        legacy_index_to_no: ordered_posts.iter().map(|(no, _)| *no).collect(),
+    };
 
     // Build backlinks map: target_post_no -> Vec<citing_post_no>
     let mut backlinks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
@@ -5736,7 +5903,12 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     for (no, p) in &ordered_posts {
         by_no.insert(*no, p.clone());
         for target in extract_quote_numbers(&p.body) {
-            backlinks.entry(target).or_default().push(*no);
+            if let IbQuoteTarget::Live { post_no: target_no, .. } = quote_ctx.resolve_quote(target) {
+                let entry = backlinks.entry(target_no).or_default();
+                if !entry.contains(no) {
+                    entry.push(*no);
+                }
+            }
         }
     }
 
@@ -5906,7 +6078,11 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                         if let Some(preview_post) = by_no.get(&qno) {
                             div { class: "sticky top-2 z-30 rounded-xl border border-accent bg-panel/95 backdrop-blur p-3 shadow-xl text-xs space-y-1",
                                 div { class: "font-mono text-accent font-semibold",
-                                    "Preview >>{qno} · Anonymous"
+                                    {if op_post_no == Some(qno) {
+                                        format!("Preview >>{qno} (OP) · Anonymous")
+                                    } else {
+                                        format!("Preview >>{qno} · Anonymous")
+                                    }}
                                 }
                                 p { class: "text-text line-clamp-3 whitespace-pre-wrap break-words",
                                     "{preview_post.body}"
@@ -5951,7 +6127,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                         board_inst,
                                         post_id: pid,
                                         media_sha256: post_sha_hid,
-                                        prefix: Some(format!("#{post_no}")),
+                                        prefix: Some(format!("No. {post_no}")),
                                         indented: !post.is_op,
                                     }
                                 }
@@ -5968,7 +6144,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                     div {
                                         key: "post-hid-{post_no}-{bs58::encode(pid).into_string()}",
                                         class: "rounded-xl border border-border/60 bg-panel/50 px-3 py-2 flex items-center justify-between gap-2 text-xs text-text-muted",
-                                        span { "#{post_no} · " {tf("Hidden by Mod Filters ({names})", &[("names", &names)])} }
+                                        span { "No. {post_no} · " {tf("Hidden by Mod Filters ({names})", &[("names", &names)])} }
                                         button {
                                             r#type: "button",
                                             class: "px-2 py-1 rounded bg-surface hover:bg-surface-hover border border-border text-text text-[11px] flex-shrink-0",
@@ -6054,7 +6230,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                             cur.push_str(&format!(">>{post_no}\n"));
                                                         });
                                                     },
-                                                    "#{post_no}"
+                                                    "No. {post_no}"
                                                 }
                                             }
                                             div { class: "flex items-center gap-2 flex-wrap",
@@ -6242,6 +6418,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                         cur.push_str(&format!(">>{q}\n"));
                                                     });
                                                 })),
+                                                quote_ctx: Some(quote_ctx.clone()),
                                             }
                                         }
                                     }
@@ -6430,5 +6607,34 @@ mod tests {
         let light_bg = per_thread_id_pill_style("f0f0c0");
         assert!(light_bg.contains("rgb(240, 240, 192)"));
         assert!(light_bg.contains("#111827"));
+    }
+
+    #[test]
+    fn quote_context_resolves_stable_ids_removed_targets_and_legacy_quotes() {
+        let op_no = 4_829_173;
+        let rep_removed = 5_100_001;
+        let rep_live = 7_654_321;
+        let ctx = IbQuoteContext {
+            op_post_no: Some(op_no),
+            present_post_nos: Some([op_no, rep_live].into_iter().collect()),
+            removed_post_nos: [rep_removed].into_iter().collect(),
+            legacy_index_to_no: vec![op_no, rep_live],
+        };
+
+        assert_eq!(
+            ctx.resolve_quote(op_no),
+            IbQuoteTarget::Live { post_no: op_no, is_op: true }
+        );
+        assert_eq!(
+            ctx.resolve_quote(rep_live),
+            IbQuoteTarget::Live { post_no: rep_live, is_op: false }
+        );
+        assert_eq!(ctx.resolve_quote(rep_removed), IbQuoteTarget::Removed);
+        assert_eq!(ctx.resolve_quote(9_999_999), IbQuoteTarget::Removed);
+        // Legacy `>>1` still resolves to OP
+        assert_eq!(
+            ctx.resolve_quote(1),
+            IbQuoteTarget::Live { post_no: op_no, is_op: true }
+        );
     }
 }

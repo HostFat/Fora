@@ -1270,9 +1270,29 @@ pub(crate) fn merge_live_thread_state(cur: &mut IbThreadStateV1, incoming: IbThr
     }
 }
 
-/// Assemble deterministic ordered posts (`#1` OP, `#2..` replies) for a thread by
-/// union-merging the standalone `Thread` contract with `Board.threads[tid].last_replies`
-/// (deduplicated by `post_id` and respecting both Board presidio and Thread moderation removals).
+/// Minimum value for deterministic 7-digit 4chan-style post numbers (`1_000_000..=9_999_999`).
+/// Staying `>= 1_000_000` avoids colliding with legacy small sequential quotes (`>>1`, `>>2`, …).
+pub const STABLE_POST_NO_MIN: u64 = 1_000_000;
+const STABLE_POST_NO_SPAN: u64 = 9_000_000;
+
+/// Derive a permanent, 7-digit 4chan-style post number (`1_000_000..=9_999_999`)
+/// directly from `post_id: [u8; 32]`.
+///
+/// Because `post_id` is cryptographically fixed at authoring time, a post's number
+/// never shifts when earlier posts are removed by moderation or when replies arrive
+/// out-of-order across Freenet nodes.
+pub fn stable_post_no(post_id: &[u8; 32]) -> u64 {
+    let raw = u64::from_be_bytes([
+        post_id[0], post_id[1], post_id[2], post_id[3],
+        post_id[4], post_id[5], post_id[6], post_id[7],
+    ]);
+    STABLE_POST_NO_MIN + (raw % STABLE_POST_NO_SPAN)
+}
+
+/// Assemble deterministic ordered posts (OP + chronological replies, each keyed by its
+/// immutable 7-digit `stable_post_no`) for a thread by union-merging the standalone
+/// `Thread` contract with `Board.threads[tid].last_replies` (deduplicated by `post_id`
+/// and respecting both Board presidio and Thread moderation removals).
 /// Also returns any valid non-removed preview replies present on `Board` that are missing
 /// from `Thread`, enabling silent background self-healing of split-brain threads.
 pub fn assemble_thread_posts(
@@ -1288,7 +1308,7 @@ pub fn assemble_thread_posts(
         .and_then(|ts| ts.op.clone())
         .or_else(|| board.threads.get(&tid).map(|s| s.op.clone()));
     if let Some(op) = op_opt {
-        ordered_posts.push((1, op));
+        ordered_posts.push((stable_post_no(&op.post_id), op));
     }
 
     let thread_removed = thread_state
@@ -1330,8 +1350,8 @@ pub fn assemble_thread_posts(
 
     let mut reps: Vec<IbPostV1> = by_id.into_values().collect();
     reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
-    for (idx, r) in reps.into_iter().enumerate() {
-        ordered_posts.push(((idx + 2) as u64, r));
+    for r in reps {
+        ordered_posts.push((stable_post_no(&r.post_id), r));
     }
 
     (ordered_posts, missing_from_thread)
@@ -3582,9 +3602,13 @@ mod tests {
 
         let (ordered, missing) = assemble_thread_posts(&board, Some(&empty_thread), tid);
         assert_eq!(ordered.len(), 2, "OP + preview reply must both be visible");
-        assert_eq!(ordered[0].0, 1);
+        let expected_op_no = stable_post_no(&op.post_id);
+        let expected_rep_no = stable_post_no(&rep_from_other_node.post_id);
+        assert!((STABLE_POST_NO_MIN..STABLE_POST_NO_MIN + STABLE_POST_NO_SPAN).contains(&expected_op_no));
+        assert!((STABLE_POST_NO_MIN..STABLE_POST_NO_MIN + STABLE_POST_NO_SPAN).contains(&expected_rep_no));
+        assert_eq!(ordered[0].0, expected_op_no);
         assert_eq!(ordered[0].1.post_id, op.post_id);
-        assert_eq!(ordered[1].0, 2);
+        assert_eq!(ordered[1].0, expected_rep_no);
         assert_eq!(ordered[1].1.post_id, rep_from_other_node.post_id);
         assert_eq!(missing.len(), 1, "missing reply must be flagged for self-heal");
         assert_eq!(missing[0].post_id, rep_from_other_node.post_id);
@@ -3597,11 +3621,38 @@ mod tests {
         merge_live_thread_state(&mut local_thread, empty_thread);
         assert!(local_thread.replies.contains_key(&rep_from_other_node.post_id));
 
-        // Moderation removal on Board still hides the reply cleanly
+        // Add a second reply quoting the first; removing the first reply must NEVER renumber the second!
+        let rep_second = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            format!(">>{expected_rep_no}\nReply two"),
+            None,
+            0,
+            false,
+            3_500,
+            0,
+            &eph_b,
+        )
+        .unwrap();
+        let expected_rep2_no = stable_post_no(&rep_second.post_id);
+        local_thread.replies.insert(rep_second.post_id, rep_second.clone());
+        let (ordered_three, _) = assemble_thread_posts(&board, Some(&local_thread), tid);
+        assert_eq!(ordered_three.len(), 3);
+        assert_eq!(ordered_three[2].0, expected_rep2_no);
+
+        // Moderation removal on Board hides reply #1 while keeping reply #2's number identical!
         board.presidio.removed_posts.insert(rep_from_other_node.post_id);
         let (ordered_after_mod, missing_after_mod) =
             assemble_thread_posts(&board, Some(&local_thread), tid);
-        assert_eq!(ordered_after_mod.len(), 1);
+        assert_eq!(ordered_after_mod.len(), 2);
+        assert_eq!(ordered_after_mod[0].0, expected_op_no);
+        assert_eq!(
+            ordered_after_mod[1].0, expected_rep2_no,
+            "surviving reply number must never shift after removing an earlier post"
+        );
         assert!(missing_after_mod.is_empty());
 
         // Report active filter: excludes removed_posts, removed_threads, and locally dismissed
