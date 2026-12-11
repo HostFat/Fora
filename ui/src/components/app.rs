@@ -114,6 +114,8 @@ pub enum Route {
     ImageboardBoard { board_id: String },
     #[route("/ib/:board_id/thread/:thread_id")]
     ImageboardThread { board_id: String, thread_id: String },
+    #[route("/media")]
+    Media,
     #[route("/feed")]
     Feed,
     #[route("/invite/:invite_code")]
@@ -3151,6 +3153,7 @@ pub fn App() -> Element {
                 toasts::ToastContainer {}
                 crate::components::lightbox::Lightbox {}
                 crate::components::imageboard_view::IbLightbox {}
+                crate::components::media_view::StandaloneShareModal {}
                 crate::components::imageboard_view::PowSignalInfoModal {}
                 EditBoardModal {}
                 MemberInfoModal {}
@@ -3690,6 +3693,13 @@ fn ImageboardBoard(board_id: String) -> Element {
 fn ImageboardThread(board_id: String, thread_id: String) -> Element {
     rsx! {
         crate::components::imageboard_view::ImageboardThreadView { board_id, thread_id }
+    }
+}
+
+#[component]
+fn Media() -> Element {
+    rsx! {
+        crate::components::media_view::MediaView {}
     }
 }
 

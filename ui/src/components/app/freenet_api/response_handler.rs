@@ -845,6 +845,14 @@ impl ResponseHandler {
                                                 crate::components::app::imageboard_contract::apply_persisted_ib_prefs(value);
                                             });
                                         } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::MEDIA_SHARES_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::util::media_share::apply_persisted_media_shares(value);
+                                            });
+                                        } else if key.as_bytes()
                                             == crate::components::app::chat_delegate::BOOKMARKS_FOLLOWS_STORAGE_KEY
                                         {
                                             wasm_bindgen_futures::spawn_local(async move {

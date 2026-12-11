@@ -1,0 +1,1819 @@
+//! Personal Media section (`#/media`) and global Standalone Share confirmation modal.
+//!
+//! Strictly private to this user (no global public feed contract):
+//! - Direct standalone upload ("share a file on Freenet" without joining any forum or imageboard),
+//!   stripping EXIF/XMP metadata from static images while preserving animated GIFs and short videos.
+//! - Unified local gallery aggregating: `All` · `My Shares` · `Imageboards` · `Forums`
+//!   (all media from boards and forums currently synced on this device).
+//! - NSFW / Spicy hidden by default (session-only toggle).
+//! - Non-favorite Contested / Deboosted imageboards excluded from the unified gallery by default.
+
+use crate::components::app::file_contract::{
+    detect_video_mime_from_bytes, extract_file_tokens_with_flags, generate_image_thumbnail_webp,
+    generate_video_thumbnail_webp, is_video_declared, trigger_binary_download, FileDownloadStatus,
+    FILE_DOWNLOADS,
+};
+use crate::components::app::imageboard_contract::{
+    is_media_hash_locally_blocked, IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_PREFS,
+    IB_THREADS,
+};
+use crate::components::app::pow_signal_contract::{
+    evaluate_signal, median_deboost_for_target, read_pow_signal_snapshot,
+};
+use crate::components::app::topic_contract::{
+    effective_post_content, effective_post_images, effective_topic_content, effective_topic_images,
+    read_post_content, TopicPartState, TOPIC_CACHE,
+};
+use crate::components::app::{navigate_hash, sync_current_hash, BOARDS};
+use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
+use crate::util::images::{ImageStatus, IMAGES};
+use crate::util::media_share::{
+    close_standalone_share_modal, find_existing_share_by_sha256, format_badge_for_media,
+    format_human_bytes, is_video_mime_or_name, open_standalone_share_modal,
+    publish_standalone_media, remove_media_share_from_history, resolve_payload_bytes,
+    short_contract_id, standalone_asset_local_url, standalone_page_local_url,
+    standalone_page_share_url, LocalMediaShareRecord, PendingStandaloneShare,
+    StandalonePayloadSource, StandalonePublishRequest, MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES,
+    MAX_DIRECT_IMAGE_BYTES, MAX_RESHARE_MEDIA_BYTES, MEDIA_SHARES, PENDING_STANDALONE_SHARE,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{
+    LdCheck, LdCopy, LdDownload, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdGlobe, LdImage, LdLink,
+    LdLock, LdPlay, LdSearch, LdShieldAlert, LdTrash2, LdUpload, LdX,
+};
+use fora_core::board_state::privacy::PrivacyMode;
+use fora_imageboard_core::ContentRatingV2;
+use fora_pow_signal_core::{PowSignalScope, PowSignalStatus};
+use fora_topic_core::TopicPostContentV1;
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaTab {
+    All,
+    MyShares,
+    Imageboards,
+    Forums,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct StagedDirectUpload {
+    filename: String,
+    mime: String,
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    is_video: bool,
+    exif_stripped: bool,
+    thumb_webp_b64: Option<String>,
+    preview_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct UnifiedMediaItem {
+    key: String,
+    tab_kind: MediaTab,
+    sha256_hex: String,
+    filename: String,
+    mime: String,
+    total_bytes: u64,
+    width: u32,
+    height: u32,
+    title: String,
+    nsfw: bool,
+    created_at_ms: i64,
+    thumb_src: Option<String>,
+    /// Standalone contract ID if this item is already published (either a `MyShares` record
+    /// or a matched existing share for this Imageboard/Forum item).
+    standalone_contract_id: Option<String>,
+    /// In-app route to the source board/thread/topic, if applicable.
+    source_route: Option<String>,
+    source_label: Option<String>,
+    /// True for Unlisted imageboards or Private E2E forums.
+    is_private_or_unlisted: bool,
+    privacy_badge_label: Option<String>,
+    /// Present for Imageboard/Forum items that can be downloaded or shared standalone.
+    payload_source: Option<StandalonePayloadSource>,
+    thumb_webp_b64: Option<String>,
+}
+
+fn hex_32(bytes: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn truncate_text(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn is_forum_file_visual_media(filename: &str, mime: &str) -> bool {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.starts_with("image/") && base != "image/svg+xml" {
+        return true;
+    }
+    if base.starts_with("video/") || is_video_declared(filename, mime) {
+        return true;
+    }
+    let lower = filename.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".avif")
+}
+
+async fn prepare_direct_upload_bytes(
+    filename: String,
+    raw_mime: String,
+    raw_bytes: Vec<u8>,
+) -> Result<StagedDirectUpload, String> {
+    let lower = filename.to_ascii_lowercase();
+    if raw_mime.eq_ignore_ascii_case("image/svg+xml") || lower.ends_with(".svg") {
+        return Err(t(
+            "SVG files are excluded for security. Export as PNG or WebP first.",
+        ));
+    }
+    if raw_bytes.is_empty() {
+        return Err(t("Cannot upload an empty media file."));
+    }
+
+    if is_video_declared(&filename, &raw_mime) {
+        if raw_bytes.len() as u64 > MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES {
+            return Err(t("Videos and GIFs must be 15 MiB or smaller."));
+        }
+        let verified = detect_video_mime_from_bytes(&filename, &raw_bytes).ok_or_else(|| {
+            t("Unrecognized or corrupted video file. Supported inline videos: WebM, MP4, M4V, OGV, MOV.")
+        })?;
+        let (thumb_webp, vw, vh) = match generate_video_thumbnail_webp(&raw_bytes, verified).await {
+            Some((tbytes, w, h)) => (Some(tbytes), w, h),
+            None => (None, 0, 0),
+        };
+        let thumb_webp_b64 = thumb_webp.as_ref().map(|b| BASE64.encode(b));
+        let preview_data_url = thumb_webp_b64
+            .as_ref()
+            .map(|b64| format!("data:image/webp;base64,{b64}"));
+        return Ok(StagedDirectUpload {
+            filename,
+            mime: verified.to_string(),
+            width: vw,
+            height: vh,
+            bytes: raw_bytes,
+            is_video: true,
+            exif_stripped: false,
+            thumb_webp_b64,
+            preview_data_url,
+        });
+    }
+
+    // Images: verify safe raster MIME (PNG, JPEG, WebP, GIF, AVIF)
+    let base_mime = raw_mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let safe_img_mime = match base_mime.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/avif" => Some("image/avif"),
+        _ => {
+            if raw_bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                Some("image/png")
+            } else if raw_bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                Some("image/jpeg")
+            } else if raw_bytes.starts_with(b"GIF8") {
+                Some("image/gif")
+            } else if raw_bytes.len() >= 12
+                && &raw_bytes[0..4] == b"RIFF"
+                && &raw_bytes[8..12] == b"WEBP"
+            {
+                Some("image/webp")
+            } else if raw_bytes.len() >= 12
+                && &raw_bytes[4..8] == b"ftyp"
+                && &raw_bytes[8..12] == b"avif"
+            {
+                Some("image/avif")
+            } else {
+                None
+            }
+        }
+    }
+    .ok_or_else(|| {
+        t("Unsupported media type. Use PNG, JPEG, WebP, GIF, AVIF, WebM, MP4, M4V, OGV, or MOV.")
+    })?;
+
+    let is_gif = safe_img_mime == "image/gif" || raw_bytes.starts_with(b"GIF8");
+    let max_limit = if is_gif {
+        MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES
+    } else {
+        MAX_DIRECT_IMAGE_BYTES
+    };
+    if raw_bytes.len() as u64 > max_limit {
+        return Err(if is_gif {
+            t("Videos and GIFs must be 15 MiB or smaller.")
+        } else {
+            t("Static images must be 5 MiB or smaller.")
+        });
+    }
+
+    // Strip EXIF/XMP/comment metadata on static images (keep animated GIFs intact).
+    let (final_bytes, exif_stripped) = if is_gif {
+        (raw_bytes, false)
+    } else {
+        match crate::util::image_meta::strip_metadata(&raw_bytes) {
+            Some(stripped) => {
+                let changed = stripped.len() != raw_bytes.len() || stripped != raw_bytes;
+                (stripped, changed)
+            }
+            None => (raw_bytes, false),
+        }
+    };
+
+    let (thumb_webp, iw, ih) = match generate_image_thumbnail_webp(&final_bytes, safe_img_mime).await
+    {
+        Some((tbytes, w, h)) => (Some(tbytes), w, h),
+        None => (None, 0, 0),
+    };
+    let thumb_webp_b64 = thumb_webp.as_ref().map(|b| BASE64.encode(b));
+    let preview_data_url = thumb_webp_b64
+        .as_ref()
+        .map(|b64| format!("data:image/webp;base64,{b64}"));
+
+    Ok(StagedDirectUpload {
+        filename,
+        mime: safe_img_mime.to_string(),
+        width: iw,
+        height: ih,
+        bytes: final_bytes,
+        is_video: false,
+        exif_stripped,
+        thumb_webp_b64,
+        preview_data_url,
+    })
+}
+
+/// Collect unified personal media gallery items from:
+/// 1. `MEDIA_SHARES` (personal standalone shares)
+/// 2. Synced `IB_BOARDS` + `IB_THREADS` (excluding Contested/Deboosted non-favorite boards)
+/// 3. Synced `BOARDS` + `TOPIC_CACHE` (both `fora-file` visual attachments and `fora-blob` images)
+fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
+    let mut items: Vec<UnifiedMediaItem> = Vec::new();
+    let shares_store = MEDIA_SHARES.read().clone();
+
+    // 1. My Shares
+    for rec in &shares_store.shares {
+        if rec.nsfw && !show_nsfw {
+            continue;
+        }
+        let thumb_src = rec
+            .thumb_webp_b64
+            .as_ref()
+            .map(|b64| format!("data:image/webp;base64,{b64}"))
+            .or_else(|| {
+                if !is_video_mime_or_name(&rec.mime, &rec.filename) {
+                    Some(standalone_asset_local_url(
+                        &rec.contract_id,
+                        &rec.mime,
+                        &rec.filename,
+                    ))
+                } else {
+                    None
+                }
+            });
+        items.push(UnifiedMediaItem {
+            key: format!("share:{}", rec.contract_id),
+            tab_kind: MediaTab::MyShares,
+            sha256_hex: rec.sha256_hex.clone(),
+            filename: rec.filename.clone(),
+            mime: rec.mime.clone(),
+            total_bytes: rec.total_bytes,
+            width: rec.width,
+            height: rec.height,
+            title: rec.title.clone(),
+            nsfw: rec.nsfw,
+            created_at_ms: rec.created_at_ms,
+            thumb_src,
+            standalone_contract_id: Some(rec.contract_id.clone()),
+            source_route: rec.source_route.clone(),
+            source_label: rec.source_label.clone(),
+            is_private_or_unlisted: false,
+            privacy_badge_label: None,
+            payload_source: None,
+            thumb_webp_b64: rec.thumb_webp_b64.clone(),
+        });
+    }
+
+    // 2. Synced Imageboards (`IB_BOARDS` + `IB_THREADS`)
+    {
+        let ib_boards = IB_BOARDS.read();
+        let ib_threads = IB_THREADS.read();
+        let ib_prefs = IB_PREFS.read();
+        let ib_dir = IB_DIRECTORY.read();
+        let dir_synced = cfg!(feature = "no-sync")
+            || *IB_DIRECTORY_SYNCED.read()
+            || !ib_dir.entries.is_empty();
+        let pow_snapshot =
+            read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, ib_prefs.pow_signal_engine);
+        let dir_targets: Vec<[u8; 32]> = ib_dir.entries.keys().copied().collect();
+        let mut seen_ib_media: HashSet<([u8; 32], [u8; 32])> = HashSet::new();
+
+        for (board_inst, board) in ib_boards.iter() {
+            let bid_b58 = bs58::encode(board_inst).into_string();
+            let rec_opt = ib_prefs.known_boards.get(&bid_b58);
+            let is_listed_in_dir = ib_dir.entries.contains_key(board_inst)
+                || rec_opt.is_some_and(|rec| {
+                    ib_dir.entries.values().any(|e| {
+                        e.owner_founding == rec.owner_founding
+                            && e.salt == rec.salt
+                            && e.fork_of == rec.fork_of
+                    })
+                });
+            let is_fav = ib_prefs.favorites.contains(&bid_b58);
+
+            // Exclude non-favorite Contested / Deboosted listed boards from the unified gallery.
+            if is_listed_in_dir && !is_fav {
+                let median_deboost =
+                    median_deboost_for_target(&pow_snapshot, &dir_targets, *board_inst);
+                let pow_status = evaluate_signal(
+                    PowSignalScope::ImageboardsDirectory,
+                    &pow_snapshot,
+                    *board_inst,
+                    0,
+                    median_deboost,
+                )
+                .status;
+                if matches!(
+                    pow_status,
+                    PowSignalStatus::Contested | PowSignalStatus::Deboosted
+                ) {
+                    continue;
+                }
+            }
+            if !dir_synced && !is_fav && !is_listed_in_dir {
+                // Safe default on cold start before directory loads.
+            }
+
+            let board_is_nsfw_or_spicy = matches!(
+                board.config.effective_content_rating(),
+                ContentRatingV2::Nsfw | ContentRatingV2::Spicy
+            );
+            if board_is_nsfw_or_spicy && !show_nsfw {
+                continue;
+            }
+
+            let is_unlisted = !is_listed_in_dir;
+            let display_title = ib_prefs
+                .aliases
+                .get(&bid_b58)
+                .filter(|a| !a.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| board.config.title.clone());
+            let board_label = format!("/{}/ · {}", board.config.slug, display_title);
+            let is_frozen_or_q = board.is_media_frozen() || board.is_media_quarantined();
+            let cur_epoch = board.presidio.epoch;
+
+            let mut push_ib_post = |tid: [u8; 32],
+                                    subj: &str,
+                                    post_ts: u64,
+                                    media_epoch: u64,
+                                    m: &fora_imageboard_core::MediaRefV2| {
+                if is_frozen_or_q && media_epoch == cur_epoch {
+                    return;
+                }
+                if board.presidio.blocked_media_hashes.contains(&m.sha256)
+                    || is_media_hash_locally_blocked(&m.sha256)
+                {
+                    return;
+                }
+                let item_nsfw = m.nsfw || board_is_nsfw_or_spicy;
+                if item_nsfw && !show_nsfw {
+                    return;
+                }
+                if !seen_ib_media.insert((*board_inst, m.instance)) {
+                    return;
+                }
+                let tid_b58 = bs58::encode(tid).into_string();
+                let route = format!("/ib/{bid_b58}/thread/{tid_b58}");
+                let sha_hex = hex_32(&m.sha256);
+                let existing_cid = find_existing_share_by_sha256(
+                    &sha_hex,
+                    if is_unlisted {
+                        None
+                    } else {
+                        Some(route.as_str())
+                    },
+                )
+                .map(|r| r.contract_id);
+                let thumb_b64 = m
+                    .thumb_webp
+                    .as_ref()
+                    .filter(|b| fora_media_v2_core::is_valid_webp_thumb(b))
+                    .map(|b| BASE64.encode(b));
+                let thumb_src = thumb_b64
+                    .as_ref()
+                    .map(|b64| format!("data:image/webp;base64,{b64}"));
+                items.push(UnifiedMediaItem {
+                    key: format!("ib:{}:{}", bid_b58, bs58::encode(m.instance).into_string()),
+                    tab_kind: MediaTab::Imageboards,
+                    sha256_hex: sha_hex,
+                    filename: m.filename.clone(),
+                    mime: m.mime.clone(),
+                    total_bytes: m.total_bytes,
+                    width: m.width,
+                    height: m.height,
+                    title: truncate_text(subj, 64),
+                    nsfw: item_nsfw,
+                    created_at_ms: post_ts as i64,
+                    thumb_src,
+                    standalone_contract_id: existing_cid,
+                    source_route: Some(route),
+                    source_label: Some(board_label.clone()),
+                    is_private_or_unlisted: is_unlisted,
+                    privacy_badge_label: if is_unlisted {
+                        Some(t("Unlisted"))
+                    } else {
+                        None
+                    },
+                    payload_source: Some(StandalonePayloadSource::ImageboardMediaV2(m.clone())),
+                    thumb_webp_b64: thumb_b64,
+                });
+            };
+
+            for (tid, summary) in &board.threads {
+                if let Some(ref m) = summary.op.media {
+                    push_ib_post(
+                        *tid,
+                        &summary.op.subject,
+                        summary.op.created_at_ms,
+                        summary.op.media_epoch,
+                        m,
+                    );
+                }
+                for rep in &summary.last_replies {
+                    if let Some(ref m) = rep.media {
+                        push_ib_post(
+                            *tid,
+                            &summary.op.subject,
+                            rep.created_at_ms,
+                            rep.media_epoch,
+                            m,
+                        );
+                    }
+                }
+                if let Some(t_state) = ib_threads
+                    .values()
+                    .find(|ts| ts.op.as_ref().is_some_and(|op| op.thread_id == *tid))
+                {
+                    for rep in t_state.replies.values() {
+                        if let Some(ref m) = rep.media {
+                            push_ib_post(
+                                *tid,
+                                &summary.op.subject,
+                                rep.created_at_ms,
+                                rep.media_epoch,
+                                m,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Synced Forums (`BOARDS` + `TOPIC_CACHE`)
+    {
+        let boards = BOARDS.read();
+        let topic_cache = TOPIC_CACHE.read();
+        let file_dl = FILE_DOWNLOADS.read();
+        let img_cache = IMAGES.read();
+        let mut seen_forum_media: HashSet<[u8; 32]> = HashSet::new();
+
+        for conv in topic_cache.values() {
+            let owner = conv.params.board_owner;
+            let Some(board) = boards.map.get(&owner) else {
+                continue;
+            };
+            let is_private =
+                board.board_state.configuration.configuration.privacy_mode == PrivacyMode::Private;
+            let board_id_b58 = bs58::encode(owner.to_bytes()).into_string();
+            let topic_id_b58 = bs58::encode(conv.params.topic_id).into_string();
+            let route = format!("/forum/{board_id_b58}/topic/{topic_id_b58}");
+            let board_name = board.display_name();
+
+            let mut topic_title = String::new();
+
+            let push_file_att = |seen: &mut std::collections::HashSet<[u8; 32]>,
+                                 out: &mut Vec<UnifiedMediaItem>,
+                                 parsed: crate::components::app::file_contract::ParsedFileAttachment,
+                                 ts: i64,
+                                 title_str: &str| {
+                let att = parsed.att;
+                if !is_forum_file_visual_media(&att.filename, &att.mime) {
+                    return;
+                }
+                if parsed.nsfw && !show_nsfw {
+                    return;
+                }
+                if !seen.insert(att.instance) {
+                    return;
+                }
+                let sha_hex = hex_32(&att.sha256);
+                let existing_cid = find_existing_share_by_sha256(
+                    &sha_hex,
+                    if is_private {
+                        None
+                    } else {
+                        Some(route.as_str())
+                    },
+                )
+                .map(|r| r.contract_id);
+
+                // Use cached thumbnail or cached image bytes for instant preview if already loaded.
+                let thumb_b64 = parsed.thumb.as_ref().and_then(|t_att| {
+                    if let Some(FileDownloadStatus::Ready(tb)) = file_dl.get(&t_att.instance) {
+                        if fora_media_v2_core::is_valid_webp_thumb(tb) {
+                            return Some(BASE64.encode(tb));
+                        }
+                    }
+                    None
+                });
+                let thumb_src = thumb_b64
+                    .as_ref()
+                    .map(|b64| format!("data:image/webp;base64,{b64}"))
+                    .or_else(|| {
+                        if !is_video_mime_or_name(&att.mime, &att.filename) {
+                            if let Some(FileDownloadStatus::Ready(raw)) = file_dl.get(&att.instance)
+                            {
+                                if raw.len() <= 512 * 1024 {
+                                    return Some(format!(
+                                        "data:{};base64,{}",
+                                        att.mime,
+                                        BASE64.encode(raw)
+                                    ));
+                                }
+                            }
+                        }
+                        None
+                    });
+
+                let label = if title_str.trim().is_empty() {
+                    board_name.clone()
+                } else {
+                    format!("{board_name} · {}", truncate_text(title_str, 32))
+                };
+                out.push(UnifiedMediaItem {
+                    key: format!(
+                        "forum-file:{}:{}",
+                        board_id_b58,
+                        bs58::encode(att.instance).into_string()
+                    ),
+                    tab_kind: MediaTab::Forums,
+                    sha256_hex: sha_hex,
+                    filename: att.filename.clone(),
+                    mime: att.mime.clone(),
+                    total_bytes: att.total_bytes,
+                    width: 0,
+                    height: 0,
+                    title: truncate_text(title_str, 64),
+                    nsfw: parsed.nsfw,
+                    created_at_ms: ts,
+                    thumb_src,
+                    standalone_contract_id: existing_cid,
+                    source_route: Some(route.clone()),
+                    source_label: Some(label),
+                    is_private_or_unlisted: is_private,
+                    privacy_badge_label: if is_private {
+                        Some(t("Private"))
+                    } else {
+                        None
+                    },
+                    payload_source: Some(StandalonePayloadSource::ForumFile {
+                        board_owner: owner,
+                        att,
+                    }),
+                    thumb_webp_b64: thumb_b64,
+                });
+            };
+
+            let push_blob_img = |seen: &mut std::collections::HashSet<[u8; 32]>,
+                                 out: &mut Vec<UnifiedMediaItem>,
+                                 img: fora_core::board_state::images::ImageRef,
+                                 ts: i64,
+                                 title_str: &str| {
+                if img.nsfw && !show_nsfw {
+                    return;
+                }
+                if !seen.insert(img.instance) {
+                    return;
+                }
+                let sha_hex = hex_32(&img.sha256);
+                let existing_cid = find_existing_share_by_sha256(
+                    &sha_hex,
+                    if is_private {
+                        None
+                    } else {
+                        Some(route.as_str())
+                    },
+                )
+                .map(|r| r.contract_id);
+                let thumb_src = img_cache.get(&img.instance).and_then(|entry| {
+                    if let ImageStatus::Ready(raw) = &entry.status {
+                        if raw.len() <= 512 * 1024 {
+                            return Some(format!(
+                                "data:{};base64,{}",
+                                img.mime,
+                                BASE64.encode(raw)
+                            ));
+                        }
+                    }
+                    None
+                });
+                let ext = match img.mime.as_str() {
+                    "image/webp" => "webp",
+                    "image/png" => "png",
+                    "image/gif" => "gif",
+                    _ => "jpg",
+                };
+                let label = if title_str.trim().is_empty() {
+                    board_name.clone()
+                } else {
+                    format!("{board_name} · {}", truncate_text(title_str, 32))
+                };
+                out.push(UnifiedMediaItem {
+                    key: format!(
+                        "forum-img:{}:{}",
+                        board_id_b58,
+                        bs58::encode(img.instance).into_string()
+                    ),
+                    tab_kind: MediaTab::Forums,
+                    sha256_hex: sha_hex,
+                    filename: format!("image.{ext}"),
+                    mime: img.mime.clone(),
+                    total_bytes: img.bytes as u64,
+                    width: img.width,
+                    height: img.height,
+                    title: truncate_text(title_str, 64),
+                    nsfw: img.nsfw,
+                    created_at_ms: ts,
+                    thumb_src,
+                    standalone_contract_id: existing_cid,
+                    source_route: Some(route.clone()),
+                    source_label: Some(label),
+                    is_private_or_unlisted: is_private,
+                    privacy_badge_label: if is_private {
+                        Some(t("Private"))
+                    } else {
+                        None
+                    },
+                    payload_source: Some(StandalonePayloadSource::ForumImage { img }),
+                    thumb_webp_b64: None,
+                });
+            };
+
+            if let TopicPartState::Head(ref st) = conv.state {
+                let topic_ts = st.header.as_ref().map(|h| h.header.created_at).unwrap_or(0);
+                if let Some((title_sealed, body_sealed)) = effective_topic_content(board, st) {
+                    if let Some(TopicPostContentV1::Text(tl)) =
+                        read_post_content(board, &title_sealed)
+                    {
+                        topic_title = tl;
+                    }
+                    if let Some(TopicPostContentV1::Text(body)) =
+                        read_post_content(board, &body_sealed)
+                    {
+                        let (_, files) = extract_file_tokens_with_flags(&body);
+                        for f in files {
+                            push_file_att(&mut seen_forum_media, &mut items, f, topic_ts, &topic_title);
+                        }
+                    }
+                }
+                for img in effective_topic_images(board, st) {
+                    push_blob_img(&mut seen_forum_media, &mut items, img, topic_ts, &topic_title);
+                }
+            }
+
+            for (&pid, post) in conv.state.posts() {
+                if conv.state.is_deleted(pid) {
+                    continue;
+                }
+                let post_ts = post.post.created_at;
+                if let Some(body_sealed) = effective_post_content(board, &conv.state, pid) {
+                    if let Some(TopicPostContentV1::Text(body)) =
+                        read_post_content(board, &body_sealed)
+                    {
+                        let (_, files) = extract_file_tokens_with_flags(&body);
+                        for f in files {
+                            push_file_att(&mut seen_forum_media, &mut items, f, post_ts, &topic_title);
+                        }
+                    }
+                }
+                for img in effective_post_images(board, &conv.state, pid) {
+                    push_blob_img(&mut seen_forum_media, &mut items, img, post_ts, &topic_title);
+                }
+            }
+        }
+    }
+
+    items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    items
+}
+
+/// Shared modal triggered from Imageboard cards/lightbox or `#/media` to confirm
+/// privacy boundaries and publish an immutable standalone Freenet page.
+#[component]
+pub fn StandaloneShareModal() -> Element {
+    // Strict unconditional hook ordering before any early return.
+    let mut title_input = use_signal(String::new);
+    let mut nsfw_flag = use_signal(|| false);
+    let mut include_backlink = use_signal(|| true);
+    let mut last_req_key = use_signal(String::new);
+    let mut publishing = use_signal(|| false);
+    let mut progress_msg = use_signal(|| Option::<String>::None);
+    let mut error_msg = use_signal(|| Option::<String>::None);
+    let mut published = use_signal(|| Option::<(LocalMediaShareRecord, bool)>::None);
+
+    use_effect(move || {
+        let req_opt = PENDING_STANDALONE_SHARE.read().clone();
+        match req_opt {
+            Some(req) => {
+                let key = format!(
+                    "{}:{}:{:?}",
+                    req.sha256_hex, req.is_private_or_unlisted, req.public_source_route
+                );
+                if *last_req_key.peek() != key {
+                    last_req_key.set(key);
+                    title_input.set(req.default_title.clone());
+                    nsfw_flag.set(req.default_nsfw);
+                    include_backlink
+                        .set(!req.is_private_or_unlisted && req.public_source_route.is_some());
+                    publishing.set(false);
+                    progress_msg.set(None);
+                    error_msg.set(None);
+                    published.set(None);
+                }
+            }
+            None => {
+                if !last_req_key.peek().is_empty() {
+                    last_req_key.set(String::new());
+                    publishing.set(false);
+                    progress_msg.set(None);
+                    error_msg.set(None);
+                    published.set(None);
+                }
+            }
+        }
+    });
+
+    let Some(req) = PENDING_STANDALONE_SHARE.read().clone() else {
+        return rsx! {};
+    };
+
+    let badge = format_badge_for_media(&req.mime, &req.filename);
+    let size_label = format_human_bytes(req.total_bytes);
+    let dims_label = if req.width > 0 && req.height > 0 {
+        format!("{}×{} · {size_label}", req.width, req.height)
+    } else {
+        size_label.clone()
+    };
+    let thumb_url = req
+        .thumb_webp_b64
+        .as_ref()
+        .map(|b64| format!("data:image/webp;base64,{b64}"));
+    let is_busy = *publishing.read();
+    let pub_result = published.read().clone();
+    let req_for_publish = req.clone();
+
+    rsx! {
+        div {
+            class: "fixed inset-0 z-[130] bg-black/70 flex items-center justify-center p-3 sm:p-4",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: t("Share standalone page"),
+            onclick: move |_| {
+                if !*publishing.peek() {
+                    close_standalone_share_modal();
+                }
+            },
+            div {
+                class: "w-full max-w-md rounded-2xl border border-border bg-panel shadow-2xl overflow-hidden",
+                onclick: move |e: MouseEvent| e.stop_propagation(),
+                // Header
+                div { class: "px-4 py-3 border-b border-border flex items-center justify-between gap-2",
+                    div { class: "flex items-center gap-2 min-w-0",
+                        Ld { icon: LdGlobe, size: 17, class: "text-accent flex-shrink-0" }
+                        h2 { class: "text-sm font-bold text-text truncate",
+                            {if req.is_private_or_unlisted {
+                                t("Create a public shareable copy?")
+                            } else {
+                                t("Share standalone Freenet page")
+                            }}
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-surface text-text-muted hover:text-text flex-shrink-0",
+                        aria_label: t("Close"),
+                        title: t("Close"),
+                        disabled: is_busy,
+                        onclick: move |_| close_standalone_share_modal(),
+                        Ld { icon: LdX, size: 15 }
+                    }
+                }
+
+                // Body
+                div { class: "p-4 space-y-3.5 text-xs",
+                    // Media summary card
+                    div { class: "flex items-center gap-3 p-2.5 rounded-xl bg-surface border border-border",
+                        if let Some(turl) = thumb_url {
+                            img {
+                                src: "{turl}",
+                                alt: "{req.filename}",
+                                class: "w-14 h-14 rounded-lg object-cover bg-black/80 flex-shrink-0 border border-border/60",
+                            }
+                        } else {
+                            div { class: "w-14 h-14 rounded-lg bg-panel border border-border flex items-center justify-center text-accent flex-shrink-0",
+                                if is_video_mime_or_name(&req.mime, &req.filename) {
+                                    Ld { icon: LdFilm, size: 22 }
+                                } else {
+                                    Ld { icon: LdImage, size: 22 }
+                                }
+                            }
+                        }
+                        div { class: "min-w-0 flex-1 space-y-0.5",
+                            p { class: "text-text font-medium truncate", title: "{req.filename}", "{req.filename}" }
+                            div { class: "flex items-center gap-1.5 flex-wrap text-[11px] text-text-muted font-mono",
+                                span { class: "px-1.5 py-0.5 rounded bg-panel border border-border text-text font-semibold text-[10px]", "{badge}" }
+                                span { "{dims_label}" }
+                            }
+                        }
+                    }
+
+                    // Privacy warning for Private E2E forums & Unlisted imageboards
+                    if req.is_private_or_unlisted && pub_result.is_none() {
+                        div { class: "p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-400 space-y-1.5",
+                            div { class: "flex items-center gap-1.5 font-semibold text-xs",
+                                Ld { icon: LdShieldAlert, size: 15, class: "flex-shrink-0" }
+                                span { {tf("From {kind}", &[("kind", &req.privacy_source_kind)])} }
+                            }
+                            p { class: "text-[11px] leading-relaxed text-text/90",
+                                {t("Only this single file will become publicly accessible to anyone with its URL. Your private forum or unlisted board stays private — no board name, ID, link, or encryption keys are included.")}
+                            }
+                        }
+                    }
+
+                    if let Some((rec, reused)) = pub_result {
+                        {
+                            let open_href = standalone_page_local_url(&rec.contract_id);
+                            let share_url = standalone_page_share_url(&rec.contract_id);
+                            let share_url_copy = share_url.clone();
+                            let short_cid = short_contract_id(&rec.contract_id);
+                            rsx! {
+                                div { class: "p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2.5",
+                                    div { class: "flex items-center gap-2 text-emerald-400 font-semibold",
+                                        Ld { icon: LdCheck, size: 15 }
+                                        span {
+                                            {if reused {
+                                                t("Standalone page already exists — reused.")
+                                            } else {
+                                                t("Standalone page published on Freenet.")
+                                            }}
+                                        }
+                                    }
+                                    div { class: "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-panel border border-border font-mono text-[11px] text-text-muted",
+                                        span { class: "truncate", title: "{rec.contract_id}", "{short_cid}" }
+                                        span { class: "text-[10px] text-emerald-400 flex-shrink-0", {t("Immutable")} }
+                                    }
+                                    div { class: "flex items-center gap-2 flex-wrap pt-0.5",
+                                        a {
+                                            href: "{open_href}",
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            class: "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors",
+                                            Ld { icon: LdExternalLink, size: 13 }
+                                            span { {t("Open page")} }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors",
+                                            onclick: move |_| {
+                                                crate::util::copy_to_clipboard(&share_url_copy);
+                                                crate::components::app::toasts::show(t("Standalone page link copied."));
+                                            },
+                                            Ld { icon: LdCopy, size: 13 }
+                                            span { {t("Copy link")} }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Configuration options before publish
+                        div { class: "space-y-2.5",
+                            div { class: "space-y-1",
+                                label { class: "block text-[11px] font-medium text-text-muted",
+                                    {t("Title / caption (optional)")}
+                                }
+                                input {
+                                    r#type: "text",
+                                    class: "w-full h-8 px-2.5 rounded-lg bg-surface border border-border text-xs text-text focus:outline-none focus:border-accent",
+                                    placeholder: t("Optional caption shown above the media"),
+                                    maxlength: "120",
+                                    disabled: is_busy,
+                                    value: "{title_input}",
+                                    oninput: move |e| title_input.set(e.value()),
+                                }
+                            }
+                            label { class: "flex items-center gap-2 text-xs text-text cursor-pointer select-none",
+                                input {
+                                    r#type: "checkbox",
+                                    class: "accent-accent",
+                                    disabled: is_busy,
+                                    checked: *nsfw_flag.read(),
+                                    onchange: move |e| nsfw_flag.set(e.checked()),
+                                }
+                                span { {t("Mark as NSFW (blurred until visitor clicks)")} }
+                            }
+                            if !req.is_private_or_unlisted && req.public_source_route.is_some() {
+                                label { class: "flex items-center gap-2 text-xs text-text cursor-pointer select-none",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "accent-accent",
+                                        disabled: is_busy,
+                                        checked: *include_backlink.read(),
+                                        onchange: move |e| include_backlink.set(e.checked()),
+                                    }
+                                    span { class: "min-w-0 truncate",
+                                        {if let Some(ref lbl) = req.public_source_label {
+                                            tf("Include link back to {label}", &[("label", lbl)])
+                                        } else {
+                                            t("Include link back to discussion")
+                                        }}
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some(msg) = progress_msg.read().clone() {
+                            div { class: "flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-border text-text-muted",
+                                span { class: "h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent flex-shrink-0" }
+                                span { "{msg}" }
+                            }
+                        }
+                        if let Some(err) = error_msg.read().clone() {
+                            div { class: "px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 break-words",
+                                "{err}"
+                            }
+                        }
+
+                        div { class: "flex items-center justify-end gap-2 pt-1",
+                            button {
+                                r#type: "button",
+                                class: "h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors",
+                                disabled: is_busy,
+                                onclick: move |_| close_standalone_share_modal(),
+                                {t("Cancel")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-60 text-white font-semibold transition-colors",
+                                disabled: is_busy,
+                                onclick: move |_| {
+                                    let r = req_for_publish.clone();
+                                    let chosen_title = title_input.peek().clone();
+                                    let chosen_nsfw = *nsfw_flag.peek();
+                                    let chosen_backlink =
+                                        !r.is_private_or_unlisted && *include_backlink.peek();
+                                    publishing.set(true);
+                                    error_msg.set(None);
+                                    progress_msg.set(Some(t("Loading media bytes…")));
+                                    spawn(async move {
+                                        let bytes = match resolve_payload_bytes(&r.payload_source).await {
+                                            Ok(b) => b,
+                                            Err(err) => {
+                                                error_msg.set(Some(err));
+                                                progress_msg.set(None);
+                                                publishing.set(false);
+                                                return;
+                                            }
+                                        };
+                                        let pub_req = StandalonePublishRequest {
+                                            bytes,
+                                            filename: r.filename.clone(),
+                                            mime: r.mime.clone(),
+                                            width: r.width,
+                                            height: r.height,
+                                            title: chosen_title,
+                                            nsfw: chosen_nsfw,
+                                            thumb_webp_b64: r.thumb_webp_b64.clone(),
+                                            public_source_route: if chosen_backlink {
+                                                r.public_source_route.clone()
+                                            } else {
+                                                None
+                                            },
+                                            public_source_label: if chosen_backlink {
+                                                r.public_source_label.clone()
+                                            } else {
+                                                None
+                                            },
+                                            allow_dedup: true,
+                                            max_bytes: MAX_RESHARE_MEDIA_BYTES,
+                                        };
+                                        match publish_standalone_media(pub_req, |step| {
+                                            progress_msg.set(Some(t(step)));
+                                        })
+                                        .await
+                                        {
+                                            Ok(res) => {
+                                                published.set(Some((res.record, res.reused)));
+                                                progress_msg.set(None);
+                                                publishing.set(false);
+                                            }
+                                            Err(err) => {
+                                                error_msg.set(Some(err));
+                                                progress_msg.set(None);
+                                                publishing.set(false);
+                                            }
+                                        }
+                                    });
+                                },
+                                Ld { icon: LdGlobe, size: 13 }
+                                span {
+                                    {if is_busy {
+                                        t("Publishing…")
+                                    } else if req.is_private_or_unlisted {
+                                        t("Create public copy")
+                                    } else {
+                                        t("Publish standalone page")
+                                    }}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Personal `#/media` view: direct standalone upload + unified local gallery.
+#[component]
+pub fn MediaView() -> Element {
+    let mut active_tab = use_signal(|| MediaTab::All);
+    let mut search_query = use_signal(String::new);
+    // Session-only NSFW toggle: ALWAYS starts OFF on reload.
+    let mut show_nsfw = use_signal(|| false);
+
+    // Direct upload composer signals
+    let mut staged = use_signal(|| Option::<StagedDirectUpload>::None);
+    let mut upload_title = use_signal(String::new);
+    let mut upload_nsfw = use_signal(|| false);
+    let mut upload_preparing = use_signal(|| false);
+    let mut upload_publishing = use_signal(|| false);
+    let mut upload_status = use_signal(|| Option::<String>::None);
+    let mut upload_error = use_signal(|| Option::<String>::None);
+    let mut last_published = use_signal(|| Option::<(LocalMediaShareRecord, bool)>::None);
+    let mut confirm_remove_cid = use_signal(|| Option::<String>::None);
+    let mut saving_item_key = use_signal(|| Option::<String>::None);
+
+    use_effect(move || {
+        sync_current_hash("/media");
+    });
+
+    let nsfw_on = *show_nsfw.read();
+    let all_items = collect_unified_media(nsfw_on);
+    let total_all = all_items.len();
+    let count_my_shares = all_items
+        .iter()
+        .filter(|i| i.tab_kind == MediaTab::MyShares)
+        .count();
+    let count_ib = all_items
+        .iter()
+        .filter(|i| i.tab_kind == MediaTab::Imageboards)
+        .count();
+    let count_forums = all_items
+        .iter()
+        .filter(|i| i.tab_kind == MediaTab::Forums)
+        .count();
+
+    let cur_tab = *active_tab.read();
+    let q_lower = search_query.read().trim().to_ascii_lowercase();
+    let filtered_items: Vec<UnifiedMediaItem> = all_items
+        .into_iter()
+        .filter(|item| cur_tab == MediaTab::All || item.tab_kind == cur_tab)
+        .filter(|item| {
+            if q_lower.is_empty() {
+                return true;
+            }
+            item.title.to_ascii_lowercase().contains(&q_lower)
+                || item.filename.to_ascii_lowercase().contains(&q_lower)
+                || item
+                    .source_label
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&q_lower)
+                || item
+                    .standalone_contract_id
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&q_lower)
+        })
+        .collect();
+
+    let is_busy = *upload_preparing.read() || *upload_publishing.read();
+    let staged_cur = staged.read().clone();
+    let last_pub_cur = last_published.read().clone();
+
+    rsx! {
+        div { class: "w-full max-w-6xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-5",
+            // Top page heading (concise, private scope clear)
+            div { class: "flex flex-wrap items-center justify-between gap-3",
+                div { class: "min-w-0 space-y-0.5",
+                    div { class: "flex items-center gap-2",
+                        h1 { class: "text-lg sm:text-xl font-bold text-text", {t("Media")} }
+                        span {
+                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted",
+                            title: t("Private to your device and encrypted Vault — nothing is listed publicly unless you share a link."),
+                            Ld { icon: LdLock, size: 10 }
+                            span { {t("Personal")} }
+                        }
+                    }
+                    p { class: "text-xs text-text-muted",
+                        {t("Upload files directly as standalone Freenet pages, or browse media from your synced imageboards and forums.")}
+                    }
+                }
+                // Session-only NSFW toggle
+                button {
+                    r#type: "button",
+                    class: if nsfw_on {
+                        "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-400 text-xs font-semibold transition-colors"
+                    } else {
+                        "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors"
+                    },
+                    title: t("NSFW and Spicy media are hidden by default. Enabling this applies to this session only."),
+                    aria_label: t("Show NSFW"),
+                    aria_pressed: if nsfw_on { "true" } else { "false" },
+                    onclick: move |_| show_nsfw.set(!nsfw_on),
+                    if nsfw_on {
+                        Ld { icon: LdEye, size: 14 }
+                    } else {
+                        Ld { icon: LdEyeOff, size: 14 }
+                    }
+                    span { {t("Show NSFW")} }
+                }
+            }
+
+            // Direct Standalone Upload card ("Share directly on Freenet without joining any board")
+            div { class: "rounded-2xl border border-border bg-panel p-4 space-y-3.5",
+                div { class: "flex flex-wrap items-center justify-between gap-2",
+                    div { class: "flex items-center gap-2 min-w-0",
+                        Ld { icon: LdUpload, size: 16, class: "text-accent flex-shrink-0" }
+                        h2 { class: "text-sm font-semibold text-text",
+                            {t("Publish standalone media page")}
+                        }
+                    }
+                    span { class: "text-[11px] text-text-muted",
+                        {t("Images ≤ 5 MiB (EXIF stripped) · GIF & video ≤ 15 MiB")}
+                    }
+                }
+
+                if let Some(ref st) = staged_cur {
+                    div { class: "rounded-xl border border-border bg-surface p-3 space-y-3",
+                        div { class: "flex flex-wrap items-start gap-3",
+                            if let Some(ref preview) = st.preview_data_url {
+                                img {
+                                    src: "{preview}",
+                                    alt: "{st.filename}",
+                                    class: "w-20 h-20 rounded-lg object-cover bg-black/80 border border-border/60 flex-shrink-0",
+                                }
+                            } else {
+                                div { class: "w-20 h-20 rounded-lg bg-panel border border-border flex items-center justify-center text-accent flex-shrink-0",
+                                    if st.is_video {
+                                        Ld { icon: LdFilm, size: 24 }
+                                    } else {
+                                        Ld { icon: LdImage, size: 24 }
+                                    }
+                                }
+                            }
+                            div { class: "flex-1 min-w-[200px] space-y-2",
+                                div { class: "flex items-start justify-between gap-2",
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs font-semibold text-text truncate", title: "{st.filename}", "{st.filename}" }
+                                        div { class: "flex items-center gap-1.5 flex-wrap text-[11px] text-text-muted font-mono mt-0.5",
+                                            span { class: "px-1.5 py-0.5 rounded bg-panel border border-border text-text font-semibold text-[10px]",
+                                                "{format_badge_for_media(&st.mime, &st.filename)}"
+                                            }
+                                            if st.width > 0 && st.height > 0 {
+                                                span { "{st.width}×{st.height}" }
+                                            }
+                                            span { "{format_human_bytes(st.bytes.len() as u64)}" }
+                                            if st.exif_stripped {
+                                                span { class: "text-emerald-400 font-sans", {t("EXIF removed")} }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-panel text-text-muted hover:text-text flex-shrink-0",
+                                        aria_label: t("Clear file"),
+                                        title: t("Clear file"),
+                                        disabled: is_busy,
+                                        onclick: move |_| {
+                                            staged.set(None);
+                                            upload_error.set(None);
+                                        },
+                                        Ld { icon: LdX, size: 14 }
+                                    }
+                                }
+                                div { class: "flex flex-wrap items-center gap-2.5",
+                                    input {
+                                        r#type: "text",
+                                        class: "flex-1 min-w-[180px] h-8 px-2.5 rounded-lg bg-panel border border-border text-xs text-text focus:outline-none focus:border-accent",
+                                        placeholder: t("Title / caption (optional)"),
+                                        maxlength: "120",
+                                        disabled: is_busy,
+                                        value: "{upload_title}",
+                                        oninput: move |e| upload_title.set(e.value()),
+                                    }
+                                    label { class: "inline-flex items-center gap-1.5 text-xs text-text cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "accent-accent",
+                                            disabled: is_busy,
+                                            checked: *upload_nsfw.read(),
+                                            onchange: move |e| upload_nsfw.set(e.checked()),
+                                        }
+                                        span { "NSFW" }
+                                    }
+                                    {
+                                        let st_pub = st.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-xs font-semibold transition-colors",
+                                                disabled: is_busy,
+                                                onclick: move |_| {
+                                                    let cur = st_pub.clone();
+                                                    let chosen_title = upload_title.peek().clone();
+                                                    let chosen_nsfw = *upload_nsfw.peek();
+                                                    let max_limit = if cur.is_video || cur.mime == "image/gif" {
+                                                        MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES
+                                                    } else {
+                                                        MAX_DIRECT_IMAGE_BYTES
+                                                    };
+                                                    upload_publishing.set(true);
+                                                    upload_error.set(None);
+                                                    upload_status.set(Some(t("Preparing Freenet web container…")));
+                                                    spawn(async move {
+                                                        let req = StandalonePublishRequest {
+                                                            bytes: cur.bytes,
+                                                            filename: cur.filename,
+                                                            mime: cur.mime,
+                                                            width: cur.width,
+                                                            height: cur.height,
+                                                            title: chosen_title,
+                                                            nsfw: chosen_nsfw,
+                                                            thumb_webp_b64: cur.thumb_webp_b64,
+                                                            public_source_route: None,
+                                                            public_source_label: None,
+                                                            allow_dedup: true,
+                                                            max_bytes: max_limit,
+                                                        };
+                                                        match publish_standalone_media(req, |step| {
+                                                            upload_status.set(Some(t(step)));
+                                                        })
+                                                        .await
+                                                        {
+                                                            Ok(res) => {
+                                                                last_published.set(Some((res.record, res.reused)));
+                                                                staged.set(None);
+                                                                upload_title.set(String::new());
+                                                                upload_nsfw.set(false);
+                                                                upload_status.set(None);
+                                                                upload_publishing.set(false);
+                                                            }
+                                                            Err(err) => {
+                                                                upload_error.set(Some(err));
+                                                                upload_status.set(None);
+                                                                upload_publishing.set(false);
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                Ld { icon: LdGlobe, size: 13 }
+                                                span {
+                                                    {if *upload_publishing.read() {
+                                                        t("Publishing…")
+                                                    } else {
+                                                        t("Publish page")
+                                                    }}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    label {
+                        class: "flex flex-col sm:flex-row items-center justify-center gap-2.5 p-5 rounded-xl border border-dashed border-border hover:border-accent/60 bg-surface/60 hover:bg-surface transition-colors cursor-pointer text-center sm:text-left",
+                        Ld { icon: LdUpload, size: 20, class: "text-accent flex-shrink-0" }
+                        div { class: "space-y-0.5",
+                            p { class: "text-xs font-medium text-text",
+                                {if *upload_preparing.read() {
+                                    t("Preparing file…")
+                                } else {
+                                    t("Choose an image, GIF, or video to publish as a standalone Freenet page")
+                                }}
+                            }
+                            p { class: "text-[11px] text-text-muted",
+                                {t("PNG, JPEG, WebP, GIF, AVIF, WebM, MP4, MOV — no forum or imageboard required.")}
+                            }
+                        }
+                        input {
+                            r#type: "file",
+                            class: "hidden",
+                            accept: "image/png,image/jpeg,image/webp,image/gif,image/avif,video/webm,video/mp4,video/ogg,video/quicktime",
+                            disabled: is_busy,
+                            onchange: move |evt| {
+                                let Some(file) = evt.files().into_iter().next() else {
+                                    return;
+                                };
+                                upload_preparing.set(true);
+                                upload_error.set(None);
+                                last_published.set(None);
+                                spawn(async move {
+                                    let fname = file.name();
+                                    let mime = file.content_type().unwrap_or_default();
+                                    match file.read_bytes().await {
+                                        Ok(raw) => {
+                                            match prepare_direct_upload_bytes(fname, mime, raw.to_vec()).await {
+                                                Ok(prep) => staged.set(Some(prep)),
+                                                Err(err) => upload_error.set(Some(err)),
+                                            }
+                                        }
+                                        Err(err) => upload_error.set(Some(format!("Could not read file: {err}"))),
+                                    }
+                                    upload_preparing.set(false);
+                                });
+                            },
+                        }
+                    }
+                }
+
+                if let Some(st_msg) = upload_status.read().clone() {
+                    div { class: "flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-border text-xs text-text-muted",
+                        span { class: "h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent flex-shrink-0" }
+                        span { "{st_msg}" }
+                    }
+                }
+                if let Some(err) = upload_error.read().clone() {
+                    div { class: "px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-400 break-words",
+                        "{err}"
+                    }
+                }
+                if let Some((rec, reused)) = last_pub_cur {
+                    {
+                        let open_href = standalone_page_local_url(&rec.contract_id);
+                        let share_url = standalone_page_share_url(&rec.contract_id);
+                        let short_cid = short_contract_id(&rec.contract_id);
+                        rsx! {
+                            div { class: "flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs",
+                                div { class: "flex items-center gap-2 min-w-0",
+                                    Ld { icon: LdCheck, size: 15, class: "text-emerald-400 flex-shrink-0" }
+                                    span { class: "text-emerald-400 font-semibold truncate",
+                                        {if reused {
+                                            t("Reused existing standalone page")
+                                        } else {
+                                            t("Published standalone page")
+                                        }}
+                                    }
+                                    span { class: "font-mono text-[11px] text-text-muted hidden sm:inline", "{short_cid}" }
+                                }
+                                div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                    a {
+                                        href: "{open_href}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors",
+                                        Ld { icon: LdExternalLink, size: 12 }
+                                        span { {t("Open page")} }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text font-medium transition-colors",
+                                        onclick: move |_| {
+                                            crate::util::copy_to_clipboard(&share_url);
+                                            crate::components::app::toasts::show(t("Standalone page link copied."));
+                                        },
+                                        Ld { icon: LdCopy, size: 12 }
+                                        span { {t("Copy link")} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Unified Gallery filter bar
+            div { class: "flex flex-wrap items-center justify-between gap-2.5",
+                div {
+                    class: "inline-flex items-center p-0.5 rounded-xl bg-panel border border-border gap-0.5 flex-wrap",
+                    role: "tablist",
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        aria_selected: if cur_tab == MediaTab::All { "true" } else { "false" },
+                        class: if cur_tab == MediaTab::All {
+                            "h-7 px-2.5 rounded-lg bg-accent text-white text-xs font-semibold transition-colors"
+                        } else {
+                            "h-7 px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-surface text-xs font-medium transition-colors"
+                        },
+                        onclick: move |_| active_tab.set(MediaTab::All),
+                        "{t(\"All\")} ({total_all})"
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        aria_selected: if cur_tab == MediaTab::MyShares { "true" } else { "false" },
+                        class: if cur_tab == MediaTab::MyShares {
+                            "h-7 px-2.5 rounded-lg bg-accent text-white text-xs font-semibold transition-colors"
+                        } else {
+                            "h-7 px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-surface text-xs font-medium transition-colors"
+                        },
+                        onclick: move |_| active_tab.set(MediaTab::MyShares),
+                        "{t(\"My Shares\")} ({count_my_shares})"
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        aria_selected: if cur_tab == MediaTab::Imageboards { "true" } else { "false" },
+                        class: if cur_tab == MediaTab::Imageboards {
+                            "h-7 px-2.5 rounded-lg bg-accent text-white text-xs font-semibold transition-colors"
+                        } else {
+                            "h-7 px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-surface text-xs font-medium transition-colors"
+                        },
+                        onclick: move |_| active_tab.set(MediaTab::Imageboards),
+                        "{t(\"Imageboards\")} ({count_ib})"
+                    }
+                    button {
+                        r#type: "button",
+                        role: "tab",
+                        aria_selected: if cur_tab == MediaTab::Forums { "true" } else { "false" },
+                        class: if cur_tab == MediaTab::Forums {
+                            "h-7 px-2.5 rounded-lg bg-accent text-white text-xs font-semibold transition-colors"
+                        } else {
+                            "h-7 px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-surface text-xs font-medium transition-colors"
+                        },
+                        onclick: move |_| active_tab.set(MediaTab::Forums),
+                        "{t(\"Forums\")} ({count_forums})"
+                    }
+                }
+                div { class: "relative flex-1 min-w-[180px] max-w-xs",
+                    Ld { icon: LdSearch, size: 13, class: "absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" }
+                    input {
+                        r#type: "text",
+                        class: "w-full h-8 pl-8 pr-3 rounded-lg bg-panel border border-border text-xs text-text focus:outline-none focus:border-accent",
+                        placeholder: t("Filter media, boards, or forums…"),
+                        value: "{search_query}",
+                        oninput: move |e| search_query.set(e.value()),
+                    }
+                }
+            }
+
+            // Gallery grid or empty state
+            if filtered_items.is_empty() {
+                div { class: "rounded-2xl border border-border bg-panel p-8 text-center space-y-1.5",
+                    p { class: "text-sm font-medium text-text",
+                        {t("No media to display yet.")}
+                    }
+                    p { class: "text-xs text-text-muted max-w-md mx-auto",
+                        {t("Upload a file above, or open any imageboard or forum on this device to browse its media here.")}
+                    }
+                }
+            } else {
+                div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
+                    for item in filtered_items {
+                        {
+                            let is_vid = is_video_mime_or_name(&item.mime, &item.filename);
+                            let badge = format_badge_for_media(&item.mime, &item.filename);
+                            let size_label = format_human_bytes(item.total_bytes);
+                            let item_key = item.key.clone();
+                            let item_key_save = item.key.clone();
+                            let is_saving = saving_item_key.read().as_deref() == Some(item_key.as_str());
+                            let display_heading = if !item.title.trim().is_empty() {
+                                item.title.clone()
+                            } else {
+                                item.filename.clone()
+                            };
+                            let source_route_nav = item.source_route.clone();
+                            let source_route_copy = item.source_route.clone();
+                            let standalone_cid_open = item.standalone_contract_id.clone();
+                            let standalone_cid_copy = item.standalone_contract_id.clone();
+                            let standalone_cid_remove = if item.tab_kind == MediaTab::MyShares {
+                                item.standalone_contract_id.clone()
+                            } else {
+                                None
+                            };
+                            let standalone_asset_dl = item.standalone_contract_id.as_ref().map(|cid| {
+                                standalone_asset_local_url(cid, &item.mime, &item.filename)
+                            });
+                            let item_for_share = item.clone();
+                            let item_for_save = item.clone();
+
+                            rsx! {
+                                div {
+                                    key: "{item_key}",
+                                    class: "rounded-xl border border-border bg-panel overflow-hidden flex flex-col",
+                                    // Preview box
+                                    div { class: "relative aspect-[16/10] bg-black/85 flex items-center justify-center overflow-hidden border-b border-border/60",
+                                        if let Some(ref src) = item.thumb_src {
+                                            img {
+                                                src: "{src}",
+                                                alt: "{item.filename}",
+                                                loading: "lazy",
+                                                class: "w-full h-full object-contain block",
+                                            }
+                                            if is_vid {
+                                                div { class: "absolute inset-0 flex items-center justify-center bg-black/20 pointer-events-none",
+                                                    div { class: "w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center",
+                                                        Ld { icon: LdPlay, size: 15, class: "translate-x-0.5" }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "flex flex-col items-center justify-center gap-1.5 text-text-muted px-4 text-center",
+                                                if is_vid {
+                                                    Ld { icon: LdFilm, size: 26, class: "text-accent" }
+                                                } else {
+                                                    Ld { icon: LdImage, size: 26, class: "text-accent" }
+                                                }
+                                                span { class: "text-[11px] truncate max-w-full", "{item.filename}" }
+                                            }
+                                        }
+                                        // Top-left badges (NSFW / Private / Unlisted)
+                                        div { class: "absolute top-2 left-2 flex items-center gap-1 flex-wrap",
+                                            if item.nsfw {
+                                                span { class: "px-1.5 py-0.5 rounded bg-red-600/90 text-white text-[10px] font-bold shadow",
+                                                    "NSFW"
+                                                }
+                                            }
+                                            if let Some(ref pbadge) = item.privacy_badge_label {
+                                                span { class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-amber-300 border border-amber-400/35 text-[10px] font-semibold",
+                                                    Ld { icon: LdLock, size: 9 }
+                                                    span { "{pbadge}" }
+                                                }
+                                            }
+                                        }
+                                        // Bottom-right format + size badge
+                                        span { class: "absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white/95 font-mono text-[10px] leading-none",
+                                            "{badge} · {size_label}"
+                                        }
+                                    }
+
+                                    // Info & actions
+                                    div { class: "p-3 flex-1 flex flex-col justify-between gap-2.5 text-xs",
+                                        div { class: "space-y-1 min-w-0",
+                                            p {
+                                                class: "font-semibold text-text line-clamp-2 break-words",
+                                                title: "{display_heading}",
+                                                "{display_heading}"
+                                            }
+                                            if let (Some(route), Some(label)) = (source_route_nav, item.source_label.clone()) {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 max-w-full text-[11px] text-accent hover:underline text-left",
+                                                    title: "{label}",
+                                                    onclick: move |_| navigate_hash(&route),
+                                                    if item.is_private_or_unlisted {
+                                                        Ld { icon: LdLock, size: 10, class: "flex-shrink-0 text-amber-400" }
+                                                    }
+                                                    span { class: "truncate", "{label}" }
+                                                }
+                                            } else if item.tab_kind == MediaTab::MyShares {
+                                                span { class: "text-[11px] text-text-muted",
+                                                    {t("Direct standalone upload")}
+                                                }
+                                            }
+                                        }
+
+                                        div { class: "flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/50",
+                                            if let Some(cid) = standalone_cid_open {
+                                                {
+                                                    let href = standalone_page_local_url(&cid);
+                                                    rsx! {
+                                                        a {
+                                                            href: "{href}",
+                                                            target: "_blank",
+                                                            rel: "noopener noreferrer",
+                                                            class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[11px] font-semibold transition-colors",
+                                                            title: t("Open standalone Freenet page"),
+                                                            aria_label: t("Open page"),
+                                                            Ld { icon: LdExternalLink, size: 11 }
+                                                            span { {t("Open page")} }
+                                                        }
+                                                    }
+                                                }
+                                            } else if item.payload_source.is_some() {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[11px] font-semibold transition-colors",
+                                                    title: t("Publish as a standalone shareable Freenet page"),
+                                                    aria_label: t("Share standalone page"),
+                                                    onclick: move |_| {
+                                                        let Some(ps) = item_for_share.payload_source.clone() else {
+                                                            return;
+                                                        };
+                                                        let kind_label = if item_for_share.tab_kind == MediaTab::Forums {
+                                                            t("Private forum")
+                                                        } else {
+                                                            t("Unlisted imageboard")
+                                                        };
+                                                        open_standalone_share_modal(PendingStandaloneShare {
+                                                            sha256_hex: item_for_share.sha256_hex.clone(),
+                                                            filename: item_for_share.filename.clone(),
+                                                            mime: item_for_share.mime.clone(),
+                                                            total_bytes: item_for_share.total_bytes,
+                                                            width: item_for_share.width,
+                                                            height: item_for_share.height,
+                                                            default_title: if item_for_share.is_private_or_unlisted {
+                                                                String::new()
+                                                            } else {
+                                                                item_for_share.title.clone()
+                                                            },
+                                                            default_nsfw: item_for_share.nsfw,
+                                                            thumb_webp_b64: item_for_share.thumb_webp_b64.clone(),
+                                                            is_private_or_unlisted: item_for_share.is_private_or_unlisted,
+                                                            privacy_source_kind: kind_label,
+                                                            public_source_route: if item_for_share.is_private_or_unlisted {
+                                                                None
+                                                            } else {
+                                                                item_for_share.source_route.clone()
+                                                            },
+                                                            public_source_label: if item_for_share.is_private_or_unlisted {
+                                                                None
+                                                            } else {
+                                                                item_for_share.source_label.clone()
+                                                            },
+                                                            payload_source: ps,
+                                                        });
+                                                    },
+                                                    Ld { icon: LdGlobe, size: 11 }
+                                                    span { {t("Share page")} }
+                                                }
+                                            }
+
+                                            if let Some(cid) = standalone_cid_copy {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors",
+                                                    title: t("Copy standalone page link"),
+                                                    aria_label: t("Copy page link"),
+                                                    onclick: move |_| {
+                                                        let url = standalone_page_share_url(&cid);
+                                                        crate::util::copy_to_clipboard(&url);
+                                                        crate::components::app::toasts::show(t("Standalone page link copied."));
+                                                    },
+                                                    Ld { icon: LdCopy, size: 11 }
+                                                    span { class: "hidden sm:inline", {t("Copy link")} }
+                                                }
+                                            }
+
+                                            if let Some(route) = source_route_copy {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors",
+                                                    title: t("Copy link to this discussion"),
+                                                    aria_label: t("Copy thread link"),
+                                                    onclick: move |_| {
+                                                        let url = crate::util::freenet_open_url(&route);
+                                                        crate::util::copy_to_clipboard(&url);
+                                                        crate::components::app::toasts::show(t("Discussion link copied."));
+                                                    },
+                                                    Ld { icon: LdLink, size: 11 }
+                                                }
+                                            }
+
+                                            // Save file button
+                                            if let Some(dl_href) = standalone_asset_dl {
+                                                a {
+                                                    href: "{dl_href}",
+                                                    download: "{item.filename}",
+                                                    class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors",
+                                                    title: t("Save"),
+                                                    aria_label: t("Save"),
+                                                    Ld { icon: LdDownload, size: 11 }
+                                                }
+                                            } else if item.payload_source.is_some() {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors disabled:opacity-50",
+                                                    title: t("Save"),
+                                                    aria_label: t("Save"),
+                                                    disabled: is_saving,
+                                                    onclick: move |_| {
+                                                        let Some(ps) = item_for_save.payload_source.clone() else {
+                                                            return;
+                                                        };
+                                                        let fname = item_for_save.filename.clone();
+                                                        let mime = item_for_save.mime.clone();
+                                                        let k = item_key_save.clone();
+                                                        saving_item_key.set(Some(k));
+                                                        spawn(async move {
+                                                            match resolve_payload_bytes(&ps).await {
+                                                                Ok(bytes) => {
+                                                                    if let Err(err) = trigger_binary_download(&fname, &mime, &bytes) {
+                                                                        crate::components::app::toasts::show_error(err);
+                                                                    }
+                                                                }
+                                                                Err(err) => crate::components::app::toasts::show_error(err),
+                                                            }
+                                                            saving_item_key.set(None);
+                                                        });
+                                                    },
+                                                    Ld { icon: LdDownload, size: 11 }
+                                                }
+                                            }
+
+                                            // Remove from personal history (My Shares only)
+                                            if let Some(cid_rem) = standalone_cid_remove {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "ml-auto inline-flex items-center justify-center h-7 w-7 rounded-lg bg-surface hover:bg-red-500/15 border border-border hover:border-red-500/40 text-text-muted hover:text-red-400 transition-colors",
+                                                    title: t("Remove from your personal history (the published Freenet page remains immutable on the network)"),
+                                                    aria_label: t("Remove from history"),
+                                                    onclick: move |_| confirm_remove_cid.set(Some(cid_rem.clone())),
+                                                    Ld { icon: LdTrash2, size: 11 }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Confirm remove from personal history modal
+            if let Some(cid_to_remove) = confirm_remove_cid.read().clone() {
+                div {
+                    class: "fixed inset-0 z-[130] bg-black/70 flex items-center justify-center p-4",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: t("Remove from history"),
+                    onclick: move |_| confirm_remove_cid.set(None),
+                    div {
+                        class: "w-full max-w-sm rounded-2xl border border-border bg-panel shadow-2xl p-4 space-y-3 text-xs",
+                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                        h3 { class: "text-sm font-bold text-text", {t("Remove from your personal history?")} }
+                        p { class: "text-text-muted leading-relaxed",
+                            {t("This only hides the entry from your personal Media list. Because Freenet standalone pages are immutable, anyone who already has the link can still open it.")}
+                        }
+                        div { class: "flex items-center justify-end gap-2 pt-1",
+                            button {
+                                r#type: "button",
+                                class: "h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium",
+                                onclick: move |_| confirm_remove_cid.set(None),
+                                {t("Cancel")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "h-8 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold",
+                                onclick: move |_| {
+                                    remove_media_share_from_history(&cid_to_remove);
+                                    confirm_remove_cid.set(None);
+                                    crate::components::app::toasts::show(t("Removed from your Media history."));
+                                },
+                                {t("Remove")}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -31,11 +31,11 @@ use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArchive, LdArchiveRestore, LdArrowLeft, LdBell, LdBookOpen, LdCheck, LdChevronDown, LdCopy,
-    LdCrown, LdDownload, LdEllipsisVertical, LdGitFork, LdGlobe, LdGripVertical, LdHome, LdImage,
-    LdInfo, LdKeyRound, LdLink, LdLock, LdMessageSquare, LdMessagesSquare, LdPanelLeft, LdPencil,
-    LdPlus, LdSearch, LdSettings, LdShield, LdShieldCheck, LdSlidersHorizontal, LdStar, LdTrash2,
-    LdTriangleAlert, LdUsers, LdX,
+    LdArchive, LdArchiveRestore, LdBell, LdBookOpen, LdCheck, LdChevronDown, LdCopy,
+    LdCrown, LdDownload, LdEllipsisVertical, LdFilm, LdGitFork, LdGlobe, LdGripVertical, LdHome,
+    LdImage, LdInfo, LdKeyRound, LdLink, LdLock, LdMessageSquare, LdMessagesSquare, LdPanelLeft,
+    LdPencil, LdPlus, LdSearch, LdSettings, LdShield, LdShieldCheck, LdSlidersHorizontal, LdStar,
+    LdTrash2, LdTriangleAlert, LdUsers, LdX,
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::crypto::KeySetId;
@@ -83,10 +83,14 @@ pub(crate) fn active_ib_header_title(active_hash: &str) -> String {
     }
 }
 
-/// Side-by-side `Forums | Imageboards (Beta)` navigation buttons rendered on the
+/// Side-by-side `Forums | Imageboards | Media` navigation buttons rendered on the
 /// left of the top bar (icon-only on mobile, icon + label on desktop).
 #[component]
-pub(crate) fn ForumsImageboardsToggle(on_explore: bool, on_imageboards: bool) -> Element {
+pub(crate) fn ForumsImageboardsToggle(
+    on_explore: bool,
+    on_imageboards: bool,
+    #[props(default = false)] on_media: bool,
+) -> Element {
     rsx! {
         div {
             class: "inline-flex items-center p-0.5 rounded-xl bg-surface border border-border gap-0.5 flex-shrink-0 justify-self-start",
@@ -150,12 +154,34 @@ pub(crate) fn ForumsImageboardsToggle(on_explore: bool, on_imageboards: bool) ->
                 span { class: "hidden sm:inline", {t("Imageboards")} }
                 span {
                     class: if on_imageboards {
-                        "hidden md:inline px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-semibold leading-none"
+                        "hidden lg:inline px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-semibold leading-none"
                     } else {
-                        "hidden md:inline px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none"
+                        "hidden lg:inline px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none"
                     },
                     {t("Beta")}
                 }
+            }
+            button {
+                r#type: "button",
+                role: "tab",
+                aria_selected: if on_media { "true" } else { "false" },
+                title: t("Media"),
+                aria_label: t("Media"),
+                class: if on_media {
+                    "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
+                } else {
+                    "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors"
+                },
+                onclick: move |_| {
+                    crate::components::device_drawer::close();
+                    crate::components::app::navigate_hash("/media");
+                },
+                Ld {
+                    icon: LdFilm,
+                    size: 15,
+                    class: if on_media { "flex-shrink-0" } else { "text-accent flex-shrink-0" },
+                }
+                span { class: "hidden sm:inline", {t("Media")} }
             }
         }
     }
@@ -901,7 +927,8 @@ pub fn BoardList() -> Element {
     let on_explore =
         active_hash.is_empty() || active_hash == "/" || active_hash.starts_with("/explore");
     let on_imageboards = active_hash == "/ib" || active_hash.starts_with("/ib/");
-    let on_forum_view = !on_explore && !on_imageboards && current_entry.is_some();
+    let on_media = active_hash == "/media" || active_hash.starts_with("/media/");
+    let on_forum_view = !on_explore && !on_imageboards && !on_media && current_entry.is_some();
     let active_ib_header = if on_imageboards {
         active_ib_header_title(&active_hash)
     } else {
@@ -917,6 +944,8 @@ pub fn BoardList() -> Element {
         t("Select or Create Forum")
     } else if on_imageboards {
         active_ib_header
+    } else if on_media {
+        t("Media")
     } else {
         current_board_name.clone()
     };
@@ -977,7 +1006,7 @@ pub fn BoardList() -> Element {
                 if on_forum_view {
                     div { class: "flex items-center min-w-0 max-w-full justify-self-start flex-shrink-0 md:flex-shrink",
                         div { class: "md:hidden",
-                            ForumsImageboardsToggle { on_explore: false, on_imageboards: false }
+                            ForumsImageboardsToggle { on_explore: false, on_imageboards: false, on_media: false }
                         }
                         if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
                             button {
@@ -1011,29 +1040,16 @@ pub fn BoardList() -> Element {
                         }
                     }
                 } else {
-                    ForumsImageboardsToggle { on_explore, on_imageboards }
+                    ForumsImageboardsToggle { on_explore, on_imageboards, on_media }
                 }
 
-                // Center slot: forum / Explore / Imageboard switcher (+ desktop board meta when on /ib/:id)
+                // Center slot: forum / Explore / Imageboard / Media switcher (+ desktop board meta when on /ib/:id)
                 div {
                     class: if ib_meta.is_some() {
                         "flex-1 md:flex-initial md:max-w-[460px] lg:max-w-[600px] xl:max-w-[740px] min-w-0 flex items-center gap-1 md:justify-self-center"
                     } else {
                         "flex-1 md:flex-initial md:max-w-[380px] lg:max-w-[520px] xl:max-w-[640px] min-w-0 flex items-center gap-1 md:justify-self-center"
                     },
-                    if ib_meta.is_some() {
-                        button {
-                            r#type: "button",
-                            class: "hidden md:inline-flex h-7 w-7 items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
-                            title: t("Back to Imageboards"),
-                            aria_label: t("Back to Imageboards"),
-                            onclick: move |_| {
-                                is_open.set(false);
-                                crate::components::app::navigate_hash("/ib");
-                            },
-                            Ld { icon: LdArrowLeft, size: 14 }
-                        }
-                    }
                     div {
                         class: "flex-1 md:flex-initial min-w-0 overflow-hidden flex items-center gap-1.5 sm:gap-2 px-2 py-1 rounded-lg text-text hover:bg-surface transition-colors cursor-pointer",
                         role: "button",
@@ -2359,6 +2375,17 @@ pub fn BoardList() -> Element {
                                         }
                                     }
                                 }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                                onclick: move |_| {
+                                    is_open.set(false);
+                                    crate::components::device_drawer::close();
+                                    crate::components::app::navigate_hash("/media");
+                                },
+                                Ld { size: 18, icon: LdFilm, class: "text-accent flex-shrink-0" }
+                                span { {t("Media")} }
                             }
                             button {
                                 r#type: "button",

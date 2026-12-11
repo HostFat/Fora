@@ -18,6 +18,7 @@ pub mod links;
 pub mod mail;
 pub mod markdown;
 pub mod media_dedup;
+pub mod media_share;
 pub mod mentions;
 pub mod member_moderation;
 pub mod membership;

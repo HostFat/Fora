@@ -63,6 +63,9 @@ pub const TIME_MACHINE_STORAGE_KEY: &[u8] = b"time_machine_v1";
 /// Local Time Machine imageboard snapshots persisted in the delegate.
 pub const IB_TIME_MACHINE_STORAGE_KEY: &[u8] = b"ib_time_machine_v1";
 
+/// Personal standalone media share history persisted in the delegate (and synced to Vault).
+pub const MEDIA_SHARES_STORAGE_KEY: &[u8] = b"media_shares_v1";
+
 /// Set by the test reset page. The deployed shell runs the app in a sandboxed
 /// frame with no same-origin storage, so a delegate key is the only place the
 /// test can persist this choice across the reload.
@@ -601,6 +604,9 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
                 fire_load_ib_time_machine_request().await;
             }
+            if !crate::util::media_share::is_media_shares_loaded() {
+                fire_load_media_shares_request().await;
+            }
 
             // Retry auxiliary delegate reads (including HD master seed) if the
             // initial Get raced registration, then release UI startup gates.
@@ -630,6 +636,9 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
                     fire_load_ib_time_machine_request().await;
                 }
+                if !crate::util::media_share::is_media_shares_loaded() {
+                    fire_load_media_shares_request().await;
+                }
                 futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
                 if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
                     fire_load_master_seed_request().await;
@@ -654,6 +663,9 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 }
                 if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
                     crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(None);
+                }
+                if !crate::util::media_share::is_media_shares_loaded() {
+                    crate::util::media_share::apply_persisted_media_shares(None);
                 }
                 // Give the second HD master seed retry a final grace window,
                 // then release the HD_STORE_LOADED gate so startup never hangs.
@@ -1006,6 +1018,19 @@ pub(crate) async fn fire_load_ib_time_machine_request() {
     .await;
 }
 
+/// Load persisted personal standalone media share history from delegate.
+pub(crate) async fn fire_load_media_shares_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(MEDIA_SHARES_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Persist personal standalone media share history into the delegate.
+pub(crate) async fn save_media_shares_to_delegate(payload: Vec<u8>) {
+    store_auxiliary_key(MEDIA_SHARES_STORAGE_KEY, payload).await;
+}
+
 /// Store an arbitrary auxiliary key-value blob in the chat delegate.
 pub(crate) async fn store_auxiliary_key(key: &'static [u8], value: Vec<u8>) {
     if LOCAL_RESET.load(Ordering::SeqCst) {
@@ -1081,7 +1106,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         *guard = None;
     }
     clear_pending_scrubbed_boards();
-    let keys_to_clear: [&[u8]; 15] = [
+    let keys_to_clear: [&[u8]; 16] = [
         BOARDS_STORAGE_KEY,
         SIGNING_KEYS_VAULT_STORAGE_KEY,
         crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
@@ -1096,6 +1121,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         BOOKMARKS_FOLLOWS_STORAGE_KEY,
         TIME_MACHINE_STORAGE_KEY,
         IB_TIME_MACHINE_STORAGE_KEY,
+        MEDIA_SHARES_STORAGE_KEY,
         crate::util::viso::VISO_PENDING_STORAGE_KEY,
     ];
     for key in keys_to_clear {
@@ -2096,6 +2122,7 @@ const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
     BOOKMARKS_FOLLOWS_STORAGE_KEY,
     TIME_MACHINE_STORAGE_KEY,
     IB_TIME_MACHINE_STORAGE_KEY,
+    MEDIA_SHARES_STORAGE_KEY,
 ];
 
 /// Check if legacy migration has already been done for this delegate generation.
@@ -2952,6 +2979,12 @@ async fn fire_legacy_migration_request() {
                             } else if key_bytes == IB_TIME_MACHINE_STORAGE_KEY {
                                 crate::util::defer(move || {
                                     crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == MEDIA_SHARES_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::util::media_share::apply_persisted_media_shares(Some(
                                         value_for_ui,
                                     ));
                                 });

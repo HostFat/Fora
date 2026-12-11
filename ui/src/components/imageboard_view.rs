@@ -64,10 +64,11 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdChevronDown, LdChevronUp, LdCopy,
-    LdCrown, LdDownload, LdEllipsisVertical, LdEye, LdEyeOff, LdFilm, LdFlag, LdFlame, LdGitFork,
-    LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock, LdMaximize2, LdMessageSquare,
-    LdMessagesSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShield, LdShieldAlert, LdShieldCheck,
-    LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2, LdTriangleAlert, LdX,
+    LdCrown, LdDownload, LdEllipsisVertical, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdFlag,
+    LdFlame, LdGitFork, LdGlobe, LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock,
+    LdMaximize2, LdMessageSquare, LdMessagesSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShield,
+    LdShieldAlert, LdShieldCheck, LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2,
+    LdTriangleAlert, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -239,6 +240,9 @@ pub(crate) fn split_display_tripcode(raw: &str) -> (Option<&str>, &str) {
 pub struct IbLightboxItem {
     pub media: MediaRefV2,
     pub link_path: Option<String>,
+    pub is_unlisted: bool,
+    pub source_label: Option<String>,
+    pub default_title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -249,10 +253,23 @@ pub struct IbLightboxState {
 
 pub static IB_LIGHTBOX: GlobalSignal<Option<IbLightboxState>> = Global::new(|| None);
 
-fn open_ib_lightbox(media: MediaRefV2, link_path: Option<String>, gallery: Vec<IbLightboxItem>) {
+fn open_ib_lightbox(
+    media: MediaRefV2,
+    link_path: Option<String>,
+    is_unlisted: bool,
+    source_label: Option<String>,
+    default_title: Option<String>,
+    gallery: Vec<IbLightboxItem>,
+) {
     if gallery.is_empty() {
         *IB_LIGHTBOX.write() = Some(IbLightboxState {
-            items: vec![IbLightboxItem { media, link_path }],
+            items: vec![IbLightboxItem {
+                media,
+                link_path,
+                is_unlisted,
+                source_label,
+                default_title,
+            }],
             index: 0,
         });
     } else {
@@ -264,6 +281,55 @@ fn open_ib_lightbox(media: MediaRefV2, link_path: Option<String>, gallery: Vec<I
             items: gallery,
             index: idx,
         });
+    }
+}
+
+fn hex_sha256_32(bytes: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn build_ib_standalone_share_request(
+    media: &MediaRefV2,
+    ready_bytes: Option<Vec<u8>>,
+    link_path: Option<String>,
+    is_unlisted: bool,
+    source_label: Option<String>,
+    default_title: Option<String>,
+) -> crate::util::media_share::PendingStandaloneShare {
+    let sha_hex = hex_sha256_32(&media.sha256);
+    let thumb_b64 = media
+        .thumb_webp
+        .as_ref()
+        .filter(|b| fora_media_v2_core::is_valid_webp_thumb(b))
+        .map(|b| BASE64.encode(b));
+    let payload_source = match ready_bytes {
+        Some(b) => crate::util::media_share::StandalonePayloadSource::ReadyBytes(b),
+        None => crate::util::media_share::StandalonePayloadSource::ImageboardMediaV2(media.clone()),
+    };
+    crate::util::media_share::PendingStandaloneShare {
+        sha256_hex: sha_hex,
+        filename: media.filename.clone(),
+        mime: media.mime.clone(),
+        total_bytes: media.total_bytes,
+        width: media.width,
+        height: media.height,
+        default_title: if is_unlisted {
+            String::new()
+        } else {
+            default_title.unwrap_or_default()
+        },
+        default_nsfw: media.nsfw,
+        thumb_webp_b64: thumb_b64,
+        is_private_or_unlisted: is_unlisted,
+        privacy_source_kind: t("Unlisted imageboard"),
+        public_source_route: if is_unlisted { None } else { link_path },
+        public_source_label: if is_unlisted { None } else { source_label },
+        payload_source,
     }
 }
 
@@ -412,7 +478,21 @@ pub fn IbLightbox() -> Element {
     };
     let media_for_retry = current.media.clone();
     let media_for_dl = current.media.clone();
+    let media_for_share = current.media.clone();
     let link_for_copy = current.link_path.clone();
+    let link_for_share = current.link_path.clone();
+    let share_is_unlisted = current.is_unlisted;
+    let share_source_label = current.source_label.clone();
+    let share_default_title = current.default_title.clone();
+    let cur_sha_hex = hex_sha256_32(&current.media.sha256);
+    let existing_standalone = crate::util::media_share::find_existing_share_by_sha256(
+        &cur_sha_hex,
+        if share_is_unlisted {
+            None
+        } else {
+            current.link_path.as_deref()
+        },
+    );
 
     let mut close = move || {
         zoomed.set(false);
@@ -597,13 +677,74 @@ pub fn IbLightbox() -> Element {
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
+                                title: t("Copy link to this discussion"),
                                 onclick: move |_| {
                                     let url = crate::util::freenet_open_url(&path);
                                     crate::util::copy_to_clipboard(&url);
-                                    crate::components::app::toasts::show(t("Link copied."));
+                                    crate::components::app::toasts::show(t("Discussion link copied."));
                                 },
                                 Ld { icon: LdLink, size: 12 }
-                                span { {t("Copy link")} }
+                                span { {t("Copy thread link")} }
+                            }
+                        }
+                        if let Some(ref existing) = existing_standalone {
+                            {
+                                let open_href = crate::util::media_share::standalone_page_local_url(&existing.contract_id);
+                                let cid_copy = existing.contract_id.clone();
+                                rsx! {
+                                    a {
+                                        href: "{open_href}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent/85 hover:bg-accent border border-accent text-white text-[11px] font-medium transition-colors",
+                                        title: t("Open standalone Freenet page"),
+                                        Ld { icon: LdExternalLink, size: 12 }
+                                        span { {t("Open page")} }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
+                                        title: t("Copy standalone page link"),
+                                        onclick: move |_| {
+                                            let url = crate::util::media_share::standalone_page_share_url(&cid_copy);
+                                            crate::util::copy_to_clipboard(&url);
+                                            crate::components::app::toasts::show(t("Standalone page link copied."));
+                                        },
+                                        Ld { icon: LdCopy, size: 12 }
+                                        span { {t("Copy page link")} }
+                                    }
+                                }
+                            }
+                        } else {
+                            {
+                                let ready_for_share = match status.clone() {
+                                    Some(MediaV2DownloadStatus::Ready(b)) => Some(b),
+                                    _ => None,
+                                };
+                                let m_share = media_for_share.clone();
+                                let l_share = link_for_share.clone();
+                                let lbl_share = share_source_label.clone();
+                                let ttl_share = share_default_title.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
+                                        title: t("Publish as a standalone shareable Freenet page"),
+                                        onclick: move |_| {
+                                            let req = build_ib_standalone_share_request(
+                                                &m_share,
+                                                ready_for_share.clone(),
+                                                l_share.clone(),
+                                                share_is_unlisted,
+                                                lbl_share.clone(),
+                                                ttl_share.clone(),
+                                            );
+                                            crate::util::media_share::open_standalone_share_modal(req);
+                                        },
+                                        Ld { icon: LdGlobe, size: 12 }
+                                        span { {t("Share page")} }
+                                    }
+                                }
                             }
                         }
                         button {
@@ -972,6 +1113,9 @@ fn IbMediaCard(
     #[props(default = false)] float_desktop: bool,
     #[props(default)] gallery: Vec<IbLightboxItem>,
     #[props(default)] link_path: Option<String>,
+    #[props(default = false)] is_unlisted: bool,
+    #[props(default)] source_label: Option<String>,
+    #[props(default)] default_title: Option<String>,
 ) -> Element {
     let mut revealed = use_signal(|| false);
     let mut autoplay_requested = use_signal(|| false);
@@ -1046,6 +1190,7 @@ fn IbMediaCard(
     let media_for_retry = media.clone();
     let media_for_repair = media.clone();
     let media_for_dl = media.clone();
+    let media_for_share = media.clone();
     let gallery_for_thumb = gallery.clone();
     let gallery_for_fallback = gallery.clone();
     let gallery_for_img = gallery.clone();
@@ -1054,6 +1199,26 @@ fn IbMediaCard(
     let link_for_fallback = link_path.clone();
     let link_for_img = link_path.clone();
     let link_for_btn = link_path.clone();
+    let link_for_share = link_path.clone();
+    let src_lbl_thumb = source_label.clone();
+    let src_lbl_fallback = source_label.clone();
+    let src_lbl_img = source_label.clone();
+    let src_lbl_btn = source_label.clone();
+    let src_lbl_share = source_label.clone();
+    let ttl_thumb = default_title.clone();
+    let ttl_fallback = default_title.clone();
+    let ttl_img = default_title.clone();
+    let ttl_btn = default_title.clone();
+    let ttl_share = default_title.clone();
+    let sha_hex = hex_sha256_32(&sha);
+    let existing_standalone = crate::util::media_share::find_existing_share_by_sha256(
+        &sha_hex,
+        if is_unlisted {
+            None
+        } else {
+            link_path.as_deref()
+        },
+    );
     let can_repair_as_author = get_local_media_upload_record(&instance).is_some();
     let short_sha = short_id_b58(&sha);
     let thumb_data_url: Option<String> = if hide_preview {
@@ -1182,6 +1347,9 @@ fn IbMediaCard(
                                 open_ib_lightbox(
                                     media_for_lb.clone(),
                                     link_for_thumb.clone(),
+                                    is_unlisted,
+                                    src_lbl_thumb.clone(),
+                                    ttl_thumb.clone(),
                                     gallery_for_thumb.clone(),
                                 );
                                 return;
@@ -1282,6 +1450,9 @@ fn IbMediaCard(
                                 open_ib_lightbox(
                                     media_for_lb2.clone(),
                                     link_for_fallback.clone(),
+                                    is_unlisted,
+                                    src_lbl_fallback.clone(),
+                                    ttl_fallback.clone(),
                                     gallery_for_fallback.clone(),
                                 );
                                 return;
@@ -1440,6 +1611,9 @@ fn IbMediaCard(
                                     open_ib_lightbox(
                                         media_for_lb_img.clone(),
                                         link_for_img.clone(),
+                                        is_unlisted,
+                                        src_lbl_img.clone(),
+                                        ttl_img.clone(),
                                         gallery_for_img.clone(),
                                     );
                                 },
@@ -1465,11 +1639,76 @@ fn IbMediaCard(
                                         open_ib_lightbox(
                                             media_for_lb_btn.clone(),
                                             link_for_btn.clone(),
+                                            is_unlisted,
+                                            src_lbl_btn.clone(),
+                                            ttl_btn.clone(),
                                             gallery_for_btn.clone(),
                                         );
                                     },
                                     Ld { icon: LdMaximize2, size: 11 }
                                     span { class: "hidden sm:inline", {t("Expand")} }
+                                }
+                                if let Some(ref existing) = existing_standalone {
+                                    {
+                                        let open_href = crate::util::media_share::standalone_page_local_url(&existing.contract_id);
+                                        let cid_copy = existing.contract_id.clone();
+                                        rsx! {
+                                            a {
+                                                href: "{open_href}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-accent/15 hover:bg-accent/25 border border-accent/40 text-accent",
+                                                title: t("Open standalone Freenet page"),
+                                                aria_label: t("Open standalone Freenet page"),
+                                                Ld { icon: LdExternalLink, size: 11 }
+                                                span { class: "hidden sm:inline", {t("Open page")} }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text",
+                                                title: t("Copy standalone page link"),
+                                                aria_label: t("Copy standalone page link"),
+                                                onclick: move |_| {
+                                                    let url = crate::util::media_share::standalone_page_share_url(&cid_copy);
+                                                    crate::util::copy_to_clipboard(&url);
+                                                    crate::components::app::toasts::show(t("Standalone page link copied."));
+                                                },
+                                                Ld { icon: LdCopy, size: 11 }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    {
+                                        let ready_bytes = match status.clone() {
+                                            Some(MediaV2DownloadStatus::Ready(b)) => Some(b),
+                                            _ => None,
+                                        };
+                                        let m_share = media_for_share.clone();
+                                        let l_share = link_for_share.clone();
+                                        let lbl_share = src_lbl_share.clone();
+                                        let t_share = ttl_share.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text",
+                                                title: t("Publish as a standalone shareable Freenet page"),
+                                                aria_label: t("Share standalone page"),
+                                                onclick: move |_| {
+                                                    let req = build_ib_standalone_share_request(
+                                                        &m_share,
+                                                        ready_bytes.clone(),
+                                                        l_share.clone(),
+                                                        is_unlisted,
+                                                        lbl_share.clone(),
+                                                        t_share.clone(),
+                                                    );
+                                                    crate::util::media_share::open_standalone_share_modal(req);
+                                                },
+                                                Ld { icon: LdGlobe, size: 11 }
+                                                span { class: "hidden sm:inline", {t("Share page")} }
+                                            }
+                                        }
+                                    }
                                 }
                                 button {
                                     r#type: "button",
@@ -4787,14 +5026,6 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                         if sidebar_mode_on_desktop {
                             div { class: "hidden md:flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50",
                                 div { class: "flex items-center gap-1.5 min-w-0 flex-1",
-                                    button {
-                                        r#type: "button",
-                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
-                                        title: t("Back to Imageboards"),
-                                        aria_label: t("Back to Imageboards"),
-                                        onclick: move |_| { navigate_hash("/ib"); },
-                                        Ld { icon: LdArrowLeft, size: 14 }
-                                    }
                                     span { class: "w-2.5 h-2.5 rounded-full flex-shrink-0", style: "background-color: {dot_color};" }
                                     h1 { class: "text-base font-bold text-text truncate min-w-0", title: "/{board.config.slug}/ · {board.config.title}",
                                         "/{board.config.slug}/ · {board.config.title}"
@@ -5213,6 +5444,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                         // Desktop Single Bar + Mobile Row 2 (Filter + Sort)
                         div { class: "flex flex-wrap items-center justify-between gap-1.5",
                             div { class: "hidden md:flex items-center gap-1.5 text-xs",
+                                button {
+                                    r#type: "button",
+                                    class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
+                                    title: t("Back to Imageboards"),
+                                    aria_label: t("Back to Imageboards"),
+                                    onclick: move |_| { navigate_hash("/ib"); },
+                                    Ld { icon: LdArrowLeft, size: 14 }
+                                }
                                 button {
                                     r#type: "button",
                                     class: if view_mode == IbViewMode::Classic {
@@ -6268,6 +6507,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             hide_preview: hide_contested_previews,
                                                             layout: IbMediaLayout::FeedSquare,
                                                             link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                            is_unlisted: !is_listed_in_dir,
+                                                            source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
+                                                            default_title: if thr.op.subject.trim().is_empty() { None } else { Some(thr.op.subject.clone()) },
                                                         }
                                                     }
                                                     div { class: "flex-1 min-w-[180px] space-y-1.5",
@@ -6801,6 +7043,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             hide_preview: hide_contested_previews,
                                                             float_desktop: true,
                                                             link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                            is_unlisted: !is_listed_in_dir,
+                                                            source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
+                                                            default_title: if thr.op.subject.trim().is_empty() { None } else { Some(thr.op.subject.clone()) },
                                                         }
                                                     }
                                                     IbPostBody {
@@ -6952,6 +7197,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                         hide_preview: hide_contested_previews,
                                                                                         float_desktop: true,
                                                                                         link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                                                        is_unlisted: !is_listed_in_dir,
+                                                                                        source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
+                                                                                        default_title: if thr.op.subject.trim().is_empty() { None } else { Some(thr.op.subject.clone()) },
                                                                                     }
                                                                                 }
                                                                                 IbPostBody {
@@ -7455,6 +7703,24 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         .unwrap_or_default();
     let dismissed_reports_t = IB_PREFS.read().dismissed_reports.clone();
     let thread_link_path = format!("/ib/{cur_board_id}/thread/{thread_id}");
+    let thread_is_listed_in_dir = {
+        let dir = IB_DIRECTORY.read();
+        let prefs = IB_PREFS.read();
+        let rec_opt = prefs.known_boards.get(&cur_board_id);
+        dir.entries.contains_key(&board_inst)
+            || rec_opt.is_some_and(|rec| {
+                dir.entries.values().any(|e| {
+                    e.owner_founding == rec.owner_founding
+                        && e.salt == rec.salt
+                        && e.fork_of == rec.fork_of
+                })
+            })
+    };
+    let thread_source_label = format!("/{}/ · {}", board.config.slug, board.config.title);
+    let thread_default_title = ordered_posts
+        .first()
+        .map(|(_, p)| p.subject.trim().to_string())
+        .filter(|s| !s.is_empty());
     // Build ordered thread media gallery for ← / → Lightbox navigation.
     let thread_media_gallery: Vec<IbLightboxItem> = ordered_posts
         .iter()
@@ -7469,6 +7735,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
             Some(IbLightboxItem {
                 media: m.clone(),
                 link_path: Some(thread_link_path.clone()),
+                is_unlisted: !thread_is_listed_in_dir,
+                source_label: Some(thread_source_label.clone()),
+                default_title: thread_default_title.clone(),
             })
         })
         .collect();
@@ -7973,6 +8242,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                     float_desktop: true,
                                                     gallery: thread_media_gallery.clone(),
                                                     link_path: Some(thread_link_path.clone()),
+                                                    is_unlisted: !thread_is_listed_in_dir,
+                                                    source_label: Some(thread_source_label.clone()),
+                                                    default_title: thread_default_title.clone(),
                                                 }
                                             }
                                             IbPostBody {

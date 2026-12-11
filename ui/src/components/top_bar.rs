@@ -102,17 +102,18 @@ pub fn TopBar() -> Element {
     let on_explore =
         active_hash.is_empty() || active_hash == "/" || active_hash.starts_with("/explore");
     let on_imageboards = active_hash == "/ib" || active_hash.starts_with("/ib/");
+    let on_media = active_hash == "/media" || active_hash.starts_with("/media/");
     let sidebar_mode_on_desktop =
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
-    // Outside a forum (Home, /explore, or /ib*):
+    // Outside a forum (Home, /explore, /ib*, or /media):
     // - In standard TopBar layout, `BoardList` already renders the full header
-    //   (Forums | Imageboards on left, switcher in center, "This device" on right),
+    //   (Forums | Imageboards | Media on left, switcher in center, "This device" on right),
     //   so hide this secondary bar (and never leak spectator/forum controls onto
-    //   Explore or Imageboards).
+    //   Explore, Imageboards, or Media).
     // - In desktop Sidebar layout (`BoardList` is hidden on desktop), render one
-    //   unified header bar: [Forums | Imageboards] | [Title] | [This device ›].
-    let current_board_opt = if on_explore || on_imageboards {
+    //   unified header bar: [Forums | Imageboards | Media] | [Title] | [This device ›].
+    let current_board_opt = if on_explore || on_imageboards || on_media {
         None
     } else {
         current_board_data.read().clone()
@@ -135,7 +136,7 @@ pub fn TopBar() -> Element {
         return rsx! {
             div { class: "hidden md:block border-b border-border bg-panel",
                 div { class: "w-full px-3 sm:px-5 lg:px-6 grid grid-cols-[1fr_auto_1fr] items-center gap-2 py-1.5 min-w-0",
-                    ForumsImageboardsToggle { on_explore, on_imageboards }
+                    ForumsImageboardsToggle { on_explore, on_imageboards, on_media }
                     div { class: "flex items-center justify-center gap-2 min-w-0 justify-self-center",
                         if on_explore {
                             span { class: "text-base lg:text-lg font-semibold text-text truncate",
@@ -162,6 +163,10 @@ pub fn TopBar() -> Element {
                                 span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold flex-shrink-0",
                                     {t("Beta")}
                                 }
+                            }
+                        } else if on_media {
+                            span { class: "text-base lg:text-lg font-semibold text-text truncate",
+                                {t("Media")}
                             }
                         }
                     }

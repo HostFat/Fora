@@ -183,7 +183,9 @@ pub fn handle_mirror_contract_response(response: &ContractResponse) -> bool {
     false
 }
 
-fn register_mirror_put_waiter(id: ContractInstanceId) -> oneshot::Receiver<Result<(), String>> {
+pub(crate) fn register_mirror_put_waiter(
+    id: ContractInstanceId,
+) -> oneshot::Receiver<Result<(), String>> {
     let (tx, rx) = oneshot::channel();
     if let Ok(mut map) = PENDING_MIRROR_PUTS.lock() {
         map.insert(id, tx);
@@ -191,10 +193,42 @@ fn register_mirror_put_waiter(id: ContractInstanceId) -> oneshot::Receiver<Resul
     rx
 }
 
-fn clear_mirror_put_waiter(id: &ContractInstanceId) {
+pub(crate) fn clear_mirror_put_waiter(id: &ContractInstanceId) {
     if let Ok(mut map) = PENDING_MIRROR_PUTS.lock() {
         map.remove(id);
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+static CACHED_WEB_CONTRACT_WASM: LazyLock<Mutex<Option<Vec<u8>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Fetch and SHA-256 verify `web.contract.wasm` using the active Fora container's
+/// `mirror-manifest.json`, caching the verified bytes in memory for instant reuse.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn fetch_verified_web_contract_wasm() -> Result<Vec<u8>, String> {
+    if let Ok(guard) = CACHED_WEB_CONTRACT_WASM.lock() {
+        if let Some(bytes) = guard.as_ref() {
+            return Ok(bytes.clone());
+        }
+    }
+    let manifest = fetch_mirror_manifest().await?;
+    let web_contract_wasm = fetch_from_container_with_warmup(
+        &manifest.contracts_container_id,
+        &manifest.web_contract_path,
+    )
+    .await?;
+    let actual_wc_sha = sha256_hex(&web_contract_wasm);
+    if actual_wc_sha != manifest.web_contract_sha256.to_lowercase() {
+        return Err(format!(
+            "web.contract.wasm integrity check failed (expected {}, got {actual_wc_sha})",
+            manifest.web_contract_sha256
+        ));
+    }
+    if let Ok(mut guard) = CACHED_WEB_CONTRACT_WASM.lock() {
+        *guard = Some(web_contract_wasm.clone());
+    }
+    Ok(web_contract_wasm)
 }
 
 // ---------------------------------------------------------------------------
@@ -509,6 +543,60 @@ pub fn assemble_two_block_tar_xz(
     Ok(out)
 }
 
+/// Assemble a complete, spec-compliant single-stream, 1-block `.tar.xz` archive
+/// using uncompressed LZMA2 chunks + CRC64-XZ check. Ideal for standalone media
+/// web-containers where the media asset is already compressed (WebP/PNG/JPG/GIF/MP4/WebM).
+pub fn assemble_single_block_tar_xz(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
+    if files.is_empty() {
+        return Err("Cannot assemble an empty TAR archive".to_string());
+    }
+
+    let total_payload: usize = files.iter().map(|(_, b)| b.len() + 1024).sum();
+    let mut tar_bytes = Vec::with_capacity(total_payload + 1024);
+    for &(name, bytes) in files {
+        append_ustar_entry(name, bytes, &mut tar_bytes)?;
+    }
+    // Standard 2 x 512-byte zero blocks marking end of TAR archive
+    tar_bytes.resize(tar_bytes.len() + 1024, 0);
+
+    let (block1, b1_unpadded, b1_uncompressed) = encode_uncompressed_xz_block(&tar_bytes);
+
+    let mut out = Vec::with_capacity(12 + block1.len() + 48);
+
+    // 1. XZ Stream Header (12 bytes): magic + CRC64 flags (0x00, 0x04) + CRC32
+    let stream_flags: [u8; 2] = [0x00, 0x04];
+    out.extend_from_slice(b"\xfd7zXZ\x00");
+    out.extend_from_slice(&stream_flags);
+    out.extend_from_slice(&crc32_ieee(&stream_flags).to_le_bytes());
+
+    // 2. Block 1 (uncompressed-LZMA2 XZ block)
+    out.extend_from_slice(&block1);
+
+    // 3. XZ Index (1 record)
+    let mut index = Vec::with_capacity(24);
+    index.push(0x00); // Index Indicator
+    encode_xz_vlq(1, &mut index); // Number of Records = 1
+    encode_xz_vlq(b1_unpadded, &mut index);
+    encode_xz_vlq(b1_uncompressed, &mut index);
+    let idx_pad = (4 - (index.len() % 4)) % 4;
+    index.resize(index.len() + idx_pad, 0);
+    let idx_crc = crc32_ieee(&index);
+    index.extend_from_slice(&idx_crc.to_le_bytes());
+    out.extend_from_slice(&index);
+
+    // 4. XZ Stream Footer (12 bytes): CRC32 + Backward Size + Stream Flags + "YZ"
+    let backward_size: u32 = ((index.len() / 4) - 1) as u32;
+    let mut footer_body = [0u8; 6];
+    footer_body[0..4].copy_from_slice(&backward_size.to_le_bytes());
+    footer_body[4..6].copy_from_slice(&stream_flags);
+    let footer_crc = crc32_ieee(&footer_body);
+    out.extend_from_slice(&footer_crc.to_le_bytes());
+    out.extend_from_slice(&footer_body);
+    out.extend_from_slice(b"YZ");
+
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Browser-side fetch, verify, assemble, sign & Freenet publish flow
 // ---------------------------------------------------------------------------
@@ -557,7 +645,7 @@ async fn fetch_from_container_with_warmup(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn web_container_url_prefix() -> String {
+pub(crate) fn web_container_url_prefix() -> String {
     if let Some(pathname) = web_sys::window().and_then(|w| w.location().pathname().ok()) {
         for prefix in ["/v1/contract/web/", "/v2/contract/web/"] {
             if let Some(pos) = pathname.find(prefix) {

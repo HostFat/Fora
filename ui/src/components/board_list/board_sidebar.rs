@@ -16,7 +16,7 @@ use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdGlobe, LdGripVertical,
+    LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdFilm, LdGlobe, LdGripVertical,
     LdImage, LdPanelTop, LdPencil, LdPlus, LdX,
 };
 use fora_core::crypto::KeySetId;
@@ -144,6 +144,17 @@ pub fn BoardSidebar() -> Element {
                             }
                         },
                         Ld { icon: LdImage, size: 17 }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
+                        title: t("Media"),
+                        aria_label: t("Media"),
+                        onclick: move |_| {
+                            crate::components::device_drawer::close();
+                            crate::components::app::navigate_hash("/media");
+                        },
+                        Ld { icon: LdFilm, size: 17 }
                     }
                     button {
                         r#type: "button",
@@ -632,6 +643,16 @@ pub fn BoardSidebar() -> Element {
                             }
                         }
                     }
+                }
+                button {
+                    r#type: "button",
+                    class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                    onclick: move |_| {
+                        crate::components::device_drawer::close();
+                        crate::components::app::navigate_hash("/media");
+                    },
+                    Ld { icon: LdFilm, size: 15, class: "text-accent flex-shrink-0" }
+                    span { class: "truncate", {t("Media")} }
                 }
                 button {
                     r#type: "button",

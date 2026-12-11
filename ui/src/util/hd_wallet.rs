@@ -578,6 +578,9 @@ pub struct VaultPayloadV1 {
     /// Imageboards (Beta) owned board seeds, Safety Mod identity, favorites, aliases & filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ib_prefs: Option<crate::components::app::imageboard_contract::VaultIbPrefsV1>,
+    /// Personal standalone media share history (metadata + tombstones, without thumbnails).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_shares: Option<crate::util::media_share::VaultMediaSharesV1>,
 }
 
 fn default_payload_version() -> u16 {
@@ -602,6 +605,7 @@ impl Default for VaultPayloadV1 {
             following: Vec::new(),
             removed_following: BTreeMap::new(),
             ib_prefs: None,
+            media_shares: None,
         }
     }
 }
@@ -763,6 +767,13 @@ pub fn build_vault_payload(
         None
     };
 
+    let media_shares =
+        if dioxus::core::Runtime::try_current().is_some() || cfg!(target_arch = "wasm32") {
+            crate::util::with_runtime(crate::util::media_share::snapshot_media_shares_for_vault)
+        } else {
+            None
+        };
+
     VaultPayloadV1 {
         format_version: VAULT_PAYLOAD_VERSION,
         next_profile_index: store.next_profile_index,
@@ -779,6 +790,7 @@ pub fn build_vault_payload(
         following,
         removed_following,
         ib_prefs,
+        media_shares,
     }
 }
 
@@ -1166,6 +1178,10 @@ pub fn merge_vault_payloads_with_seed(
         ib_prefs: crate::components::app::imageboard_contract::merge_vault_ib_prefs(
             local.ib_prefs.as_ref(),
             remote.ib_prefs.as_ref(),
+        ),
+        media_shares: crate::util::media_share::merge_vault_media_shares(
+            local.media_shares.as_ref(),
+            remote.media_shares.as_ref(),
         ),
     }
 }
@@ -1640,6 +1656,9 @@ fn apply_vault_payload_to_local_inner(
     ) {
         stats.changed = true;
     }
+    if crate::util::media_share::merge_media_shares_from_vault(payload.media_shares.as_ref()) {
+        stats.changed = true;
+    }
 
     if removed_current_board {
         crate::components::app::select_board(None);
@@ -1742,6 +1761,7 @@ mod tests {
             following: Vec::new(),
             removed_following: BTreeMap::new(),
             ib_prefs: None,
+            media_shares: None,
         };
 
         let (nonce, ct) = seal_vault_payload(&master, &payload).expect("seal");
@@ -1870,6 +1890,7 @@ mod tests {
             following: Vec::new(),
             removed_following: BTreeMap::new(),
             ib_prefs: None,
+            media_shares: None,
         };
         let dev_b = VaultPayloadV1 {
             format_version: VAULT_PAYLOAD_VERSION,
@@ -1916,6 +1937,7 @@ mod tests {
             following: Vec::new(),
             removed_following: BTreeMap::new(),
             ib_prefs: None,
+            media_shares: None,
         };
 
         let merged = merge_vault_payloads(&dev_a, &dev_b);

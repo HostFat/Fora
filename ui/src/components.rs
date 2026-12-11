@@ -12,6 +12,7 @@ pub mod bookmarks_modal;
 pub mod canary_panel;
 pub mod category_card;
 pub mod lightbox;
+pub mod media_view;
 pub mod compose_modal;
 pub mod confirm_modal;
 pub mod conversation;
