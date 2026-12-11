@@ -135,8 +135,8 @@ pub(crate) fn ForumsImageboardsToggle(
                 r#type: "button",
                 role: "tab",
                 aria_selected: if on_imageboards { "true" } else { "false" },
-                title: t("Imageboards (Beta)"),
-                aria_label: t("Imageboards (Beta)"),
+                title: t("Imageboards"),
+                aria_label: t("Imageboards"),
                 class: if on_imageboards {
                     "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
                 } else {
@@ -152,14 +152,6 @@ pub(crate) fn ForumsImageboardsToggle(
                     class: if on_imageboards { "flex-shrink-0" } else { "text-accent flex-shrink-0" },
                 }
                 span { class: "hidden sm:inline", {t("Imageboards")} }
-                span {
-                    class: if on_imageboards {
-                        "hidden lg:inline px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-semibold leading-none"
-                    } else {
-                        "hidden lg:inline px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold leading-none"
-                    },
-                    {t("Beta")}
-                }
             }
             button {
                 r#type: "button",
@@ -2344,9 +2336,6 @@ pub fn BoardList() -> Element {
                                     span { class: "inline-flex items-center gap-3 min-w-0",
                                         Ld { size: 18, icon: LdImage, class: "text-accent flex-shrink-0" }
                                         span { class: "truncate", {t("Imageboards")} }
-                                    }
-                                    span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold flex-shrink-0",
-                                        {t("Beta")}
                                     }
                                 }
                                 {

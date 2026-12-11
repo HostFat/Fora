@@ -135,8 +135,8 @@ pub fn BoardSidebar() -> Element {
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
-                        title: t("Imageboards (Beta)"),
-                        aria_label: t("Imageboards (Beta)"),
+                        title: t("Imageboards"),
+                        aria_label: t("Imageboards"),
                         onclick: move |_| {
                             crate::components::device_drawer::close();
                             if let Some(win) = window() {
@@ -614,9 +614,6 @@ pub fn BoardSidebar() -> Element {
                     span { class: "inline-flex items-center gap-2.5 min-w-0",
                         Ld { icon: LdImage, size: 15, class: "text-accent flex-shrink-0" }
                         span { class: "truncate", {t("Imageboards")} }
-                    }
-                    span { class: "px-1.5 py-0.2 rounded-full bg-accent/15 text-accent text-[9px] font-semibold flex-shrink-0",
-                        {t("Beta")}
                     }
                 }
                 {

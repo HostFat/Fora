@@ -3064,7 +3064,7 @@ pub fn ImageboardsBetaView() -> Element {
                     if visible_entries.is_empty() && deboosted_entries.is_empty() {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
                             p { class: "text-sm font-medium text-text",
-                                {t("No Beta imageboards discovered yet.")}
+                                {t("No imageboards discovered yet.")}
                             }
                             p { class: "text-xs text-text-muted",
                                 {t("Create the first one above or paste a Board ID to open it directly.")}
@@ -3692,7 +3692,7 @@ pub fn ImageboardsBetaView() -> Element {
                 div { class: "fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 overflow-y-auto",
                     div { class: "w-full max-w-lg rounded-2xl border border-border bg-panel p-5 space-y-4 my-auto shadow-2xl",
                         div { class: "flex items-center justify-between gap-2",
-                            h2 { class: "text-base font-bold text-text", {t("Create Imageboard (Beta)")} }
+                            h2 { class: "text-base font-bold text-text", {t("Create Imageboard")} }
                             button {
                                 r#type: "button",
                                 class: "p-1 rounded-lg hover:bg-surface text-text-muted",
@@ -3903,7 +3903,7 @@ pub fn ImageboardsBetaView() -> Element {
                                             checked: *publish_to_dir.read(),
                                             onchange: move |e| publish_to_dir.set(e.checked()),
                                         }
-                                        span { {t("List publicly in the Imageboards Beta directory")} }
+                                        span { {t("List publicly in the Imageboards directory")} }
                                     }
                                 }
                             }
@@ -7441,7 +7441,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             checked: *fork_publish_dir.read(),
                                             onchange: move |e| fork_publish_dir.set(e.checked()),
                                         }
-                                        span { {t("List publicly in the Imageboards Beta directory")} }
+                                        span { {t("List publicly in the Imageboards directory")} }
                                     }
                                 }
                                 div { class: "flex items-center justify-end gap-2 pt-2 border-t border-border",

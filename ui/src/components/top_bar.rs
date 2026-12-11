@@ -127,7 +127,6 @@ pub fn TopBar() -> Element {
         } else {
             String::new()
         };
-        let is_ib_dir = active_hash == "/ib";
         let total_listed = if on_explore {
             DIRECTORY_STATE.read().entries.len()
         } else {
@@ -158,11 +157,6 @@ pub fn TopBar() -> Element {
                         } else if on_imageboards {
                             span { class: "text-base lg:text-lg font-semibold text-text truncate",
                                 "{ib_title}"
-                            }
-                            if is_ib_dir {
-                                span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold flex-shrink-0",
-                                    {t("Beta")}
-                                }
                             }
                         } else if on_media {
                             span { class: "text-base lg:text-lg font-semibold text-text truncate",
