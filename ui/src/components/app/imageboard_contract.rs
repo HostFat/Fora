@@ -65,6 +65,15 @@ pub enum IbMediaOpenMode {
     DirectLightbox,
 }
 
+/// Display layout for the `#/ib` public Imageboards directory (Compact slug-only
+/// pills by default, switchable to Detailed board cards).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IbDirLayout {
+    #[default]
+    Compact,
+    Detailed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalIbBoardRecord {
     pub board_instance: [u8; 32],
@@ -102,6 +111,8 @@ pub struct LocalIbPrefs {
     pub view_mode: IbViewMode,
     #[serde(default)]
     pub media_open_mode: IbMediaOpenMode,
+    #[serde(default)]
+    pub dir_layout: IbDirLayout,
     #[serde(default)]
     pub favorites: BTreeSet<String>,
     /// LWW updates/tombstones for `favorites`: `board_id -> (is_favorite, updated_at_ms)`.
@@ -153,6 +164,16 @@ pub struct LocalIbPrefs {
     /// synced to Vault.
     #[serde(default)]
     pub device_thread_id_salt: Option<[u8; 32]>,
+    /// Random Vault-synced salt(s) used to compute opaque `burned_owner_hashes`
+    /// (`BLAKE3("fora-ib-burn-v1" || salt || board_instance)`) so permanently
+    /// abandoned/forgotten boards never store plaintext board IDs or `owner_seed`
+    /// while still preventing stale devices from resurrecting destroyed keys.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub burn_salts: BTreeSet<[u8; 32]>,
+    /// Opaque salted hashes of boards whose ownership was irreversibly burned or
+    /// that the user permanently forgot from their view (never contains `owner_seed`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub burned_owner_hashes: BTreeSet<[u8; 32]>,
 }
 
 /// Compact subset of [`LocalIbPrefs`] synced E2E-encrypted inside `VaultPayloadV1`
@@ -184,6 +205,10 @@ pub struct VaultIbPrefsV1 {
     pub device_mod_seed: Option<[u8; 32]>,
     #[serde(default)]
     pub show_abandoned: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub burn_salts: BTreeSet<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub burned_owner_hashes: BTreeSet<[u8; 32]>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -192,6 +217,7 @@ const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
 static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
 static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_DIR_LAYOUT_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
@@ -202,6 +228,221 @@ pub static IB_THREADS: GlobalSignal<HashMap<[u8; 32], IbThreadStateV1>> =
 
 pub fn is_ib_prefs_loaded() -> bool {
     IB_PREFS_LOADED.load(Ordering::SeqCst)
+}
+
+/// Compute the opaque salted burn digest for a board instance ID.
+/// Prevents stale synced devices from resurrecting a destroyed `owner_seed`
+/// without storing plaintext board IDs or any ownership proof in the Vault.
+pub fn ib_burn_hash(salt: [u8; 32], board_instance: [u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"fora-ib-burn-v1");
+    h.update(&salt);
+    h.update(&board_instance);
+    *h.finalize().as_bytes()
+}
+
+fn is_inst_burned(
+    salts: &BTreeSet<[u8; 32]>,
+    hashes: &BTreeSet<[u8; 32]>,
+    inst: [u8; 32],
+) -> bool {
+    if salts.is_empty() || hashes.is_empty() {
+        return false;
+    }
+    salts.iter().any(|s| hashes.contains(&ib_burn_hash(*s, inst)))
+}
+
+fn decode_b58_32(b58: &str) -> Option<[u8; 32]> {
+    bs58::decode(b58)
+        .into_vec()
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v).ok())
+}
+
+fn is_b58_burned(salts: &BTreeSet<[u8; 32]>, hashes: &BTreeSet<[u8; 32]>, b58: &str) -> bool {
+    decode_b58_32(b58).is_some_and(|inst| is_inst_burned(salts, hashes, inst))
+}
+
+pub fn is_ib_board_burned(prefs: &LocalIbPrefs, inst: [u8; 32]) -> bool {
+    is_inst_burned(&prefs.burn_salts, &prefs.burned_owner_hashes, inst)
+}
+
+fn zeroize_board_record_secrets(rec: &mut LocalIbBoardRecord) {
+    if let Some(ref mut s) = rec.owner_seed {
+        for b in s.iter_mut() {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        rec.owner_seed = None;
+    }
+    if let Some(ref mut s) = rec.safety_mod_seed {
+        for b in s.iter_mut() {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        rec.safety_mod_seed = None;
+    }
+}
+
+fn record_matches_burned(
+    salts: &BTreeSet<[u8; 32]>,
+    hashes: &BTreeSet<[u8; 32]>,
+    key_b58: &str,
+    rec: &LocalIbBoardRecord,
+) -> bool {
+    if is_b58_burned(salts, hashes, key_b58) || is_inst_burned(salts, hashes, rec.board_instance) {
+        return true;
+    }
+    let cur = ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
+    is_inst_burned(salts, hashes, cur)
+}
+
+/// Purge all plaintext references & secret seeds for any board matching `burned_owner_hashes`.
+fn scrub_burned_boards_from_prefs(prefs: &mut LocalIbPrefs) -> bool {
+    if prefs.burn_salts.is_empty() || prefs.burned_owner_hashes.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let salts = prefs.burn_salts.clone();
+    let hashes = prefs.burned_owner_hashes.clone();
+
+    let burned_keys: Vec<String> = prefs
+        .known_boards
+        .iter()
+        .filter(|(k, rec)| record_matches_burned(&salts, &hashes, k, rec))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in burned_keys {
+        if let Some(mut rec) = prefs.known_boards.remove(&k) {
+            zeroize_board_record_secrets(&mut rec);
+            changed = true;
+        }
+    }
+    let before_fav = prefs.favorites.len();
+    prefs.favorites.retain(|k| !is_b58_burned(&salts, &hashes, k));
+    if prefs.favorites.len() != before_fav {
+        changed = true;
+    }
+    let before_fav_lww = prefs.favorites_lww.len();
+    prefs
+        .favorites_lww
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if prefs.favorites_lww.len() != before_fav_lww {
+        changed = true;
+    }
+    let before_hid = prefs.hidden_boards.len();
+    prefs
+        .hidden_boards
+        .retain(|k| !is_b58_burned(&salts, &hashes, k));
+    if prefs.hidden_boards.len() != before_hid {
+        changed = true;
+    }
+    let before_hid_lww = prefs.hidden_lww.len();
+    prefs
+        .hidden_lww
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if prefs.hidden_lww.len() != before_hid_lww {
+        changed = true;
+    }
+    let before_al = prefs.aliases.len();
+    prefs.aliases.retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if prefs.aliases.len() != before_al {
+        changed = true;
+    }
+    let before_sl = prefs.board_slugs.len();
+    prefs
+        .board_slugs
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if prefs.board_slugs.len() != before_sl {
+        changed = true;
+    }
+    changed
+}
+
+fn scrub_burned_boards_from_vault(v: &mut VaultIbPrefsV1) -> bool {
+    if v.burn_salts.is_empty() || v.burned_owner_hashes.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let salts = v.burn_salts.clone();
+    let hashes = v.burned_owner_hashes.clone();
+
+    let burned_keys: Vec<String> = v
+        .owned_boards
+        .iter()
+        .filter(|(k, rec)| record_matches_burned(&salts, &hashes, k, rec))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in burned_keys {
+        if let Some(mut rec) = v.owned_boards.remove(&k) {
+            zeroize_board_record_secrets(&mut rec);
+            changed = true;
+        }
+    }
+    let before_fav = v.favorites.len();
+    v.favorites.retain(|k| !is_b58_burned(&salts, &hashes, k));
+    if v.favorites.len() != before_fav {
+        changed = true;
+    }
+    let before_fav_lww = v.favorites_lww.len();
+    v.favorites_lww
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if v.favorites_lww.len() != before_fav_lww {
+        changed = true;
+    }
+    let before_hid = v.hidden_boards.len();
+    v.hidden_boards.retain(|k| !is_b58_burned(&salts, &hashes, k));
+    if v.hidden_boards.len() != before_hid {
+        changed = true;
+    }
+    let before_hid_lww = v.hidden_lww.len();
+    v.hidden_lww
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if v.hidden_lww.len() != before_hid_lww {
+        changed = true;
+    }
+    let before_al = v.aliases.len();
+    v.aliases.retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if v.aliases.len() != before_al {
+        changed = true;
+    }
+    let before_sl = v.board_slugs.len();
+    v.board_slugs
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if v.board_slugs.len() != before_sl {
+        changed = true;
+    }
+    changed
+}
+
+fn burn_and_forget_board_in_prefs(prefs: &mut LocalIbPrefs, board_instance: [u8; 32]) {
+    let salt = match prefs.burn_salts.iter().next().copied() {
+        Some(s) => s,
+        None => {
+            let s = random_32();
+            prefs.burn_salts.insert(s);
+            s
+        }
+    };
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let mut instances_to_burn = vec![board_instance];
+    for old_b58 in legacy_ids_for_board(prefs, &board_b58) {
+        if let Some(old_inst) = decode_b58_32(&old_b58) {
+            if !instances_to_burn.contains(&old_inst) {
+                instances_to_burn.push(old_inst);
+            }
+        }
+    }
+    if let Some(rec) = prefs.known_boards.get(&board_b58) {
+        let cur = ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
+        if !instances_to_burn.contains(&cur) {
+            instances_to_burn.push(cur);
+        }
+    }
+    for inst in instances_to_burn {
+        prefs.burned_owner_hashes.insert(ib_burn_hash(salt, inst));
+    }
+    let _ = scrub_burned_boards_from_prefs(prefs);
 }
 
 fn merge_board_record(cur: &mut LocalIbBoardRecord, incoming: &LocalIbBoardRecord) -> bool {
@@ -349,6 +590,12 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         {
             cur.media_open_mode = loaded.media_open_mode;
         }
+        if !IB_DIR_LAYOUT_TOUCHED.load(Ordering::SeqCst)
+            && cur.dir_layout == IbDirLayout::default()
+            && loaded.dir_layout != IbDirLayout::default()
+        {
+            cur.dir_layout = loaded.dir_layout;
+        }
         if !IB_SHOW_ABANDONED_TOUCHED.load(Ordering::SeqCst)
             && !cur.show_abandoned
             && loaded.show_abandoned
@@ -400,7 +647,14 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
                 }
             }
         }
-        if migrate_ib_prefs_records_to_current_wasm(cur) || needs_persist {
+        for s in loaded.burn_salts {
+            cur.burn_salts.insert(s);
+        }
+        for h in loaded.burned_owner_hashes {
+            cur.burned_owner_hashes.insert(h);
+        }
+        let scrubbed = scrub_burned_boards_from_prefs(cur);
+        if migrate_ib_prefs_records_to_current_wasm(cur) || scrubbed || needs_persist {
             save_ib_prefs(cur);
         }
     });
@@ -425,12 +679,14 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         && p.aliases.is_empty()
         && p.board_slugs.is_empty()
         && p.local_blocked_hashes.is_empty()
+        && p.burn_salts.is_empty()
+        && p.burned_owner_hashes.is_empty()
         && !p.show_abandoned
         && p.view_mode == IbViewMode::default()
     {
         return None;
     }
-    Some(VaultIbPrefsV1 {
+    let mut snap = VaultIbPrefsV1 {
         view_mode: p.view_mode,
         favorites: p.favorites.clone(),
         favorites_lww: p.favorites_lww.clone(),
@@ -442,7 +698,11 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         owned_boards,
         device_mod_seed: p.device_mod_seed,
         show_abandoned: p.show_abandoned,
-    })
+        burn_salts: p.burn_salts.clone(),
+        burned_owner_hashes: p.burned_owner_hashes.clone(),
+    };
+    let _ = scrub_burned_boards_from_vault(&mut snap);
+    Some(snap)
 }
 
 /// Pure CRDT merge of local and remote [`VaultIbPrefsV1`], preserving every
@@ -492,6 +752,13 @@ pub fn merge_vault_ib_prefs(
                     out.owned_boards.insert(k.clone(), rec.clone());
                 }
             }
+            for s in &r.burn_salts {
+                out.burn_salts.insert(*s);
+            }
+            for h in &r.burned_owner_hashes {
+                out.burned_owner_hashes.insert(*h);
+            }
+            let _ = scrub_burned_boards_from_vault(&mut out);
             Some(out)
         }
     }
@@ -553,6 +820,19 @@ pub fn merge_ib_prefs_from_vault(remote: Option<&VaultIbPrefsV1>) -> bool {
                 cur.known_boards.insert(k.clone(), rec.clone());
                 changed = true;
             }
+        }
+        for s in &r.burn_salts {
+            if cur.burn_salts.insert(*s) {
+                changed = true;
+            }
+        }
+        for h in &r.burned_owner_hashes {
+            if cur.burned_owner_hashes.insert(*h) {
+                changed = true;
+            }
+        }
+        if scrub_burned_boards_from_prefs(cur) {
+            changed = true;
         }
         if migrate_ib_prefs_records_to_current_wasm(cur) {
             changed = true;
@@ -845,6 +1125,14 @@ pub fn set_ib_media_open_mode(mode: IbMediaOpenMode) {
     });
 }
 
+pub fn set_ib_dir_layout(layout: IbDirLayout) {
+    IB_DIR_LAYOUT_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.dir_layout = layout;
+        save_ib_prefs(p);
+    });
+}
+
 pub fn set_ib_show_abandoned(show: bool) {
     IB_SHOW_ABANDONED_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
@@ -914,6 +1202,41 @@ pub fn toggle_ib_hidden(board_id_b58: &str) {
         }
         save_ib_prefs_and_sync_vault(p);
     });
+}
+
+/// Permanently destroy any local/Vault `owner_seed` for `board_instance` and hide
+/// the board completely from `/#/ib` (including `Favorites:`, `My unlisted boards:`,
+/// `Hidden (N)`, and `Show abandoned`) using an opaque salted hash in the Vault
+/// so no plaintext board ID or ownership key remains on disk or in Vault.
+pub fn forget_ib_board_permanently(board_instance: [u8; 32]) {
+    IB_PREFS.with_mut(|p| {
+        burn_and_forget_board_in_prefs(p, board_instance);
+        save_ib_prefs_and_sync_vault(p);
+    });
+    IB_BOARDS.with_mut(|m| {
+        m.remove(&board_instance);
+    });
+    crate::components::app::ib_time_machine::forget_board_time_machine(board_instance);
+}
+
+fn resolve_board_record_readonly(board_instance: [u8; 32]) -> Option<LocalIbBoardRecord> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    if let Some(rec) = IB_PREFS.peek().known_boards.get(&board_b58).cloned() {
+        return Some(rec);
+    }
+    IB_DIRECTORY
+        .peek()
+        .entries
+        .get(&board_instance)
+        .map(|entry| LocalIbBoardRecord {
+            board_instance,
+            owner_founding: entry.owner_founding,
+            salt: entry.salt,
+            fork_of: entry.fork_of,
+            owner_seed: None,
+            safety_mod_seed: None,
+            slug: (!entry.slug.trim().is_empty()).then(|| entry.slug.clone()),
+        })
 }
 
 pub fn record_local_media_upload(
@@ -1499,6 +1822,11 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
                         if let Ok(mut map) = LEGACY_BOARD_INSTANCE_MAP.lock() {
                             map.insert(*inst, cur_inst);
                         }
+                    }
+                    if is_inst_burned(&p.burn_salts, &p.burned_owner_hashes, cur_inst)
+                        || is_inst_burned(&p.burn_salts, &p.burned_owner_hashes, *inst)
+                    {
+                        continue;
                     }
                     let key = bs58::encode(cur_inst).into_string();
                     if let Some(existing) = p.known_boards.get_mut(&key) {
@@ -2224,13 +2552,148 @@ pub async fn sync_directory_entry_if_owner(board_instance: [u8; 32]) {
     }
 }
 
-/// 4B Anti-Destruction Owner action:
-/// - If `new_posts_count == 0` (empty board or accidental fork with no native posts yet):
-///   signs a `IbDirectoryDelistTombstoneV1` and removes the board from `BetaDirectory` (`Ok(false)`).
-/// - If `new_posts_count > 0` (active community): contract refuses delisting, so marks
-///   `owner_stepped_down = true` on both Board and Directory (`Ok(true)`), keeping all
-///   threads intact and inviting the community to Fork!
-pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<bool, String> {
+/// Owner action: publish an unlisted board to the public Beta Directory.
+pub async fn publish_ib_board_to_directory(board_instance: [u8; 32]) -> Result<(), String> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let owner_seed = rec
+        .owner_seed
+        .ok_or_else(|| "Only the board Owner can publish this board to the directory.".to_string())?;
+    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Owner key error: {e:?}"))?;
+    let owner_vk = owner_sk.verifying_keys();
+    let board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded.".to_string())?;
+
+    let new_posts = board.new_posts_count(rec.owner_founding, rec.salt, rec.fork_of);
+    let was_delisted = {
+        let dir = IB_DIRECTORY.peek();
+        dir.delisted.contains_key(&board_instance)
+    };
+    if was_delisted && new_posts == 0 {
+        return Err(
+            "This board was previously unlisted with 0 posts. Post at least one thread before re-listing it in the public directory."
+                .to_string(),
+        );
+    }
+
+    let entry = IbDirectoryEntryV1::sign_and_mine(
+        board_instance,
+        rec.owner_founding,
+        rec.salt,
+        rec.fork_of,
+        &board,
+        now_ms(),
+        owner_vk,
+        &owner_sk,
+    )?;
+    let mut dir = IB_DIRECTORY.peek().clone();
+    dir.delisted.remove(&board_instance);
+    dir.entries.insert(board_instance, entry);
+    *IB_DIRECTORY.write() = dir.clone();
+    update_ib_contract(
+        &beta_directory_params(),
+        &ImageboardStateV1::BetaDirectory(dir),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Owner action: remove an empty (0 community posts) board from the public Beta Directory
+/// so it becomes unlisted again while keeping `owner_seed` intact.
+pub async fn delist_ib_board_keep_owner(board_instance: [u8; 32]) -> Result<(), String> {
+    let board_b58 = bs58::encode(board_instance).into_string();
+    let rec = IB_PREFS
+        .peek()
+        .known_boards
+        .get(&board_b58)
+        .cloned()
+        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let owner_seed = rec
+        .owner_seed
+        .ok_or_else(|| "Only the board Owner can unlist this board.".to_string())?;
+    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Owner key error: {e:?}"))?;
+    let owner_vk = owner_sk.verifying_keys();
+    let board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded.".to_string())?;
+
+    let new_posts = board.new_posts_count(rec.owner_founding, rec.salt, rec.fork_of);
+    let dir_entry_posts = IB_DIRECTORY
+        .peek()
+        .entries
+        .get(&board_instance)
+        .map(|e| e.new_posts_since_creation)
+        .unwrap_or(0);
+    if new_posts > 0 || dir_entry_posts > 0 {
+        return Err(
+            "Boards with community posts cannot be removed from the public directory (anti-destruction protection)."
+                .to_string(),
+        );
+    }
+
+    let ts = now_ms();
+    let tomb = IbDirectoryDelistTombstoneV1::sign(
+        board_instance,
+        rec.owner_founding,
+        ts,
+        owner_vk.clone(),
+        &owner_sk,
+    )?;
+    let mut dir = IB_DIRECTORY.peek().clone();
+    let matching_legacy: Vec<[u8; 32]> = dir
+        .entries
+        .iter()
+        .filter(|(k, e)| {
+            **k != board_instance
+                && e.owner_founding == rec.owner_founding
+                && e.salt == rec.salt
+                && e.fork_of == rec.fork_of
+        })
+        .map(|(k, _)| *k)
+        .collect();
+    dir.entries.remove(&board_instance);
+    dir.delisted.insert(board_instance, tomb);
+    for leg_inst in matching_legacy {
+        if let Ok(leg_tomb) = IbDirectoryDelistTombstoneV1::sign(
+            leg_inst,
+            rec.owner_founding,
+            ts,
+            owner_vk.clone(),
+            &owner_sk,
+        ) {
+            dir.entries.remove(&leg_inst);
+            dir.delisted.insert(leg_inst, leg_tomb);
+        }
+    }
+    *IB_DIRECTORY.write() = dir.clone();
+    update_ib_contract(
+        &beta_directory_params(),
+        &ImageboardStateV1::BetaDirectory(dir),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Irreversible Owner step-down & key destruction:
+/// - If `new_posts_count == 0` (empty board): delists from `BetaDirectory` if listed (`Ok(false)`).
+/// - If `new_posts_count > 0` (active community): marks `owner_stepped_down = true` on `Board`
+///   (and on `BetaDirectory` ONLY if already publicly listed, preserving anti-destruction 4B) (`Ok(true)`).
+/// - In ALL cases: cryptographically destroys `owner_seed` locally and across Vault via an opaque
+///   salted burn hash, and removes the board completely from the user's page (Favorites, Unlisted,
+///   Hidden, and Abandoned).
+pub async fn step_down_and_burn_imageboard(board_instance: [u8; 32]) -> Result<bool, String> {
     let board_b58 = bs58::encode(board_instance).into_string();
     let rec = IB_PREFS
         .peek()
@@ -2251,64 +2714,65 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
         .ok_or_else(|| "Board state not loaded.".to_string())?;
 
     let new_posts = board.new_posts_count(rec.owner_founding, rec.salt, rec.fork_of);
-    let dir_entry_posts = IB_DIRECTORY
-        .peek()
-        .entries
-        .get(&board_instance)
-        .map(|e| e.new_posts_since_creation)
-        .unwrap_or(0);
-
-    if new_posts == 0 && dir_entry_posts == 0 {
-        let ts = now_ms();
-        let tomb = IbDirectoryDelistTombstoneV1::sign(
-            board_instance,
-            rec.owner_founding,
-            ts,
-            owner_vk.clone(),
-            &owner_sk,
-        )?;
-        let mut dir = IB_DIRECTORY.peek().clone();
-        // Also delist any carried-forward legacy (v1) directory key for the same
-        // `(owner_founding, salt, fork_of)` so older WASM entries cannot resurrect it.
-        let matching_legacy: Vec<[u8; 32]> = dir
-            .entries
-            .iter()
-            .filter(|(k, e)| {
-                **k != board_instance
-                    && e.owner_founding == rec.owner_founding
+    let (is_listed, dir_entry_posts) = {
+        let dir = IB_DIRECTORY.peek();
+        let entry = dir.entries.get(&board_instance).or_else(|| {
+            dir.entries.values().find(|e| {
+                e.owner_founding == rec.owner_founding
                     && e.salt == rec.salt
                     && e.fork_of == rec.fork_of
             })
-            .map(|(k, _)| *k)
-            .collect();
-        dir.entries.remove(&board_instance);
-        dir.delisted.insert(board_instance, tomb);
-        for leg_inst in matching_legacy {
-            if let Ok(leg_tomb) = IbDirectoryDelistTombstoneV1::sign(
-                leg_inst,
+        });
+        (
+            entry.is_some(),
+            entry.map(|e| e.new_posts_since_creation).unwrap_or(0),
+        )
+    };
+
+    let marked_abandoned = if new_posts == 0 && dir_entry_posts == 0 {
+        if is_listed {
+            let ts = now_ms();
+            let tomb = IbDirectoryDelistTombstoneV1::sign(
+                board_instance,
                 rec.owner_founding,
                 ts,
                 owner_vk.clone(),
                 &owner_sk,
-            ) {
-                dir.entries.remove(&leg_inst);
-                dir.delisted.insert(leg_inst, leg_tomb);
+            )?;
+            let mut dir = IB_DIRECTORY.peek().clone();
+            let matching_legacy: Vec<[u8; 32]> = dir
+                .entries
+                .iter()
+                .filter(|(k, e)| {
+                    **k != board_instance
+                        && e.owner_founding == rec.owner_founding
+                        && e.salt == rec.salt
+                        && e.fork_of == rec.fork_of
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            dir.entries.remove(&board_instance);
+            dir.delisted.insert(board_instance, tomb);
+            for leg_inst in matching_legacy {
+                if let Ok(leg_tomb) = IbDirectoryDelistTombstoneV1::sign(
+                    leg_inst,
+                    rec.owner_founding,
+                    ts,
+                    owner_vk.clone(),
+                    &owner_sk,
+                ) {
+                    dir.entries.remove(&leg_inst);
+                    dir.delisted.insert(leg_inst, leg_tomb);
+                }
             }
+            *IB_DIRECTORY.write() = dir.clone();
+            update_ib_contract(
+                &beta_directory_params(),
+                &ImageboardStateV1::BetaDirectory(dir),
+            )
+            .await?;
         }
-        *IB_DIRECTORY.write() = dir.clone();
-        update_ib_contract(
-            &beta_directory_params(),
-            &ImageboardStateV1::BetaDirectory(dir),
-        )
-        .await?;
-        IB_PREFS.with_mut(|p| {
-            set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, false, ts);
-            for old_id in legacy_ids_for_board(p, &board_b58) {
-                set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
-            }
-            save_ib_prefs_and_sync_vault(p);
-        });
-        Ok(false)
+        false
     } else {
         let ts = now_ms();
         let mut new_cfg = board.config.clone();
@@ -2321,9 +2785,6 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
             owner_vk.clone(),
             &owner_sk,
         )?;
-        IB_BOARDS.with_mut(|m| {
-            m.insert(board_instance, board.clone());
-        });
         let board_params = ImageboardParamsV1::Board {
             protocol_version: PROTOCOL_VERSION,
             owner_founding: rec.owner_founding,
@@ -2332,102 +2793,35 @@ pub async fn delist_or_step_down_imageboard(board_instance: [u8; 32]) -> Result<
         };
         let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
 
-        if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
-            board_instance,
-            rec.owner_founding,
-            rec.salt,
-            rec.fork_of,
-            &board,
-            ts,
-            owner_vk,
-            &owner_sk,
-        ) {
-            let mut dir = IB_DIRECTORY.peek().clone();
-            dir.entries.insert(board_instance, entry);
-            *IB_DIRECTORY.write() = dir.clone();
-            let _ = update_ib_contract(
-                &beta_directory_params(),
-                &ImageboardStateV1::BetaDirectory(dir),
-            )
-            .await;
-        }
-        // Unfavorite on step-down so abandoned boards actually disappear from the
-        // default directory listing instead of staying pinned by auto-favorite.
-        IB_PREFS.with_mut(|p| {
-            set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, false, ts);
-            for old_id in legacy_ids_for_board(p, &board_b58) {
-                set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
+        // Only update BetaDirectory if this board was ALREADY publicly listed;
+        // never leak an unlisted board into the public directory on step-down!
+        if is_listed {
+            if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
+                board_instance,
+                rec.owner_founding,
+                rec.salt,
+                rec.fork_of,
+                &board,
+                ts,
+                owner_vk,
+                &owner_sk,
+            ) {
+                let mut dir = IB_DIRECTORY.peek().clone();
+                dir.entries.insert(board_instance, entry);
+                *IB_DIRECTORY.write() = dir.clone();
+                let _ = update_ib_contract(
+                    &beta_directory_params(),
+                    &ImageboardStateV1::BetaDirectory(dir),
+                )
+                .await;
             }
-            save_ib_prefs_and_sync_vault(p);
-        });
-        Ok(true)
-    }
-}
-
-/// Owner action (reversible step-down): clear `owner_stepped_down` back to `false`
-/// on both the Board contract and Beta Directory if the Owner decides to resume
-/// active management of the imageboard.
-pub async fn resume_owner_imageboard(board_instance: [u8; 32]) -> Result<(), String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
-    let owner_seed = rec
-        .owner_seed
-        .ok_or_else(|| "Only the board Owner can resume ownership.".to_string())?;
-    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
-        .map_err(|e| format!("Owner key error: {e:?}"))?;
-    let owner_vk = owner_sk.verifying_keys();
-    let mut board = IB_BOARDS
-        .peek()
-        .get(&board_instance)
-        .cloned()
-        .ok_or_else(|| "Board state not loaded.".to_string())?;
-
-    let mut new_cfg = board.config.clone();
-    new_cfg.owner_stepped_down = false;
-    board.sign_config_update(
-        rec.owner_founding,
-        rec.salt,
-        rec.fork_of,
-        new_cfg,
-        owner_vk.clone(),
-        &owner_sk,
-    )?;
-    IB_BOARDS.with_mut(|m| {
-        m.insert(board_instance, board.clone());
-    });
-    let board_params = ImageboardParamsV1::Board {
-        protocol_version: PROTOCOL_VERSION,
-        owner_founding: rec.owner_founding,
-        salt: rec.salt,
-        fork_of: rec.fork_of,
+        }
+        true
     };
-    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
 
-    if let Ok(entry) = IbDirectoryEntryV1::sign_and_mine(
-        board_instance,
-        rec.owner_founding,
-        rec.salt,
-        rec.fork_of,
-        &board,
-        now_ms(),
-        owner_vk,
-        &owner_sk,
-    ) {
-        let mut dir = IB_DIRECTORY.peek().clone();
-        dir.entries.insert(board_instance, entry);
-        *IB_DIRECTORY.write() = dir.clone();
-        let _ = update_ib_contract(
-            &beta_directory_params(),
-            &ImageboardStateV1::BetaDirectory(dir),
-        )
-        .await;
-    }
-    Ok(())
+    // Irreversibly destroy owner_seed and scrub all traces locally + across Vault.
+    forget_ib_board_permanently(board_instance);
+    Ok(marked_abandoned)
 }
 
 /// Input for attaching media to an Imageboard thread or reply: either fresh bytes
@@ -2456,12 +2850,7 @@ pub async fn publish_ib_thread(
     tripcode: Option<String>,
     media_input: Option<IbMediaUploadInput>,
 ) -> Result<String, String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
+    let rec = resolve_board_record_readonly(board_instance)
         .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
     let mut board = IB_BOARDS
         .peek()
@@ -2638,12 +3027,7 @@ pub async fn publish_ib_reply(
     sage: bool,
     media_input: Option<IbMediaUploadInput>,
 ) -> Result<(), String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
+    let rec = resolve_board_record_readonly(board_instance)
         .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
     let mut board = IB_BOARDS
         .peek()
@@ -3919,5 +4303,112 @@ mod tests {
         let parsed: LocalIbPrefs =
             freenet_stdlib::prelude::serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.board_slugs.is_empty());
+        assert!(parsed.burn_salts.is_empty());
+        assert!(parsed.burned_owner_hashes.is_empty());
+    }
+
+    #[test]
+    fn burn_and_forget_destroys_owner_seed_and_blocks_vault_resurrection() {
+        let owner_founding_a = [0x31u8; 32];
+        let salt_a = [0x11u8; 16];
+        let inst_a = ib_board_instance_from_parts(owner_founding_a, salt_a, None);
+        let b58_a = bs58::encode(inst_a).into_string();
+
+        let owner_founding_b = [0x52u8; 32];
+        let salt_b = [0x22u8; 16];
+        let inst_b = ib_board_instance_from_parts(owner_founding_b, salt_b, None);
+        let b58_b = bs58::encode(inst_b).into_string();
+
+        // Device A owns board A and board B, with favorites/aliases/slugs
+        let mut prefs_a = LocalIbPrefs::default();
+        prefs_a.known_boards.insert(
+            b58_a.clone(),
+            LocalIbBoardRecord {
+                board_instance: inst_a,
+                owner_founding: owner_founding_a,
+                salt: salt_a,
+                fork_of: None,
+                owner_seed: Some([0xAAu8; 32]),
+                safety_mod_seed: Some([0xBBu8; 32]),
+                slug: Some("alpha".to_string()),
+            },
+        );
+        prefs_a.known_boards.insert(
+            b58_b.clone(),
+            LocalIbBoardRecord {
+                board_instance: inst_b,
+                owner_founding: owner_founding_b,
+                salt: salt_b,
+                fork_of: None,
+                owner_seed: Some([0xCCu8; 32]),
+                safety_mod_seed: None,
+                slug: Some("beta".to_string()),
+            },
+        );
+        prefs_a.favorites.insert(b58_a.clone());
+        prefs_a.favorites_lww.insert(b58_a.clone(), (true, 100));
+        prefs_a.hidden_boards.insert(b58_a.clone());
+        prefs_a.hidden_lww.insert(b58_a.clone(), (true, 100));
+        prefs_a.aliases.insert(b58_a.clone(), "My Alpha".to_string());
+        prefs_a.board_slugs.insert(b58_a.clone(), "alpha".to_string());
+
+        // Burn board A on Device A
+        burn_and_forget_board_in_prefs(&mut prefs_a, inst_a);
+
+        // Zero plaintext traces of board A remain anywhere in LocalIbPrefs
+        assert!(is_ib_board_burned(&prefs_a, inst_a));
+        assert!(!is_ib_board_burned(&prefs_a, inst_b));
+        assert!(!prefs_a.known_boards.contains_key(&b58_a));
+        assert!(!prefs_a.favorites.contains(&b58_a));
+        assert!(!prefs_a.favorites_lww.contains_key(&b58_a));
+        assert!(!prefs_a.hidden_boards.contains(&b58_a));
+        assert!(!prefs_a.hidden_lww.contains_key(&b58_a));
+        assert!(!prefs_a.aliases.contains_key(&b58_a));
+        assert!(!prefs_a.board_slugs.contains_key(&b58_a));
+        // Serialized JSON contains neither board A's base58 ID nor its owner_seed!
+        let serialized_a = freenet_stdlib::prelude::serde_json::to_string(&prefs_a).unwrap();
+        assert!(!serialized_a.contains(&b58_a));
+        // Board B is completely untouched
+        assert_eq!(
+            prefs_a.known_boards.get(&b58_b).and_then(|r| r.owner_seed),
+            Some([0xCCu8; 32])
+        );
+
+        // Now simulate stale offline Device B that still holds board A's owner_seed AND
+        // independently burned board B using a different random burn_salt!
+        let vault_a = VaultIbPrefsV1 {
+            owned_boards: prefs_a.known_boards.clone(),
+            burn_salts: prefs_a.burn_salts.clone(),
+            burned_owner_hashes: prefs_a.burned_owner_hashes.clone(),
+            ..Default::default()
+        };
+        let mut vault_b = VaultIbPrefsV1::default();
+        vault_b.owned_boards.insert(
+            b58_a.clone(),
+            LocalIbBoardRecord {
+                board_instance: inst_a,
+                owner_founding: owner_founding_a,
+                salt: salt_a,
+                fork_of: None,
+                owner_seed: Some([0xAAu8; 32]),
+                safety_mod_seed: None,
+                slug: Some("alpha".to_string()),
+            },
+        );
+        vault_b.favorites.insert(b58_a.clone());
+        let salt_dev_b = [0x99u8; 32];
+        vault_b.burn_salts.insert(salt_dev_b);
+        vault_b.burned_owner_hashes.insert(ib_burn_hash(salt_dev_b, inst_b));
+
+        // Merging both directions scrubs BOTH board A and board B and never resurrects owner_seed!
+        let merged_ab = merge_vault_ib_prefs(Some(&vault_a), Some(&vault_b)).unwrap();
+        let merged_ba = merge_vault_ib_prefs(Some(&vault_b), Some(&vault_a)).unwrap();
+        for m in [&merged_ab, &merged_ba] {
+            assert!(!m.owned_boards.contains_key(&b58_a), "burned board A must not resurrect");
+            assert!(!m.owned_boards.contains_key(&b58_b), "burned board B must not resurrect");
+            assert!(!m.favorites.contains(&b58_a));
+            assert_eq!(m.burn_salts.len(), 2);
+            assert_eq!(m.burned_owner_hashes.len(), 2);
+        }
     }
 }

@@ -21,18 +21,19 @@ use crate::components::app::ib_time_machine::{
 };
 use crate::components::app::imageboard_contract::{
     add_safety_mod_to_board, assemble_thread_posts, board_color_hex, cancel_ib_report,
-    create_imageboard, create_imageboard_with_replies, delist_or_step_down_imageboard,
+    create_imageboard, create_imageboard_with_replies, delist_ib_board_keep_owner,
     dismiss_ib_report_locally, fetch_beta_directory, fetch_ib_board_with_migration,
-    fetch_ib_thread_with_migration, get_local_media_upload_record, has_cancelable_report_for_post,
-    heal_ib_thread_from_board_preview, ib_board_instance_from_parts, ib_instance_bytes,
-    is_ib_report_active, is_media_hash_locally_blocked, is_post_locally_hidden, now_ms,
-    presidio_advance_and_cleanup, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
-    resolve_current_board_instance, resolve_presidio_role, resume_owner_imageboard, set_ib_alias,
+    fetch_ib_thread_with_migration, forget_ib_board_permanently, get_local_media_upload_record,
+    has_cancelable_report_for_post, heal_ib_thread_from_board_preview,
+    ib_board_instance_from_parts, ib_instance_bytes, is_ib_board_burned, is_ib_report_active,
+    is_media_hash_locally_blocked, is_post_locally_hidden, now_ms, presidio_advance_and_cleanup,
+    publish_ib_board_to_directory, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
+    resolve_current_board_instance, resolve_presidio_role, set_ib_alias, set_ib_dir_layout,
     set_ib_media_open_mode, set_ib_show_abandoned, set_ib_view_mode, short_id_b58, stable_post_no,
-    submit_ib_report, sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden,
-    toggle_pin_ib_thread, unhide_reported_post_locally, update_ib_board_settings,
-    IbMediaOpenMode, IbMediaUploadInput, IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_PREFS,
-    IB_THREADS, STABLE_POST_NO_MIN,
+    step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
+    toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
+    update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
+    IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -54,10 +55,10 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdCrown, LdDownload, LdEllipsisVertical,
-    LdEye, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdLock,
-    LdMaximize2, LdMessageSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck,
-    LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2, LdX,
+    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdCopy, LdCrown, LdDownload,
+    LdEllipsisVertical, LdEye, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo,
+    LdLayoutGrid, LdLink, LdList, LdLock, LdMaximize2, LdMessageSquare, LdPin, LdPlay, LdPlus,
+    LdRefreshCw, LdShieldCheck, LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -1709,6 +1710,8 @@ pub fn ImageboardsBetaView() -> Element {
     let mut mod_quorum = use_signal(|| 1u8);
     let mut editing_alias_for = use_signal(|| None::<String>);
     let mut alias_draft = use_signal(String::new);
+    let mut prefetched_boards = use_signal(HashSet::<[u8; 32]>::new);
+    let mut confirm_forget_for = use_signal(|| None::<String>);
 
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")
@@ -1717,6 +1720,78 @@ pub fn ImageboardsBetaView() -> Element {
         if ready {
             spawn(async {
                 fetch_beta_directory().await;
+            });
+        }
+    });
+
+    // Lightweight metadata prefetch for currently visible directory boards so live
+    // thread/reply counts refresh automatically (including NSFW/Spicy boards ONLY
+    // after the user explicitly checks Show NSFW / Show Spicy — zero media downloads).
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if !ready {
+            return;
+        }
+        let allow_sp = *show_spicy.read();
+        let allow_ns = *show_nsfw.read();
+        let inc_hid = *show_hidden.read();
+        let dir_snap = IB_DIRECTORY.read().clone();
+        let prefs_snap = IB_PREFS.read().clone();
+        let live_snap = IB_BOARDS.read().clone();
+        let show_ab = prefs_snap.show_abandoned;
+
+        let mut to_fetch: Vec<[u8; 32]> = Vec::new();
+        let already = prefetched_boards.peek().clone();
+        for entry in dir_snap.entries.values() {
+            let live_inst =
+                ib_board_instance_from_parts(entry.owner_founding, entry.salt, entry.fork_of);
+            if dir_snap.delisted.contains_key(&entry.board_instance)
+                || dir_snap.delisted.contains_key(&live_inst)
+                || is_ib_board_burned(&prefs_snap, live_inst)
+                || is_ib_board_burned(&prefs_snap, entry.board_instance)
+            {
+                continue;
+            }
+            let b58 = bs58::encode(live_inst).into_string();
+            if !inc_hid && prefs_snap.hidden_boards.contains(&b58) {
+                continue;
+            }
+            let rating = live_snap
+                .get(&live_inst)
+                .map(|lb| lb.config.effective_content_rating())
+                .unwrap_or_else(|| entry.effective_content_rating());
+            if matches!(rating, ContentRatingV2::Nsfw) && !allow_ns {
+                continue;
+            }
+            if matches!(rating, ContentRatingV2::Spicy) && !allow_sp {
+                continue;
+            }
+            if entry.owner_stepped_down && !show_ab && !prefs_snap.favorites.contains(&b58) {
+                continue;
+            }
+            if !live_snap.contains_key(&live_inst)
+                && !already.contains(&live_inst)
+                && !to_fetch.contains(&live_inst)
+            {
+                to_fetch.push(live_inst);
+                if to_fetch.len() >= 20 {
+                    break;
+                }
+            }
+        }
+        if !to_fetch.is_empty() {
+            prefetched_boards.with_mut(|s| {
+                for inst in &to_fetch {
+                    s.insert(*inst);
+                }
+            });
+            spawn(async move {
+                for inst in to_fetch {
+                    let _ = fetch_ib_board_with_migration(inst, false).await;
+                    sync_directory_entry_if_owner(inst).await;
+                }
             });
         }
     });
@@ -1731,6 +1806,7 @@ pub fn ImageboardsBetaView() -> Element {
     let allow_nsfw = *show_nsfw.read();
     let include_hidden = *show_hidden.read();
     let show_abandoned = prefs.show_abandoned;
+    let is_compact_dir = prefs.dir_layout == IbDirLayout::Compact;
 
     // Deduplicate directory entries by logical board identity `(owner_founding, salt, fork_of)`
     // preferring any entry already keyed by the live v2 `board_instance`, so v1->v2 carry-forward
@@ -1740,7 +1816,10 @@ pub fn ImageboardsBetaView() -> Element {
     for entry in dir.entries.values() {
         let live_inst =
             ib_board_instance_from_parts(entry.owner_founding, entry.salt, entry.fork_of);
-        if dir.delisted.contains_key(&entry.board_instance) || dir.delisted.contains_key(&live_inst)
+        if dir.delisted.contains_key(&entry.board_instance)
+            || dir.delisted.contains_key(&live_inst)
+            || is_ib_board_burned(&prefs, live_inst)
+            || is_ib_board_burned(&prefs, entry.board_instance)
         {
             continue;
         }
@@ -1776,7 +1855,7 @@ pub fn ImageboardsBetaView() -> Element {
         }
         let live_inst =
             ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
-        if dir.delisted.contains_key(&rec.board_instance) || dir.delisted.contains_key(&live_inst) {
+        if is_ib_board_burned(&prefs, live_inst) || is_ib_board_burned(&prefs, rec.board_instance) {
             continue;
         }
         let live_b58 = bs58::encode(live_inst).into_string();
@@ -2047,6 +2126,39 @@ pub fn ImageboardsBetaView() -> Element {
                                 }
                                 span { {t("Show NSFW")} }
                             }
+                            div {
+                                class: "inline-flex items-center h-9 rounded-lg bg-surface border border-border p-0.5 flex-shrink-0",
+                                role: "group",
+                                aria_label: t("Directory layout"),
+                                button {
+                                    r#type: "button",
+                                    class: if is_compact_dir {
+                                        "h-full inline-flex items-center gap-1 px-2.5 rounded-md bg-accent text-white text-xs font-semibold transition-colors"
+                                    } else {
+                                        "h-full inline-flex items-center gap-1 px-2.5 rounded-md text-text-muted hover:text-text hover:bg-surface-hover text-xs transition-colors"
+                                    },
+                                    title: t("Compact"),
+                                    aria_label: t("Compact"),
+                                    aria_pressed: is_compact_dir,
+                                    onclick: move |_| set_ib_dir_layout(IbDirLayout::Compact),
+                                    Ld { icon: LdLayoutGrid, size: 13 }
+                                    span { class: "hidden sm:inline", {t("Compact")} }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if !is_compact_dir {
+                                        "h-full inline-flex items-center gap-1 px-2.5 rounded-md bg-accent text-white text-xs font-semibold transition-colors"
+                                    } else {
+                                        "h-full inline-flex items-center gap-1 px-2.5 rounded-md text-text-muted hover:text-text hover:bg-surface-hover text-xs transition-colors"
+                                    },
+                                    title: t("Detailed"),
+                                    aria_label: t("Detailed"),
+                                    aria_pressed: !is_compact_dir,
+                                    onclick: move |_| set_ib_dir_layout(IbDirLayout::Detailed),
+                                    Ld { icon: LdList, size: 13 }
+                                    span { class: "hidden sm:inline", {t("Detailed")} }
+                                }
+                            }
                             if hidden_local_count > 0 {
                                 button {
                                     r#type: "button",
@@ -2146,6 +2258,7 @@ pub fn ImageboardsBetaView() -> Element {
                             for (_inst, unlisted_id, label, is_hidden) in my_unlisted_boards {
                                 {
                                     let nav_id = unlisted_id.clone();
+                                    let copy_id = unlisted_id.clone();
                                     let hide_id = unlisted_id.clone();
                                     let action_label = if is_hidden {
                                         t("Unhide board")
@@ -2169,6 +2282,17 @@ pub fn ImageboardsBetaView() -> Element {
                                                 },
                                                 Ld { icon: LdLock, size: 11, class: "text-text-muted flex-shrink-0" }
                                                 span { "{label}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-1.5 py-1 hover:bg-surface-hover text-text-muted hover:text-text border-l border-border/50",
+                                                title: t("Copy board ID"),
+                                                aria_label: t("Copy board ID"),
+                                                onclick: move |_| {
+                                                    crate::util::copy_to_clipboard(&copy_id);
+                                                    crate::components::app::toasts::show(t("Board ID copied."));
+                                                },
+                                                Ld { icon: LdCopy, size: 11 }
                                             }
                                             button {
                                                 r#type: "button",
@@ -2201,6 +2325,165 @@ pub fn ImageboardsBetaView() -> Element {
                             }
                             p { class: "text-xs text-text-muted",
                                 {t("Create the first one above or paste a Board ID to open it directly.")}
+                            }
+                        }
+                    } else if is_compact_dir {
+                        div { class: "rounded-xl border border-border bg-panel/70 p-3 flex flex-wrap items-center gap-2",
+                            for (live_inst, entry) in entries {
+                                {
+                                    let b58 = bs58::encode(live_inst).into_string();
+                                    let sid = short_id_b58(&live_inst);
+                                    let dot_color = board_color_hex(&live_inst);
+                                    let is_fav = prefs.favorites.contains(&b58);
+                                    let is_hidden_local = prefs.hidden_boards.contains(&b58);
+                                    let alias = prefs.aliases.get(&b58).cloned();
+                                    let is_homonym = slug_counts.get(&entry.slug).copied().unwrap_or(0) > 1;
+                                    let expired = is_canary_expired(entry.last_heartbeat_ms, entry.canary_window_days, now);
+                                    let (shown_threads, shown_replies, stepped_down, rating) = match live_boards.get(&live_inst) {
+                                        Some(lb) => (
+                                            lb.threads.len() as u32,
+                                            lb.threads.values().map(|t| t.reply_count).sum::<u32>(),
+                                            entry.owner_stepped_down || lb.config.owner_stepped_down,
+                                            lb.config.effective_content_rating(),
+                                        ),
+                                        None => (
+                                            entry.thread_count,
+                                            entry.reply_count,
+                                            entry.owner_stepped_down,
+                                            entry.effective_content_rating(),
+                                        ),
+                                    };
+                                    let nav_id = b58.clone();
+                                    let counts_str = tf(
+                                        "{threads} threads · {replies} replies",
+                                        &[
+                                            ("threads", &shown_threads.to_string()),
+                                            ("replies", &shown_replies.to_string()),
+                                        ],
+                                    );
+                                    let mut tooltip = if entry.title.trim().is_empty() {
+                                        format!("/{}/", entry.slug)
+                                    } else {
+                                        format!("/{}/ · {}", entry.slug, entry.title.trim())
+                                    };
+                                    if !entry.description.trim().is_empty() {
+                                        tooltip.push_str(" — ");
+                                        tooltip.push_str(entry.description.trim());
+                                    }
+                                    tooltip.push_str(" (");
+                                    tooltip.push_str(&counts_str);
+                                    tooltip.push(')');
+                                    if stepped_down {
+                                        tooltip.push_str(" · ");
+                                        tooltip.push_str(&t("Owner left"));
+                                    }
+                                    let dimmed = stepped_down || entry.media_frozen || expired || is_hidden_local;
+                                    let pill_class = match (rating, dimmed) {
+                                        (ContentRatingV2::Nsfw, true) => {
+                                            "inline-flex items-center rounded-lg border border-dashed border-red-500/40 bg-red-500/5 opacity-70 transition-colors overflow-hidden max-w-full"
+                                        }
+                                        (ContentRatingV2::Nsfw, false) => {
+                                            "inline-flex items-center rounded-lg border border-red-500/35 bg-red-500/5 hover:border-red-500/60 transition-colors overflow-hidden max-w-full"
+                                        }
+                                        (ContentRatingV2::Spicy, true) => {
+                                            "inline-flex items-center rounded-lg border border-dashed border-amber-500/40 bg-amber-500/5 opacity-70 transition-colors overflow-hidden max-w-full"
+                                        }
+                                        (ContentRatingV2::Spicy, false) => {
+                                            "inline-flex items-center rounded-lg border border-amber-500/35 bg-amber-500/5 hover:border-amber-500/60 transition-colors overflow-hidden max-w-full"
+                                        }
+                                        (_, true) => {
+                                            "inline-flex items-center rounded-lg border border-dashed border-border bg-surface/60 opacity-70 transition-colors overflow-hidden max-w-full"
+                                        }
+                                        (_, false) => {
+                                            "inline-flex items-center rounded-lg border border-border bg-surface hover:border-accent/60 transition-colors overflow-hidden max-w-full"
+                                        }
+                                    };
+                                    rsx! {
+                                        div {
+                                            key: "ib-dir-compact-{b58}",
+                                            class: "{pill_class}",
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 hover:bg-surface-hover text-xs sm:text-sm cursor-pointer min-w-0 max-w-full transition-colors",
+                                                title: "{tooltip}",
+                                                onclick: move |_| {
+                                                    navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                },
+                                                span {
+                                                    class: "w-2 h-2 rounded-full flex-shrink-0",
+                                                    style: "background-color: {dot_color};",
+                                                }
+                                                if is_fav {
+                                                    span { class: "text-[11px] leading-none flex-shrink-0", "⭐" }
+                                                }
+                                                span { class: "font-mono font-bold text-text truncate",
+                                                    "/{entry.slug}/"
+                                                }
+                                                if is_homonym {
+                                                    span { class: "font-mono text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent leading-none flex-shrink-0",
+                                                        "{sid}"
+                                                    }
+                                                }
+                                                if let Some(ref al) = alias {
+                                                    span { class: "text-[10px] px-1.5 py-0.5 rounded-full bg-accent/15 text-accent font-medium truncate max-w-[110px] leading-none",
+                                                        "{al}"
+                                                    }
+                                                }
+                                                if matches!(rating, ContentRatingV2::Nsfw) {
+                                                    span { class: "px-1 py-0.5 rounded bg-red-500/15 text-red-400 text-[9px] font-bold leading-none flex-shrink-0",
+                                                        "NSFW"
+                                                    }
+                                                } else if matches!(rating, ContentRatingV2::Spicy) {
+                                                    span { class: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-bold leading-none flex-shrink-0",
+                                                        {t("Spicy")}
+                                                    }
+                                                }
+                                                if stepped_down {
+                                                    span { class: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-semibold leading-none flex-shrink-0",
+                                                        {t("Owner left")}
+                                                    }
+                                                }
+                                            }
+                                            if stepped_down {
+                                                {
+                                                    let forget_b58 = b58.clone();
+                                                    let confirming_forget = confirm_forget_for.read().as_deref() == Some(b58.as_str());
+                                                    rsx! {
+                                                        if confirming_forget {
+                                                            div { class: "inline-flex items-center gap-1 px-1.5 py-1 border-l border-border/50 bg-panel/60 flex-shrink-0",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-5 px-1.5 rounded bg-surface border border-border text-[10px] text-text",
+                                                                    onclick: move |_| confirm_forget_for.set(None),
+                                                                    {t("Cancel")}
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-5 px-1.5 rounded bg-red-500 hover:bg-red-600 text-white text-[10px] font-semibold",
+                                                                    onclick: move |_| {
+                                                                        forget_ib_board_permanently(live_inst);
+                                                                        confirm_forget_for.set(None);
+                                                                        crate::components::app::toasts::show(t("Board permanently removed from your list."));
+                                                                    },
+                                                                    {t("Confirm")}
+                                                                }
+                                                            }
+                                                        } else {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "px-2 py-1.5 hover:bg-red-500/20 text-text-muted hover:text-red-400 border-l border-border/50 flex-shrink-0 transition-colors",
+                                                                title: t("Remove permanently from your list"),
+                                                                aria_label: t("Remove permanently from your list"),
+                                                                onclick: move |_| confirm_forget_for.set(Some(forget_b58.clone())),
+                                                                Ld { icon: LdTrash2, size: 11 }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -2362,6 +2645,42 @@ pub fn ImageboardsBetaView() -> Element {
                                                         aria_label: if is_hidden_local { t("Unhide board") } else { t("Hide board locally") },
                                                         onclick: move |_| toggle_ib_hidden(&hide_id),
                                                         Ld { icon: LdEyeOff, size: 12 }
+                                                    }
+                                                    if stepped_down {
+                                                        {
+                                                            let forget_b58 = b58.clone();
+                                                            let confirming_forget = confirm_forget_for.read().as_deref() == Some(b58.as_str());
+                                                            rsx! {
+                                                                if confirming_forget {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "h-6 px-2 rounded-md bg-surface border border-border text-[11px] text-text",
+                                                                        onclick: move |_| confirm_forget_for.set(None),
+                                                                        {t("Cancel")}
+                                                                    }
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "h-6 px-2 rounded-md bg-red-500 hover:bg-red-600 text-white text-[11px] font-semibold",
+                                                                        onclick: move |_| {
+                                                                            forget_ib_board_permanently(live_inst);
+                                                                            confirm_forget_for.set(None);
+                                                                            crate::components::app::toasts::show(t("Board permanently removed from your list."));
+                                                                        },
+                                                                        {t("Confirm")}
+                                                                    }
+                                                                } else {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "h-6 inline-flex items-center gap-1 px-2 rounded-md bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-[11px] text-red-400",
+                                                                        title: t("Remove permanently from your list"),
+                                                                        aria_label: t("Remove permanently from your list"),
+                                                                        onclick: move |_| confirm_forget_for.set(Some(forget_b58.clone())),
+                                                                        Ld { icon: LdTrash2, size: 11 }
+                                                                        span { class: "hidden sm:inline", {t("Remove permanently")} }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3488,9 +3807,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let mut fork_publish_dir = use_signal(|| true);
     let mut forking = use_signal(|| false);
 
-    // 4B Delist / Step down confirmation state
+    // 4B Delist / Step down & directory visibility state
     let mut confirm_owner_close = use_signal(|| false);
     let mut closing_board = use_signal(|| false);
+    let mut toggling_visibility = use_signal(|| false);
     let mut confirm_remove_report = use_signal(|| None::<[u8; 32]>);
     let mut removing_report = use_signal(|| None::<[u8; 32]>);
 
@@ -3612,6 +3932,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_id_for_copy = cur_board_id.clone();
     let board_id_for_copy_mob = cur_board_id.clone();
     let board_id_for_copy_id = cur_board_id.clone();
+    let board_id_for_copy_id_info = cur_board_id.clone();
     let board_id_for_post = cur_board_id.clone();
     let fork_cfg = board.config.clone();
     let fork_cfg_mob = board.config.clone();
@@ -3627,6 +3948,24 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         .get(&cur_board_id)
         .map(|rec| board.new_posts_count(rec.owner_founding, rec.salt, rec.fork_of))
         .unwrap_or(0);
+    let (is_listed_in_dir, dir_entry_posts) = {
+        let dir = IB_DIRECTORY.read();
+        let rec_opt = IB_PREFS.read().known_boards.get(&cur_board_id).cloned();
+        let entry = dir.entries.get(&board_inst).or_else(|| {
+            rec_opt.as_ref().and_then(|rec| {
+                dir.entries.values().find(|e| {
+                    e.owner_founding == rec.owner_founding
+                        && e.salt == rec.salt
+                        && e.fork_of == rec.fork_of
+                })
+            })
+        });
+        (
+            entry.is_some(),
+            entry.map(|e| e.new_posts_since_creation).unwrap_or(0),
+        )
+    };
+    let has_community_posts = native_posts_count > 0 || dir_entry_posts > 0;
     let owner_stepped_down = board.config.owner_stepped_down;
     let info_open = *show_board_info.read();
 
@@ -3707,16 +4046,25 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         span { class: "hidden sm:inline", {t("Rules")} }
                                     }
                                 }
+                                if !is_listed_in_dir {
+                                    span {
+                                        class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted flex-shrink-0",
+                                        title: t("Unlisted (invite-only by ID)"),
+                                        Ld { icon: LdLock, size: 10 }
+                                        span { {t("Unlisted")} }
+                                    }
+                                }
                                 button {
                                     r#type: "button",
-                                    class: "hidden sm:inline-flex items-center h-7 font-mono text-[11px] px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
+                                    class: "inline-flex items-center gap-1 h-7 font-mono text-[11px] px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
                                     title: t("Copy board ID"),
                                     aria_label: t("Copy board ID"),
                                     onclick: move |_| {
                                         crate::util::copy_to_clipboard(&board_id_for_copy_id);
                                         crate::components::app::toasts::show(t("Board ID copied."));
                                     },
-                                    "{sid}"
+                                    Ld { icon: LdCopy, size: 11, class: "flex-shrink-0" }
+                                    span { "{sid}" }
                                 }
                                 button {
                                     r#type: "button",
@@ -3929,7 +4277,24 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     p { class: "text-text break-words", "{board.config.description}" }
                                 }
                                 div { class: "flex flex-wrap items-center gap-1.5",
-                                    span { class: "font-mono px-1.5 py-0.5 rounded bg-surface border border-border", "{sid}" }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 font-mono px-1.5 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors cursor-pointer",
+                                        title: t("Copy board ID"),
+                                        aria_label: t("Copy board ID"),
+                                        onclick: move |_| {
+                                            crate::util::copy_to_clipboard(&board_id_for_copy_id_info);
+                                            crate::components::app::toasts::show(t("Board ID copied."));
+                                        },
+                                        Ld { icon: LdCopy, size: 11, class: "flex-shrink-0" }
+                                        span { "{sid}" }
+                                    }
+                                    if !is_listed_in_dir {
+                                        span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted font-medium",
+                                            Ld { icon: LdLock, size: 10 }
+                                            span { {t("Unlisted")} }
+                                        }
+                                    }
                                     span {
                                         class: match board_rating {
                                             ContentRatingV2::Nsfw => "px-2 py-0.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-400 font-semibold",
@@ -4419,130 +4784,116 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         }
                                     }
 
-                                    // 4B Anti-Destruction Owner Close / Step Down controls
+                                    // Directory visibility control (Unlisted <-> Public)
                                     div { class: "pt-2.5 mt-2 border-t border-border/60 space-y-2",
-                                        if native_posts_count == 0 {
-                                            div { class: "flex flex-wrap items-center justify-between gap-2",
-                                                div { class: "min-w-0",
-                                                    p { class: "font-semibold text-red-400",
-                                                        {t("Remove accidental/empty board from directory")}
-                                                    }
-                                                    p { class: "text-[11px] text-text-muted",
-                                                        {t("Allowed only while this board has 0 new community posts. Once users post here, it cannot be delisted.")}
-                                                    }
+                                        div { class: "flex flex-wrap items-center justify-between gap-2",
+                                            div { class: "min-w-0",
+                                                p { class: "font-semibold text-text",
+                                                    {t("Directory visibility")}
                                                 }
-                                                if *confirm_owner_close.read() {
-                                                    div { class: "flex items-center gap-1.5",
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "h-8 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                                            onclick: move |_| confirm_owner_close.set(false),
-                                                            {t("Cancel")}
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            disabled: *closing_board.read(),
-                                                            class: "h-8 px-3 rounded-lg bg-red-500 hover:bg-red-600 text-white font-semibold disabled:opacity-50",
-                                                            onclick: move |_| {
-                                                                closing_board.set(true);
-                                                                let nav = navigator();
-                                                                spawn(async move {
-                                                                    match delist_or_step_down_imageboard(board_inst).await {
-                                                                        Ok(false) => {
-                                                                            crate::components::app::toasts::show(t("Board removed from Beta directory."));
-                                                                            nav.push(Route::ImageboardsBeta);
-                                                                        }
-                                                                        Ok(true) => {
-                                                                            crate::components::app::toasts::show(t("Board has community posts — marked as Owner stepped down instead."));
-                                                                        }
-                                                                        Err(e) => crate::components::app::toasts::show_error(e),
-                                                                    }
-                                                                    closing_board.set(false);
-                                                                    confirm_owner_close.set(false);
-                                                                });
-                                                            },
-                                                            {t("Confirm removal")}
-                                                        }
-                                                    }
-                                                } else {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "h-8 px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-400 font-semibold flex-shrink-0",
-                                                        onclick: move |_| confirm_owner_close.set(true),
-                                                        {t("Close & Delist Board")}
+                                                p { class: "text-[11px] text-text-muted",
+                                                    if !is_listed_in_dir {
+                                                        {t("This board is currently unlisted (accessible only by Board ID or link). You can publish it to the public Imageboards directory anytime.")}
+                                                    } else if !has_community_posts {
+                                                        {t("This board is listed in the public directory. While it has 0 community posts, you can unlist it back to invite-only.")}
+                                                    } else {
+                                                        {t("This board is listed in the public directory. Boards with community posts cannot be unlisted (anti-destruction protection).")}
                                                     }
                                                 }
                                             }
-                                        } else if !owner_stepped_down {
-                                            div { class: "flex flex-wrap items-center justify-between gap-2",
-                                                div { class: "min-w-0",
-                                                    p { class: "font-semibold text-amber-500",
-                                                        {t("Step down as Owner")}
-                                                    }
-                                                    p { class: "text-[11px] text-text-muted",
-                                                        {t("Active communities cannot be deleted from the directory. Stepping down marks the board as abandoned (hidden by default in the directory), keeps all threads intact, and invites users to Fork.")}
-                                                    }
-                                                }
-                                                if *confirm_owner_close.read() {
-                                                    div { class: "flex items-center gap-1.5",
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "h-8 px-2.5 rounded-lg bg-surface border border-border text-text",
-                                                            onclick: move |_| confirm_owner_close.set(false),
-                                                            {t("Cancel")}
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            disabled: *closing_board.read(),
-                                                            class: "h-8 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-black font-semibold disabled:opacity-50",
-                                                            onclick: move |_| {
-                                                                closing_board.set(true);
-                                                                spawn(async move {
-                                                                    match delist_or_step_down_imageboard(board_inst).await {
-                                                                        Ok(_) => crate::components::app::toasts::show(t("Marked as Owner stepped down. Community threads remain preserved.")),
-                                                                        Err(e) => crate::components::app::toasts::show_error(e),
-                                                                    }
-                                                                    closing_board.set(false);
-                                                                    confirm_owner_close.set(false);
-                                                                });
-                                                            },
-                                                            {t("Confirm step down")}
-                                                        }
-                                                    }
-                                                } else {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "h-8 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-500 font-semibold flex-shrink-0",
-                                                        onclick: move |_| confirm_owner_close.set(true),
-                                                        {t("Step down as Owner")}
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            div { class: "flex flex-wrap items-center justify-between gap-2",
-                                                div { class: "min-w-0",
-                                                    p { class: "font-semibold text-amber-500",
-                                                        {t("You stepped down as Owner")}
-                                                    }
-                                                    p { class: "text-[11px] text-text-muted",
-                                                        {t("This board is currently marked as abandoned and hidden by default in the directory. You can resume active ownership anytime.")}
-                                                    }
-                                                }
+                                            if !is_listed_in_dir {
                                                 button {
                                                     r#type: "button",
-                                                    disabled: *closing_board.read(),
-                                                    class: "h-8 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-500 font-semibold flex-shrink-0 disabled:opacity-50",
+                                                    disabled: *toggling_visibility.read(),
+                                                    class: "h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold flex-shrink-0 disabled:opacity-50",
                                                     onclick: move |_| {
-                                                        closing_board.set(true);
+                                                        toggling_visibility.set(true);
                                                         spawn(async move {
-                                                            match resume_owner_imageboard(board_inst).await {
-                                                                Ok(()) => crate::components::app::toasts::show(t("Ownership resumed. Board is active in the directory again.")),
+                                                            match publish_ib_board_to_directory(board_inst).await {
+                                                                Ok(()) => crate::components::app::toasts::show(t("Board published to the public directory.")),
                                                                 Err(e) => crate::components::app::toasts::show_error(e),
                                                             }
-                                                            closing_board.set(false);
+                                                            toggling_visibility.set(false);
                                                         });
                                                     },
-                                                    {t("Resume ownership")}
+                                                    {t("Publish to directory")}
+                                                }
+                                            } else if !has_community_posts {
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: *toggling_visibility.read(),
+                                                    class: "h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-semibold flex-shrink-0 disabled:opacity-50",
+                                                    onclick: move |_| {
+                                                        toggling_visibility.set(true);
+                                                        spawn(async move {
+                                                            match delist_ib_board_keep_owner(board_inst).await {
+                                                                Ok(()) => crate::components::app::toasts::show(t("Board removed from public directory (now unlisted).")),
+                                                                Err(e) => crate::components::app::toasts::show_error(e),
+                                                            }
+                                                            toggling_visibility.set(false);
+                                                        });
+                                                    },
+                                                    {t("Unlist from directory")}
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Irreversible Owner Step Down & Key Destruction
+                                    div { class: "pt-2.5 mt-2 border-t border-border/60 space-y-2",
+                                        div { class: "flex flex-wrap items-center justify-between gap-2",
+                                            div { class: "min-w-0",
+                                                p { class: "font-semibold text-red-400",
+                                                    {t("Step down & destroy owner key")}
+                                                }
+                                                p { class: "text-[11px] text-text-muted",
+                                                    if !has_community_posts {
+                                                        {t("Permanently destroys your owner key (irreversible), delists the board if public, and removes it completely from your page and Vault.")}
+                                                    } else {
+                                                        {t("Marks the board as abandoned so the community can Fork it, permanently destroys your owner key (cannot be undone or proven later), and removes it completely from your page and Vault.")}
+                                                    }
+                                                }
+                                            }
+                                            if *confirm_owner_close.read() {
+                                                div { class: "flex items-center gap-1.5",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "h-8 px-2.5 rounded-lg bg-surface border border-border text-text",
+                                                        onclick: move |_| confirm_owner_close.set(false),
+                                                        {t("Cancel")}
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        disabled: *closing_board.read(),
+                                                        class: "h-8 px-3 rounded-lg bg-red-500 hover:bg-red-600 text-white font-semibold disabled:opacity-50",
+                                                        onclick: move |_| {
+                                                            closing_board.set(true);
+                                                            let nav = navigator();
+                                                            spawn(async move {
+                                                                match step_down_and_burn_imageboard(board_inst).await {
+                                                                    Ok(false) => {
+                                                                        crate::components::app::toasts::show(t("Owner key destroyed and board removed from your page."));
+                                                                        nav.push(Route::ImageboardsBeta);
+                                                                    }
+                                                                    Ok(true) => {
+                                                                        crate::components::app::toasts::show(t("Stepped down permanently. Owner key destroyed and board removed from your page."));
+                                                                        nav.push(Route::ImageboardsBeta);
+                                                                    }
+                                                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                                                }
+                                                                closing_board.set(false);
+                                                                confirm_owner_close.set(false);
+                                                            });
+                                                        },
+                                                        {t("Destroy key & step down")}
+                                                    }
+                                                }
+                                            } else {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "h-8 px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-400 font-semibold flex-shrink-0",
+                                                    onclick: move |_| confirm_owner_close.set(true),
+                                                    {t("Step down & destroy key")}
                                                 }
                                             }
                                         }

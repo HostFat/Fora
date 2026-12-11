@@ -105,15 +105,31 @@ export function format_full_datetime_local(timestamp_ms) {
     });
 }
 export function js_copy_to_clipboard(text) {
-    // execCommand('copy') works in sandboxed iframes without allow-clipboard-write
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
+    // Try execCommand('copy') first (works in sandboxed iframes without allow-clipboard-write),
+    // then fall back to navigator.clipboard.writeText if execCommand fails or is unsupported.
+    let copied = false;
+    try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+    } catch (_) {
+        copied = false;
+    }
+    if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+            navigator.clipboard.writeText(text).catch(() => {});
+        } catch (_) {}
+    }
 }
 export function wrap_textarea_selection(id, before, after) {    const el = document.getElementById(id);
     if (!el) return '';

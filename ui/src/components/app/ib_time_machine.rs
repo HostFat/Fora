@@ -377,6 +377,23 @@ pub fn dismiss_alert_and_accept_current(board_instance: [u8; 32], board: &IbBoar
     });
 }
 
+/// Permanently remove all local Time Machine snapshots for a board (used when
+/// stepping down and destroying ownership keys or forgetting an abandoned board).
+pub fn forget_board_time_machine(board_instance: [u8; 32]) {
+    let removed = IB_TIME_MACHINE_RECORDS
+        .with_mut(|m| m.remove(&board_instance).is_some());
+    if let Ok(mut hydrated) = HYDRATED_IB_BOARDS.lock() {
+        hydrated.remove(&board_instance);
+    }
+    if removed {
+        persist_ib_time_machine_to_delegate();
+    }
+    let key_str = bs58::encode(board_instance).into_string();
+    crate::util::safe_spawn_local(async move {
+        idb_delete_record(&key_str).await;
+    });
+}
+
 /// Extract threads & cached full replies from a Time Machine healthy snapshot for
 /// a 1-Click Fork, ALWAYS filtering out any media hashes blocked on `live_board`
 /// so illegal content retired by Safety Mods is never resurrected.
@@ -638,6 +655,54 @@ async fn idb_save_record(board_key: &str, record: &IbTimeMachineRecord) {
     db.close();
 }
 
+#[cfg(target_arch = "wasm32")]
+async fn idb_delete_record(board_key: &str) {
+    use futures::channel::oneshot;
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast, JsValue};
+
+    let Some(db) = idb_open().await else {
+        return;
+    };
+    let Ok(tx_idb) =
+        db.transaction_with_str_and_mode(IDB_STORE, web_sys::IdbTransactionMode::Readwrite)
+    else {
+        db.close();
+        return;
+    };
+    let Ok(store) = tx_idb.object_store(IDB_STORE) else {
+        db.close();
+        return;
+    };
+    let Ok(req) = store.delete(&JsValue::from_str(board_key)) else {
+        db.close();
+        return;
+    };
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let tx_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(tx)));
+    let tx_ok = tx_cell.clone();
+    let on_ok = Closure::once(move |_: web_sys::Event| {
+        if let Some(s) = tx_ok.borrow_mut().take() {
+            let _ = s.send(());
+        }
+    });
+    let tx_err = tx_cell.clone();
+    let on_err = Closure::once(move |_: web_sys::Event| {
+        if let Some(s) = tx_err.borrow_mut().take() {
+            let _ = s.send(());
+        }
+    });
+    req.set_onsuccess(Some(on_ok.as_ref().unchecked_ref()));
+    req.set_onerror(Some(on_err.as_ref().unchecked_ref()));
+    let _ = rx.await;
+    req.set_onsuccess(None);
+    req.set_onerror(None);
+    drop(on_ok);
+    drop(on_err);
+    db.close();
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 async fn idb_load_record(_board_key: &str) -> Option<IbTimeMachineRecord> {
     None
@@ -645,6 +710,9 @@ async fn idb_load_record(_board_key: &str) -> Option<IbTimeMachineRecord> {
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn idb_save_record(_board_key: &str, _record: &IbTimeMachineRecord) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn idb_delete_record(_board_key: &str) {}
 
 #[cfg(test)]
 mod tests {
