@@ -137,6 +137,10 @@ static PROBED_INSTANCES: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static PUBLISHED_INSTANCES: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Session-local vote counter per `(scope, target_id, direction)` to gently ramp
+/// BLAKE3 click difficulty after repeated votes on the same target (anti-boredom click spam).
+static SESSION_VOTES_PER_TARGET: LazyLock<Mutex<HashMap<(u8, [u8; 32], u8), u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn reset_sync_state_on_disconnect() {
     if let Ok(mut p) = PROBED_INSTANCES.lock() {
@@ -435,22 +439,94 @@ pub fn read_pow_signal_snapshot(
     PowSignalReadSnapshot { summaries }
 }
 
-/// Compute the adaptive network median deboost work across the 4 recent shards for `scope`.
-pub fn recent_median_deboost(_scope: PowSignalScope, snapshot: &PowSignalReadSnapshot) -> u64 {
-    let cur = current_pow_signal_epoch();
-    a2::median_recent_deboost_units(&snapshot.summaries, cur)
+/// Minimum number of *other* listed directory targets required before the adaptive
+/// network median can raise thresholds above `BASE_CONTEST_FLOOR_UNITS`.
+pub const MIN_OTHER_TARGETS_FOR_MEDIAN: usize = 5;
+
+fn decayed_deboost_at_summaries(
+    summaries: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+    ref_epoch: u32,
+    target_id: [u8; 32],
+) -> u64 {
+    let weights: [(u32, u64); 4] = [(0, 8), (1, 4), (2, 2), (3, 1)];
+    let mut scaled = 0u64;
+    for (age, weight) in weights {
+        let Some(ep) = ref_epoch.checked_sub(age) else {
+            continue;
+        };
+        let Some(b) = summaries.get(&ep).and_then(|m| m.get(&target_id)) else {
+            continue;
+        };
+        scaled = scaled.saturating_add(b.deboost_work.saturating_mul(weight));
+    }
+    scaled / 8
 }
 
-/// Fast-track threshold multiplier (4× threshold = at least 24 units ≈ 12 standard clicks)
-/// required to collapse an uncontested target immediately without waiting 3–6 days.
+/// Compute a leave-one-out network median of recent deboost work across *all* other
+/// listed directory targets (including uncontested `0`-work targets).
+///
+/// Excluding `exclude_target` prevents a single heavily-reported listing from inflating
+/// its own threshold, and including `0`-work listings ensures the adaptive median only
+/// rises during genuine directory-wide botnet raids (>=50% of listings attacked).
+pub fn median_deboost_for_target_at(
+    summaries: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+    cur_epoch: u32,
+    all_directory_targets: &[[u8; 32]],
+    exclude_target: [u8; 32],
+) -> u64 {
+    let mut seen = HashSet::with_capacity(all_directory_targets.len());
+    let mut scores: Vec<u64> = Vec::with_capacity(all_directory_targets.len());
+    for &tid in all_directory_targets {
+        if tid == exclude_target || !seen.insert(tid) {
+            continue;
+        }
+        scores.push(decayed_deboost_at_summaries(summaries, cur_epoch, tid));
+    }
+    if scores.len() < MIN_OTHER_TARGETS_FOR_MEDIAN {
+        return 0;
+    }
+    scores.sort_unstable();
+    scores[(scores.len() - 1) / 2]
+}
+
+/// Compute the leave-one-out adaptive network median for `exclude_target` at the current epoch.
+pub fn median_deboost_for_target(
+    snapshot: &PowSignalReadSnapshot,
+    all_directory_targets: &[[u8; 32]],
+    exclude_target: [u8; 32],
+) -> u64 {
+    median_deboost_for_target_at(
+        &snapshot.summaries,
+        current_pow_signal_epoch(),
+        all_directory_targets,
+        exclude_target,
+    )
+}
+
+/// Absolute minimum deboost work units required for immediate fast-track collapse
+/// (prudent floor against drive-by solo trolling; easily reached by a real community).
+pub const FAST_TRACK_MIN_WORK_UNITS: u64 = 256;
+
+/// Fast-track threshold multiplier (scales with adaptive threshold under network-wide raids).
 pub const FAST_TRACK_THRESHOLD_MULTIPLIER: u64 = 4;
 
 /// Minimum distinct deboost ballots required for immediate fast-track collapse
-/// (prevents a single lucky high-bit ballot from collapsing a target alone).
-pub const FAST_TRACK_MIN_BALLOTS: usize = 6;
+/// (prevents a few lucky high-bit ballots from collapsing a target alone).
+pub const FAST_TRACK_MIN_BALLOTS: usize = 12;
 
 /// Minimum deboost-to-defend ratio required for fast-track when any defense exists.
 pub const FAST_TRACK_UNCONTESTED_RATIO: u64 = 10;
+
+/// Progressive session-local BLAKE3 bit ramp per target so normal 1–3 click votes stay
+/// instant while bored repetitive clicking slows down naturally (capped at 22 bits).
+pub const fn adaptive_session_blake3_bits(prior_votes_in_session: u32) -> u8 {
+    match prior_votes_in_session {
+        0..=2 => DEFAULT_CLIENT_POW_BITS, // 19 bits
+        3..=5 => DEFAULT_CLIENT_POW_BITS + 1, // 20 bits
+        6..=9 => DEFAULT_CLIENT_POW_BITS + 2, // 21 bits
+        _ => DEFAULT_CLIENT_POW_BITS + 3, // 22 bits cap
+    }
+}
 
 /// Apply the client-side fast-track deboost rule on top of standard 3-epoch evaluation:
 /// if a target is `Contested` with overwhelming, multi-ballot negative PoW and virtually
@@ -459,7 +535,8 @@ pub fn apply_fast_track_deboost(mut eval: PowSignalEvaluation) -> PowSignalEvalu
     if eval.status == PowSignalStatus::Contested {
         let fast_track_work = eval
             .threshold_units
-            .saturating_mul(FAST_TRACK_THRESHOLD_MULTIPLIER);
+            .saturating_mul(FAST_TRACK_THRESHOLD_MULTIPLIER)
+            .max(FAST_TRACK_MIN_WORK_UNITS);
         let uncontested = eval.defend_units == 0
             || eval.deboost_units
                 >= eval
@@ -517,7 +594,7 @@ async fn mine_blake3_ballot_non_blocking(
     let required = target_bits.max(MIN_POW_BITS);
     let salt: u64 = rand::random();
     let mut nonce: u64 = rand::random();
-    let max_chunks = 500u64; // up to 10M hashes safety bound
+    let max_chunks = 2000u64; // up to 40M hashes safety bound (comfortably covers 22-bit ramp)
     for _ in 0..max_chunks {
         if let Some(found) = mine_ballot(
             params,
@@ -572,15 +649,16 @@ pub async fn submit_pow_signal_vote(
         return Err("Another PoW signal vote is already running.".to_string());
     }
     *POW_SIGNAL_MINING.write() = Some((scope, target_id, direction));
+    let vote_key = (scope as u8, target_id, direction as u8);
+    let prior_votes = SESSION_VOTES_PER_TARGET
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&vote_key).copied())
+        .unwrap_or(0);
     let res = match engine {
         PowSignalEngine::Blake3 => {
-            submit_blake3_vote_inner(
-                scope,
-                target_id,
-                direction,
-                target_bits.unwrap_or(DEFAULT_CLIENT_POW_BITS),
-            )
-            .await
+            let bits = target_bits.unwrap_or_else(|| adaptive_session_blake3_bits(prior_votes));
+            submit_blake3_vote_inner(scope, target_id, direction, bits).await
         }
         PowSignalEngine::Argon2id => {
             submit_argon2_vote_inner(
@@ -592,6 +670,11 @@ pub async fn submit_pow_signal_vote(
             .await
         }
     };
+    if res.is_ok() {
+        if let Ok(mut m) = SESSION_VOTES_PER_TARGET.lock() {
+            *m.entry(vote_key).or_insert(0) = prior_votes.saturating_add(1);
+        }
+    }
     *POW_SIGNAL_MINING.write() = None;
     res
 }
@@ -802,34 +885,109 @@ mod tests {
 
     #[test]
     fn fast_track_collapses_overwhelming_uncontested_target() {
-        // 4x threshold (24 >= 6*4), 6+ ballots, 0 defend => immediate Deboosted
-        let ev = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 24, 0, 6, 6));
+        // >= 256 units, >= 12 ballots, 0 defend => immediate Deboosted
+        let ev = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 256, 0, 6, 12));
         assert_eq!(ev.status, PowSignalStatus::Deboosted);
 
-        // Still fast-tracks if defend is negligible (< 1/10 of deboost)
-        let ev2 = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 40, 4, 6, 8));
+        // Real-world ratio (464 contest vs 32 defend => 14.5x >= 10x, >= 256u, >= 12 ballots) => Deboosted
+        let ev2 = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 464, 32, 6, 14));
         assert_eq!(ev2.status, PowSignalStatus::Deboosted);
     }
 
     #[test]
-    fn fast_track_requires_multi_ballot_and_threshold_multiplier() {
-        // Single lucky high-bit ballot (128 units, 1 ballot) stays Contested
-        let lucky = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 128, 0, 6, 1));
+    fn fast_track_requires_multi_ballot_and_prudent_floor() {
+        // Single lucky high-bit ballot (512 units, 1 ballot) stays Contested
+        let lucky = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 512, 0, 6, 1));
         assert_eq!(lucky.status, PowSignalStatus::Contested);
 
-        // Below 4x threshold (22 < 24) stays Contested even with 10 ballots
-        let low_work = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 22, 0, 6, 10));
+        // Drive-by solo clicks (40 units, 12 ballots < 256 floor) stay Contested
+        let low_work = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 40, 0, 6, 12));
         assert_eq!(low_work.status, PowSignalStatus::Contested);
+
+        // When network raid raises threshold to 100, 4x threshold = 400 > 256 applies
+        let high_thresh =
+            apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 300, 0, 100, 20));
+        assert_eq!(high_thresh.status, PowSignalStatus::Contested);
     }
 
     #[test]
     fn real_defense_cancels_fast_track_immediately() {
-        // 4 units of defense against 24 units of deboost (24 < 4*10) cancels fast-track
-        let defended = apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 24, 4, 6, 8));
+        // 30 units of defense against 280 units of deboost (280 < 30*10) cancels fast-track
+        let defended =
+            apply_fast_track_deboost(mk_eval(PowSignalStatus::Contested, 280, 30, 6, 16));
         assert_eq!(defended.status, PowSignalStatus::Contested);
 
         // Normal status is never promoted
-        let normal = apply_fast_track_deboost(mk_eval(PowSignalStatus::Normal, 30, 16, 6, 10));
+        let normal = apply_fast_track_deboost(mk_eval(PowSignalStatus::Normal, 400, 220, 6, 20));
         assert_eq!(normal.status, PowSignalStatus::Normal);
+    }
+
+    #[test]
+    fn leave_one_out_median_prevents_self_inflation_and_counts_zero_targets() {
+        let ep = 100u32;
+        let t1 = [1u8; 32];
+        let t2 = [2u8; 32];
+        let mut ep_map = BTreeMap::new();
+        ep_map.insert(
+            t1,
+            a2::PrecomputedBucketSummary {
+                deboost_work: 464,
+                defend_work: 32,
+                deboost_ballots: 20,
+                defend_ballots: 4,
+            },
+        );
+        ep_map.insert(
+            t2,
+            a2::PrecomputedBucketSummary {
+                deboost_work: 258,
+                defend_work: 152,
+                deboost_ballots: 12,
+                defend_ballots: 8,
+            },
+        );
+        let mut summaries = BTreeMap::new();
+        summaries.insert(ep, ep_map);
+
+        // Small directory (3 boards) => median stays 0 (base threshold = 6), never 464!
+        let small_dir = vec![t1, t2, [3u8; 32]];
+        assert_eq!(median_deboost_for_target_at(&summaries, ep, &small_dir, t1), 0);
+
+        // Larger peaceful directory (10 boards, 8 uncontested = 0) => median stays 0
+        let peaceful_dir: Vec<[u8; 32]> = (1u8..=10).map(|i| [i; 32]).collect();
+        assert_eq!(
+            median_deboost_for_target_at(&summaries, ep, &peaceful_dir, t1),
+            0
+        );
+
+        // Genuine directory-wide raid (>50% of other boards attacked with 100u) => median rises to 100
+        let mut raid_map = BTreeMap::new();
+        for i in 1u8..=10 {
+            raid_map.insert(
+                [i; 32],
+                a2::PrecomputedBucketSummary {
+                    deboost_work: if i == 1 { 464 } else if i <= 7 { 100 } else { 0 },
+                    defend_work: 0,
+                    deboost_ballots: 5,
+                    defend_ballots: 0,
+                },
+            );
+        }
+        let mut raid_summaries = BTreeMap::new();
+        raid_summaries.insert(ep, raid_map);
+        assert_eq!(
+            median_deboost_for_target_at(&raid_summaries, ep, &peaceful_dir, t1),
+            100
+        );
+    }
+
+    #[test]
+    fn session_blake3_ramp_scales_gently_and_caps_at_22_bits() {
+        assert_eq!(adaptive_session_blake3_bits(0), 19);
+        assert_eq!(adaptive_session_blake3_bits(2), 19);
+        assert_eq!(adaptive_session_blake3_bits(3), 20);
+        assert_eq!(adaptive_session_blake3_bits(6), 21);
+        assert_eq!(adaptive_session_blake3_bits(10), 22);
+        assert_eq!(adaptive_session_blake3_bits(50), 22);
     }
 }

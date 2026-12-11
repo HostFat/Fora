@@ -47,8 +47,8 @@ use crate::components::app::mod_overlay_contract::{
     publish_public_overlay_action_with_seed,
 };
 use crate::components::app::pow_signal_contract::{
-    ensure_recent_pow_signal_shards_loaded, evaluate_signal, read_pow_signal_snapshot,
-    recent_median_deboost, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
+    ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
+    read_pow_signal_snapshot, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::{
@@ -1746,6 +1746,15 @@ pub(crate) struct ActiveIbBoardHeaderMeta {
     pub pow_eval: PowSignalEvaluation,
 }
 
+fn all_ib_directory_targets() -> Vec<[u8; 32]> {
+    IB_DIRECTORY
+        .read()
+        .entries
+        .values()
+        .map(|e| resolve_current_board_instance(e.board_instance))
+        .collect()
+}
+
 pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbBoardHeaderMeta> {
     let rest = active_hash.strip_prefix("/ib/")?;
     if rest.is_empty() || rest.contains('/') {
@@ -1789,7 +1798,8 @@ pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbB
         .unwrap_or(0);
     let pow_eval = {
         let snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-        let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &snapshot);
+        let dir_targets = all_ib_directory_targets();
+        let median_deboost = median_deboost_for_target(&snapshot, &dir_targets, board_inst);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &snapshot,
@@ -1868,7 +1878,7 @@ pub fn PowSignalInfoModal() -> Element {
                         li {
                             strong { class: "text-text", {t("When it moves to Deboosted:")} }
                             " "
-                            {t("Overwhelming uncontested reports (4× threshold, 6+ votes, no real defense) collapse to Deboosted / Contested immediately. Otherwise, sustained contestation across 3 consecutive 72-hour epochs (3–6 days) moves it there.")}
+                            {t("Overwhelming uncontested reports (256+ units / 4× threshold, 12+ votes, no real defense) collapse to Deboosted / Contested immediately. Otherwise, sustained contestation across 3 consecutive 72-hour epochs (3–6 days) moves it there.")}
                         }
                         li {
                             strong { class: "text-text", {t("2× Defense & always reversible:")} }
@@ -2447,7 +2457,11 @@ pub fn ImageboardsBetaView() -> Element {
     // Evaluate community PoW Signal (`Deboosted / Contested`) across recent 72h epoch shards.
     let pow_engine = prefs.pow_signal_engine;
     let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-    let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
+    let all_dir_targets: Vec<[u8; 32]> = dir
+        .entries
+        .values()
+        .map(|e| resolve_current_board_instance(e.board_instance))
+        .collect();
     let pow_filter_on = prefs.pow_signal_filter;
     let mut visible_entries: Vec<(
         [u8; 32],
@@ -2460,6 +2474,8 @@ pub fn ImageboardsBetaView() -> Element {
         PowSignalEvaluation,
     )> = Vec::new();
     for (live_inst, entry) in entries {
+        let median_deboost =
+            median_deboost_for_target(&pow_snapshot, &all_dir_targets, live_inst);
         let eval = evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
@@ -3350,9 +3366,9 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                         div { class: "w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-2",
                             label { class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted min-w-0 max-w-full",
-                                span { class: "flex-shrink-0", {t("PoW Signal engine")} }
+                                span { class: "flex-shrink-0", {t("PoW")} }
                                 select {
-                                    aria_label: t("PoW Signal engine"),
+                                    aria_label: t("PoW"),
                                     class: "h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text focus:outline-none focus:border-accent max-w-full min-w-0",
                                     value: "{pow_engine.as_str()}",
                                     onchange: move |evt| {
@@ -4711,8 +4727,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_pow_eval = {
         let pow_engine = IB_PREFS.read().pow_signal_engine;
         let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-        let median_deboost =
-            recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
+        let dir_targets = all_ib_directory_targets();
+        let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, board_inst);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
@@ -7410,8 +7426,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let thread_hide_contested_previews = {
         let pow_engine = IB_PREFS.read().pow_signal_engine;
         let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-        let median_deboost =
-            recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
+        let dir_targets = all_ib_directory_targets();
+        let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, board_inst);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,

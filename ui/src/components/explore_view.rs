@@ -15,8 +15,8 @@ use crate::components::app::{
     freenet_api::freenet_synchronizer::SynchronizerStatus,
     hide_directory_board, parse_board_id_for_blacklist,
     pow_signal_contract::{
-        ensure_recent_pow_signal_shards_loaded, evaluate_signal, read_pow_signal_snapshot,
-        recent_median_deboost, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
+        ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
+        read_pow_signal_snapshot, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
     },
     set_directory_filter_prefs, unhide_directory_board, BOARDS, DIRECTORY_FILTER_PREFS,
     DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, SYNC_STATUS, WEB_API,
@@ -737,8 +737,8 @@ pub fn ExploreView() -> Element {
                 PowSignalScope::ForumsDirectory,
                 filter_prefs.pow_signal_engine,
             );
-            let median_deboost =
-                recent_median_deboost(PowSignalScope::ForumsDirectory, &pow_snapshot);
+            let all_dir_targets: Vec<[u8; 32]> =
+                state.entries.iter().map(|e| e.listing.board_owner).collect();
             non_blacklisted
                 .iter()
                 .filter_map(|e| {
@@ -748,6 +748,11 @@ pub fn ExploreView() -> Element {
                         .map(|u| ((u / 5).max(2)) as u64)
                         .unwrap_or(0);
                     let activity_mass = gk_mass;
+                    let median_deboost = median_deboost_for_target(
+                        &pow_snapshot,
+                        &all_dir_targets,
+                        item.entry.listing.board_owner,
+                    );
                     item.pow_eval = evaluate_signal(
                         PowSignalScope::ForumsDirectory,
                         &pow_snapshot,
@@ -1513,7 +1518,7 @@ pub fn ExploreView() -> Element {
                                     label {
                                         r#for: "explore-pow-signal-engine",
                                         class: "block text-[11px] font-medium text-text-muted",
-                                        {t("PoW Signal engine")}
+                                        {t("PoW")}
                                     }
                                     select {
                                         id: "explore-pow-signal-engine",

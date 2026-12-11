@@ -3101,11 +3101,9 @@ pub async fn publish_ib_thread(
         true,
     )
     .await?;
-    IB_THREADS.with_mut(|m| {
-        m.insert(thread_inst, thread_state);
-    });
 
-    // 2. Update Board Index contract
+    // 2. Update Board Index contract BEFORE publishing into local UI signals so the
+    // new thread never appears below the still-open composer while posting is in progress.
     let summary = IbThreadSummaryV1 {
         thread_id,
         op,
@@ -3117,17 +3115,23 @@ pub async fn publish_ib_thread(
     };
     board.threads.insert(thread_id, summary);
     board.enforce_caps();
-    IB_BOARDS.with_mut(|m| {
-        m.insert(board_instance, board.clone());
-    });
     let board_params = ImageboardParamsV1::Board {
         protocol_version: PROTOCOL_VERSION,
         owner_founding: rec.owner_founding,
         salt: rec.salt,
         fork_of: rec.fork_of,
     };
-    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
-    sync_directory_entry_if_owner(board_instance).await;
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
+    IB_THREADS.with_mut(|m| {
+        m.insert(thread_inst, thread_state);
+    });
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board);
+    });
+    // Refresh owner directory thread/reply counters asynchronously without holding the composer open.
+    crate::util::safe_spawn_local(async move {
+        sync_directory_entry_if_owner(board_instance).await;
+    });
 
     Ok(bs58::encode(thread_id).into_string())
 }
@@ -3301,18 +3305,17 @@ pub async fn publish_ib_reply(
         thread_state.op = board.threads.get(&thread_id).map(|s| s.op.clone());
     }
     thread_state.replies.insert(reply.post_id, reply.clone());
-    IB_THREADS.with_mut(|m| {
-        if let Some(cur) = m.get_mut(&thread_inst) {
-            merge_live_thread_state(cur, thread_state.clone());
-        } else {
-            m.insert(thread_inst, thread_state.clone());
-        }
-    });
     if thread_cached_on_node {
-        let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state)).await;
-    } else {
         let _ =
-            put_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state), true).await;
+            update_ib_contract(&thread_params, &ImageboardStateV1::Thread(thread_state.clone()))
+                .await;
+    } else {
+        let _ = put_ib_contract(
+            &thread_params,
+            &ImageboardStateV1::Thread(thread_state.clone()),
+            true,
+        )
+        .await;
     }
 
     // 2. Update Board Index summary (preview last 3 replies + bump if !sage and < bump_limit)
@@ -3334,17 +3337,28 @@ pub async fn publish_ib_reply(
         }
     }
     board.enforce_caps();
-    IB_BOARDS.with_mut(|m| {
-        m.insert(board_instance, board.clone());
-    });
     let board_params = ImageboardParamsV1::Board {
         protocol_version: PROTOCOL_VERSION,
         owner_founding: rec.owner_founding,
         salt: rec.salt,
         fork_of: rec.fork_of,
     };
-    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board)).await;
-    sync_directory_entry_if_owner(board_instance).await;
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
+    // Commit into local UI signals only after network updates complete so the reply
+    // appears in the exact same frame the composer clears.
+    IB_THREADS.with_mut(|m| {
+        if let Some(cur) = m.get_mut(&thread_inst) {
+            merge_live_thread_state(cur, thread_state);
+        } else {
+            m.insert(thread_inst, thread_state);
+        }
+    });
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board);
+    });
+    crate::util::safe_spawn_local(async move {
+        sync_directory_entry_if_owner(board_instance).await;
+    });
     Ok(())
 }
 
