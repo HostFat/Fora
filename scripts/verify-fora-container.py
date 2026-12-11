@@ -55,6 +55,7 @@ CONTRACT_WASMS = [
     "fora_mod_overlay_contract.wasm",
     "fora_media_v2_contract.wasm",
     "fora_imageboard_contract.wasm",
+    "fora_pow_signal_contract.wasm",
 ]
 
 EXT_CONTRACT_WASMS = {
@@ -71,6 +72,7 @@ EXT_CONTRACT_WASMS = {
     "fora_mod_overlay_contract.wasm",
     "fora_media_v2_contract.wasm",
     "fora_imageboard_contract.wasm",
+    "fora_pow_signal_contract.wasm",
 }
 
 ALL_WASMS = DELEGATE_WASMS + CONTRACT_WASMS

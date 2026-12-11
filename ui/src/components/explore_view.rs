@@ -13,9 +13,13 @@ use crate::components::app::{
         self, DIRECTORY_LAST_FETCH_MS, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
     },
     freenet_api::freenet_synchronizer::SynchronizerStatus,
-    hide_directory_board, parse_board_id_for_blacklist, set_directory_filter_prefs,
-    unhide_directory_board, BOARDS, DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS,
-    DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, SYNC_STATUS, WEB_API,
+    hide_directory_board, parse_board_id_for_blacklist,
+    pow_signal_contract::{
+        ensure_recent_pow_signal_shards_loaded, evaluate_signal, recent_median_deboost,
+        submit_pow_signal_vote, POW_SIGNAL_FORUM_SHARDS, POW_SIGNAL_MINING,
+    },
+    set_directory_filter_prefs, unhide_directory_board, BOARDS, DIRECTORY_FILTER_PREFS,
+    DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, SYNC_STATUS, WEB_API,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
@@ -25,12 +29,16 @@ use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdInfo, LdLink, LdSearch, LdSettings, LdSparkles, LdUsers, LdX,
+    LdChevronDown, LdChevronUp, LdClock, LdEyeOff, LdFlag, LdFlame, LdInfo, LdLink, LdSearch,
+    LdSettings, LdShieldCheck, LdSparkles, LdTriangleAlert, LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{
     combined_weight, DirectoryBoardEntryV1, DirectoryParametersV1, LISTING_POW_BITS,
     MAX_ACTIVE_BUCKET, MAX_TOP_BUCKET, MS_PER_DAY, PING_POW_BITS,
+};
+use fora_pow_signal_core::{
+    PowSignalDirection, PowSignalEvaluation, PowSignalScope, PowSignalStatus,
 };
 use std::collections::{BTreeSet, HashMap};
 use web_sys::window;
@@ -54,6 +62,7 @@ struct EvaluatedEntry {
     weighted_score_7d: u64,
     weighted_score_30d: u64,
     listing_weight: u64,
+    pow_eval: PowSignalEvaluation,
 }
 
 fn passes_quality_threshold(
@@ -160,6 +169,14 @@ fn evaluate_entry(
         weighted_score_7d,
         weighted_score_30d,
         listing_weight,
+        pow_eval: PowSignalEvaluation {
+            status: PowSignalStatus::Normal,
+            deboost_units: 0,
+            defend_units: 0,
+            threshold_units: fora_pow_signal_core::BASE_CONTEST_FLOOR_UNITS,
+            deboost_ballots: 0,
+            defend_ballots: 0,
+        },
     })
 }
 
@@ -310,6 +327,139 @@ fn matches_filters(entry: &DirectoryBoardEntryV1, query: &str, selected_tag: &st
         || entry.listing.tag.to_lowercase().contains(&q)
 }
 
+fn forum_pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
+    match eval.status {
+        PowSignalStatus::Contested => tf(
+            "Contested (72h review window) · Deboost {d} / Threshold {t} · Defend {f} (2× weight)",
+            &[
+                ("d", &eval.deboost_units.to_string()),
+                ("t", &eval.threshold_units.to_string()),
+                ("f", &eval.defend_units.to_string()),
+            ],
+        ),
+        PowSignalStatus::Deboosted => tf(
+            "Deboosted by community PoW · Deboost {d} / Threshold {t} · Defend {f} (2× weight)",
+            &[
+                ("d", &eval.deboost_units.to_string()),
+                ("t", &eval.threshold_units.to_string()),
+                ("f", &eval.defend_units.to_string()),
+            ],
+        ),
+        PowSignalStatus::Normal => tf(
+            "Community PoW Signal · Deboost {d} / Threshold {t} · Defend {f}",
+            &[
+                ("d", &eval.deboost_units.to_string()),
+                ("t", &eval.threshold_units.to_string()),
+                ("f", &eval.defend_units.to_string()),
+            ],
+        ),
+    }
+}
+
+#[component]
+fn ForumPowSignalActions(
+    target_id: [u8; 32],
+    eval: PowSignalEvaluation,
+    #[props(default = false)] always_show_defend: bool,
+) -> Element {
+    let mining = *POW_SIGNAL_MINING.read();
+    let any_mining = mining.is_some();
+    let mining_deboost = mining
+        == Some((
+            PowSignalScope::ForumsDirectory,
+            target_id,
+            PowSignalDirection::Deboost,
+        ));
+    let mining_defend = mining
+        == Some((
+            PowSignalScope::ForumsDirectory,
+            target_id,
+            PowSignalDirection::Defend,
+        ));
+    let show_defend = always_show_defend
+        || eval.deboost_units > 0
+        || eval.status != PowSignalStatus::Normal;
+
+    rsx! {
+        div { class: "inline-flex items-center gap-1 flex-shrink-0",
+            button {
+                r#type: "button",
+                disabled: any_mining,
+                class: "h-6 inline-flex items-center gap-1 px-1.5 rounded-md bg-surface hover:bg-amber-500/15 border border-border hover:border-amber-500/40 text-[10px] text-text-muted hover:text-amber-500 disabled:opacity-50 transition-colors cursor-pointer",
+                title: t("Contest directory prominence with Proof-of-Work"),
+                aria_label: t("Contest"),
+                onclick: move |evt| {
+                    evt.stop_propagation();
+                    spawn(async move {
+                        match submit_pow_signal_vote(
+                            PowSignalScope::ForumsDirectory,
+                            target_id,
+                            PowSignalDirection::Deboost,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(bits) => crate::components::app::toasts::show(tf(
+                                "Contest signal published ({bits}b PoW).",
+                                &[("bits", &bits.to_string())],
+                            )),
+                            Err(e) => crate::components::app::toasts::show_error(e),
+                        }
+                    });
+                },
+                if mining_deboost {
+                    span { class: "h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" }
+                    span { {t("Mining…")} }
+                } else {
+                    Ld { icon: LdFlag, size: 10 }
+                    span { {t("Contest")} }
+                    if eval.deboost_units > 0 {
+                        span { class: "font-mono opacity-80", "{eval.deboost_units}" }
+                    }
+                }
+            }
+            if show_defend {
+                button {
+                    r#type: "button",
+                    disabled: any_mining,
+                    class: "h-6 inline-flex items-center gap-1 px-1.5 rounded-md bg-surface hover:bg-emerald-500/15 border border-border hover:border-emerald-500/40 text-[10px] text-text-muted hover:text-emerald-500 disabled:opacity-50 transition-colors cursor-pointer",
+                    title: t("Defend directory prominence with Proof-of-Work (2× weight)"),
+                    aria_label: t("Defend"),
+                    onclick: move |evt| {
+                        evt.stop_propagation();
+                        spawn(async move {
+                            match submit_pow_signal_vote(
+                                PowSignalScope::ForumsDirectory,
+                                target_id,
+                                PowSignalDirection::Defend,
+                                None,
+                            )
+                            .await
+                            {
+                                Ok(bits) => crate::components::app::toasts::show(tf(
+                                    "Defense signal published ({bits}b PoW).",
+                                    &[("bits", &bits.to_string())],
+                                )),
+                                Err(e) => crate::components::app::toasts::show_error(e),
+                            }
+                        });
+                    },
+                    if mining_defend {
+                        span { class: "h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" }
+                        span { {t("Mining…")} }
+                    } else {
+                        Ld { icon: LdShieldCheck, size: 10 }
+                        span { {t("Defend")} }
+                        if eval.defend_units > 0 {
+                            span { class: "font-mono opacity-80", "{eval.defend_units}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn DirectoryBoardCard(
     item: EvaluatedEntry,
@@ -407,6 +557,21 @@ fn DirectoryBoardCard(
                                     {t("Joined")}
                                 }
                             }
+                            if item.pow_eval.status == PowSignalStatus::Contested {
+                                span {
+                                    class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold",
+                                    title: forum_pow_signal_tooltip(&item.pow_eval),
+                                    Ld { icon: LdTriangleAlert, size: 10 }
+                                    span { {t("Contested")} }
+                                }
+                            } else if item.pow_eval.status == PowSignalStatus::Deboosted {
+                                span {
+                                    class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold",
+                                    title: forum_pow_signal_tooltip(&item.pow_eval),
+                                    Ld { icon: LdTriangleAlert, size: 10 }
+                                    span { {t("Deboosted")} }
+                                }
+                            }
                         }
                         if !entry.listing.description.is_empty() {
                             p { class: "text-xs sm:text-sm text-text-muted mt-1.5 line-clamp-2 break-words",
@@ -490,8 +655,15 @@ fn DirectoryBoardCard(
                         "{last_act_label}"
                     }
                 }
-                span { title: t("First listed in directory"),
-                    {tf("Listed {date}", &[("date", &listed_label)])}
+                div { class: "flex items-center gap-2 flex-wrap",
+                    span { title: t("First listed in directory"),
+                        {tf("Listed {date}", &[("date", &listed_label)])}
+                    }
+                    ForumPowSignalActions {
+                        target_id: owner_bytes,
+                        eval: item.pow_eval,
+                        always_show_defend: item.pow_eval.status == PowSignalStatus::Deboosted,
+                    }
                 }
             }
         }
@@ -507,12 +679,14 @@ pub fn ExploreView() -> Element {
     let mut blacklist_modal_open = use_signal(|| false);
     let mut blacklist_input = use_signal(String::new);
     let mut blacklist_error = use_signal(|| None::<String>);
+    let mut show_deboosted = use_signal(|| false);
 
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
         if ready {
+            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ForumsDirectory);
             spawn(async {
                 let _ = directory_contract::load_directory(false).await;
             });
@@ -541,10 +715,32 @@ pub fn ExploreView() -> Element {
             .collect();
         let total_non_blacklisted = non_blacklisted.len();
 
-        let evaluated_entries: Vec<EvaluatedEntry> = non_blacklisted
-            .iter()
-            .filter_map(|e| evaluate_entry(e, &params, &filter_prefs, ref_day, now))
-            .collect();
+        let evaluated_entries: Vec<EvaluatedEntry> = {
+            let pow_shards = POW_SIGNAL_FORUM_SHARDS.read();
+            let median_deboost =
+                recent_median_deboost(PowSignalScope::ForumsDirectory, &pow_shards);
+            non_blacklisted
+                .iter()
+                .filter_map(|e| {
+                    let mut item = evaluate_entry(e, &params, &filter_prefs, ref_day, now)?;
+                    let gk_mass = item
+                        .listing_gk_usd
+                        .map(|u| ((u / 5).max(2)) as u64)
+                        .unwrap_or(0);
+                    let activity_mass = (item.score_30d as u64)
+                        .saturating_mul(2)
+                        .saturating_add(gk_mass);
+                    item.pow_eval = evaluate_signal(
+                        PowSignalScope::ForumsDirectory,
+                        &pow_shards,
+                        item.entry.listing.board_owner,
+                        activity_mass,
+                        median_deboost,
+                    );
+                    Some(item)
+                })
+                .collect()
+        };
 
         let all_tags: Vec<String> = evaluated_entries
             .iter()
@@ -581,17 +777,40 @@ pub fn ExploreView() -> Element {
         let query = search_query.read().trim().to_string();
         let cur_tag = selected_tag.read().clone();
         let prefs = DIRECTORY_FILTER_PREFS.read();
+        let boards_guard = BOARDS.read();
 
-        let matching_query: Vec<EvaluatedEntry> = evaluated_entries
+        let mut main_matching: Vec<EvaluatedEntry> = Vec::new();
+        let mut deboosted_forums: Vec<EvaluatedEntry> = Vec::new();
+        for item in evaluated_entries
             .iter()
             .filter(|e| matches_filters(&e.entry, &query, &cur_tag))
-            .cloned()
-            .collect();
+        {
+            let owner_key = KeySetId::from_bytes(item.entry.listing.board_owner);
+            let already_joined = boards_guard
+                .map
+                .get(&owner_key)
+                .is_some_and(|b| !b.spectator);
+            if prefs.pow_signal_filter
+                && item.pow_eval.status == PowSignalStatus::Deboosted
+                && !already_joined
+            {
+                deboosted_forums.push(item.clone());
+            } else {
+                main_matching.push(item.clone());
+            }
+        }
+        deboosted_forums.compact_sort_by(|a, b| {
+            b.pow_eval
+                .deboost_units
+                .cmp(&a.pow_eval.deboost_units)
+                .then_with(|| b.last_activity_at.cmp(&a.last_activity_at))
+                .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
+        });
 
-        let active_now = rank_active_now(&matching_query, &prefs);
-        let top_30d = rank_top_30d(&matching_query, &prefs);
-        let newest_boards = rank_newest(&matching_query, &prefs);
-        (active_now, top_30d, newest_boards)
+        let active_now = rank_active_now(&main_matching, &prefs);
+        let top_30d = rank_top_30d(&main_matching, &prefs);
+        let newest_boards = rank_newest(&main_matching, &prefs);
+        (active_now, top_30d, newest_boards, deboosted_forums)
     });
 
     let hidden_boards = DIRECTORY_HIDDEN_BOARDS.read().clone();
@@ -621,12 +840,16 @@ pub fn ExploreView() -> Element {
     let cur_tag = selected_tag.read().clone();
 
     let ranked_guard = ranked_lists.read();
-    let (ref active_now, ref top_30d, ref newest_boards) = *ranked_guard;
+    let (ref active_now, ref top_30d, ref newest_boards, ref deboosted_forums) = *ranked_guard;
+    let show_deboosted_open = *show_deboosted.read();
 
     // Build compact human-readable active filter pills when non-default view filters are set.
     let mut active_filter_pills: Vec<String> = Vec::new();
     if filter_prefs.hide_inactive_30d {
         active_filter_pills.push(t("Hide inactive (>30d)"));
+    }
+    if !filter_prefs.pow_signal_filter {
+        active_filter_pills.push(t("PoW filter off"));
     }
     if filter_prefs.weighted_ranking {
         active_filter_pills.push(t("Weighted ranking"));
@@ -1085,6 +1308,54 @@ pub fn ExploreView() -> Element {
                         }
                     }
 
+                    // Collapsible Deboosted / Contested section (PoW Signal)
+                    if !deboosted_forums.is_empty() {
+                        div { class: "rounded-xl border border-border bg-panel/60 overflow-hidden",
+                            button {
+                                r#type: "button",
+                                class: "w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-surface-hover/60 transition-colors text-left cursor-pointer",
+                                aria_expanded: show_deboosted_open,
+                                onclick: move |_| {
+                                    let cur = *show_deboosted.peek();
+                                    show_deboosted.set(!cur);
+                                },
+                                div { class: "flex items-center gap-2 min-w-0",
+                                    Ld { icon: LdTriangleAlert, size: 14, class: "text-amber-500 flex-shrink-0" }
+                                    span { class: "text-xs font-semibold text-text truncate",
+                                        {tf("Deboosted / Contested ({n})", &[("n", &deboosted_forums.len().to_string())])}
+                                    }
+                                }
+                                if show_deboosted_open {
+                                    Ld { icon: LdChevronUp, size: 14, class: "text-text-muted flex-shrink-0" }
+                                } else {
+                                    Ld { icon: LdChevronDown, size: 14, class: "text-text-muted flex-shrink-0" }
+                                }
+                            }
+                            if show_deboosted_open {
+                                div { class: "px-3.5 pb-3.5 pt-1.5 border-t border-border/50 space-y-2.5",
+                                    p { class: "text-[11px] text-text-muted",
+                                        {t("De-emphasized after a 72-hour contested window via Proof-of-Work signals. Still accessible — open or defend anytime.")}
+                                    }
+                                    div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
+                                        for item in deboosted_forums.iter() {
+                                            {
+                                                let key = bs58::encode(item.entry.listing.board_owner).into_string();
+                                                rsx! {
+                                                    DirectoryBoardCard {
+                                                        key: "deboost-{key}",
+                                                        item: item.clone(),
+                                                        now,
+                                                        weighted_ranking,
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                 }
                 crate::components::app::AppFooter {}
             }
@@ -1169,6 +1440,29 @@ pub fn ExploreView() -> Element {
                                         }
                                         p { class: "text-[11px] text-text-muted",
                                             {t("Hides forums with no matching activity in the last 30 days.")}
+                                        }
+                                    }
+                                }
+
+                                label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
+                                    input {
+                                        id: "explore-pow-signal-filter",
+                                        name: "pow_signal_filter",
+                                        r#type: "checkbox",
+                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                        checked: filter_prefs.pow_signal_filter,
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.pow_signal_filter = evt.checked();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                    }
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs sm:text-sm font-medium text-text",
+                                            {t("Community PoW filter (Deboosted / Contested)")}
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            {t("On by default. Moves contested forums to a collapsed section after a 72-hour review window.")}
                                         }
                                     }
                                 }
@@ -1781,6 +2075,14 @@ mod tests {
             weighted_score_7d: w30,
             weighted_score_30d: w30,
             listing_weight: lw,
+            pow_eval: PowSignalEvaluation {
+                status: PowSignalStatus::Normal,
+                deboost_units: 0,
+                defend_units: 0,
+                threshold_units: fora_pow_signal_core::BASE_CONTEST_FLOOR_UNITS,
+                deboost_ballots: 0,
+                defend_ballots: 0,
+            },
         };
 
         let items = vec![

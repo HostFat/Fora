@@ -15,6 +15,7 @@ members = [
     "mod-overlay-core",
     "media-v2-core",
     "imageboard-core",
+    "pow-signal-core",
     "ui",
 ]
 exclude = [
@@ -42,6 +43,7 @@ exclude = [
     "mod-overlay-contract",
     "media-v2-contract",
     "imageboard-contract",
+    "pow-signal-contract",
     "tools/wasm-tool",
     "tools/fora-cli",
 ]
@@ -89,6 +91,7 @@ fora-canary-core = { path = "canary-core", package = "fora-canary-core" }
 fora-mod-overlay-core = { path = "mod-overlay-core", package = "fora-mod-overlay-core" }
 fora-media-v2-core = { path = "media-v2-core", package = "fora-media-v2-core" }
 fora-imageboard-core = { path = "imageboard-core", package = "fora-imageboard-core" }
+fora-pow-signal-core = { path = "pow-signal-core", package = "fora-pow-signal-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

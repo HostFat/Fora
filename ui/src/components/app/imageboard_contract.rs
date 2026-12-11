@@ -105,7 +105,11 @@ pub struct LocalMediaUploadRecord {
     pub created_at_ms: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_pow_signal_filter() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalIbPrefs {
     #[serde(default)]
     pub view_mode: IbViewMode,
@@ -113,6 +117,9 @@ pub struct LocalIbPrefs {
     pub media_open_mode: IbMediaOpenMode,
     #[serde(default)]
     pub dir_layout: IbDirLayout,
+    /// Apply community PoW Signal (`Deboosted / Contested`) filter on `#/ib` by default.
+    #[serde(default = "default_pow_signal_filter")]
+    pub pow_signal_filter: bool,
     #[serde(default)]
     pub favorites: BTreeSet<String>,
     /// LWW updates/tombstones for `favorites`: `board_id -> (is_favorite, updated_at_ms)`.
@@ -176,6 +183,34 @@ pub struct LocalIbPrefs {
     pub burned_owner_hashes: BTreeSet<[u8; 32]>,
 }
 
+impl Default for LocalIbPrefs {
+    fn default() -> Self {
+        Self {
+            view_mode: IbViewMode::default(),
+            media_open_mode: IbMediaOpenMode::default(),
+            dir_layout: IbDirLayout::default(),
+            pow_signal_filter: true,
+            favorites: BTreeSet::new(),
+            favorites_lww: BTreeMap::new(),
+            hidden_boards: BTreeSet::new(),
+            hidden_lww: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            board_slugs: BTreeMap::new(),
+            local_blocked_hashes: BTreeSet::new(),
+            known_boards: BTreeMap::new(),
+            device_mod_seed: None,
+            recent_media_uploads: BTreeMap::new(),
+            show_abandoned: false,
+            local_hidden_posts: BTreeSet::new(),
+            dismissed_reports: BTreeSet::new(),
+            my_report_secrets: BTreeMap::new(),
+            device_thread_id_salt: None,
+            burn_salts: BTreeSet::new(),
+            burned_owner_hashes: BTreeSet::new(),
+        }
+    }
+}
+
 /// Compact subset of [`LocalIbPrefs`] synced E2E-encrypted inside `VaultPayloadV1`
 /// (tied to the user's 24-word recovery phrase) so Imageboard ownership (`owner_seed`),
 /// Safety Mod identity (`device_mod_seed`), favorites, aliases, and local filters
@@ -218,6 +253,7 @@ static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
 static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_DIR_LAYOUT_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_POW_SIGNAL_FILTER_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
@@ -595,6 +631,12 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             && loaded.dir_layout != IbDirLayout::default()
         {
             cur.dir_layout = loaded.dir_layout;
+        }
+        if !IB_POW_SIGNAL_FILTER_TOUCHED.load(Ordering::SeqCst)
+            && cur.pow_signal_filter
+            && !loaded.pow_signal_filter
+        {
+            cur.pow_signal_filter = false;
         }
         if !IB_SHOW_ABANDONED_TOUCHED.load(Ordering::SeqCst)
             && !cur.show_abandoned
@@ -1129,6 +1171,14 @@ pub fn set_ib_dir_layout(layout: IbDirLayout) {
     IB_DIR_LAYOUT_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
         p.dir_layout = layout;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_pow_signal_filter(enabled: bool) {
+    IB_POW_SIGNAL_FILTER_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.pow_signal_filter = enabled;
         save_ib_prefs(p);
     });
 }

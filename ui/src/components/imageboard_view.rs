@@ -29,7 +29,8 @@ use crate::components::app::imageboard_contract::{
     is_media_hash_locally_blocked, is_post_locally_hidden, now_ms, presidio_advance_and_cleanup,
     publish_ib_board_to_directory, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
     resolve_current_board_instance, resolve_presidio_role, set_ib_alias, set_ib_dir_layout,
-    set_ib_media_open_mode, set_ib_show_abandoned, set_ib_view_mode, short_id_b58, stable_post_no,
+    set_ib_media_open_mode, set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_view_mode,
+    short_id_b58, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
     update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
@@ -44,6 +45,10 @@ use crate::components::app::mod_overlay_contract::{
     evaluate_public_topic_overlays, my_writable_public_overlays,
     publish_public_overlay_action_with_seed,
 };
+use crate::components::app::pow_signal_contract::{
+    ensure_recent_pow_signal_shards_loaded, evaluate_signal, recent_median_deboost,
+    submit_pow_signal_vote, POW_SIGNAL_IB_SHARDS, POW_SIGNAL_MINING,
+};
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::{
     AppFooter, Route, MOD_OVERLAY_PREFS, READING_WIDTH, SYNC_STATUS, WEB_API,
@@ -55,10 +60,11 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdCopy, LdCrown, LdDownload,
-    LdEllipsisVertical, LdEye, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo,
-    LdLayoutGrid, LdLink, LdList, LdLock, LdMaximize2, LdMessageSquare, LdPin, LdPlay, LdPlus,
-    LdRefreshCw, LdShieldCheck, LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2, LdX,
+    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdChevronDown, LdChevronUp, LdCopy,
+    LdCrown, LdDownload, LdEllipsisVertical, LdEye, LdEyeOff, LdFilm, LdFlag, LdFlame, LdGitFork,
+    LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock, LdMaximize2, LdMessageSquare,
+    LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldAlert, LdShieldCheck, LdSlidersHorizontal,
+    LdSparkles, LdStar, LdTrash2, LdTriangleAlert, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -67,6 +73,9 @@ use fora_imageboard_core::{
 };
 use fora_media_v2_core::is_video_mime;
 use fora_mod_overlay_core::OverlayActionKindV1;
+use fora_pow_signal_core::{
+    PowSignalDirection, PowSignalEvaluation, PowSignalScope, PowSignalStatus,
+};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 fn parse_32_b58(s: &str) -> Option<[u8; 32]> {
@@ -1678,12 +1687,147 @@ fn extract_quote_numbers(text: &str) -> Vec<u64> {
     out
 }
 
+fn pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
+    match eval.status {
+        PowSignalStatus::Contested => tf(
+            "Contested (72h review window) · Deboost {d} / Threshold {t} · Defend {f} (2× weight)",
+            &[
+                ("d", &eval.deboost_units.to_string()),
+                ("t", &eval.threshold_units.to_string()),
+                ("f", &eval.defend_units.to_string()),
+            ],
+        ),
+        PowSignalStatus::Deboosted => tf(
+            "Deboosted by community PoW · Deboost {d} / Threshold {t} · Defend {f} (2× weight)",
+            &[
+                ("d", &eval.deboost_units.to_string()),
+                ("t", &eval.threshold_units.to_string()),
+                ("f", &eval.defend_units.to_string()),
+            ],
+        ),
+        PowSignalStatus::Normal => tf(
+            "Community PoW Signal · Deboost {d} / Threshold {t} · Defend {f}",
+            &[
+                ("d", &eval.deboost_units.to_string()),
+                ("t", &eval.threshold_units.to_string()),
+                ("f", &eval.defend_units.to_string()),
+            ],
+        ),
+    }
+}
+
+/// Compact Contest / Defend BLAKE3 PoW signal buttons for Imageboards.
+#[component]
+fn IbPowSignalActions(
+    target_id: [u8; 32],
+    eval: PowSignalEvaluation,
+    #[props(default = false)] always_show_defend: bool,
+) -> Element {
+    let mining = *POW_SIGNAL_MINING.read();
+    let any_mining = mining.is_some();
+    let mining_deboost = mining
+        == Some((
+            PowSignalScope::ImageboardsDirectory,
+            target_id,
+            PowSignalDirection::Deboost,
+        ));
+    let mining_defend = mining
+        == Some((
+            PowSignalScope::ImageboardsDirectory,
+            target_id,
+            PowSignalDirection::Defend,
+        ));
+    let show_defend = always_show_defend
+        || eval.deboost_units > 0
+        || eval.status != PowSignalStatus::Normal;
+
+    rsx! {
+        div { class: "inline-flex items-center gap-1 flex-shrink-0",
+            button {
+                r#type: "button",
+                disabled: any_mining,
+                class: "h-6 inline-flex items-center gap-1 px-1.5 rounded-md bg-surface hover:bg-amber-500/15 border border-border hover:border-amber-500/40 text-[10px] text-text-muted hover:text-amber-500 disabled:opacity-50 transition-colors cursor-pointer",
+                title: t("Contest directory prominence with Proof-of-Work"),
+                aria_label: t("Contest"),
+                onclick: move |evt| {
+                    evt.stop_propagation();
+                    spawn(async move {
+                        match submit_pow_signal_vote(
+                            PowSignalScope::ImageboardsDirectory,
+                            target_id,
+                            PowSignalDirection::Deboost,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(bits) => crate::components::app::toasts::show(tf(
+                                "Contest signal published ({bits}b PoW).",
+                                &[("bits", &bits.to_string())],
+                            )),
+                            Err(e) => crate::components::app::toasts::show_error(e),
+                        }
+                    });
+                },
+                if mining_deboost {
+                    span { class: "h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" }
+                    span { {t("Mining…")} }
+                } else {
+                    Ld { icon: LdFlag, size: 10 }
+                    span { {t("Contest")} }
+                    if eval.deboost_units > 0 {
+                        span { class: "font-mono opacity-80", "{eval.deboost_units}" }
+                    }
+                }
+            }
+            if show_defend {
+                button {
+                    r#type: "button",
+                    disabled: any_mining,
+                    class: "h-6 inline-flex items-center gap-1 px-1.5 rounded-md bg-surface hover:bg-emerald-500/15 border border-border hover:border-emerald-500/40 text-[10px] text-text-muted hover:text-emerald-500 disabled:opacity-50 transition-colors cursor-pointer",
+                    title: t("Defend directory prominence with Proof-of-Work (2× weight)"),
+                    aria_label: t("Defend"),
+                    onclick: move |evt| {
+                        evt.stop_propagation();
+                        spawn(async move {
+                            match submit_pow_signal_vote(
+                                PowSignalScope::ImageboardsDirectory,
+                                target_id,
+                                PowSignalDirection::Defend,
+                                None,
+                            )
+                            .await
+                            {
+                                Ok(bits) => crate::components::app::toasts::show(tf(
+                                    "Defense signal published ({bits}b PoW).",
+                                    &[("bits", &bits.to_string())],
+                                )),
+                                Err(e) => crate::components::app::toasts::show_error(e),
+                            }
+                        });
+                    },
+                    if mining_defend {
+                        span { class: "h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" }
+                        span { {t("Mining…")} }
+                    } else {
+                        Ld { icon: LdShieldCheck, size: 10 }
+                        span { {t("Defend")} }
+                        if eval.defend_units > 0 {
+                            span { class: "font-mono opacity-80", "{eval.defend_units}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Beta Directory View (`/ib`) — homonym-friendly directory + Favorites ⭐ + Create modal.
 #[component]
 pub fn ImageboardsBetaView() -> Element {
     let mut show_spicy = use_signal(|| false);
     let mut show_nsfw = use_signal(|| false);
     let mut show_hidden = use_signal(|| false);
+    let mut show_deboosted = use_signal(|| false);
     let mut search_q = use_signal(String::new);
     let mut open_id_input = use_signal(String::new);
     let mut show_create = use_signal(|| false);
@@ -1718,6 +1862,7 @@ pub fn ImageboardsBetaView() -> Element {
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
         if ready {
+            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ImageboardsDirectory);
             spawn(async {
                 fetch_beta_directory().await;
             });
@@ -2030,6 +2175,50 @@ pub fn ImageboardsBetaView() -> Element {
         *slug_counts.entry(e.slug.clone()).or_default() += 1;
     }
 
+    // Evaluate community PoW Signal (`Deboosted / Contested`) across recent 72h epoch shards.
+    let pow_shards = POW_SIGNAL_IB_SHARDS.read().clone();
+    let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_shards);
+    let pow_filter_on = prefs.pow_signal_filter;
+    let mut visible_entries: Vec<(
+        [u8; 32],
+        fora_imageboard_core::IbDirectoryEntryV1,
+        PowSignalEvaluation,
+    )> = Vec::with_capacity(entries.len());
+    let mut deboosted_entries: Vec<(
+        [u8; 32],
+        fora_imageboard_core::IbDirectoryEntryV1,
+        PowSignalEvaluation,
+    )> = Vec::new();
+    let mut any_pow_signal_activity = false;
+    for (live_inst, entry) in entries {
+        let (t_cnt, r_cnt) = match live_boards.get(&live_inst) {
+            Some(lb) => (
+                lb.threads.len() as u64,
+                lb.threads.values().map(|t| t.reply_count as u64).sum::<u64>(),
+            ),
+            None => (entry.thread_count as u64, entry.reply_count as u64),
+        };
+        let activity_mass = t_cnt.saturating_add(r_cnt / 3);
+        let eval = evaluate_signal(
+            PowSignalScope::ImageboardsDirectory,
+            &pow_shards,
+            live_inst,
+            activity_mass,
+            median_deboost,
+        );
+        if eval.deboost_units > 0 || eval.defend_units > 0 || eval.status != PowSignalStatus::Normal {
+            any_pow_signal_activity = true;
+        }
+        let b58 = bs58::encode(live_inst).into_string();
+        let is_fav = prefs.favorites.contains(&b58);
+        if pow_filter_on && eval.status == PowSignalStatus::Deboosted && !is_fav {
+            deboosted_entries.push((live_inst, entry, eval));
+        } else {
+            visible_entries.push((live_inst, entry, eval));
+        }
+    }
+    let show_deboosted_open = *show_deboosted.read();
+
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
@@ -2108,23 +2297,39 @@ pub fn ImageboardsBetaView() -> Element {
                                     }
                                 }
                             }
-                            label { class: "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-surface border border-border text-xs text-text cursor-pointer select-none flex-shrink-0",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "accent-accent rounded border-border",
-                                    checked: allow_spicy,
-                                    onchange: move |e| show_spicy.set(e.checked()),
-                                }
-                                span { {t("Show Spicy")} }
+                            button {
+                                r#type: "button",
+                                class: if allow_spicy {
+                                    "h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-amber-500/15 border border-amber-500/50 text-xs font-semibold text-amber-500 transition-colors cursor-pointer flex-shrink-0"
+                                } else {
+                                    "h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text transition-colors cursor-pointer flex-shrink-0"
+                                },
+                                title: t("Show Spicy"),
+                                aria_label: t("Show Spicy"),
+                                aria_pressed: allow_spicy,
+                                onclick: move |_| {
+                                    let cur = *show_spicy.peek();
+                                    show_spicy.set(!cur);
+                                },
+                                Ld { icon: LdFlame, size: 14 }
+                                span { class: "hidden sm:inline", {t("Show Spicy")} }
                             }
-                            label { class: "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-surface border border-border text-xs text-text cursor-pointer select-none flex-shrink-0",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "accent-accent rounded border-border",
-                                    checked: allow_nsfw,
-                                    onchange: move |e| show_nsfw.set(e.checked()),
-                                }
-                                span { {t("Show NSFW")} }
+                            button {
+                                r#type: "button",
+                                class: if allow_nsfw {
+                                    "h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-red-500/15 border border-red-500/50 text-xs font-semibold text-red-400 transition-colors cursor-pointer flex-shrink-0"
+                                } else {
+                                    "h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text transition-colors cursor-pointer flex-shrink-0"
+                                },
+                                title: t("Show NSFW"),
+                                aria_label: t("Show NSFW"),
+                                aria_pressed: allow_nsfw,
+                                onclick: move |_| {
+                                    let cur = *show_nsfw.peek();
+                                    show_nsfw.set(!cur);
+                                },
+                                Ld { icon: LdShieldAlert, size: 14 }
+                                span { class: "hidden sm:inline", {t("Show NSFW")} }
                             }
                             div {
                                 class: "inline-flex items-center h-9 rounded-lg bg-surface border border-border p-0.5 flex-shrink-0",
@@ -2318,7 +2523,7 @@ pub fn ImageboardsBetaView() -> Element {
                     }
 
                     // Board list
-                    if entries.is_empty() {
+                    if visible_entries.is_empty() && deboosted_entries.is_empty() {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
                             p { class: "text-sm font-medium text-text",
                                 {t("No Beta imageboards discovered yet.")}
@@ -2327,9 +2532,9 @@ pub fn ImageboardsBetaView() -> Element {
                                 {t("Create the first one above or paste a Board ID to open it directly.")}
                             }
                         }
-                    } else if is_compact_dir {
+                    } else if !visible_entries.is_empty() && is_compact_dir {
                         div { class: "rounded-xl border border-border bg-panel/70 p-3 flex flex-wrap items-center gap-2",
-                            for (live_inst, entry) in entries {
+                            for (live_inst, entry, pow_eval) in visible_entries {
                                 {
                                     let b58 = bs58::encode(live_inst).into_string();
                                     let sid = short_id_b58(&live_inst);
@@ -2376,6 +2581,13 @@ pub fn ImageboardsBetaView() -> Element {
                                     if stepped_down {
                                         tooltip.push_str(" · ");
                                         tooltip.push_str(&t("Owner left"));
+                                    }
+                                    if pow_eval.status == PowSignalStatus::Contested {
+                                        tooltip.push_str(" · ");
+                                        tooltip.push_str(&t("Contested"));
+                                    } else if pow_eval.status == PowSignalStatus::Deboosted {
+                                        tooltip.push_str(" · ");
+                                        tooltip.push_str(&t("Deboosted"));
                                     }
                                     let dimmed = stepped_down || entry.media_frozen || expired || is_hidden_local;
                                     let pill_class = match (rating, dimmed) {
@@ -2443,6 +2655,19 @@ pub fn ImageboardsBetaView() -> Element {
                                                         {t("Owner left")}
                                                     }
                                                 }
+                                                if pow_eval.status == PowSignalStatus::Contested {
+                                                    span {
+                                                        class: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-semibold leading-none flex-shrink-0",
+                                                        title: pow_signal_tooltip(&pow_eval),
+                                                        {t("Contested")}
+                                                    }
+                                                } else if pow_eval.status == PowSignalStatus::Deboosted {
+                                                    span {
+                                                        class: "px-1 py-0.5 rounded bg-red-500/15 text-red-400 text-[9px] font-semibold leading-none flex-shrink-0",
+                                                        title: pow_signal_tooltip(&pow_eval),
+                                                        {t("Deboosted")}
+                                                    }
+                                                }
                                             }
                                             if stepped_down {
                                                 {
@@ -2486,9 +2711,9 @@ pub fn ImageboardsBetaView() -> Element {
                                 }
                             }
                         }
-                    } else {
+                    } else if !visible_entries.is_empty() {
                         div { class: "space-y-2.5",
-                            for (live_inst, entry) in entries {
+                            for (live_inst, entry, pow_eval) in visible_entries {
                                 {
                                     let b58 = bs58::encode(live_inst).into_string();
                                     let sid = short_id_b58(&live_inst);
@@ -2594,6 +2819,21 @@ pub fn ImageboardsBetaView() -> Element {
                                                         if stepped_down {
                                                             span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold",
                                                                 {t("Owner left")}
+                                                            }
+                                                        }
+                                                        if pow_eval.status == PowSignalStatus::Contested {
+                                                            span {
+                                                                class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold",
+                                                                title: pow_signal_tooltip(&pow_eval),
+                                                                Ld { icon: LdTriangleAlert, size: 10 }
+                                                                span { {t("Contested")} }
+                                                            }
+                                                        } else if pow_eval.status == PowSignalStatus::Deboosted {
+                                                            span {
+                                                                class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold",
+                                                                title: pow_signal_tooltip(&pow_eval),
+                                                                Ld { icon: LdTriangleAlert, size: 10 }
+                                                                span { {t("Deboosted")} }
                                                             }
                                                         }
                                                         if let Some(orig) = entry.fork_of {
@@ -2730,10 +2970,122 @@ pub fn ImageboardsBetaView() -> Element {
                                                         {tf("Presidio active (Epoch #{ep})", &[("ep", &entry.presidio_epoch.to_string())])}
                                                     }
                                                 }
+                                                div { class: "ms-auto",
+                                                    IbPowSignalActions {
+                                                        target_id: live_inst,
+                                                        eval: pow_eval,
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Collapsible Deboosted / Contested section (PoW Signal)
+                    if !deboosted_entries.is_empty() {
+                        div { class: "rounded-xl border border-border bg-panel/60 overflow-hidden",
+                            button {
+                                r#type: "button",
+                                class: "w-full px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-surface-hover/60 transition-colors text-left cursor-pointer",
+                                aria_expanded: show_deboosted_open,
+                                onclick: move |_| {
+                                    let cur = *show_deboosted.peek();
+                                    show_deboosted.set(!cur);
+                                },
+                                div { class: "flex items-center gap-2 min-w-0",
+                                    Ld { icon: LdTriangleAlert, size: 14, class: "text-amber-500 flex-shrink-0" }
+                                    span { class: "text-xs font-semibold text-text truncate",
+                                        {tf("Deboosted / Contested ({n})", &[("n", &deboosted_entries.len().to_string())])}
+                                    }
+                                }
+                                if show_deboosted_open {
+                                    Ld { icon: LdChevronUp, size: 14, class: "text-text-muted flex-shrink-0" }
+                                } else {
+                                    Ld { icon: LdChevronDown, size: 14, class: "text-text-muted flex-shrink-0" }
+                                }
+                            }
+                            if show_deboosted_open {
+                                div { class: "px-3.5 pb-3 pt-1 border-t border-border/50 space-y-2",
+                                    p { class: "text-[11px] text-text-muted",
+                                        {t("De-emphasized after a 72-hour contested window via Proof-of-Work signals. Still accessible — open or defend anytime.")}
+                                    }
+                                    div { class: "space-y-2",
+                                        for (live_inst, entry, pow_eval) in deboosted_entries.iter().cloned() {
+                                            {
+                                                let b58 = bs58::encode(live_inst).into_string();
+                                                let sid = short_id_b58(&live_inst);
+                                                let dot_color = board_color_hex(&live_inst);
+                                                let nav_id = b58.clone();
+                                                let (shown_threads, shown_replies) = match live_boards.get(&live_inst) {
+                                                    Some(lb) => (
+                                                        lb.threads.len() as u32,
+                                                        lb.threads.values().map(|t| t.reply_count).sum::<u32>(),
+                                                    ),
+                                                    None => (entry.thread_count, entry.reply_count),
+                                                };
+                                                rsx! {
+                                                    div {
+                                                        key: "ib-deboost-{b58}",
+                                                        class: "rounded-lg border border-border/80 bg-surface/70 p-2.5 flex flex-wrap items-center justify-between gap-2",
+                                                        div { class: "min-w-0 flex-1 space-y-0.5",
+                                                            div { class: "flex items-center gap-1.5 flex-wrap",
+                                                                span {
+                                                                    class: "w-2 h-2 rounded-full flex-shrink-0",
+                                                                    style: "background-color: {dot_color};",
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "font-semibold text-xs text-text hover:text-accent text-left cursor-pointer",
+                                                                    onclick: move |_| {
+                                                                        navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                                    },
+                                                                    "/{entry.slug}/ · {entry.title}"
+                                                                }
+                                                                span { class: "font-mono text-[10px] px-1 py-0.5 rounded bg-panel border border-border text-text-muted",
+                                                                    "{sid}"
+                                                                }
+                                                                span { class: "text-[10px] text-text-muted",
+                                                                    {tf("{threads} threads · {replies} replies", &[("threads", &shown_threads.to_string()), ("replies", &shown_replies.to_string())])}
+                                                                }
+                                                            }
+                                                            if !entry.description.is_empty() {
+                                                                p { class: "text-[11px] text-text-muted line-clamp-2 break-words",
+                                                                    "{entry.description}"
+                                                                }
+                                                            }
+                                                        }
+                                                        IbPowSignalActions {
+                                                            target_id: live_inst,
+                                                            eval: pow_eval,
+                                                            always_show_defend: true,
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !deboosted_entries.is_empty() || !pow_filter_on || any_pow_signal_activity {
+                        div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2",
+                            span {
+                                {if pow_filter_on {
+                                    t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
+                                } else {
+                                    t("Showing raw unfiltered directory (Community PoW filter disabled).")
+                                }}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0 cursor-pointer",
+                                onclick: move |_| set_ib_pow_signal_filter(!pow_filter_on),
+                                {if pow_filter_on { t("Show unfiltered directory") } else { t("Enable PoW filter") }}
                             }
                         }
                     }
@@ -3828,6 +4180,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
         if ready {
+            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ImageboardsDirectory);
             if let Some(inst) = board_bytes {
                 ensure_subscribed_overlays_loaded(KeySetId::from_bytes(inst));
                 if let Some(cached) = IB_BOARDS.peek().get(&inst).cloned() {
@@ -4007,6 +4360,25 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_for_tm_export = board.clone();
     let board_for_tm_export_alert = board.clone();
     let board_for_settings = board.clone();
+    let board_pow_eval = {
+        let pow_shards = POW_SIGNAL_IB_SHARDS.read();
+        let median_deboost =
+            recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_shards);
+        let t_cnt = board.threads.len() as u64;
+        let r_cnt = board
+            .threads
+            .values()
+            .map(|t| t.reply_count as u64)
+            .sum::<u64>();
+        let activity_mass = t_cnt.saturating_add(r_cnt / 3);
+        evaluate_signal(
+            PowSignalScope::ImageboardsDirectory,
+            &pow_shards,
+            board_inst,
+            activity_mass,
+            median_deboost,
+        )
+    };
 
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
@@ -4033,6 +4405,21 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold flex-shrink-0",
                                         title: t("Elevated PoW is currently active on this board"),
                                         {t("Raid Mode")}
+                                    }
+                                }
+                                if board_pow_eval.status == PowSignalStatus::Contested {
+                                    span {
+                                        class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold flex-shrink-0",
+                                        title: pow_signal_tooltip(&board_pow_eval),
+                                        Ld { icon: LdTriangleAlert, size: 10 }
+                                        span { {t("Contested")} }
+                                    }
+                                } else if board_pow_eval.status == PowSignalStatus::Deboosted {
+                                    span {
+                                        class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold flex-shrink-0",
+                                        title: pow_signal_tooltip(&board_pow_eval),
+                                        Ld { icon: LdTriangleAlert, size: 10 }
+                                        span { {t("Deboosted")} }
                                     }
                                 }
                                 if has_rules {
@@ -4372,6 +4759,24 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                // Directory PoW Signal (`Deboosted / Contested`) controls
+                                div { class: "flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-border/50",
+                                    div { class: "inline-flex items-center gap-1.5 text-text-muted min-w-0",
+                                        Ld { icon: LdFlag, size: 12, class: "text-amber-500 flex-shrink-0" }
+                                        span { title: pow_signal_tooltip(&board_pow_eval),
+                                            {match board_pow_eval.status {
+                                                PowSignalStatus::Contested => t("Directory prominence: Contested (72h review window)"),
+                                                PowSignalStatus::Deboosted => t("Directory prominence: Deboosted (collapsed by default)"),
+                                                PowSignalStatus::Normal => t("Directory prominence: Normal"),
+                                            }}
+                                        }
+                                    }
+                                    IbPowSignalActions {
+                                        target_id: board_inst,
+                                        eval: board_pow_eval,
+                                        always_show_defend: true,
                                     }
                                 }
                             }

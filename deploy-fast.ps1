@@ -444,7 +444,8 @@ if (-not $SkipContractBuild) {
         @{ Dest = 'fora_canary_contract.wasm'; Package = 'fora-canary-contract'; IsDelegate = $false },
         @{ Dest = 'fora_mod_overlay_contract.wasm'; Package = 'fora-mod-overlay-contract'; IsDelegate = $false },
         @{ Dest = 'fora_media_v2_contract.wasm'; Package = 'fora-media-v2-contract'; IsDelegate = $false },
-        @{ Dest = 'fora_imageboard_contract.wasm'; Package = 'fora-imageboard-contract'; IsDelegate = $false }
+        @{ Dest = 'fora_imageboard_contract.wasm'; Package = 'fora-imageboard-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_pow_signal_contract.wasm'; Package = 'fora-pow-signal-contract'; IsDelegate = $false }
     )
     $allowedPackages = @()
     foreach ($artifact in $wasmArtifacts) {
@@ -569,7 +570,8 @@ $extContractWasmNames = @(
     'fora_canary_contract.wasm',
     'fora_mod_overlay_contract.wasm',
     'fora_media_v2_contract.wasm',
-    'fora_imageboard_contract.wasm'
+    'fora_imageboard_contract.wasm',
+    'fora_pow_signal_contract.wasm'
 )
 $contractsContractId = ''
 $contractsExtContractId = ''

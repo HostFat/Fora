@@ -1715,6 +1715,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-pow-signal-core"
+version = "0.1.3"
+dependencies = [
+ "blake3",
+ "ciborium",
+ "serde",
+]
+
+[[package]]
 name = "fora-topic-core"
 version = "0.1.3"
 dependencies = [
@@ -1770,6 +1779,7 @@ dependencies = [
  "fora-imageboard-core",
  "fora-media-v2-core",
  "fora-mod-overlay-core",
+ "fora-pow-signal-core",
  "fora-topic-core",
  "fora-topic-meta-core",
  "fora-vault-core",

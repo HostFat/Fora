@@ -107,10 +107,24 @@ pub(crate) fn ForumsImageboardsToggle(on_explore: bool, on_imageboards: bool) ->
                         let _ = win.location().set_hash("/explore");
                     }
                 },
-                img {
-                    src: crate::util::site_asset_url("fora_logo.svg"),
+                svg {
+                    xmlns: "http://www.w3.org/2000/svg",
+                    view_box: "0 0 64 64",
                     class: "w-4 h-4 flex-shrink-0",
-                    alt: "",
+                    "aria-hidden": "true",
+                    g {
+                        fill: "none",
+                        stroke: if on_explore { "currentColor" } else { "#007FFF" },
+                        stroke_width: "4",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M12 48V34a6 6 0 0 1 12 0v14" }
+                        path { d: "M24 48V34a6 6 0 0 1 12 0v14" }
+                        path { d: "M36 48V34a6 6 0 0 1 12 0v14" }
+                        path { d: "M8 48h48" }
+                        path { d: "M8 16h48" }
+                        path { d: "M14 16v12M50 16v12" }
+                    }
                 }
                 span { class: "hidden sm:inline", {t("Forums")} }
             }

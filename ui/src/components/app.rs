@@ -13,6 +13,7 @@ pub mod canary_contract;
 pub mod mod_overlay_contract;
 pub mod media_v2_contract;
 pub mod imageboard_contract;
+pub mod pow_signal_contract;
 pub mod ib_time_machine;
 pub mod time_machine;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
@@ -852,6 +853,9 @@ fn default_min_listing_pow() -> u8 {
 fn default_min_ping_pow() -> u8 {
     fora_directory_core::PING_POW_BITS as u8
 }
+fn default_pow_signal_filter_on() -> bool {
+    true
+}
 
 /// Device-local Explore directory filter, ranking, and outgoing ping preferences.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -859,6 +863,9 @@ pub struct DirectoryFilterPrefsV1 {
     /// Hide forums whose latest activity is older than 30 days (default: false).
     #[serde(default)]
     pub hide_inactive_30d: bool,
+    /// Move forums confirmed as `Deboosted` by community PoW Signal into a collapsed section (default: true).
+    #[serde(default = "default_pow_signal_filter_on")]
+    pub pow_signal_filter: bool,
     /// Weight Explore ranking by PoW difficulty and GhostKey USD value (default: false).
     #[serde(default)]
     pub weighted_ranking: bool,
@@ -907,6 +914,7 @@ impl Default for DirectoryFilterPrefsV1 {
     fn default() -> Self {
         Self {
             hide_inactive_30d: false,
+            pow_signal_filter: true,
             weighted_ranking: false,
             max_per_ghostkey: default_max_per_ghostkey(),
             min_listing_pow_bits: default_min_listing_pow(),
@@ -929,6 +937,7 @@ impl DirectoryFilterPrefsV1 {
     pub fn has_non_default_view_filters(&self) -> bool {
         let def = Self::default();
         self.hide_inactive_30d != def.hide_inactive_30d
+            || self.pow_signal_filter != def.pow_signal_filter
             || self.weighted_ranking != def.weighted_ranking
             || self.max_per_ghostkey != def.max_per_ghostkey
             || self.min_listing_pow_bits != def.min_listing_pow_bits
@@ -4595,6 +4604,7 @@ mod ui_prefs_tests {
         dismissed_notices.insert("boardA".to_string(), 3);
         let dir_filters = DirectoryFilterPrefsV1 {
             hide_inactive_30d: true,
+            pow_signal_filter: true,
             weighted_ranking: true,
             max_per_ghostkey: 5,
             min_listing_pow_bits: 22,
