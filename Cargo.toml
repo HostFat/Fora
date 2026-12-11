@@ -16,6 +16,7 @@ members = [
     "media-v2-core",
     "imageboard-core",
     "pow-signal-core",
+    "pow-signal-argon2-core",
     "ui",
 ]
 exclude = [
@@ -44,6 +45,7 @@ exclude = [
     "media-v2-contract",
     "imageboard-contract",
     "pow-signal-contract",
+    "pow-signal-argon2-contract",
     "tools/wasm-tool",
     "tools/fora-cli",
 ]
@@ -92,6 +94,7 @@ fora-mod-overlay-core = { path = "mod-overlay-core", package = "fora-mod-overlay
 fora-media-v2-core = { path = "media-v2-core", package = "fora-media-v2-core" }
 fora-imageboard-core = { path = "imageboard-core", package = "fora-imageboard-core" }
 fora-pow-signal-core = { path = "pow-signal-core", package = "fora-pow-signal-core" }
+fora-pow-signal-argon2-core = { path = "pow-signal-argon2-core", package = "fora-pow-signal-argon2-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

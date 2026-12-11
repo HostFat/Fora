@@ -48,12 +48,13 @@ pub enum WasmAsset {
     MediaV2Contract,
     ImageboardContract,
     PowSignalContract,
+    PowSignalArgon2Contract,
     ChatDelegate,
     DmDelegate,
 }
 
 impl WasmAsset {
-    pub const ALL: [WasmAsset; 25] = [
+    pub const ALL: [WasmAsset; 26] = [
         Self::BoardContract,
         Self::BlobContract,
         Self::DmContract,
@@ -77,6 +78,7 @@ impl WasmAsset {
         Self::MediaV2Contract,
         Self::ImageboardContract,
         Self::PowSignalContract,
+        Self::PowSignalArgon2Contract,
         Self::ChatDelegate,
         Self::DmDelegate,
     ];
@@ -106,6 +108,7 @@ impl WasmAsset {
             Self::MediaV2Contract => "fora_media_v2_contract.wasm",
             Self::ImageboardContract => "fora_imageboard_contract.wasm",
             Self::PowSignalContract => "fora_pow_signal_contract.wasm",
+            Self::PowSignalArgon2Contract => "fora_pow_signal_argon2_contract.wasm",
             Self::ChatDelegate => "fora_delegate.wasm",
             Self::DmDelegate => "fora_dm_delegate.wasm",
         }
@@ -136,6 +139,7 @@ impl WasmAsset {
             Self::MediaV2Contract => MEDIA_V2_CONTRACT_CODE_HASH,
             Self::ImageboardContract => IMAGEBOARD_CONTRACT_CODE_HASH,
             Self::PowSignalContract => POW_SIGNAL_CONTRACT_CODE_HASH,
+            Self::PowSignalArgon2Contract => POW_SIGNAL_ARGON2_CONTRACT_CODE_HASH,
             Self::ChatDelegate => CHAT_DELEGATE_CODE_HASH,
             Self::DmDelegate => DM_DELEGATE_CODE_HASH,
         }
@@ -162,6 +166,7 @@ impl WasmAsset {
                 | Self::MediaV2Contract
                 | Self::ImageboardContract
                 | Self::PowSignalContract
+                | Self::PowSignalArgon2Contract
         )
     }
 

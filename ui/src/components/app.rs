@@ -866,6 +866,9 @@ pub struct DirectoryFilterPrefsV1 {
     /// Move forums confirmed as `Deboosted` by community PoW Signal into a collapsed section (default: true).
     #[serde(default = "default_pow_signal_filter_on")]
     pub pow_signal_filter: bool,
+    /// PoW Signal engine (`Blake3` default; `Argon2id` dormant memory-hard fallback).
+    #[serde(default)]
+    pub pow_signal_engine: crate::components::app::pow_signal_contract::PowSignalEngine,
     /// Weight Explore ranking by PoW difficulty and GhostKey USD value (default: false).
     #[serde(default)]
     pub weighted_ranking: bool,
@@ -915,6 +918,7 @@ impl Default for DirectoryFilterPrefsV1 {
         Self {
             hide_inactive_30d: false,
             pow_signal_filter: true,
+            pow_signal_engine: crate::components::app::pow_signal_contract::PowSignalEngine::Blake3,
             weighted_ranking: false,
             max_per_ghostkey: default_max_per_ghostkey(),
             min_listing_pow_bits: default_min_listing_pow(),
@@ -938,6 +942,7 @@ impl DirectoryFilterPrefsV1 {
         let def = Self::default();
         self.hide_inactive_30d != def.hide_inactive_30d
             || self.pow_signal_filter != def.pow_signal_filter
+            || self.pow_signal_engine != def.pow_signal_engine
             || self.weighted_ranking != def.weighted_ranking
             || self.max_per_ghostkey != def.max_per_ghostkey
             || self.min_listing_pow_bits != def.min_listing_pow_bits
@@ -4605,6 +4610,7 @@ mod ui_prefs_tests {
         let dir_filters = DirectoryFilterPrefsV1 {
             hide_inactive_30d: true,
             pow_signal_filter: true,
+            pow_signal_engine: crate::components::app::pow_signal_contract::PowSignalEngine::Blake3,
             weighted_ranking: true,
             max_per_ghostkey: 5,
             min_listing_pow_bits: 22,

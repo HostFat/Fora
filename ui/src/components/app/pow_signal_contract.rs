@@ -1,7 +1,10 @@
-//! Client synchronization and non-blocking BLAKE3 PoW submission for Fora's
-//! isolated 72-hour epoch-sharded `Deboosted / Contested` PoW Signal contract
-//! (`fora-pow-signal-contract`), shared by both Imageboards (`/#/ib`) and
-//! Public Forums (`/explore`).
+//! Client synchronization and non-blocking PoW submission for Fora's isolated
+//! 72-hour epoch-sharded `Deboosted / Contested` PoW Signal contracts:
+//! - Primary (default): BLAKE3 (`fora-pow-signal-contract`)
+//! - Dormant fallback (opt-in): Argon2id 16 MiB (`fora-pow-signal-argon2-contract`)
+//!
+//! When `PowSignalEngine::Blake3` (the default) is active, the Argon2id contract
+//! is completely dormant: zero network requests, zero WASM fetches, zero CPU/RAM.
 
 #[cfg(not(feature = "no-sync"))]
 use crate::components::app::send_client_request;
@@ -10,10 +13,12 @@ use crate::constants::load_contract_code;
 use crate::constants::{contract_key_for, WasmAsset};
 use crate::util::to_cbor_vec;
 use dioxus::prelude::*;
+use fora_pow_signal_argon2_core as a2;
 use fora_pow_signal_core::{
     epoch_id_for_ms, evaluate_target_signal, median_recent_deboost_units, mine_ballot,
     PowSignalBallotV1, PowSignalDirection, PowSignalEvaluation, PowSignalParamsV1, PowSignalScope,
-    PowSignalStateV1, DEFAULT_CLIENT_POW_BITS, MAX_STATE_BYTES, MIN_POW_BITS, RECENT_EPOCH_WINDOW,
+    PowSignalStateV1, PowSignalStatus, DEFAULT_CLIENT_POW_BITS, MAX_STATE_BYTES, MIN_POW_BITS,
+    RECENT_EPOCH_WINDOW,
 };
 #[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
@@ -26,23 +31,79 @@ use freenet_stdlib::prelude::{ContractInstanceId, ContractKey, Parameters, Updat
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
-const GRIND_CHUNK: u64 = 20_000;
+const GRIND_CHUNK_BLAKE3: u64 = 20_000;
+const ARGON2_MAX_ATTEMPTS: u64 = 4_096;
 
-/// Reactive recent epoch shards (`epoch_id -> state`) for Imageboards (`/#/ib`).
+/// Selectable PoW Signal engine. `Blake3` is the fast, mobile-friendly default;
+/// `Argon2id` is a dormant memory-hard (16 MiB) fallback that stays completely
+/// idle unless explicitly enabled by the user.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum PowSignalEngine {
+    #[default]
+    Blake3,
+    Argon2id,
+}
+
+impl PowSignalEngine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blake3 => "blake3",
+            Self::Argon2id => "argon2id",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "argon2id" => Self::Argon2id,
+            _ => Self::Blake3,
+        }
+    }
+}
+
+/// Reactive recent BLAKE3 epoch shards (`epoch_id -> state`) for Imageboards (`/#/ib`).
 pub static POW_SIGNAL_IB_SHARDS: GlobalSignal<BTreeMap<u32, PowSignalStateV1>> =
     Global::new(BTreeMap::new);
 
-/// Reactive recent epoch shards (`epoch_id -> state`) for Public Forums (`/explore`).
+/// Reactive recent BLAKE3 epoch shards (`epoch_id -> state`) for Public Forums (`/explore`).
 pub static POW_SIGNAL_FORUM_SHARDS: GlobalSignal<BTreeMap<u32, PowSignalStateV1>> =
     Global::new(BTreeMap::new);
+
+/// Dormant Argon2id epoch shards (`epoch_id -> raw state`) for Imageboards.
+pub static POW_SIGNAL_ARGON2_IB_SHARDS: GlobalSignal<BTreeMap<u32, a2::PowSignalArgon2StateV1>> =
+    Global::new(BTreeMap::new);
+
+/// Dormant Argon2id epoch shards (`epoch_id -> raw state`) for Public Forums.
+pub static POW_SIGNAL_ARGON2_FORUM_SHARDS: GlobalSignal<
+    BTreeMap<u32, a2::PowSignalArgon2StateV1>,
+> = Global::new(BTreeMap::new);
+
+/// Precomputed Argon2id bucket summaries for O(1) UI evaluation without rehashing.
+pub static POW_SIGNAL_ARGON2_IB_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
+/// Precomputed Argon2id bucket summaries for O(1) UI evaluation without rehashing.
+pub static POW_SIGNAL_ARGON2_FORUM_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
 
 /// Active in-progress local PoW mining target `(scope, target_id, direction)` so
 /// buttons show immediate visual feedback without blocking the UI thread.
 pub static POW_SIGNAL_MINING: GlobalSignal<Option<(PowSignalScope, [u8; 32], PowSignalDirection)>> =
     Global::new(|| None);
 
-static INSTANCE_TO_SHARD: LazyLock<Mutex<HashMap<ContractInstanceId, (PowSignalScope, u32)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Reactive snapshot of the selected engine's shards for evaluation in UI components.
+#[derive(Clone)]
+pub enum PowSignalReadSnapshot {
+    Blake3(BTreeMap<u32, PowSignalStateV1>),
+    Argon2id(BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>),
+}
+
+static INSTANCE_TO_SHARD: LazyLock<
+    Mutex<HashMap<ContractInstanceId, (PowSignalEngine, PowSignalScope, u32)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static PROBED_INSTANCES: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static PUBLISHED_INSTANCES: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
@@ -66,8 +127,44 @@ pub fn current_pow_signal_epoch() -> u32 {
     epoch_id_for_ms(now_ms_u64())
 }
 
+fn to_a2_scope(scope: PowSignalScope) -> a2::PowSignalScope {
+    match scope {
+        PowSignalScope::ImageboardsDirectory => a2::PowSignalScope::ImageboardsDirectory,
+        PowSignalScope::ForumsDirectory => a2::PowSignalScope::ForumsDirectory,
+    }
+}
+
+fn to_a2_direction(dir: PowSignalDirection) -> a2::PowSignalDirection {
+    match dir {
+        PowSignalDirection::Deboost => a2::PowSignalDirection::Deboost,
+        PowSignalDirection::Defend => a2::PowSignalDirection::Defend,
+    }
+}
+
+fn from_a2_eval(e: a2::PowSignalEvaluation) -> PowSignalEvaluation {
+    PowSignalEvaluation {
+        status: match e.status {
+            a2::PowSignalStatus::Normal => PowSignalStatus::Normal,
+            a2::PowSignalStatus::Contested => PowSignalStatus::Contested,
+            a2::PowSignalStatus::Deboosted => PowSignalStatus::Deboosted,
+        },
+        deboost_units: e.deboost_units,
+        defend_units: e.defend_units,
+        threshold_units: e.threshold_units,
+        deboost_ballots: e.deboost_ballots,
+        defend_ballots: e.defend_ballots,
+    }
+}
+
 pub fn pow_signal_params(scope: PowSignalScope, epoch_id: u32) -> PowSignalParamsV1 {
     PowSignalParamsV1::new(scope, epoch_id)
+}
+
+pub fn pow_signal_argon2_params(
+    scope: PowSignalScope,
+    epoch_id: u32,
+) -> a2::PowSignalArgon2ParamsV1 {
+    a2::PowSignalArgon2ParamsV1::new(to_a2_scope(scope), epoch_id)
 }
 
 pub fn pow_signal_key(scope: PowSignalScope, epoch_id: u32) -> ContractKey {
@@ -77,7 +174,19 @@ pub fn pow_signal_key(scope: PowSignalScope, epoch_id: u32) -> ContractKey {
         Parameters::from(to_cbor_vec(&params)),
     );
     if let Ok(mut m) = INSTANCE_TO_SHARD.lock() {
-        m.insert(*key.id(), (scope, epoch_id));
+        m.insert(*key.id(), (PowSignalEngine::Blake3, scope, epoch_id));
+    }
+    key
+}
+
+pub fn pow_signal_argon2_key(scope: PowSignalScope, epoch_id: u32) -> ContractKey {
+    let params = pow_signal_argon2_params(scope, epoch_id);
+    let key = contract_key_for(
+        WasmAsset::PowSignalArgon2Contract,
+        Parameters::from(to_cbor_vec(&params)),
+    );
+    if let Ok(mut m) = INSTANCE_TO_SHARD.lock() {
+        m.insert(*key.id(), (PowSignalEngine::Argon2id, scope, epoch_id));
     }
     key
 }
@@ -99,19 +208,22 @@ pub fn is_pow_signal_contract_response(response: &ContractResponse) -> bool {
 }
 
 /// Lazily fetch and subscribe to the 4 most recent 72h epoch shards (`E`, `E-1`, `E-2`, `E-3`)
-/// for `scope` (12-day rolling window).
-pub fn ensure_recent_pow_signal_shards_loaded(scope: PowSignalScope) {
+/// for `(scope, engine)`. When `engine == Blake3`, Argon2id shards are never touched.
+pub fn ensure_recent_pow_signal_shards_loaded(scope: PowSignalScope, engine: PowSignalEngine) {
     let cur = current_pow_signal_epoch();
     for age in 0..RECENT_EPOCH_WINDOW {
         let Some(ep) = cur.checked_sub(age) else {
             continue;
         };
-        ensure_shard_loaded(scope, ep);
+        ensure_shard_loaded(scope, engine, ep);
     }
 }
 
-fn ensure_shard_loaded(scope: PowSignalScope, epoch_id: u32) {
-    let key = pow_signal_key(scope, epoch_id);
+fn ensure_shard_loaded(scope: PowSignalScope, engine: PowSignalEngine, epoch_id: u32) {
+    let key = match engine {
+        PowSignalEngine::Blake3 => pow_signal_key(scope, epoch_id),
+        PowSignalEngine::Argon2id => pow_signal_argon2_key(scope, epoch_id),
+    };
     let cid = *key.id();
     #[cfg(feature = "no-sync")]
     {
@@ -142,7 +254,7 @@ fn ensure_shard_loaded(scope: PowSignalScope, epoch_id: u32) {
 }
 
 fn merge_incoming_bytes(cid: ContractInstanceId, raw: &[u8]) {
-    if raw.is_empty() || raw.len() > MAX_STATE_BYTES {
+    if raw.is_empty() || raw.len() > MAX_STATE_BYTES.max(a2::MAX_STATE_BYTES) {
         return;
     }
     let shard = {
@@ -151,29 +263,74 @@ fn merge_incoming_bytes(cid: ContractInstanceId, raw: &[u8]) {
         };
         m.get(&cid).copied()
     };
-    let Some((scope, epoch_id)) = shard else {
+    let Some((engine, scope, epoch_id)) = shard else {
         return;
     };
-    let params = pow_signal_params(scope, epoch_id);
-    let Ok(incoming) = crate::util::try_from_cbor_slice::<PowSignalStateV1>(raw) else {
-        return;
-    };
-    if incoming.verify(&params).is_err() {
-        return;
-    }
-    if let Ok(mut pubd) = PUBLISHED_INSTANCES.lock() {
-        pubd.insert(cid);
-    }
-    match scope {
-        PowSignalScope::ImageboardsDirectory => {
-            let mut shards = POW_SIGNAL_IB_SHARDS.write();
-            let entry = shards.entry(epoch_id).or_default();
-            let _ = entry.merge(&params, &incoming);
+
+    match engine {
+        PowSignalEngine::Blake3 => {
+            if raw.len() > MAX_STATE_BYTES {
+                return;
+            }
+            let params = pow_signal_params(scope, epoch_id);
+            let Ok(incoming) = crate::util::try_from_cbor_slice::<PowSignalStateV1>(raw) else {
+                return;
+            };
+            if incoming.verify(&params).is_err() {
+                return;
+            }
+            if let Ok(mut pubd) = PUBLISHED_INSTANCES.lock() {
+                pubd.insert(cid);
+            }
+            match scope {
+                PowSignalScope::ImageboardsDirectory => {
+                    let mut shards = POW_SIGNAL_IB_SHARDS.write();
+                    let entry = shards.entry(epoch_id).or_default();
+                    let _ = entry.merge(&params, &incoming);
+                }
+                PowSignalScope::ForumsDirectory => {
+                    let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
+                    let entry = shards.entry(epoch_id).or_default();
+                    let _ = entry.merge(&params, &incoming);
+                }
+            }
         }
-        PowSignalScope::ForumsDirectory => {
-            let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
-            let entry = shards.entry(epoch_id).or_default();
-            let _ = entry.merge(&params, &incoming);
+        PowSignalEngine::Argon2id => {
+            if raw.len() > a2::MAX_STATE_BYTES {
+                return;
+            }
+            let params = pow_signal_argon2_params(scope, epoch_id);
+            let Ok(incoming) =
+                crate::util::try_from_cbor_slice::<a2::PowSignalArgon2StateV1>(raw)
+            else {
+                return;
+            };
+            if incoming.verify(&params).is_err() {
+                return;
+            }
+            if let Ok(mut pubd) = PUBLISHED_INSTANCES.lock() {
+                pubd.insert(cid);
+            }
+            match scope {
+                PowSignalScope::ImageboardsDirectory => {
+                    let mut shards = POW_SIGNAL_ARGON2_IB_SHARDS.write();
+                    let entry = shards.entry(epoch_id).or_default();
+                    if let Ok(summary_map) = entry.merge(&params, &incoming) {
+                        POW_SIGNAL_ARGON2_IB_SUMMARIES
+                            .write()
+                            .insert(epoch_id, summary_map);
+                    }
+                }
+                PowSignalScope::ForumsDirectory => {
+                    let mut shards = POW_SIGNAL_ARGON2_FORUM_SHARDS.write();
+                    let entry = shards.entry(epoch_id).or_default();
+                    if let Ok(summary_map) = entry.merge(&params, &incoming) {
+                        POW_SIGNAL_ARGON2_FORUM_SUMMARIES
+                            .write()
+                            .insert(epoch_id, summary_map);
+                    }
+                }
+            }
         }
     }
 }
@@ -205,30 +362,64 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     Ok(())
 }
 
-/// Compute the adaptive network median deboost work across the 4 recent shards for `scope`.
-pub fn recent_median_deboost(
+/// Reactively read the active engine's shards for `scope`.
+pub fn read_pow_signal_snapshot(
     scope: PowSignalScope,
-    shards: &BTreeMap<u32, PowSignalStateV1>,
-) -> u64 {
-    median_recent_deboost_units(scope, shards, current_pow_signal_epoch())
+    engine: PowSignalEngine,
+) -> PowSignalReadSnapshot {
+    match (engine, scope) {
+        (PowSignalEngine::Blake3, PowSignalScope::ImageboardsDirectory) => {
+            PowSignalReadSnapshot::Blake3(POW_SIGNAL_IB_SHARDS.read().clone())
+        }
+        (PowSignalEngine::Blake3, PowSignalScope::ForumsDirectory) => {
+            PowSignalReadSnapshot::Blake3(POW_SIGNAL_FORUM_SHARDS.read().clone())
+        }
+        (PowSignalEngine::Argon2id, PowSignalScope::ImageboardsDirectory) => {
+            PowSignalReadSnapshot::Argon2id(POW_SIGNAL_ARGON2_IB_SUMMARIES.read().clone())
+        }
+        (PowSignalEngine::Argon2id, PowSignalScope::ForumsDirectory) => {
+            PowSignalReadSnapshot::Argon2id(POW_SIGNAL_ARGON2_FORUM_SUMMARIES.read().clone())
+        }
+    }
+}
+
+/// Compute the adaptive network median deboost work across the 4 recent shards for `scope`.
+pub fn recent_median_deboost(scope: PowSignalScope, snapshot: &PowSignalReadSnapshot) -> u64 {
+    let cur = current_pow_signal_epoch();
+    match snapshot {
+        PowSignalReadSnapshot::Blake3(shards) => median_recent_deboost_units(scope, shards, cur),
+        PowSignalReadSnapshot::Argon2id(summaries) => {
+            a2::median_recent_deboost_units(summaries, cur)
+        }
+    }
 }
 
 /// Evaluate a target Imageboard or Forum under the 72h anti-trick limbo rule.
 pub fn evaluate_signal(
     scope: PowSignalScope,
-    shards: &BTreeMap<u32, PowSignalStateV1>,
+    snapshot: &PowSignalReadSnapshot,
     target_id: [u8; 32],
     activity_mass_units: u64,
     median_recent_deboost: u64,
 ) -> PowSignalEvaluation {
-    evaluate_target_signal(
-        scope,
-        shards,
-        current_pow_signal_epoch(),
-        target_id,
-        activity_mass_units,
-        median_recent_deboost,
-    )
+    let cur = current_pow_signal_epoch();
+    match snapshot {
+        PowSignalReadSnapshot::Blake3(shards) => evaluate_target_signal(
+            scope,
+            shards,
+            cur,
+            target_id,
+            activity_mass_units,
+            median_recent_deboost,
+        ),
+        PowSignalReadSnapshot::Argon2id(summaries) => from_a2_eval(a2::evaluate_target_signal(
+            summaries,
+            cur,
+            target_id,
+            activity_mass_units,
+            median_recent_deboost,
+        )),
+    }
 }
 
 async fn yield_to_browser() {
@@ -245,7 +436,7 @@ async fn yield_to_browser() {
     }
 }
 
-async fn mine_ballot_non_blocking(
+async fn mine_blake3_ballot_non_blocking(
     params: &PowSignalParamsV1,
     target_id: [u8; 32],
     direction: PowSignalDirection,
@@ -263,21 +454,44 @@ async fn mine_ballot_non_blocking(
             salt,
             required,
             nonce,
-            GRIND_CHUNK,
+            GRIND_CHUNK_BLAKE3,
         ) {
             return Ok(found);
         }
-        nonce = nonce.wrapping_add(GRIND_CHUNK);
+        nonce = nonce.wrapping_add(GRIND_CHUNK_BLAKE3);
         yield_to_browser().await;
     }
     Err("PoW mining exceeded safety bound; please retry.".to_string())
 }
 
-/// Mine a BLAKE3 PoW ballot in non-blocking slices and publish it into the current
-/// 72-hour epoch shard for `(scope, target_id, direction)`.
+async fn mine_argon2_ballot_non_blocking(
+    params: &a2::PowSignalArgon2ParamsV1,
+    target_id: [u8; 32],
+    direction: a2::PowSignalDirection,
+    target_bits: u8,
+) -> Result<(a2::PowSignalArgon2BallotV1, u8), String> {
+    let required = target_bits.max(a2::MIN_POW_BITS);
+    let salt: u64 = rand::random();
+    let mut nonce: u64 = rand::random();
+    // Yield after every single 16 MiB Argon2id hash so mobile and desktop browsers stay silky smooth.
+    for _ in 0..ARGON2_MAX_ATTEMPTS {
+        if let Some(found) =
+            a2::mine_ballot(params, target_id, direction, salt, required, nonce, 1)
+        {
+            return Ok(found);
+        }
+        nonce = nonce.wrapping_add(1);
+        yield_to_browser().await;
+    }
+    Err("Argon2id PoW mining exceeded safety bound; please retry.".to_string())
+}
+
+/// Mine a PoW ballot in non-blocking slices using the selected `engine` and publish it
+/// into the current 72-hour epoch shard for `(scope, target_id, direction)`.
 /// Returns the achieved leading-zero PoW bits.
 pub async fn submit_pow_signal_vote(
     scope: PowSignalScope,
+    engine: PowSignalEngine,
     target_id: [u8; 32],
     direction: PowSignalDirection,
     target_bits: Option<u8>,
@@ -286,18 +500,31 @@ pub async fn submit_pow_signal_vote(
         return Err("Another PoW signal vote is already running.".to_string());
     }
     *POW_SIGNAL_MINING.write() = Some((scope, target_id, direction));
-    let res = submit_pow_signal_vote_inner(
-        scope,
-        target_id,
-        direction,
-        target_bits.unwrap_or(DEFAULT_CLIENT_POW_BITS),
-    )
-    .await;
+    let res = match engine {
+        PowSignalEngine::Blake3 => {
+            submit_blake3_vote_inner(
+                scope,
+                target_id,
+                direction,
+                target_bits.unwrap_or(DEFAULT_CLIENT_POW_BITS),
+            )
+            .await
+        }
+        PowSignalEngine::Argon2id => {
+            submit_argon2_vote_inner(
+                scope,
+                target_id,
+                direction,
+                target_bits.unwrap_or(a2::DEFAULT_CLIENT_POW_BITS),
+            )
+            .await
+        }
+    };
     *POW_SIGNAL_MINING.write() = None;
     res
 }
 
-async fn submit_pow_signal_vote_inner(
+async fn submit_blake3_vote_inner(
     scope: PowSignalScope,
     target_id: [u8; 32],
     direction: PowSignalDirection,
@@ -308,11 +535,12 @@ async fn submit_pow_signal_vote_inner(
     let key = pow_signal_key(scope, epoch_id);
     let cid = *key.id();
 
-    let ballot = mine_ballot_non_blocking(&params, target_id, direction, target_bits).await?;
+    let ballot =
+        mine_blake3_ballot_non_blocking(&params, target_id, direction, target_bits).await?;
     let achieved_bits = ballot.pow_bits(&params);
 
     let mut delta = PowSignalStateV1::default();
-    delta.insert_ballot(&params, ballot.clone())?;
+    delta.insert_ballot(&params, ballot)?;
 
     let merged = match scope {
         PowSignalScope::ImageboardsDirectory => {
@@ -329,16 +557,91 @@ async fn submit_pow_signal_vote_inner(
         }
     };
 
+    publish_shard_state(
+        WasmAsset::PowSignalContract,
+        key,
+        cid,
+        to_cbor_vec(&params),
+        to_cbor_vec(&merged),
+        MAX_STATE_BYTES,
+        achieved_bits,
+    )
+    .await
+}
+
+async fn submit_argon2_vote_inner(
+    scope: PowSignalScope,
+    target_id: [u8; 32],
+    direction: PowSignalDirection,
+    target_bits: u8,
+) -> Result<u8, String> {
+    let epoch_id = current_pow_signal_epoch();
+    let params = pow_signal_argon2_params(scope, epoch_id);
+    let key = pow_signal_argon2_key(scope, epoch_id);
+    let cid = *key.id();
+
+    let (ballot, achieved_bits) = mine_argon2_ballot_non_blocking(
+        &params,
+        target_id,
+        to_a2_direction(direction),
+        target_bits,
+    )
+    .await?;
+
+    let mut delta = a2::PowSignalArgon2StateV1::default();
+    delta.insert_ballot(&params, ballot)?;
+
+    let merged = match scope {
+        PowSignalScope::ImageboardsDirectory => {
+            let mut shards = POW_SIGNAL_ARGON2_IB_SHARDS.write();
+            let entry = shards.entry(epoch_id).or_default();
+            let summary_map = entry.merge(&params, &delta)?;
+            POW_SIGNAL_ARGON2_IB_SUMMARIES
+                .write()
+                .insert(epoch_id, summary_map);
+            entry.clone()
+        }
+        PowSignalScope::ForumsDirectory => {
+            let mut shards = POW_SIGNAL_ARGON2_FORUM_SHARDS.write();
+            let entry = shards.entry(epoch_id).or_default();
+            let summary_map = entry.merge(&params, &delta)?;
+            POW_SIGNAL_ARGON2_FORUM_SUMMARIES
+                .write()
+                .insert(epoch_id, summary_map);
+            entry.clone()
+        }
+    };
+
+    publish_shard_state(
+        WasmAsset::PowSignalArgon2Contract,
+        key,
+        cid,
+        to_cbor_vec(&params),
+        to_cbor_vec(&merged),
+        a2::MAX_STATE_BYTES,
+        achieved_bits,
+    )
+    .await
+}
+
+async fn publish_shard_state(
+    asset: WasmAsset,
+    key: ContractKey,
+    cid: ContractInstanceId,
+    params_bytes: Vec<u8>,
+    state_bytes: Vec<u8>,
+    max_bytes: usize,
+    achieved_bits: u8,
+) -> Result<u8, String> {
     #[cfg(feature = "no-sync")]
     {
-        let _ = (cid, merged);
+        let _ = (asset, key, cid, params_bytes, state_bytes, max_bytes);
         return Ok(achieved_bits);
     }
 
     #[cfg(not(feature = "no-sync"))]
     {
-        let bytes = to_cbor_vec(&merged);
-        if bytes.len() > MAX_STATE_BYTES {
+        if state_bytes.len() > max_bytes {
             return Err("PoW signal shard exceeds contract limit.".to_string());
         }
         let already_published = PUBLISHED_INSTANCES
@@ -349,21 +652,21 @@ async fn submit_pow_signal_vote_inner(
         if already_published {
             let upd = ClientRequest::ContractOp(ContractRequest::Update {
                 key: key.clone(),
-                data: UpdateData::State(bytes.clone().into()),
+                data: UpdateData::State(state_bytes.clone().into()),
             });
             if send_client_request(upd).await.is_ok() {
                 return Ok(achieved_bits);
             }
         }
 
-        let wasm_bytes = load_contract_code(WasmAsset::PowSignalContract).await?;
+        let wasm_bytes = load_contract_code(asset).await?;
         let container = ContractContainer::Wasm(ContractWasmAPIVersion::V1(WrappedContract::new(
             wasm_bytes.as_ref().clone().into(),
-            Parameters::from(to_cbor_vec(&params)),
+            Parameters::from(params_bytes),
         )));
         let put = ClientRequest::ContractOp(ContractRequest::Put {
             contract: container,
-            state: WrappedState::from(bytes.clone()),
+            state: WrappedState::from(state_bytes.clone()),
             related_contracts: Default::default(),
             subscribe: true,
             blocking_subscribe: false,
@@ -378,7 +681,7 @@ async fn submit_pow_signal_vote_inner(
             Err(_) => {
                 let upd = ClientRequest::ContractOp(ContractRequest::Update {
                     key,
-                    data: UpdateData::State(bytes.into()),
+                    data: UpdateData::State(state_bytes.into()),
                 });
                 send_client_request(upd)
                     .await

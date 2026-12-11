@@ -79,13 +79,13 @@ jobs:
         echo "Changed files:"
         echo "$CHANGED"
 
-        if echo "$CHANGED" | grep -Eq '^(fora-contract|fora-delegate|fora-blob|fora-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|secret-contract|directory-contract|directory-core|vault-contract|vault-core|media-v2-contract|media-v2-core|imageboard-contract|imageboard-core|pow-signal-contract|pow-signal-core|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.nix|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|legacy_contracts\.toml|ui/public/contracts|\.github/workflows/rust\.yml)(/|$)'; then
+        if echo "$CHANGED" | grep -Eq '^(fora-contract|fora-delegate|fora-blob|fora-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|secret-contract|directory-contract|directory-core|vault-contract|vault-core|media-v2-contract|media-v2-core|imageboard-contract|imageboard-core|pow-signal-contract|pow-signal-core|pow-signal-argon2-contract|pow-signal-argon2-core|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.nix|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|legacy_contracts\.toml|ui/public/contracts|\.github/workflows/rust\.yml)(/|$)'; then
           echo "contracts=true" >> "$GITHUB_OUTPUT"
         else
           echo "contracts=false" >> "$GITHUB_OUTPUT"
         fi
 
-        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|fora-blob-core|directory-core|vault-core|media-v2-core|imageboard-core|pow-signal-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.nix|flake\.lock|\.github/workflows/rust\.yml)(/|$)'; then
+        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|fora-blob-core|directory-core|vault-core|media-v2-core|imageboard-core|pow-signal-core|pow-signal-argon2-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.nix|flake\.lock|\.github/workflows/rust\.yml)(/|$)'; then
           echo "core=true" >> "$GITHUB_OUTPUT"
         else
           echo "core=false" >> "$GITHUB_OUTPUT"
@@ -209,7 +209,7 @@ jobs:
       run: |
         nix develop --command bash -euo pipefail -c '
           CARGO_TARGET_DIR="$PWD/target/isolated-tests/fora-contract" cargo test --locked --manifest-path fora-contract/Cargo.toml --lib
-          for dir in fora-delegate fora-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract secret-contract directory-contract vault-contract media-v2-contract imageboard-contract pow-signal-contract; do
+          for dir in fora-delegate fora-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract secret-contract directory-contract vault-contract media-v2-contract imageboard-contract pow-signal-contract pow-signal-argon2-contract; do
             CARGO_TARGET_DIR="$PWD/target/isolated-tests/$dir" cargo test --locked --manifest-path "$dir/Cargo.toml"
           done
         '

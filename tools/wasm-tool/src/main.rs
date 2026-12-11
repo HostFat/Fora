@@ -51,6 +51,7 @@ const TRACKED_CONTRACTS: &[(&str, &str)] = &[
     ("media_v2", "ui/public/contracts/fora_media_v2_contract.wasm"),
     ("imageboard", "ui/public/contracts/fora_imageboard_contract.wasm"),
     ("pow_signal", "ui/public/contracts/fora_pow_signal_contract.wasm"),
+    ("pow_signal_argon2", "ui/public/contracts/fora_pow_signal_argon2_contract.wasm"),
 ];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -539,6 +540,13 @@ const WASM_TARGETS: &[WasmTarget] = &[
         wasm_file: "fora_pow_signal_contract.wasm",
         destinations: &["ui/public/contracts/fora_pow_signal_contract.wasm"],
         watch_paths: &["pow-signal-contract", "pow-signal-core"],
+    },
+    WasmTarget {
+        package: "fora-pow-signal-argon2-contract",
+        manifest_dir: "pow-signal-argon2-contract",
+        wasm_file: "fora_pow_signal_argon2_contract.wasm",
+        destinations: &["ui/public/contracts/fora_pow_signal_argon2_contract.wasm"],
+        watch_paths: &["pow-signal-argon2-contract", "pow-signal-argon2-core"],
     },
 ];
 

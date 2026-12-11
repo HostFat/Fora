@@ -2805,5 +2805,14 @@
   "≥ 5 matching pings": "≥ 5 pings válidos",
   "★ Recommended": "★ Recomendado",
   "⚑ Reported": "⚑ Denunciado",
-  "⚑ Reported ({n})": "⚑ Denunciado ({n})"
+  "⚑ Reported ({n})": "⚑ Denunciado ({n})",
+  "PoW: Argon2id": "PoW: Argon2id",
+  "PoW Signal engine": "Motor de sinal PoW",
+  "BLAKE3 (Standard — fast & mobile-friendly)": "BLAKE3 (Padrão — rápido e leve para celular)",
+  "Argon2id (16 MiB — anti-ASIC fallback)": "Argon2id (16 MiB — alternativa anti-ASIC)",
+  "Argon2id stays completely dormant unless selected. Switch only if the community migrates away from BLAKE3.": "Argon2id permanece totalmente inativo até ser selecionado. Troque apenas se a comunidade migrar do BLAKE3.",
+  "BLAKE3 (Standard)": "BLAKE3 (Padrão)",
+  "Argon2id (16 MiB)": "Argon2id (16 MiB)",
+  "Board view": "Visualização do quadro",
+  "Board details": "Detalhes do quadro"
 }

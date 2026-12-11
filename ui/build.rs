@@ -304,6 +304,7 @@ fn generate_wasm_hashes() {
         ("MEDIA_V2_CONTRACT_CODE_HASH", "fora_media_v2_contract.wasm"),
         ("IMAGEBOARD_CONTRACT_CODE_HASH", "fora_imageboard_contract.wasm"),
         ("POW_SIGNAL_CONTRACT_CODE_HASH", "fora_pow_signal_contract.wasm"),
+        ("POW_SIGNAL_ARGON2_CONTRACT_CODE_HASH", "fora_pow_signal_argon2_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),
     ];
@@ -392,6 +393,7 @@ fn generate_legacy_contracts() {
         ("media_v2", "LEGACY_MEDIA_V2_CONTRACTS"),
         ("imageboard", "LEGACY_IMAGEBOARD_CONTRACTS"),
         ("pow_signal", "LEGACY_POW_SIGNAL_CONTRACTS"),
+        ("pow_signal_argon2", "LEGACY_POW_SIGNAL_ARGON2_CONTRACTS"),
     ];
 
     let mut by_kind: std::collections::BTreeMap<String, Vec<(String, [u8; 32])>> =

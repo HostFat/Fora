@@ -2805,5 +2805,14 @@
   "≥ 5 matching pings": "≥ 5 eşleşen ping",
   "★ Recommended": "★ Önerilen",
   "⚑ Reported": "⚑ Bildirildi",
-  "⚑ Reported ({n})": "⚑ Bildirildi ({n})"
+  "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
+  "PoW: Argon2id": "PoW: Argon2id",
+  "PoW Signal engine": "PoW Sinyal motoru",
+  "BLAKE3 (Standard — fast & mobile-friendly)": "BLAKE3 (Standart — hızlı ve mobil uyumlu)",
+  "Argon2id (16 MiB — anti-ASIC fallback)": "Argon2id (16 MiB — anti-ASIC yedeği)",
+  "Argon2id stays completely dormant unless selected. Switch only if the community migrates away from BLAKE3.": "Argon2id seçilmedikçe tamamen pasif kalır. Yalnızca topluluk BLAKE3’ten ayrılırsa geçiş yapın.",
+  "BLAKE3 (Standard)": "BLAKE3 (Standart)",
+  "Argon2id (16 MiB)": "Argon2id (16 MiB)",
+  "Board view": "Pano görünümü",
+  "Board details": "Pano ayrıntıları"
 }

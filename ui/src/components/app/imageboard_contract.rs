@@ -120,6 +120,9 @@ pub struct LocalIbPrefs {
     /// Apply community PoW Signal (`Deboosted / Contested`) filter on `#/ib` by default.
     #[serde(default = "default_pow_signal_filter")]
     pub pow_signal_filter: bool,
+    /// PoW Signal engine (`Blake3` default; `Argon2id` dormant memory-hard fallback).
+    #[serde(default)]
+    pub pow_signal_engine: crate::components::app::pow_signal_contract::PowSignalEngine,
     #[serde(default)]
     pub favorites: BTreeSet<String>,
     /// LWW updates/tombstones for `favorites`: `board_id -> (is_favorite, updated_at_ms)`.
@@ -190,6 +193,7 @@ impl Default for LocalIbPrefs {
             media_open_mode: IbMediaOpenMode::default(),
             dir_layout: IbDirLayout::default(),
             pow_signal_filter: true,
+            pow_signal_engine: crate::components::app::pow_signal_contract::PowSignalEngine::Blake3,
             favorites: BTreeSet::new(),
             favorites_lww: BTreeMap::new(),
             hidden_boards: BTreeSet::new(),
@@ -254,6 +258,7 @@ static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_DIR_LAYOUT_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_POW_SIGNAL_FILTER_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_POW_SIGNAL_ENGINE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
@@ -637,6 +642,12 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             && !loaded.pow_signal_filter
         {
             cur.pow_signal_filter = false;
+        }
+        if !IB_POW_SIGNAL_ENGINE_TOUCHED.load(Ordering::SeqCst)
+            && cur.pow_signal_engine == crate::components::app::pow_signal_contract::PowSignalEngine::default()
+            && loaded.pow_signal_engine != crate::components::app::pow_signal_contract::PowSignalEngine::default()
+        {
+            cur.pow_signal_engine = loaded.pow_signal_engine;
         }
         if !IB_SHOW_ABANDONED_TOUCHED.load(Ordering::SeqCst)
             && !cur.show_abandoned
@@ -1179,6 +1190,16 @@ pub fn set_ib_pow_signal_filter(enabled: bool) {
     IB_POW_SIGNAL_FILTER_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
         p.pow_signal_filter = enabled;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_pow_signal_engine(
+    engine: crate::components::app::pow_signal_contract::PowSignalEngine,
+) {
+    IB_POW_SIGNAL_ENGINE_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.pow_signal_engine = engine;
         save_ib_prefs(p);
     });
 }

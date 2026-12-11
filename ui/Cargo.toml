@@ -25,6 +25,7 @@ fora-mod-overlay-core.workspace = true
 fora-media-v2-core.workspace = true
 fora-imageboard-core.workspace = true
 fora-pow-signal-core.workspace = true
+fora-pow-signal-argon2-core.workspace = true
 # Cryptography
 curve25519-dalek.workspace = true
 x25519-dalek.workspace = true

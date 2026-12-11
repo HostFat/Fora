@@ -2805,5 +2805,14 @@
   "≥ 5 matching pings": "≥ 5 відповідних пінгів",
   "★ Recommended": "★ Рекомендовано",
   "⚑ Reported": "⚑ Скарга",
-  "⚑ Reported ({n})": "⚑ Скарга ({n})"
+  "⚑ Reported ({n})": "⚑ Скарга ({n})",
+  "PoW: Argon2id": "PoW: Argon2id",
+  "PoW Signal engine": "Рушій PoW-сигналів",
+  "BLAKE3 (Standard — fast & mobile-friendly)": "BLAKE3 (Стандарт — швидко та зручно для мобільних)",
+  "Argon2id (16 MiB — anti-ASIC fallback)": "Argon2id (16 МіБ — резерв проти ASIC)",
+  "Argon2id stays completely dormant unless selected. Switch only if the community migrates away from BLAKE3.": "Argon2id залишається повністю неактивним, доки не вибраний. Перемикайтесь лише якщо спільнота перейде з BLAKE3.",
+  "BLAKE3 (Standard)": "BLAKE3 (Стандарт)",
+  "Argon2id (16 MiB)": "Argon2id (16 МіБ)",
+  "Board view": "Вигляд дошки",
+  "Board details": "Деталі дошки"
 }

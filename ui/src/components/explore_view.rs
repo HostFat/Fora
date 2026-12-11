@@ -15,8 +15,8 @@ use crate::components::app::{
     freenet_api::freenet_synchronizer::SynchronizerStatus,
     hide_directory_board, parse_board_id_for_blacklist,
     pow_signal_contract::{
-        ensure_recent_pow_signal_shards_loaded, evaluate_signal, recent_median_deboost,
-        submit_pow_signal_vote, POW_SIGNAL_FORUM_SHARDS, POW_SIGNAL_MINING,
+        ensure_recent_pow_signal_shards_loaded, evaluate_signal, read_pow_signal_snapshot,
+        recent_median_deboost, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
     },
     set_directory_filter_prefs, unhide_directory_board, BOARDS, DIRECTORY_FILTER_PREFS,
     DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, SYNC_STATUS, WEB_API,
@@ -390,9 +390,11 @@ fn ForumPowSignalActions(
                 aria_label: t("Contest"),
                 onclick: move |evt| {
                     evt.stop_propagation();
+                    let engine = DIRECTORY_FILTER_PREFS.peek().pow_signal_engine;
                     spawn(async move {
                         match submit_pow_signal_vote(
                             PowSignalScope::ForumsDirectory,
+                            engine,
                             target_id,
                             PowSignalDirection::Deboost,
                             None,
@@ -427,9 +429,11 @@ fn ForumPowSignalActions(
                     aria_label: t("Defend"),
                     onclick: move |evt| {
                         evt.stop_propagation();
+                        let engine = DIRECTORY_FILTER_PREFS.peek().pow_signal_engine;
                         spawn(async move {
                             match submit_pow_signal_vote(
                                 PowSignalScope::ForumsDirectory,
+                                engine,
                                 target_id,
                                 PowSignalDirection::Defend,
                                 None,
@@ -685,8 +689,9 @@ pub fn ExploreView() -> Element {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
+        let pow_engine = DIRECTORY_FILTER_PREFS.read().pow_signal_engine;
         if ready {
-            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ForumsDirectory);
+            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ForumsDirectory, pow_engine);
             spawn(async {
                 let _ = directory_contract::load_directory(false).await;
             });
@@ -716,9 +721,12 @@ pub fn ExploreView() -> Element {
         let total_non_blacklisted = non_blacklisted.len();
 
         let evaluated_entries: Vec<EvaluatedEntry> = {
-            let pow_shards = POW_SIGNAL_FORUM_SHARDS.read();
+            let pow_snapshot = read_pow_signal_snapshot(
+                PowSignalScope::ForumsDirectory,
+                filter_prefs.pow_signal_engine,
+            );
             let median_deboost =
-                recent_median_deboost(PowSignalScope::ForumsDirectory, &pow_shards);
+                recent_median_deboost(PowSignalScope::ForumsDirectory, &pow_snapshot);
             non_blacklisted
                 .iter()
                 .filter_map(|e| {
@@ -732,7 +740,7 @@ pub fn ExploreView() -> Element {
                         .saturating_add(gk_mass);
                     item.pow_eval = evaluate_signal(
                         PowSignalScope::ForumsDirectory,
-                        &pow_shards,
+                        &pow_snapshot,
                         item.entry.listing.board_owner,
                         activity_mass,
                         median_deboost,
@@ -850,6 +858,9 @@ pub fn ExploreView() -> Element {
     }
     if !filter_prefs.pow_signal_filter {
         active_filter_pills.push(t("PoW filter off"));
+    }
+    if filter_prefs.pow_signal_engine == PowSignalEngine::Argon2id {
+        active_filter_pills.push(t("PoW: Argon2id"));
     }
     if filter_prefs.weighted_ranking {
         active_filter_pills.push(t("Weighted ranking"));
@@ -1464,6 +1475,30 @@ pub fn ExploreView() -> Element {
                                         p { class: "text-[11px] text-text-muted",
                                             {t("On by default. Moves contested forums to a collapsed section after a 72-hour review window.")}
                                         }
+                                    }
+                                }
+
+                                div { class: "pt-2 border-t border-border/50 space-y-1",
+                                    label {
+                                        r#for: "explore-pow-signal-engine",
+                                        class: "block text-[11px] font-medium text-text-muted",
+                                        {t("PoW Signal engine")}
+                                    }
+                                    select {
+                                        id: "explore-pow-signal-engine",
+                                        name: "pow_signal_engine",
+                                        class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                        value: "{filter_prefs.pow_signal_engine.as_str()}",
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.pow_signal_engine = PowSignalEngine::from_str(&evt.value());
+                                            set_directory_filter_prefs(next);
+                                        },
+                                        option { value: "blake3", {t("BLAKE3 (Standard — fast & mobile-friendly)")} }
+                                        option { value: "argon2id", {t("Argon2id (16 MiB — anti-ASIC fallback)")} }
+                                    }
+                                    p { class: "text-[11px] text-text-muted",
+                                        {t("Argon2id stays completely dormant unless selected. Switch only if the community migrates away from BLAKE3.")}
                                     }
                                 }
 

@@ -2805,5 +2805,14 @@
   "≥ 5 matching pings": "≥ ۵ پینگ منطبق",
   "★ Recommended": "★ پیشنهادی",
   "⚑ Reported": "⚑ گزارش‌شده",
-  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})"
+  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})",
+  "PoW: Argon2id": "اثبات کار: Argon2id",
+  "PoW Signal engine": "موتور سیگنال اثبات کار",
+  "BLAKE3 (Standard — fast & mobile-friendly)": "BLAKE3 (استاندارد — سریع و سازگار با موبایل)",
+  "Argon2id (16 MiB — anti-ASIC fallback)": "Argon2id (16 مگابایت — جایگزین ضد ASIC)",
+  "Argon2id stays completely dormant unless selected. Switch only if the community migrates away from BLAKE3.": "Argon2id تا زمانی که انتخاب نشود کاملاً غیرفعال می‌ماند. فقط در صورتی تغییر دهید که جامعه از BLAKE3 مهاجرت کند.",
+  "BLAKE3 (Standard)": "BLAKE3 (استاندارد)",
+  "Argon2id (16 MiB)": "Argon2id (16 مگابایت)",
+  "Board view": "نمای تالار",
+  "Board details": "جزئیات تالار"
 }

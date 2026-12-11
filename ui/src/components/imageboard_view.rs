@@ -29,7 +29,8 @@ use crate::components::app::imageboard_contract::{
     is_media_hash_locally_blocked, is_post_locally_hidden, now_ms, presidio_advance_and_cleanup,
     publish_ib_board_to_directory, publish_ib_reply, publish_ib_thread, repair_ib_media_from_file,
     resolve_current_board_instance, resolve_presidio_role, set_ib_alias, set_ib_dir_layout,
-    set_ib_media_open_mode, set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_view_mode,
+    set_ib_media_open_mode, set_ib_pow_signal_engine, set_ib_pow_signal_filter,
+    set_ib_show_abandoned, set_ib_view_mode,
     short_id_b58, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
@@ -46,12 +47,13 @@ use crate::components::app::mod_overlay_contract::{
     publish_public_overlay_action_with_seed,
 };
 use crate::components::app::pow_signal_contract::{
-    ensure_recent_pow_signal_shards_loaded, evaluate_signal, recent_median_deboost,
-    submit_pow_signal_vote, POW_SIGNAL_IB_SHARDS, POW_SIGNAL_MINING,
+    ensure_recent_pow_signal_shards_loaded, evaluate_signal, read_pow_signal_snapshot,
+    recent_median_deboost, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::{
-    AppFooter, Route, MOD_OVERLAY_PREFS, READING_WIDTH, SYNC_STATUS, WEB_API,
+    AppFooter, BoardSwitcherLayout, Route, BOARD_SWITCHER_LAYOUT, MOD_OVERLAY_PREFS,
+    READING_WIDTH, SYNC_STATUS, WEB_API,
 };
 use crate::components::file_attachments::format_file_size;
 use crate::components::icons::Ld;
@@ -63,8 +65,8 @@ use dioxus_free_icons::icons::ld_icons::{
     LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdChevronDown, LdChevronUp, LdCopy,
     LdCrown, LdDownload, LdEllipsisVertical, LdEye, LdEyeOff, LdFilm, LdFlag, LdFlame, LdGitFork,
     LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock, LdMaximize2, LdMessageSquare,
-    LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldAlert, LdShieldCheck, LdSlidersHorizontal,
-    LdSparkles, LdStar, LdTrash2, LdTriangleAlert, LdX,
+    LdMessagesSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShield, LdShieldAlert, LdShieldCheck,
+    LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2, LdTriangleAlert, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -1687,7 +1689,119 @@ fn extract_quote_numbers(text: &str) -> Vec<u64> {
     out
 }
 
-fn pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
+/// Shared collapsible Board Info (`ⓘ`) state between the unified desktop Top Bar
+/// (`board_list.rs`) and `ImageboardBoardView`.
+pub static IB_BOARD_INFO_OPEN: GlobalSignal<bool> = Global::new(|| false);
+
+/// One-shot actions dispatched from the unified desktop Top Bar (`board_list.rs`)
+/// into the active `ImageboardBoardView`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IbHeaderCmd {
+    ToggleNewThread,
+    ToggleRules,
+    ToggleSettings,
+    TogglePresidio,
+    OpenFork,
+}
+
+pub static IB_HEADER_CMD: GlobalSignal<Option<([u8; 32], IbHeaderCmd)>> = Global::new(|| None);
+
+/// Live header metadata for the currently open `/ib/:board_id` board view so the
+/// unified Top Bar (`board_list.rs`) can display desktop actions and mobile status
+/// indicators without duplicating board state logic.
+#[derive(Clone)]
+pub(crate) struct ActiveIbBoardHeaderMeta {
+    pub board_inst: [u8; 32],
+    pub board_id_b58: String,
+    pub short_id: String,
+    pub has_rules: bool,
+    pub raid_active: bool,
+    pub is_listed: bool,
+    pub is_fav: bool,
+    pub is_owner: bool,
+    pub can_presidio: bool,
+    pub active_report_count: usize,
+    pub active_mod_filter_count: usize,
+    pub pow_eval: PowSignalEvaluation,
+}
+
+pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbBoardHeaderMeta> {
+    let rest = active_hash.strip_prefix("/ib/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    let raw_inst = parse_32_b58(rest)?;
+    let board_inst = resolve_current_board_instance(raw_inst);
+    let board = IB_BOARDS.read().get(&board_inst).cloned()?;
+    let cur_board_id = bs58::encode(board_inst).into_string();
+    let prefs = IB_PREFS.read();
+    let is_fav = prefs.favorites.contains(&cur_board_id) || prefs.favorites.contains(rest);
+    let pow_engine = prefs.pow_signal_engine;
+    let dismissed_reports = prefs.dismissed_reports.clone();
+    let rec_opt = prefs.known_boards.get(&cur_board_id).cloned();
+    drop(prefs);
+
+    let presidio_role = resolve_presidio_role(board_inst, &board);
+    let can_presidio = presidio_role.is_some();
+    let is_owner = presidio_role == Some(true);
+    let is_listed = {
+        let dir = IB_DIRECTORY.read();
+        dir.entries.contains_key(&board_inst)
+            || rec_opt.as_ref().is_some_and(|rec| {
+                dir.entries.values().any(|e| {
+                    e.owner_founding == rec.owner_founding
+                        && e.salt == rec.salt
+                        && e.fork_of == rec.fork_of
+                })
+            })
+    };
+    let active_report_count = board
+        .reports
+        .values()
+        .filter(|r| is_ib_report_active(&board, r, &dismissed_reports))
+        .count();
+    let scope_b58 = KeySetId::from_bytes(board_inst).to_base58();
+    let active_mod_filter_count = MOD_OVERLAY_PREFS
+        .read()
+        .get(&scope_b58)
+        .map(|p| p.subscribed_founders.len())
+        .unwrap_or(0);
+    let pow_eval = {
+        let snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
+        let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &snapshot);
+        let t_cnt = board.threads.len() as u64;
+        let r_cnt = board
+            .threads
+            .values()
+            .map(|t| t.reply_count as u64)
+            .sum::<u64>();
+        let activity_mass = t_cnt.saturating_add(r_cnt / 3);
+        evaluate_signal(
+            PowSignalScope::ImageboardsDirectory,
+            &snapshot,
+            board_inst,
+            activity_mass,
+            median_deboost,
+        )
+    };
+
+    Some(ActiveIbBoardHeaderMeta {
+        board_inst,
+        board_id_b58: cur_board_id,
+        short_id: short_id_b58(&board_inst),
+        has_rules: !board.config.rules.trim().is_empty(),
+        raid_active: board.config.pow_epoch > 0,
+        is_listed,
+        is_fav,
+        is_owner,
+        can_presidio,
+        active_report_count,
+        active_mod_filter_count,
+        pow_eval,
+    })
+}
+
+pub(crate) fn pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
     match eval.status {
         PowSignalStatus::Contested => tf(
             "Contested (72h review window) · Deboost {d} / Threshold {t} · Defend {f} (2× weight)",
@@ -1716,12 +1830,13 @@ fn pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
     }
 }
 
-/// Compact Contest / Defend BLAKE3 PoW signal buttons for Imageboards.
+/// Compact Contest / Defend PoW signal buttons for Imageboards.
 #[component]
 fn IbPowSignalActions(
     target_id: [u8; 32],
     eval: PowSignalEvaluation,
     #[props(default = false)] always_show_defend: bool,
+    #[props(default = false)] icon_only: bool,
 ) -> Element {
     let mining = *POW_SIGNAL_MINING.read();
     let any_mining = mining.is_some();
@@ -1741,19 +1856,58 @@ fn IbPowSignalActions(
         || eval.deboost_units > 0
         || eval.status != PowSignalStatus::Normal;
 
+    let contest_btn_class = if icon_only {
+        if eval.deboost_units > 0 {
+            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-500 disabled:opacity-50 transition-colors cursor-pointer"
+        } else {
+            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-amber-500/15 border border-border hover:border-amber-500/40 text-text-muted hover:text-amber-500 disabled:opacity-50 transition-colors cursor-pointer"
+        }
+    } else {
+        "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-surface hover:bg-amber-500/15 border border-border hover:border-amber-500/40 text-[11px] text-text-muted hover:text-amber-500 disabled:opacity-50 transition-colors cursor-pointer"
+    };
+    let defend_btn_class = if icon_only {
+        if eval.defend_units > 0 {
+            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 text-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+        } else {
+            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-emerald-500/15 border border-border hover:border-emerald-500/40 text-text-muted hover:text-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+        }
+    } else {
+        "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-surface hover:bg-emerald-500/15 border border-border hover:border-emerald-500/40 text-[11px] text-text-muted hover:text-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+    };
+    let contest_title = if eval.deboost_units > 0 {
+        format!(
+            "{} ({})",
+            t("Contest directory prominence with Proof-of-Work"),
+            eval.deboost_units
+        )
+    } else {
+        t("Contest directory prominence with Proof-of-Work")
+    };
+    let defend_title = if eval.defend_units > 0 {
+        format!(
+            "{} ({})",
+            t("Defend directory prominence with Proof-of-Work (2× weight)"),
+            eval.defend_units
+        )
+    } else {
+        t("Defend directory prominence with Proof-of-Work (2× weight)")
+    };
+
     rsx! {
         div { class: "inline-flex items-center gap-1 flex-shrink-0",
             button {
                 r#type: "button",
                 disabled: any_mining,
-                class: "h-6 inline-flex items-center gap-1 px-1.5 rounded-md bg-surface hover:bg-amber-500/15 border border-border hover:border-amber-500/40 text-[10px] text-text-muted hover:text-amber-500 disabled:opacity-50 transition-colors cursor-pointer",
-                title: t("Contest directory prominence with Proof-of-Work"),
+                class: "{contest_btn_class}",
+                title: "{contest_title}",
                 aria_label: t("Contest"),
                 onclick: move |evt| {
                     evt.stop_propagation();
+                    let engine = IB_PREFS.peek().pow_signal_engine;
                     spawn(async move {
                         match submit_pow_signal_vote(
                             PowSignalScope::ImageboardsDirectory,
+                            engine,
                             target_id,
                             PowSignalDirection::Deboost,
                             None,
@@ -1769,13 +1923,17 @@ fn IbPowSignalActions(
                     });
                 },
                 if mining_deboost {
-                    span { class: "h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" }
-                    span { {t("Mining…")} }
+                    span { class: "h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" }
+                    if !icon_only {
+                        span { {t("Mining…")} }
+                    }
                 } else {
-                    Ld { icon: LdFlag, size: 10 }
-                    span { {t("Contest")} }
-                    if eval.deboost_units > 0 {
-                        span { class: "font-mono opacity-80", "{eval.deboost_units}" }
+                    Ld { icon: LdFlag, size: if icon_only { 13 } else { 11 } }
+                    if !icon_only {
+                        span { {t("Contest")} }
+                        if eval.deboost_units > 0 {
+                            span { class: "font-mono opacity-80", "{eval.deboost_units}" }
+                        }
                     }
                 }
             }
@@ -1783,14 +1941,16 @@ fn IbPowSignalActions(
                 button {
                     r#type: "button",
                     disabled: any_mining,
-                    class: "h-6 inline-flex items-center gap-1 px-1.5 rounded-md bg-surface hover:bg-emerald-500/15 border border-border hover:border-emerald-500/40 text-[10px] text-text-muted hover:text-emerald-500 disabled:opacity-50 transition-colors cursor-pointer",
-                    title: t("Defend directory prominence with Proof-of-Work (2× weight)"),
+                    class: "{defend_btn_class}",
+                    title: "{defend_title}",
                     aria_label: t("Defend"),
                     onclick: move |evt| {
                         evt.stop_propagation();
+                        let engine = IB_PREFS.peek().pow_signal_engine;
                         spawn(async move {
                             match submit_pow_signal_vote(
                                 PowSignalScope::ImageboardsDirectory,
+                                engine,
                                 target_id,
                                 PowSignalDirection::Defend,
                                 None,
@@ -1806,13 +1966,17 @@ fn IbPowSignalActions(
                         });
                     },
                     if mining_defend {
-                        span { class: "h-2.5 w-2.5 animate-spin rounded-full border border-current border-t-transparent" }
-                        span { {t("Mining…")} }
+                        span { class: "h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" }
+                        if !icon_only {
+                            span { {t("Mining…")} }
+                        }
                     } else {
-                        Ld { icon: LdShieldCheck, size: 10 }
-                        span { {t("Defend")} }
-                        if eval.defend_units > 0 {
-                            span { class: "font-mono opacity-80", "{eval.defend_units}" }
+                        Ld { icon: LdShieldCheck, size: if icon_only { 13 } else { 11 } }
+                        if !icon_only {
+                            span { {t("Defend")} }
+                            if eval.defend_units > 0 {
+                                span { class: "font-mono opacity-80", "{eval.defend_units}" }
+                            }
                         }
                     }
                 }
@@ -1861,8 +2025,12 @@ pub fn ImageboardsBetaView() -> Element {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
+        let pow_engine = IB_PREFS.read().pow_signal_engine;
         if ready {
-            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ImageboardsDirectory);
+            ensure_recent_pow_signal_shards_loaded(
+                PowSignalScope::ImageboardsDirectory,
+                pow_engine,
+            );
             spawn(async {
                 fetch_beta_directory().await;
             });
@@ -2176,8 +2344,9 @@ pub fn ImageboardsBetaView() -> Element {
     }
 
     // Evaluate community PoW Signal (`Deboosted / Contested`) across recent 72h epoch shards.
-    let pow_shards = POW_SIGNAL_IB_SHARDS.read().clone();
-    let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_shards);
+    let pow_engine = prefs.pow_signal_engine;
+    let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
+    let median_deboost = recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
     let pow_filter_on = prefs.pow_signal_filter;
     let mut visible_entries: Vec<(
         [u8; 32],
@@ -2189,7 +2358,6 @@ pub fn ImageboardsBetaView() -> Element {
         fora_imageboard_core::IbDirectoryEntryV1,
         PowSignalEvaluation,
     )> = Vec::new();
-    let mut any_pow_signal_activity = false;
     for (live_inst, entry) in entries {
         let (t_cnt, r_cnt) = match live_boards.get(&live_inst) {
             Some(lb) => (
@@ -2201,14 +2369,11 @@ pub fn ImageboardsBetaView() -> Element {
         let activity_mass = t_cnt.saturating_add(r_cnt / 3);
         let eval = evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
-            &pow_shards,
+            &pow_snapshot,
             live_inst,
             activity_mass,
             median_deboost,
         );
-        if eval.deboost_units > 0 || eval.defend_units > 0 || eval.status != PowSignalStatus::Normal {
-            any_pow_signal_activity = true;
-        }
         let b58 = bs58::encode(live_inst).into_string();
         let is_fav = prefs.favorites.contains(&b58);
         if pow_filter_on && eval.status == PowSignalStatus::Deboosted && !is_fav {
@@ -3072,18 +3237,31 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                     }
 
-                    if !deboosted_entries.is_empty() || !pow_filter_on || any_pow_signal_activity {
-                        div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2",
-                            span {
-                                {if pow_filter_on {
-                                    t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
-                                } else {
-                                    t("Showing raw unfiltered directory (Community PoW filter disabled).")
-                                }}
+                    div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2",
+                        span {
+                            {if pow_filter_on {
+                                t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
+                            } else {
+                                t("Showing raw unfiltered directory (Community PoW filter disabled).")
+                            }}
+                        }
+                        div { class: "flex flex-wrap items-center gap-2 flex-shrink-0",
+                            label { class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted",
+                                span { {t("PoW Signal engine")} }
+                                select {
+                                    aria_label: t("PoW Signal engine"),
+                                    class: "h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text focus:outline-none focus:border-accent",
+                                    value: "{pow_engine.as_str()}",
+                                    onchange: move |evt| {
+                                        set_ib_pow_signal_engine(PowSignalEngine::from_str(&evt.value()));
+                                    },
+                                    option { value: "blake3", {t("BLAKE3 (Standard)")} }
+                                    option { value: "argon2id", {t("Argon2id (16 MiB)")} }
+                                }
                             }
                             button {
                                 r#type: "button",
-                                class: "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0 cursor-pointer",
+                                class: "h-7 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0 cursor-pointer",
                                 onclick: move |_| set_ib_pow_signal_filter(!pow_filter_on),
                                 {if pow_filter_on { t("Show unfiltered directory") } else { t("Enable PoW filter") }}
                             }
@@ -4129,7 +4307,6 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let mut filter_q = use_signal(String::new);
     let mut show_new_thread = use_signal(|| false);
     let mut show_presidio = use_signal(|| false);
-    let mut show_board_info = use_signal(|| false);
     let mut pending_report = use_signal(|| None::<PendingIbReport>);
     let mut subject = use_signal(String::new);
     let mut body = use_signal(String::new);
@@ -4175,12 +4352,23 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let mut revealed_hidden_posts = use_signal(HashSet::<[u8; 32]>::new);
 
     let board_bytes = parse_32_b58(&board_id).map(resolve_current_board_instance);
+    let mut tracked_ib_board = use_signal(|| board_bytes);
+    use_effect(move || {
+        if *tracked_ib_board.peek() != board_bytes {
+            tracked_ib_board.set(board_bytes);
+            *IB_BOARD_INFO_OPEN.write() = false;
+        }
+    });
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
+        let pow_engine = IB_PREFS.read().pow_signal_engine;
         if ready {
-            ensure_recent_pow_signal_shards_loaded(PowSignalScope::ImageboardsDirectory);
+            ensure_recent_pow_signal_shards_loaded(
+                PowSignalScope::ImageboardsDirectory,
+                pow_engine,
+            );
             if let Some(inst) = board_bytes {
                 ensure_subscribed_overlays_loaded(KeySetId::from_bytes(inst));
                 if let Some(cached) = IB_BOARDS.peek().get(&inst).cloned() {
@@ -4191,6 +4379,44 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                     let _ = fetch_ib_board_with_migration(inst, true).await;
                     sync_directory_entry_if_owner(inst).await;
                 });
+            }
+        }
+    });
+    use_effect(move || {
+        let pending = *IB_HEADER_CMD.read();
+        let Some((target_inst, cmd)) = pending else {
+            return;
+        };
+        if Some(target_inst) != board_bytes {
+            return;
+        }
+        *IB_HEADER_CMD.write() = None;
+        match cmd {
+            IbHeaderCmd::ToggleNewThread => {
+                let cur = *show_new_thread.peek();
+                show_new_thread.set(!cur);
+            }
+            IbHeaderCmd::ToggleRules => {
+                let cur = *show_rules.peek();
+                show_rules.set(!cur);
+            }
+            IbHeaderCmd::ToggleSettings => {
+                let cur = *show_settings.peek();
+                show_settings.set(!cur);
+            }
+            IbHeaderCmd::TogglePresidio => {
+                let cur = *show_presidio.peek();
+                show_presidio.set(!cur);
+            }
+            IbHeaderCmd::OpenFork => {
+                if let Some(b) = IB_BOARDS.peek().get(&target_inst) {
+                    fork_from_snapshot.set(false);
+                    fork_slug.set(b.config.slug.clone());
+                    fork_title.set(b.config.title.clone());
+                    fork_desc.set(b.config.description.clone());
+                    fork_publish_dir.set(true);
+                    show_fork_modal.set(true);
+                }
             }
         }
     });
@@ -4285,6 +4511,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_id_for_copy = cur_board_id.clone();
     let board_id_for_copy_mob = cur_board_id.clone();
     let board_id_for_copy_id = cur_board_id.clone();
+    let board_id_for_copy_id_mob = cur_board_id.clone();
     let board_id_for_copy_id_info = cur_board_id.clone();
     let board_id_for_post = cur_board_id.clone();
     let fork_cfg = board.config.clone();
@@ -4320,7 +4547,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     };
     let has_community_posts = native_posts_count > 0 || dir_entry_posts > 0;
     let owner_stepped_down = board.config.owner_stepped_down;
-    let info_open = *show_board_info.read();
+    let info_open = *IB_BOARD_INFO_OPEN.read();
+    let sidebar_mode_on_desktop =
+        *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
     let scope = KeySetId::from_bytes(board_inst);
     let scope_b58 = scope.to_base58();
@@ -4361,9 +4590,10 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_for_tm_export_alert = board.clone();
     let board_for_settings = board.clone();
     let board_pow_eval = {
-        let pow_shards = POW_SIGNAL_IB_SHARDS.read();
+        let pow_engine = IB_PREFS.read().pow_signal_engine;
+        let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
         let median_deboost =
-            recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_shards);
+            recent_median_deboost(PowSignalScope::ImageboardsDirectory, &pow_snapshot);
         let t_cnt = board.threads.len() as u64;
         let r_cnt = board
             .threads
@@ -4373,7 +4603,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         let activity_mass = t_cnt.saturating_add(r_cnt / 3);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
-            &pow_shards,
+            &pow_snapshot,
             board_inst,
             activity_mass,
             median_deboost,
@@ -4384,120 +4614,121 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} px-2 sm:px-4 py-2 sm:py-3 space-y-2.5 sm:space-y-3 flex-1",
-                    // Compact mobile-first Board Header (keeps messages high on screen!)
-                    div { class: "rounded-xl border border-border bg-panel p-2.5 sm:p-3.5 space-y-2",
-                        div { class: "flex flex-wrap items-center justify-between gap-2",
-                            div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1",
-                                button {
-                                    r#type: "button",
-                                    class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
-                                    title: t("Back to Imageboards"),
-                                    aria_label: t("Back to Imageboards"),
-                                    onclick: move |_| { navigator().push(Route::ImageboardsBeta); },
-                                    Ld { icon: LdArrowLeft, size: 14 }
-                                }
-                                span { class: "w-2.5 h-2.5 rounded-full flex-shrink-0", style: "background-color: {dot_color};" }
-                                h1 { class: "text-sm sm:text-base font-bold text-text truncate min-w-0", title: "/{board.config.slug}/ · {board.config.title}",
-                                    "/{board.config.slug}/ · {board.config.title}"
-                                }
-                                if raid_active {
-                                    span {
-                                        class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold flex-shrink-0",
-                                        title: t("Elevated PoW is currently active on this board"),
-                                        {t("Raid Mode")}
-                                    }
-                                }
-                                if board_pow_eval.status == PowSignalStatus::Contested {
-                                    span {
-                                        class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold flex-shrink-0",
-                                        title: pow_signal_tooltip(&board_pow_eval),
-                                        Ld { icon: LdTriangleAlert, size: 10 }
-                                        span { {t("Contested")} }
-                                    }
-                                } else if board_pow_eval.status == PowSignalStatus::Deboosted {
-                                    span {
-                                        class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold flex-shrink-0",
-                                        title: pow_signal_tooltip(&board_pow_eval),
-                                        Ld { icon: LdTriangleAlert, size: 10 }
-                                        span { {t("Deboosted")} }
-                                    }
-                                }
-                                if has_rules {
+                    // Streamlined Board Control Card:
+                    // - Desktop TopBar mode (`!sidebar_mode`): title & global board actions live in the unified Top Bar;
+                    //   this card holds ONLY the board-specific controls (Classic/Feed/Catalog + Contest/Defend + Filter + Sort).
+                    // - Desktop Sidebar mode (`sidebar_mode`): Top Bar is hidden on desktop, so we keep a compact inline header row.
+                    // - Mobile (`< md`, Option M1): board title stays in the top bar (not duplicated here);
+                    //   Row 1: [←] [▤|☰|⊞] ... [⚑] [🛡] [🛡️] [⋮] [+]
+                    //   Row 2: [Filter threads…] [Sort]
+                    div { class: "rounded-xl border border-border bg-panel p-2 sm:p-3 space-y-2",
+                        if sidebar_mode_on_desktop {
+                            div { class: "hidden md:flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50",
+                                div { class: "flex items-center gap-1.5 min-w-0 flex-1",
                                     button {
                                         r#type: "button",
-                                        class: "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text flex-shrink-0 transition-colors",
-                                        title: t("Board rules"),
-                                        aria_label: t("Board rules"),
-                                        onclick: move |_| show_rules.set(true),
-                                        Ld { icon: LdBookOpen, size: 12, class: "text-accent flex-shrink-0" }
-                                        span { class: "hidden sm:inline", {t("Rules")} }
+                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
+                                        title: t("Back to Imageboards"),
+                                        aria_label: t("Back to Imageboards"),
+                                        onclick: move |_| { navigator().push(Route::ImageboardsBeta); },
+                                        Ld { icon: LdArrowLeft, size: 14 }
                                     }
-                                }
-                                if !is_listed_in_dir {
-                                    span {
-                                        class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted flex-shrink-0",
-                                        title: t("Unlisted (invite-only by ID)"),
-                                        Ld { icon: LdLock, size: 10 }
-                                        span { {t("Unlisted")} }
+                                    span { class: "w-2.5 h-2.5 rounded-full flex-shrink-0", style: "background-color: {dot_color};" }
+                                    h1 { class: "text-base font-bold text-text truncate min-w-0", title: "/{board.config.slug}/ · {board.config.title}",
+                                        "/{board.config.slug}/ · {board.config.title}"
                                     }
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1 h-7 font-mono text-[11px] px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
-                                    title: t("Copy board ID"),
-                                    aria_label: t("Copy board ID"),
-                                    onclick: move |_| {
-                                        crate::util::copy_to_clipboard(&board_id_for_copy_id);
-                                        crate::components::app::toasts::show(t("Board ID copied."));
-                                    },
-                                    Ld { icon: LdCopy, size: 11, class: "flex-shrink-0" }
-                                    span { "{sid}" }
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: if info_open {
-                                        "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-accent/15 border border-accent/50 text-accent flex-shrink-0"
-                                    } else {
-                                        "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0"
-                                    },
-                                    title: t("Board details, retention & presidio info"),
-                                    aria_label: t("Board details, retention & presidio info"),
-                                    onclick: move |_| {
-                                        let cur = *show_board_info.peek();
-                                        show_board_info.set(!cur);
-                                    },
-                                    Ld { icon: LdInfo, size: 13 }
-                                }
-                            }
-                            div { class: "flex items-center gap-1 sm:gap-1.5 flex-shrink-0",
-                                // Mod Filters (icon + compact badge on mobile, icon + label + badge on desktop)
-                                {
-                                    let mf_badge_class = if active_mod_filter_count > 0 {
-                                        "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-accent/15 text-accent border border-accent/30"
-                                    } else {
-                                        "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-medium bg-panel text-text-muted border border-border/70"
-                                    };
-                                    rsx! {
+                                    if raid_active {
+                                        span {
+                                            class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold flex-shrink-0",
+                                            title: t("Elevated PoW is currently active on this board"),
+                                            {t("Raid Mode")}
+                                        }
+                                    }
+                                    if board_pow_eval.status == PowSignalStatus::Contested {
+                                        span {
+                                            class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold flex-shrink-0",
+                                            title: pow_signal_tooltip(&board_pow_eval),
+                                            Ld { icon: LdTriangleAlert, size: 10 }
+                                            span { {t("Contested")} }
+                                        }
+                                    } else if board_pow_eval.status == PowSignalStatus::Deboosted {
+                                        span {
+                                            class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold flex-shrink-0",
+                                            title: pow_signal_tooltip(&board_pow_eval),
+                                            Ld { icon: LdTriangleAlert, size: 10 }
+                                            span { {t("Deboosted")} }
+                                        }
+                                    }
+                                    if has_rules {
                                         button {
                                             r#type: "button",
-                                            class: "h-8 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
-                                            title: t("Mod Filters — optional user-chosen moderators & teams"),
-                                            aria_label: t("Mod Filters"),
-                                            onclick: move |_| open_ib_mod_overlay_modal(board_inst),
+                                            class: "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text flex-shrink-0 transition-colors",
+                                            title: t("Board rules"),
+                                            aria_label: t("Board rules"),
+                                            onclick: move |_| show_rules.set(true),
+                                            Ld { icon: LdBookOpen, size: 12, class: "text-accent flex-shrink-0" }
+                                            span { {t("Rules")} }
+                                        }
+                                    }
+                                    if !is_listed_in_dir {
+                                        span {
+                                            class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted flex-shrink-0",
+                                            title: t("Unlisted (invite-only by ID)"),
+                                            Ld { icon: LdLock, size: 10 }
+                                            span { {t("Unlisted")} }
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 h-7 font-mono text-[11px] px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer",
+                                        title: t("Copy board ID"),
+                                        aria_label: t("Copy board ID"),
+                                        onclick: move |_| {
+                                            crate::util::copy_to_clipboard(&board_id_for_copy_id);
+                                            crate::components::app::toasts::show(t("Board ID copied."));
+                                        },
+                                        Ld { icon: LdCopy, size: 11, class: "flex-shrink-0" }
+                                        span { "{sid}" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if info_open {
+                                            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-accent/15 border border-accent/50 text-accent flex-shrink-0"
+                                        } else {
+                                            "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0"
+                                        },
+                                        title: t("Board details, retention & presidio info"),
+                                        aria_label: t("Board details, retention & presidio info"),
+                                        onclick: move |_| {
+                                            let cur = *IB_BOARD_INFO_OPEN.peek();
+                                            *IB_BOARD_INFO_OPEN.write() = !cur;
+                                        },
+                                        Ld { icon: LdInfo, size: 13 }
+                                    }
+                                }
+                                div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                    button {
+                                        r#type: "button",
+                                        class: if active_mod_filter_count > 0 {
+                                            "h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/40 text-xs text-accent font-medium transition-colors"
+                                        } else {
+                                            "h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text transition-colors"
+                                        },
+                                        title: t("Mod Filters — optional user-chosen moderators & teams"),
+                                        aria_label: t("Mod Filters"),
+                                        onclick: move |_| open_ib_mod_overlay_modal(board_inst),
+                                        if active_mod_filter_count > 0 {
                                             Ld { icon: LdShieldCheck, size: 14, class: "text-accent flex-shrink-0" }
-                                            span { class: "hidden sm:inline", {t("Mod Filters")} }
-                                            span { class: "{mf_badge_class}",
-                                                if active_mod_filter_count > 0 {
-                                                    "{active_mod_filter_count}"
-                                                } else {
-                                                    {t("Off")}
-                                                }
+                                        } else {
+                                            Ld { icon: LdShield, size: 14, class: "flex-shrink-0" }
+                                        }
+                                        span { {t("Mod Filters")} }
+                                        if active_mod_filter_count > 0 {
+                                            span { class: "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-accent/20 text-accent",
+                                                "{active_mod_filter_count}"
                                             }
                                         }
                                     }
-                                }
-                                // Desktop inline actions: Favorite, Copy link, Fork
-                                div { class: "hidden sm:flex items-center gap-1.5",
                                     button {
                                         r#type: "button",
                                         class: if is_fav {
@@ -4549,26 +4780,184 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         Ld { icon: LdGitFork, size: 13, class: "text-accent" }
                                         span { {t("Fork")} }
                                     }
-                                }
-                                // Mobile 3-dots dropdown menu (Favorite, Copy link, Fork) to keep board title readable!
-                                div { class: "relative sm:hidden",
+                                    if can_presidio {
+                                        button {
+                                            r#type: "button",
+                                            class: "h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-xs text-amber-500 font-semibold transition-colors",
+                                            title: if is_owner { t("Owner & Presidio control") } else { t("Safety Mod Presidio control") },
+                                            aria_label: t("Presidio"),
+                                            onclick: move |_| {
+                                                let cur = *show_presidio.peek();
+                                                show_presidio.set(!cur);
+                                            },
+                                            if is_owner {
+                                                Ld { icon: LdCrown, size: 14 }
+                                            } else {
+                                                Ld { icon: LdShieldCheck, size: 14 }
+                                            }
+                                            span { {t("Presidio")} }
+                                            if active_report_count > 0 {
+                                                span { class: "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none", "{active_report_count}" }
+                                            }
+                                        }
+                                    }
                                     button {
                                         r#type: "button",
-                                        class: "h-8 w-8 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text",
+                                        class: "h-8 px-3 inline-flex items-center justify-center gap-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold",
+                                        title: t("New thread"),
+                                        aria_label: t("New thread"),
+                                        onclick: move |_| {
+                                            let cur = *show_new_thread.peek();
+                                            show_new_thread.set(!cur);
+                                        },
+                                        Ld { icon: LdPlus, size: 15 }
+                                        span { {t("New thread")} }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Mobile M1 Row 1: [←] [▤|☰|⊞] ... [⚑] [🛡] [🛡️] [⋮] [+]
+                        div { class: "flex md:hidden items-center justify-between gap-1",
+                            div { class: "flex items-center gap-1 flex-shrink-0",
+                                button {
+                                    r#type: "button",
+                                    class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex-shrink-0",
+                                    title: t("Back to Imageboards"),
+                                    aria_label: t("Back to Imageboards"),
+                                    onclick: move |_| { navigator().push(Route::ImageboardsBeta); },
+                                    Ld { icon: LdArrowLeft, size: 14 }
+                                }
+                                div {
+                                    class: "inline-flex items-center p-0.5 rounded-lg bg-surface border border-border gap-0.5",
+                                    role: "group",
+                                    aria_label: t("Board view"),
+                                    button {
+                                        r#type: "button",
+                                        class: if view_mode == IbViewMode::Classic {
+                                            "h-6 w-7 inline-flex items-center justify-center rounded-md bg-accent/15 text-accent"
+                                        } else {
+                                            "h-6 w-7 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text"
+                                        },
+                                        title: t("Classic Board"),
+                                        aria_label: t("Classic Board"),
+                                        aria_pressed: if view_mode == IbViewMode::Classic { "true" } else { "false" },
+                                        onclick: move |_| set_ib_view_mode(IbViewMode::Classic),
+                                        Ld { icon: LdMessagesSquare, size: 13 }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if view_mode == IbViewMode::Feed {
+                                            "h-6 w-7 inline-flex items-center justify-center rounded-md bg-accent/15 text-accent"
+                                        } else {
+                                            "h-6 w-7 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text"
+                                        },
+                                        title: t("Feed"),
+                                        aria_label: t("Feed"),
+                                        aria_pressed: if view_mode == IbViewMode::Feed { "true" } else { "false" },
+                                        onclick: move |_| set_ib_view_mode(IbViewMode::Feed),
+                                        Ld { icon: LdList, size: 13 }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if view_mode == IbViewMode::Catalog {
+                                            "h-6 w-7 inline-flex items-center justify-center rounded-md bg-accent/15 text-accent"
+                                        } else {
+                                            "h-6 w-7 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text"
+                                        },
+                                        title: t("Catalog"),
+                                        aria_label: t("Catalog"),
+                                        aria_pressed: if view_mode == IbViewMode::Catalog { "true" } else { "false" },
+                                        onclick: move |_| set_ib_view_mode(IbViewMode::Catalog),
+                                        Ld { icon: LdLayoutGrid, size: 13 }
+                                    }
+                                }
+                            }
+                            div { class: "flex items-center gap-1 flex-shrink-0",
+                                IbPowSignalActions {
+                                    target_id: board_inst,
+                                    eval: board_pow_eval,
+                                    always_show_defend: true,
+                                    icon_only: true,
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if active_mod_filter_count > 0 {
+                                        "relative h-7 w-7 inline-flex items-center justify-center rounded-lg bg-accent/15 border border-accent/40 text-accent transition-colors"
+                                    } else {
+                                        "relative h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
+                                    },
+                                    title: t("Mod Filters — optional user-chosen moderators & teams"),
+                                    aria_label: t("Mod Filters"),
+                                    aria_pressed: if active_mod_filter_count > 0 { "true" } else { "false" },
+                                    onclick: move |_| open_ib_mod_overlay_modal(board_inst),
+                                    if active_mod_filter_count > 0 {
+                                        Ld { icon: LdShieldCheck, size: 13, class: "text-accent" }
+                                        span { class: "absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-accent text-white text-[9px] leading-[14px] text-center font-bold",
+                                            "{active_mod_filter_count}"
+                                        }
+                                    } else {
+                                        Ld { icon: LdShield, size: 13 }
+                                    }
+                                }
+                                div { class: "relative",
+                                    button {
+                                        r#type: "button",
+                                        class: "relative h-7 w-7 inline-flex items-center justify-center rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text",
                                         title: t("Board actions"),
                                         aria_label: t("Board actions"),
                                         onclick: move |_| {
                                             let cur = *show_mobile_actions.peek();
                                             show_mobile_actions.set(!cur);
                                         },
-                                        Ld { icon: LdEllipsisVertical, size: 15 }
+                                        Ld { icon: LdEllipsisVertical, size: 14 }
+                                        if can_presidio && active_report_count > 0 {
+                                            span { class: "absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-red-500" }
+                                        }
                                     }
                                     if *show_mobile_actions.read() {
                                         div {
                                             class: "fixed inset-0 z-30",
                                             onclick: move |_| show_mobile_actions.set(false),
                                         }
-                                        div { class: "absolute right-0 top-9 z-40 w-44 rounded-xl border border-border bg-panel shadow-xl p-1 space-y-0.5 text-xs",
+                                        div { class: "absolute right-0 top-8 z-40 w-52 rounded-xl border border-border bg-panel shadow-xl p-1 space-y-0.5 text-xs",
+                                            button {
+                                                r#type: "button",
+                                                class: "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-text text-left",
+                                                onclick: move |_| {
+                                                    crate::util::copy_to_clipboard(&board_id_for_copy_id_mob);
+                                                    crate::components::app::toasts::show(t("Board ID copied."));
+                                                    show_mobile_actions.set(false);
+                                                },
+                                                span { class: "inline-flex items-center gap-2 min-w-0",
+                                                    Ld { icon: LdCopy, size: 14, class: "text-text-muted flex-shrink-0" }
+                                                    span { class: "truncate", {t("Copy board ID")} }
+                                                }
+                                                span { class: "font-mono text-[10px] text-text-muted flex-shrink-0", "{sid}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-text text-left",
+                                                onclick: move |_| {
+                                                    let cur = *IB_BOARD_INFO_OPEN.peek();
+                                                    *IB_BOARD_INFO_OPEN.write() = !cur;
+                                                    show_mobile_actions.set(false);
+                                                },
+                                                Ld { icon: LdInfo, size: 14, class: if info_open { "text-accent" } else { "text-text-muted" } }
+                                                span { {t("Board details")} }
+                                            }
+                                            if has_rules {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-text text-left",
+                                                    onclick: move |_| {
+                                                        show_mobile_actions.set(false);
+                                                        show_rules.set(true);
+                                                    },
+                                                    Ld { icon: LdBookOpen, size: 14, class: "text-accent" }
+                                                    span { {t("Board rules")} }
+                                                }
+                                            }
                                             button {
                                                 r#type: "button",
                                                 class: "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-text text-left",
@@ -4590,6 +4979,28 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                 },
                                                 Ld { icon: LdLink, size: 14, class: "text-text-muted" }
                                                 span { {t("Copy board link")} }
+                                            }
+                                            if can_presidio {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-amber-500 font-medium text-left",
+                                                    onclick: move |_| {
+                                                        let cur = *show_presidio.peek();
+                                                        show_presidio.set(!cur);
+                                                        show_mobile_actions.set(false);
+                                                    },
+                                                    span { class: "inline-flex items-center gap-2",
+                                                        if is_owner {
+                                                            Ld { icon: LdCrown, size: 14 }
+                                                        } else {
+                                                            Ld { icon: LdShieldCheck, size: 14 }
+                                                        }
+                                                        span { {t("Presidio")} }
+                                                    }
+                                                    if active_report_count > 0 {
+                                                        span { class: "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none", "{active_report_count}" }
+                                                    }
+                                                }
                                             }
                                             if is_owner {
                                                 button {
@@ -4621,30 +5032,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         }
                                     }
                                 }
-                                if can_presidio {
-                                    button {
-                                        r#type: "button",
-                                        class: "h-8 inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-xs text-amber-500 font-semibold transition-colors",
-                                        title: if is_owner { t("Owner & Presidio control") } else { t("Safety Mod Presidio control") },
-                                        aria_label: t("Presidio"),
-                                        onclick: move |_| {
-                                            let cur = *show_presidio.peek();
-                                            show_presidio.set(!cur);
-                                        },
-                                        if is_owner {
-                                            Ld { icon: LdCrown, size: 14 }
-                                        } else {
-                                            Ld { icon: LdShieldCheck, size: 14 }
-                                        }
-                                        span { class: "hidden sm:inline", {t("Presidio")} }
-                                        if active_report_count > 0 {
-                                            span { class: "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] leading-none", "{active_report_count}" }
-                                        }
-                                    }
-                                }
                                 button {
                                     r#type: "button",
-                                    class: "h-8 w-8 sm:w-auto sm:px-3 inline-flex items-center justify-center gap-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold",
+                                    class: "h-7 w-7 inline-flex items-center justify-center rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold flex-shrink-0",
                                     title: t("New thread"),
                                     aria_label: t("New thread"),
                                     onclick: move |_| {
@@ -4652,7 +5042,66 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         show_new_thread.set(!cur);
                                     },
                                     Ld { icon: LdPlus, size: 15 }
-                                    span { class: "hidden sm:inline", {t("New thread")} }
+                                }
+                            }
+                        }
+
+                        // Desktop Single Bar + Mobile Row 2 (Filter + Sort)
+                        div { class: "flex flex-wrap items-center justify-between gap-1.5",
+                            div { class: "hidden md:flex items-center gap-1.5 text-xs",
+                                button {
+                                    r#type: "button",
+                                    class: if view_mode == IbViewMode::Classic {
+                                        "h-7 px-2.5 rounded-lg bg-accent/15 border border-accent text-accent font-semibold"
+                                    } else {
+                                        "h-7 px-2.5 rounded-lg bg-surface border border-border text-text-muted hover:text-text"
+                                    },
+                                    onclick: move |_| set_ib_view_mode(IbViewMode::Classic),
+                                    {t("Classic Board")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if view_mode == IbViewMode::Feed {
+                                        "h-7 px-2.5 rounded-lg bg-accent/15 border border-accent text-accent font-semibold"
+                                    } else {
+                                        "h-7 px-2.5 rounded-lg bg-surface border border-border text-text-muted hover:text-text"
+                                    },
+                                    onclick: move |_| set_ib_view_mode(IbViewMode::Feed),
+                                    {t("Feed")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if view_mode == IbViewMode::Catalog {
+                                        "h-7 px-2.5 rounded-lg bg-accent/15 border border-accent text-accent font-semibold"
+                                    } else {
+                                        "h-7 px-2.5 rounded-lg bg-surface border border-border text-text-muted hover:text-text"
+                                    },
+                                    onclick: move |_| set_ib_view_mode(IbViewMode::Catalog),
+                                    {t("Catalog")}
+                                }
+                                span { class: "h-4 w-px bg-border/80 mx-0.5 flex-shrink-0" }
+                                IbPowSignalActions {
+                                    target_id: board_inst,
+                                    eval: board_pow_eval,
+                                    always_show_defend: true,
+                                }
+                            }
+                            div { class: "flex items-center gap-1.5 flex-1 md:flex-initial justify-end",
+                                input {
+                                    r#type: "text",
+                                    class: "h-7 sm:h-8 px-2 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted flex-1 md:flex-initial md:w-44 min-w-[90px]",
+                                    placeholder: t("Filter threads…"),
+                                    value: "{filter_q}",
+                                    oninput: move |e| filter_q.set(e.value()),
+                                }
+                                select {
+                                    class: "h-7 sm:h-8 px-1.5 rounded-lg bg-surface border border-border text-xs text-text",
+                                    value: "{sort_mode}",
+                                    onchange: move |e| sort_mode.set(e.value()),
+                                    option { value: "bump", {t("Sort: Latest bump")} }
+                                    option { value: "replies", {t("Sort: Most replies")} }
+                                    option { value: "media", {t("Sort: Most media")} }
+                                    option { value: "newest", {t("Sort: Newest")} }
                                 }
                             }
                         }
@@ -4761,7 +5210,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         }
                                     }
                                 }
-                                // Directory PoW Signal (`Deboosted / Contested`) controls
+                                // Directory PoW Signal (`Deboosted / Contested`) status details
                                 div { class: "flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-border/50",
                                     div { class: "inline-flex items-center gap-1.5 text-text-muted min-w-0",
                                         Ld { icon: LdFlag, size: 12, class: "text-amber-500 flex-shrink-0" }
@@ -4778,60 +5227,6 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         eval: board_pow_eval,
                                         always_show_defend: true,
                                     }
-                                }
-                            }
-                        }
-
-                        // Compact View switcher + Filter + Sort
-                        div { class: "flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-border/50",
-                            div { class: "flex items-center gap-1 text-[11px] sm:text-xs",
-                                button {
-                                    r#type: "button",
-                                    class: if view_mode == IbViewMode::Classic {
-                                        "px-2 py-1 rounded-lg bg-accent/15 border border-accent text-accent font-semibold"
-                                    } else {
-                                        "px-2 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-text"
-                                    },
-                                    onclick: move |_| set_ib_view_mode(IbViewMode::Classic),
-                                    {t("Classic Board")}
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: if view_mode == IbViewMode::Feed {
-                                        "px-2 py-1 rounded-lg bg-accent/15 border border-accent text-accent font-semibold"
-                                    } else {
-                                        "px-2 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-text"
-                                    },
-                                    onclick: move |_| set_ib_view_mode(IbViewMode::Feed),
-                                    {t("Feed")}
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: if view_mode == IbViewMode::Catalog {
-                                        "px-2 py-1 rounded-lg bg-accent/15 border border-accent text-accent font-semibold"
-                                    } else {
-                                        "px-2 py-1 rounded-lg bg-surface border border-border text-text-muted hover:text-text"
-                                    },
-                                    onclick: move |_| set_ib_view_mode(IbViewMode::Catalog),
-                                    {t("Catalog")}
-                                }
-                            }
-                            div { class: "flex items-center gap-1.5 flex-1 sm:flex-initial justify-end",
-                                input {
-                                    r#type: "text",
-                                    class: "h-7 sm:h-8 px-2 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted flex-1 sm:flex-initial sm:w-44 min-w-[90px]",
-                                    placeholder: t("Filter threads…"),
-                                    value: "{filter_q}",
-                                    oninput: move |e| filter_q.set(e.value()),
-                                }
-                                select {
-                                    class: "h-7 sm:h-8 px-1.5 rounded-lg bg-surface border border-border text-xs text-text",
-                                    value: "{sort_mode}",
-                                    onchange: move |e| sort_mode.set(e.value()),
-                                    option { value: "bump", {t("Sort: Latest bump")} }
-                                    option { value: "replies", {t("Sort: Most replies")} }
-                                    option { value: "media", {t("Sort: Most media")} }
-                                    option { value: "newest", {t("Sort: Newest")} }
                                 }
                             }
                         }
