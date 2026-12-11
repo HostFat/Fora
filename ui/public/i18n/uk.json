@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 відповідних пінгів",
   "★ Recommended": "★ Рекомендовано",
   "⚑ Reported": "⚑ Скарга",
-  "⚑ Reported ({n})": "⚑ Скарга ({n})"
+  "⚑ Reported ({n})": "⚑ Скарга ({n})",
+  "Public listings only:": "Лише публічний каталог:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "Приховані дошки (поза каталогом) і ваші обрані залишають прев'ю медіа відкритими, а приховані дошки не показують елементи керування PoW. Попередні голоси зберігаються, якщо дошку знову опублікувати.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "Для цієї дошки досі існують попередні голоси PoW спільноти — вони знову застосуються після публікації.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "Видалення з каталогу відновлює прев'ю медіа та приховує елементи PoW, але зберігає попередні голоси PoW у разі повторної публікації."
 }

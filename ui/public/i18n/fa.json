@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ ۵ پینگ منطبق",
   "★ Recommended": "★ پیشنهادی",
   "⚑ Reported": "⚑ گزارش‌شده",
-  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})"
+  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})",
+  "Public listings only:": "فقط فهرست‌های عمومی:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "بردهای فهرست‌نشده و علاقه‌مندی‌های شما پیش‌نمایش رسانه را باز نگه می‌دارند و بردهای فهرست‌نشده کنترل‌های PoW را پنهان می‌کنند. اگر برد دوباره فهرست شود، رأی‌های قبلی محفوظ می‌مانند.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "رأی‌های PoW قبلی جامعه برای این برد هنوز وجود دارند و در صورت انتشار دوباره اعمال خواهند شد.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "خروج از فهرست عمومی پیش‌نمایش رسانه را بازمی‌گرداند و کنترل‌های PoW را پنهان می‌کند، اما رأی‌های قبلی در صورت انتشار مجدد حفظ می‌شوند."
 }

@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 matching pings",
   "★ Recommended": "★ Recommended",
   "⚑ Reported": "⚑ Reported",
-  "⚑ Reported ({n})": "⚑ Reported ({n})"
+  "⚑ Reported ({n})": "⚑ Reported ({n})",
+  "Public listings only:": "Public listings only:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "Prior community PoW votes still exist for this board and will apply again if published.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again."
 }

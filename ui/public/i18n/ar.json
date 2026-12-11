@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 إشارات مطابقة",
   "★ Recommended": "★ موصى به",
   "⚑ Reported": "⚑ مُبلّغ عنه",
-  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})"
+  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})",
+  "Public listings only:": "القوائم العامة فقط:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "تحافظ اللوحات غير المدرجة ومفضلاتك على معاينات الوسائط مفتوحة، وتخفي اللوحات غير المدرجة عناصر تحكم PoW. تبقى الأصوات السابقة مسجلة إذا أُعيد إدراج اللوحة.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "لا تزال هناك أصوات PoW مجتمعية سابقة لهذه اللوحة وستُطبق مجددًا إذا تم نشرها.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "إلغاء الإدراج يعيد معاينات الوسائط ويخفي عناصر تحكم PoW، مع الاحتفاظ بأصوات PoW السابقة إذا نشرتها مجددًا."
 }

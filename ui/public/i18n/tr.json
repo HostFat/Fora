@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 eşleşen ping",
   "★ Recommended": "★ Önerilen",
   "⚑ Reported": "⚑ Bildirildi",
-  "⚑ Reported ({n})": "⚑ Bildirildi ({n})"
+  "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
+  "Public listings only:": "Yalnızca genel dizin:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "Listelenmeyen panolar ve Favorileriniz medya önizlemelerini açık tutar; listelenmeyen panolar PoW kontrollerini gizler. Pano tekrar listelenirse önceki oylar geçerli kalır.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "Bu pano için önceki topluluk PoW oyları hâlâ kayıtlıdır ve tekrar yayınlanırsa yeniden uygulanır.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "Dizinden kaldırmak medya önizlemelerini geri getirir ve PoW kontrollerini gizler; tekrar yayınlarsanız önceki PoW oyları korunur."
 }

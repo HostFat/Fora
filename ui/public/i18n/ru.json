@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 подходящих пингов",
   "★ Recommended": "★ Рекомендуется",
   "⚑ Reported": "⚑ Жалоба",
-  "⚑ Reported ({n})": "⚑ Жалоба ({n})"
+  "⚑ Reported ({n})": "⚑ Жалоба ({n})",
+  "Public listings only:": "Только публичный каталог:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "Скрытые (не в каталоге) доски и ваши избранные оставляют превью медиа открытыми, а скрытые доски не показывают кнопки PoW. Предыдущие голоса сохраняются, если доска снова станет публичной.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "Для этой доски всё ещё действуют прошлые голоса PoW сообщества — они снова применятся при публикации.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "Удаление из каталога возвращает превью медиа и скрывает кнопки PoW, но сохраняет прошлые голоса PoW при повторной публикации."
 }

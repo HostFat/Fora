@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 条符合条件的活动信号",
   "★ Recommended": "★ 推荐",
   "⚑ Reported": "⚑ 已举报",
-  "⚑ Reported ({n})": "⚑ 已举报 ({n})"
+  "⚑ Reported ({n})": "⚑ 已举报 ({n})",
+  "Public listings only:": "仅限公开目录：",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "未列出的板块和你的收藏会保持媒体预览正常显示，且未列出的板块会隐藏 PoW 按钮。如果板块再次公开，过去的投票记录仍会保留。",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "此板块仍存在之前的社区 PoW 投票，重新公开后会立即再次生效。",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "从目录移除会恢复媒体预览并隐藏 PoW 按钮，但重新公开时之前的 PoW 投票仍会保留。"
 }

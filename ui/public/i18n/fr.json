@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 pings valides",
   "★ Recommended": "★ Recommandé",
   "⚑ Reported": "⚑ Signalé",
-  "⚑ Reported ({n})": "⚑ Signalé ({n})"
+  "⚑ Reported ({n})": "⚑ Signalé ({n})",
+  "Public listings only:": "Répertoire public uniquement :",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "Les boards non répertoriés et vos Favoris gardent les aperçus médias débloqués, et les boards non répertoriés masquent les contrôles PoW. Les votes passés restent enregistrés si un board redevient public.",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "Des votes PoW communautaires antérieurs existent toujours pour ce board et s'appliqueront à nouveau s'il est publié.",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "Le retrait du répertoire restaure les aperçus médias et masque les contrôles PoW, tout en conservant les votes PoW précédents si vous le republiez."
 }

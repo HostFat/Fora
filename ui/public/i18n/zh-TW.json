@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號",
   "★ Recommended": "★ 推薦",
   "⚑ Reported": "⚑ 已檢舉",
-  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})"
+  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})",
+  "Public listings only:": "僅限公開目錄：",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "未列出的看板和你的收藏會保持媒體預覽正常顯示，且未列出的看板會隱藏 PoW 按鈕。如果看板再次公開，過去的投票紀錄仍會保留。",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "此看板仍存在先前的社群 PoW 投票，重新公開後會立即再次生效。",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "從目錄移除會恢復媒體預覽並隱藏 PoW 按鈕，但重新公開時先前的 PoW 投票仍會保留。"
 }

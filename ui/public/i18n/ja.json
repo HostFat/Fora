@@ -2831,5 +2831,9 @@
   "≥ 5 matching pings": "≥ 5 件の一致 Ping",
   "★ Recommended": "★ おすすめ",
   "⚑ Reported": "⚑ 通報あり",
-  "⚑ Reported ({n})": "⚑ 通報あり ({n})"
+  "⚑ Reported ({n})": "⚑ 通報あり ({n})",
+  "Public listings only:": "公開ディレクトリのみ:",
+  "Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.": "非公開ボードとお気に入りではメディアプレビューの制限が解除され、非公開ボードではPoW操作も非表示になります。再度公開された場合、過去の投票は引き続き有効です。",
+  "Prior community PoW votes still exist for this board and will apply again if published.": "このボードには過去のコミュニティPoW投票が残っており、再公開すると再び適用されます。",
+  "Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.": "ディレクトリから外すとメディアプレビューが復元されPoW操作が非表示になりますが、再公開すれば過去のPoW投票は引き継がれます。"
 }

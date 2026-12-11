@@ -1096,14 +1096,14 @@ pub fn BoardList() -> Element {
                         }
                         // Mobile-only compact status icon (Contested / Deboosted) between board title and dropdown chevron
                         if let Some(ref meta) = ib_meta {
-                            if meta.pow_eval.status == fora_pow_signal_core::PowSignalStatus::Contested {
+                            if meta.is_listed && meta.pow_eval.status == fora_pow_signal_core::PowSignalStatus::Contested {
                                 span {
                                     class: "md:hidden inline-flex items-center justify-center text-amber-500 flex-shrink-0",
                                     title: crate::components::imageboard_view::pow_signal_tooltip(&meta.pow_eval),
                                     aria_label: t("Contested"),
                                     Ld { icon: LdTriangleAlert, size: 14 }
                                 }
-                            } else if meta.pow_eval.status == fora_pow_signal_core::PowSignalStatus::Deboosted {
+                            } else if meta.is_listed && meta.pow_eval.status == fora_pow_signal_core::PowSignalStatus::Deboosted {
                                 span {
                                     class: "md:hidden inline-flex items-center justify-center text-red-400 flex-shrink-0",
                                     title: crate::components::imageboard_view::pow_signal_tooltip(&meta.pow_eval),
@@ -1128,14 +1128,14 @@ pub fn BoardList() -> Element {
                             let pow_tip = crate::components::imageboard_view::pow_signal_tooltip(&meta.pow_eval);
                             rsx! {
                                 div { class: "hidden md:inline-flex items-center gap-1 flex-shrink-0",
-                                    if pow_status == fora_pow_signal_core::PowSignalStatus::Contested {
+                                    if meta.is_listed && pow_status == fora_pow_signal_core::PowSignalStatus::Contested {
                                         span {
                                             class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold flex-shrink-0",
                                             title: "{pow_tip}",
                                             Ld { icon: LdTriangleAlert, size: 10 }
                                             span { {t("Contested")} }
                                         }
-                                    } else if pow_status == fora_pow_signal_core::PowSignalStatus::Deboosted {
+                                    } else if meta.is_listed && pow_status == fora_pow_signal_core::PowSignalStatus::Deboosted {
                                         span {
                                             class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold flex-shrink-0",
                                             title: "{pow_tip}",

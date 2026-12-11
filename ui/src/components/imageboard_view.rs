@@ -35,8 +35,8 @@ use crate::components::app::imageboard_contract::{
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
     update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
-    IB_BOARDS, IB_DIRECTORY, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS, IB_VIEW_MODE,
-    STABLE_POST_NO_MIN,
+    IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS,
+    IB_VIEW_MODE, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -1886,6 +1886,11 @@ pub fn PowSignalInfoModal() -> Element {
                             " "
                             {t("Defend votes carry 2× weight and restore Normal status immediately. Favorites and joined forums are never hidden, and you can view the unfiltered directory anytime.")}
                         }
+                        li {
+                            strong { class: "text-text", {t("Public listings only:")} }
+                            " "
+                            {t("Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.")}
+                        }
                     }
                 }
                 div { class: "px-4 py-2.5 border-t border-border flex justify-end",
@@ -1899,6 +1904,25 @@ pub fn PowSignalInfoModal() -> Element {
             }
         }
     }
+}
+
+/// Decide whether media previews inside an Imageboard (or thread) should stay
+/// click-to-load due to community PoW Signal (`Contested` / `Deboosted`).
+///
+/// - Favorites (`is_fav`) always keep previews unlocked (the user explicitly trusted the board).
+/// - Unlisted/private boards (`!is_listed_in_dir`) keep previews unlocked once the
+///   public directory has synced (`dir_synced`), while staying conservative during
+///   the brief cold-start window on direct links.
+fn should_hide_ib_contested_previews(
+    is_listed_in_dir: bool,
+    dir_synced: bool,
+    is_fav: bool,
+    pow_status: PowSignalStatus,
+) -> bool {
+    if is_fav || pow_status == PowSignalStatus::Normal {
+        return false;
+    }
+    is_listed_in_dir || !dir_synced
 }
 
 pub(crate) fn pow_signal_tooltip(eval: &PowSignalEvaluation) -> String {
@@ -4738,7 +4762,15 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
             median_deboost,
         )
     };
-    let hide_contested_previews = board_pow_eval.status != PowSignalStatus::Normal;
+    let dir_synced = cfg!(feature = "no-sync")
+        || *IB_DIRECTORY_SYNCED.read()
+        || !IB_DIRECTORY.read().entries.is_empty();
+    let hide_contested_previews = should_hide_ib_contested_previews(
+        is_listed_in_dir,
+        dir_synced,
+        is_fav,
+        board_pow_eval.status,
+    );
 
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
@@ -4774,14 +4806,14 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             {t("Raid Mode")}
                                         }
                                     }
-                                    if board_pow_eval.status == PowSignalStatus::Contested {
+                                    if is_listed_in_dir && board_pow_eval.status == PowSignalStatus::Contested {
                                         span {
                                             class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold flex-shrink-0",
                                             title: pow_signal_tooltip(&board_pow_eval),
                                             Ld { icon: LdTriangleAlert, size: 10 }
                                             span { {t("Contested")} }
                                         }
-                                    } else if board_pow_eval.status == PowSignalStatus::Deboosted {
+                                    } else if is_listed_in_dir && board_pow_eval.status == PowSignalStatus::Deboosted {
                                         span {
                                             class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/35 text-red-400 text-[10px] font-semibold flex-shrink-0",
                                             title: pow_signal_tooltip(&board_pow_eval),
@@ -5004,11 +5036,13 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 }
                             }
                             div { class: "flex items-center gap-1 flex-shrink-0",
-                                IbPowSignalActions {
-                                    target_id: board_inst,
-                                    eval: board_pow_eval,
-                                    always_show_defend: true,
-                                    icon_only: true,
+                                if is_listed_in_dir {
+                                    IbPowSignalActions {
+                                        target_id: board_inst,
+                                        eval: board_pow_eval,
+                                        always_show_defend: true,
+                                        icon_only: true,
+                                    }
                                 }
                                 button {
                                     r#type: "button",
@@ -5209,11 +5243,13 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     onclick: move |_| set_ib_view_mode(IbViewMode::Catalog),
                                     {t("Catalog")}
                                 }
-                                span { class: "h-4 w-px bg-border/80 mx-0.5 flex-shrink-0" }
-                                IbPowSignalActions {
-                                    target_id: board_inst,
-                                    eval: board_pow_eval,
-                                    always_show_defend: true,
+                                if is_listed_in_dir {
+                                    span { class: "h-4 w-px bg-border/80 mx-0.5 flex-shrink-0" }
+                                    IbPowSignalActions {
+                                        target_id: board_inst,
+                                        eval: board_pow_eval,
+                                        always_show_defend: true,
+                                    }
                                 }
                             }
                             div { class: "flex items-center gap-1.5 flex-1 md:flex-initial justify-end",
@@ -5340,30 +5376,32 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         }
                                     }
                                 }
-                                // Directory PoW Signal (`Deboosted / Contested`) status details
-                                div { class: "flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-border/50",
-                                    div { class: "inline-flex items-center gap-1.5 text-text-muted min-w-0",
-                                        Ld { icon: LdFlag, size: 12, class: "text-amber-500 flex-shrink-0" }
-                                        span { title: pow_signal_tooltip(&board_pow_eval),
-                                            {match board_pow_eval.status {
-                                                PowSignalStatus::Contested => t("Directory prominence: Contested (72h review window)"),
-                                                PowSignalStatus::Deboosted => t("Directory prominence: Deboosted (collapsed by default)"),
-                                                PowSignalStatus::Normal => t("Directory prominence: Normal"),
-                                            }}
+                                // Directory PoW Signal (`Deboosted / Contested`) status details (public boards only)
+                                if is_listed_in_dir {
+                                    div { class: "flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-border/50",
+                                        div { class: "inline-flex items-center gap-1.5 text-text-muted min-w-0",
+                                            Ld { icon: LdFlag, size: 12, class: "text-amber-500 flex-shrink-0" }
+                                            span { title: pow_signal_tooltip(&board_pow_eval),
+                                                {match board_pow_eval.status {
+                                                    PowSignalStatus::Contested => t("Directory prominence: Contested (72h review window)"),
+                                                    PowSignalStatus::Deboosted => t("Directory prominence: Deboosted (collapsed by default)"),
+                                                    PowSignalStatus::Normal => t("Directory prominence: Normal"),
+                                                }}
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "h-5 w-5 inline-flex items-center justify-center rounded text-accent hover:bg-surface transition-colors flex-shrink-0 cursor-pointer",
+                                                title: t("How the Community PoW filter works"),
+                                                aria_label: t("How the Community PoW filter works"),
+                                                onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                                Ld { icon: LdInfo, size: 12 }
+                                            }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "h-5 w-5 inline-flex items-center justify-center rounded text-accent hover:bg-surface transition-colors flex-shrink-0 cursor-pointer",
-                                            title: t("How the Community PoW filter works"),
-                                            aria_label: t("How the Community PoW filter works"),
-                                            onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
-                                            Ld { icon: LdInfo, size: 12 }
+                                        IbPowSignalActions {
+                                            target_id: board_inst,
+                                            eval: board_pow_eval,
+                                            always_show_defend: true,
                                         }
-                                    }
-                                    IbPowSignalActions {
-                                        target_id: board_inst,
-                                        eval: board_pow_eval,
-                                        always_show_defend: true,
                                     }
                                 }
                             }
@@ -5752,6 +5790,17 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         {t("This board is listed in the public directory. While it has 0 community posts, you can unlist it back to invite-only.")}
                                                     } else {
                                                         {t("This board is listed in the public directory. Boards with community posts cannot be unlisted (anti-destruction protection).")}
+                                                    }
+                                                }
+                                                if board_pow_eval.status != PowSignalStatus::Normal {
+                                                    if !is_listed_in_dir {
+                                                        p { class: "text-[11px] text-amber-500/90 mt-1",
+                                                            {t("Prior community PoW votes still exist for this board and will apply again if published.")}
+                                                        }
+                                                    } else if !has_community_posts {
+                                                        p { class: "text-[11px] text-amber-500/90 mt-1",
+                                                            {t("Unlisting restores media previews and hides PoW controls, while keeping prior PoW votes if you publish it again.")}
+                                                        }
                                                     }
                                                 }
                                             }
@@ -7256,7 +7305,13 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         if ready {
             if let (Some(b_inst), Some(tid)) = (board_bytes, thread_bytes) {
                 ensure_subscribed_overlays_loaded(KeySetId::from_bytes(b_inst));
+                let pow_engine = IB_PREFS.peek().pow_signal_engine;
+                ensure_recent_pow_signal_shards_loaded(
+                    PowSignalScope::ImageboardsDirectory,
+                    pow_engine,
+                );
                 spawn(async move {
+                    fetch_beta_directory().await;
                     let _ = fetch_ib_board_with_migration(b_inst, true).await;
                     let _ = fetch_ib_thread_with_migration(b_inst, tid, true).await;
                 });
@@ -7425,19 +7480,36 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         }
     }
     let thread_hide_contested_previews = {
-        let pow_engine = IB_PREFS.read().pow_signal_engine;
+        let dir = IB_DIRECTORY.read();
+        let prefs = IB_PREFS.read();
+        let rec_opt = prefs.known_boards.get(&cur_board_id);
+        let is_listed_in_dir = dir.entries.contains_key(&board_inst)
+            || rec_opt.is_some_and(|rec| {
+                dir.entries.values().any(|e| {
+                    e.owner_founding == rec.owner_founding
+                        && e.salt == rec.salt
+                        && e.fork_of == rec.fork_of
+                })
+            });
+        let dir_synced =
+            cfg!(feature = "no-sync") || *IB_DIRECTORY_SYNCED.read() || !dir.entries.is_empty();
+        let is_fav = prefs.favorites.contains(&cur_board_id)
+            || prefs.favorites.contains(&board_id);
+        let pow_engine = prefs.pow_signal_engine;
+        drop(prefs);
+        drop(dir);
         let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
         let dir_targets = all_ib_directory_targets();
         let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, board_inst);
-        evaluate_signal(
+        let pow_status = evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
             board_inst,
             0,
             median_deboost,
         )
-        .status
-            != PowSignalStatus::Normal
+        .status;
+        should_hide_ib_contested_previews(is_listed_in_dir, dir_synced, is_fav, pow_status)
     };
 
     rsx! {
@@ -8132,5 +8204,69 @@ mod tests {
             ctx.resolve_quote(1),
             IbQuoteTarget::Live { post_no: op_no, is_op: true }
         );
+    }
+
+    #[test]
+    fn contested_previews_unlock_for_unlisted_and_favorites_but_stay_safe_on_cold_start() {
+        // Normal board never hides previews
+        assert!(!should_hide_ib_contested_previews(
+            true,
+            true,
+            false,
+            PowSignalStatus::Normal
+        ));
+        // Public Contested / Deboosted board hides previews for non-favorites
+        assert!(should_hide_ib_contested_previews(
+            true,
+            true,
+            false,
+            PowSignalStatus::Contested
+        ));
+        assert!(should_hide_ib_contested_previews(
+            true,
+            true,
+            false,
+            PowSignalStatus::Deboosted
+        ));
+        // Favorited public board unlocks previews even when Contested / Deboosted
+        assert!(!should_hide_ib_contested_previews(
+            true,
+            true,
+            true,
+            PowSignalStatus::Contested
+        ));
+        assert!(!should_hide_ib_contested_previews(
+            true,
+            true,
+            true,
+            PowSignalStatus::Deboosted
+        ));
+        // Unlisted board unlocks previews once directory sync confirms it is unlisted
+        assert!(!should_hide_ib_contested_previews(
+            false,
+            true,
+            false,
+            PowSignalStatus::Contested
+        ));
+        assert!(!should_hide_ib_contested_previews(
+            false,
+            true,
+            false,
+            PowSignalStatus::Deboosted
+        ));
+        // Direct link cold-start before directory finishes syncing stays conservative
+        assert!(should_hide_ib_contested_previews(
+            false,
+            false,
+            false,
+            PowSignalStatus::Contested
+        ));
+        // Even during cold-start, a favorited board stays unlocked
+        assert!(!should_hide_ib_contested_previews(
+            false,
+            false,
+            true,
+            PowSignalStatus::Deboosted
+        ));
     }
 }

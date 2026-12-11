@@ -270,6 +270,10 @@ pub static IB_POW_SIGNAL_FILTER_ON: GlobalSignal<bool> = Global::new(|| true);
 /// Initialized independently from local storage so it never re-entrantly borrows `IB_PREFS`.
 pub static IB_VIEW_MODE: GlobalSignal<IbViewMode> = Global::new(|| load_ib_prefs().view_mode);
 pub static IB_DIRECTORY: GlobalSignal<IbDirectoryStateV1> = Global::new(IbDirectoryStateV1::default);
+/// True once `IB_DIRECTORY` has completed at least one live fetch or received a
+/// network update (prevents direct board/thread links from treating a public board
+/// as unlisted during the brief cold-start window).
+pub static IB_DIRECTORY_SYNCED: GlobalSignal<bool> = Global::new(|| false);
 pub static IB_BOARDS: GlobalSignal<HashMap<[u8; 32], IbBoardStateV1>> = Global::new(HashMap::new);
 pub static IB_THREADS: GlobalSignal<HashMap<[u8; 32], IbThreadStateV1>> =
     Global::new(HashMap::new);
@@ -1916,6 +1920,7 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
             IB_DIRECTORY.with_mut(|cur| {
                 let _ = cur.merge(&dir);
             });
+            *IB_DIRECTORY_SYNCED.write() = true;
             // Keep known_boards populated with directory metadata (mapped to current WASM IDs)
             // so URLs and v1->v2 legacy links work seamlessly.
             IB_PREFS.with_mut(|p| {
@@ -2186,6 +2191,7 @@ pub async fn fetch_beta_directory() {
     let dir_params = beta_directory_params();
     let dir_id = ib_instance_bytes(&dir_params);
     if get_ib_contract(dir_id, true).await.is_ok() {
+        *IB_DIRECTORY_SYNCED.write() = true;
         if let Ok(mut last) = LAST_BETA_DIR_FETCH_MS.lock() {
             *last = now_ms();
         }
