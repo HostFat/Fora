@@ -32,11 +32,14 @@ use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use crate::util::images::{request_image, ImageStatus, IMAGES};
 use crate::util::media_share::{
-    close_standalone_share_modal, find_existing_share_by_sha256, format_badge_for_media,
-    format_human_bytes, is_video_mime_or_name, open_standalone_share_modal,
+    build_context_query, canonical_media_page_contract_id, close_standalone_share_modal,
+    find_existing_share_by_sha256, format_badge_for_media, format_human_bytes,
+    is_video_mime_or_name, lookup_discovered_canonical_page, lookup_discovered_canonical_page_hex,
+    open_standalone_share_modal, parse_sha256_hex_32, probe_canonical_media_page,
     publish_standalone_media, remove_media_share_from_history, resolve_payload_bytes,
     short_contract_id, standalone_asset_local_url, standalone_page_local_url,
-    standalone_page_share_url, LocalMediaShareRecord, PendingStandaloneShare,
+    standalone_page_local_url_with_context, standalone_page_share_url,
+    standalone_page_share_url_with_context, LocalMediaShareRecord, PendingStandaloneShare,
     StandalonePayloadSource, StandalonePublishRequest, MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES,
     MAX_DIRECT_IMAGE_BYTES, MAX_RESHARE_MEDIA_BYTES, MEDIA_SHARES, PENDING_STANDALONE_SHARE,
 };
@@ -573,7 +576,14 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                         Some(route.as_str())
                     },
                 )
-                .map(|r| r.contract_id);
+                .map(|r| r.contract_id)
+                .or_else(|| {
+                    if is_unlisted {
+                        None
+                    } else {
+                        lookup_discovered_canonical_page(m.sha256, item_nsfw)
+                    }
+                });
                 let thumb_b64 = m
                     .thumb_webp
                     .as_ref()
@@ -697,7 +707,14 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                         Some(route.as_str())
                     },
                 )
-                .map(|r| r.contract_id);
+                .map(|r| r.contract_id)
+                .or_else(|| {
+                    if is_private {
+                        None
+                    } else {
+                        lookup_discovered_canonical_page_hex(&sha_hex, parsed.nsfw)
+                    }
+                });
 
                 // Use cached thumbnail or cached image bytes for instant preview if already loaded.
                 let thumb_b64 = parsed.thumb.as_ref().and_then(|t_att| {
@@ -787,7 +804,14 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                         Some(route.as_str())
                     },
                 )
-                .map(|r| r.contract_id);
+                .map(|r| r.contract_id)
+                .or_else(|| {
+                    if is_private {
+                        None
+                    } else {
+                        lookup_discovered_canonical_page_hex(&sha_hex, img.nsfw)
+                    }
+                });
                 let thumb_src = img_cache.get(&img.instance).and_then(|entry| {
                     if let ImageStatus::Ready(raw) = &entry.status {
                         if raw.len() <= 512 * 1024 {
@@ -903,6 +927,8 @@ pub fn StandaloneShareModal() -> Element {
     let mut progress_msg = use_signal(|| Option::<String>::None);
     let mut error_msg = use_signal(|| Option::<String>::None);
     let mut published = use_signal(|| Option::<(LocalMediaShareRecord, bool)>::None);
+    let mut discovered_existing_cid = use_signal(|| Option::<String>::None);
+    let mut probing_existing = use_signal(|| false);
 
     use_effect(move || {
         let req_opt = PENDING_STANDALONE_SHARE.read().clone();
@@ -922,6 +948,8 @@ pub fn StandaloneShareModal() -> Element {
                     progress_msg.set(None);
                     error_msg.set(None);
                     published.set(None);
+                    discovered_existing_cid.set(None);
+                    probing_existing.set(false);
                 }
             }
             None => {
@@ -931,9 +959,49 @@ pub fn StandaloneShareModal() -> Element {
                     progress_msg.set(None);
                     error_msg.set(None);
                     published.set(None);
+                    discovered_existing_cid.set(None);
+                    probing_existing.set(false);
                 }
             }
         }
+    });
+
+    // For public sources ONLY, check Freenet for an existing canonical page matching
+    // `(sha256, nsfw_flag)` so another user's already-published page is found immediately
+    // with zero re-upload (never auto-probes private forums or unlisted imageboards).
+    use_effect(move || {
+        let Some(req) = PENDING_STANDALONE_SHARE.read().clone() else {
+            return;
+        };
+        if req.is_private_or_unlisted {
+            discovered_existing_cid.set(None);
+            probing_existing.set(false);
+            return;
+        }
+        let chosen_nsfw = *nsfw_flag.read();
+        let Some(sha) = parse_sha256_hex_32(&req.sha256_hex) else {
+            return;
+        };
+        if let Some(cid) = lookup_discovered_canonical_page(sha, chosen_nsfw) {
+            discovered_existing_cid.set(Some(cid));
+            probing_existing.set(false);
+            return;
+        }
+        discovered_existing_cid.set(None);
+        probing_existing.set(true);
+        let req_sha = req.sha256_hex.clone();
+        spawn(async move {
+            let found = probe_canonical_media_page(sha, chosen_nsfw).await;
+            let still_same = PENDING_STANDALONE_SHARE
+                .peek()
+                .as_ref()
+                .is_some_and(|cur| cur.sha256_hex == req_sha)
+                && *nsfw_flag.peek() == chosen_nsfw;
+            if still_same {
+                discovered_existing_cid.set(found);
+                probing_existing.set(false);
+            }
+        });
     });
 
     let Some(req) = PENDING_STANDALONE_SHARE.read().clone() else {
@@ -1033,11 +1101,115 @@ pub fn StandaloneShareModal() -> Element {
                         }
                     }
 
+                    // Canonical page already discovered on Freenet (published by any user)
+                    if pub_result.is_none() && !req.is_private_or_unlisted {
+                        if let Some(found_cid) = discovered_existing_cid.read().clone() {
+                            {
+                                let cur_title = title_input.read().clone();
+                                let cur_route = if *include_backlink.read() {
+                                    req.public_source_route.as_deref()
+                                } else {
+                                    None
+                                };
+                                let cur_label = if *include_backlink.read() {
+                                    req.public_source_label.as_deref()
+                                } else {
+                                    None
+                                };
+                                let open_href = standalone_page_local_url_with_context(
+                                    &found_cid,
+                                    &cur_title,
+                                    cur_route,
+                                    cur_label,
+                                );
+                                let share_url_ctx = standalone_page_share_url_with_context(
+                                    &found_cid,
+                                    &cur_title,
+                                    cur_route,
+                                    cur_label,
+                                );
+                                let short_url = standalone_page_share_url(&found_cid);
+                                let has_ctx = !build_context_query(&cur_title, cur_route, cur_label).is_empty();
+                                rsx! {
+                                    div { class: "p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2",
+                                        div { class: "flex items-center gap-1.5 text-emerald-400 font-semibold text-[11px]",
+                                            Ld { icon: LdCheck, size: 14, class: "flex-shrink-0" }
+                                            span { {t("Canonical page already exists on Freenet — ready to share without re-uploading.")} }
+                                        }
+                                        div { class: "flex items-center gap-1.5 flex-wrap",
+                                            a {
+                                                href: "{open_href}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors",
+                                                Ld { icon: LdExternalLink, size: 12 }
+                                                span { {t("Open page")} }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text font-medium transition-colors",
+                                                onclick: move |_| {
+                                                    crate::util::copy_to_clipboard(&share_url_ctx);
+                                                    crate::components::app::toasts::show(t("Standalone page link copied."));
+                                                },
+                                                Ld { icon: LdCopy, size: 12 }
+                                                span { {t("Copy link")} }
+                                            }
+                                            if has_ctx {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text font-medium transition-colors",
+                                                    onclick: move |_| {
+                                                        crate::util::copy_to_clipboard(&short_url);
+                                                        crate::components::app::toasts::show(t("Standalone page link copied."));
+                                                    },
+                                                    Ld { icon: LdLink, size: 11 }
+                                                    span { {t("Short link")} }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if *probing_existing.read() {
+                            div { class: "px-3 py-1.5 rounded-lg bg-surface border border-border text-[11px] text-text-muted",
+                                {t("Checking if standalone page already exists…")}
+                            }
+                        }
+                    }
+
                     if let Some((rec, reused)) = pub_result {
                         {
-                            let open_href = standalone_page_local_url(&rec.contract_id);
-                            let share_url = standalone_page_share_url(&rec.contract_id);
-                            let share_url_copy = share_url.clone();
+                            let is_canonical = parse_sha256_hex_32(&rec.sha256_hex)
+                                .is_some_and(|sha| rec.contract_id == canonical_media_page_contract_id(sha, rec.nsfw));
+                            let (open_href, share_url_copy, has_ctx) = if is_canonical {
+                                let open = standalone_page_local_url_with_context(
+                                    &rec.contract_id,
+                                    &rec.title,
+                                    rec.source_route.as_deref(),
+                                    rec.source_label.as_deref(),
+                                );
+                                let share = standalone_page_share_url_with_context(
+                                    &rec.contract_id,
+                                    &rec.title,
+                                    rec.source_route.as_deref(),
+                                    rec.source_label.as_deref(),
+                                );
+                                let ctx = !build_context_query(
+                                    &rec.title,
+                                    rec.source_route.as_deref(),
+                                    rec.source_label.as_deref(),
+                                )
+                                .is_empty();
+                                (open, share, ctx)
+                            } else {
+                                (
+                                    standalone_page_local_url(&rec.contract_id),
+                                    standalone_page_share_url(&rec.contract_id),
+                                    false,
+                                )
+                            };
+                            let short_url = standalone_page_share_url(&rec.contract_id);
                             let short_cid = short_contract_id(&rec.contract_id);
                             rsx! {
                                 div { class: "p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2.5",
@@ -1073,6 +1245,18 @@ pub fn StandaloneShareModal() -> Element {
                                             },
                                             Ld { icon: LdCopy, size: 13 }
                                             span { {t("Copy link")} }
+                                        }
+                                        if has_ctx {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text font-medium transition-colors",
+                                                onclick: move |_| {
+                                                    crate::util::copy_to_clipboard(&short_url);
+                                                    crate::components::app::toasts::show(t("Standalone page link copied."));
+                                                },
+                                                Ld { icon: LdLink, size: 12 }
+                                                span { {t("Short link")} }
+                                            }
                                         }
                                     }
                                 }
@@ -1901,8 +2085,29 @@ pub fn MediaView() -> Element {
                 }
                 if let Some((rec, reused)) = last_pub_cur {
                     {
-                        let open_href = standalone_page_local_url(&rec.contract_id);
-                        let share_url = standalone_page_share_url(&rec.contract_id);
+                        let is_canonical = parse_sha256_hex_32(&rec.sha256_hex)
+                            .is_some_and(|sha| rec.contract_id == canonical_media_page_contract_id(sha, rec.nsfw));
+                        let (open_href, share_url) = if is_canonical {
+                            (
+                                standalone_page_local_url_with_context(
+                                    &rec.contract_id,
+                                    &rec.title,
+                                    rec.source_route.as_deref(),
+                                    rec.source_label.as_deref(),
+                                ),
+                                standalone_page_share_url_with_context(
+                                    &rec.contract_id,
+                                    &rec.title,
+                                    rec.source_route.as_deref(),
+                                    rec.source_label.as_deref(),
+                                ),
+                            )
+                        } else {
+                            (
+                                standalone_page_local_url(&rec.contract_id),
+                                standalone_page_share_url(&rec.contract_id),
+                            )
+                        };
                         let short_cid = short_contract_id(&rec.contract_id);
                         rsx! {
                             div { class: "flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs",
@@ -2175,7 +2380,20 @@ pub fn MediaView() -> Element {
                                         div { class: "flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/50",
                                             if let Some(cid) = standalone_cid_open {
                                                 {
-                                                    let href = standalone_page_local_url(&cid);
+                                                    let is_canonical = parse_sha256_hex_32(&item.sha256_hex)
+                                                        .is_some_and(|sha| cid == canonical_media_page_contract_id(sha, item.nsfw));
+                                                    let first_pub = item.first_public_source();
+                                                    let only_priv = item.all_sources_private_or_unlisted();
+                                                    let href = if is_canonical && !only_priv {
+                                                        standalone_page_local_url_with_context(
+                                                            &cid,
+                                                            &item.title,
+                                                            first_pub.map(|s| s.route.as_str()),
+                                                            first_pub.map(|s| s.label.as_str()),
+                                                        )
+                                                    } else {
+                                                        standalone_page_local_url(&cid)
+                                                    };
                                                     rsx! {
                                                         a {
                                                             href: "{href}",
@@ -2237,18 +2455,35 @@ pub fn MediaView() -> Element {
                                             }
 
                                             if let Some(cid) = standalone_cid_copy {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors",
-                                                    title: t("Copy standalone page link"),
-                                                    aria_label: t("Copy page link"),
-                                                    onclick: move |_| {
-                                                        let url = standalone_page_share_url(&cid);
-                                                        crate::util::copy_to_clipboard(&url);
-                                                        crate::components::app::toasts::show(t("Standalone page link copied."));
-                                                    },
-                                                    Ld { icon: LdCopy, size: 11 }
-                                                    span { class: "hidden sm:inline", {t("Copy link")} }
+                                                {
+                                                    let is_canonical = parse_sha256_hex_32(&item.sha256_hex)
+                                                        .is_some_and(|sha| cid == canonical_media_page_contract_id(sha, item.nsfw));
+                                                    let first_pub = item.first_public_source();
+                                                    let only_priv = item.all_sources_private_or_unlisted();
+                                                    let copy_url = if is_canonical && !only_priv {
+                                                        standalone_page_share_url_with_context(
+                                                            &cid,
+                                                            &item.title,
+                                                            first_pub.map(|s| s.route.as_str()),
+                                                            first_pub.map(|s| s.label.as_str()),
+                                                        )
+                                                    } else {
+                                                        standalone_page_share_url(&cid)
+                                                    };
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors",
+                                                            title: t("Copy standalone page link"),
+                                                            aria_label: t("Copy page link"),
+                                                            onclick: move |_| {
+                                                                crate::util::copy_to_clipboard(&copy_url);
+                                                                crate::components::app::toasts::show(t("Standalone page link copied."));
+                                                            },
+                                                            Ld { icon: LdCopy, size: 11 }
+                                                            span { class: "hidden sm:inline", {t("Copy link")} }
+                                                        }
+                                                    }
                                                 }
                                             }
 

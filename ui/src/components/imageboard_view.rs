@@ -454,6 +454,36 @@ pub fn IbLightbox() -> Element {
         }
     });
 
+    // Lightweight canonical media page discovery on public imageboards ONLY
+    // (never probes the network automatically for unlisted boards).
+    let mut probed_canonical = use_signal(|| Option::<([u8; 32], bool)>::None);
+    use_effect(move || {
+        let Some(state) = IB_LIGHTBOX.read().clone() else {
+            probed_canonical.set(None);
+            return;
+        };
+        if state.items.is_empty() {
+            return;
+        }
+        let idx = state.index.min(state.items.len() - 1);
+        let item = &state.items[idx];
+        if item.is_unlisted {
+            return;
+        }
+        let key = (item.media.sha256, item.media.nsfw);
+        if *probed_canonical.peek() == Some(key) {
+            return;
+        }
+        if crate::util::media_share::lookup_discovered_canonical_page(key.0, key.1).is_some() {
+            probed_canonical.set(Some(key));
+            return;
+        }
+        probed_canonical.set(Some(key));
+        spawn(async move {
+            let _ = crate::util::media_share::probe_canonical_media_page(key.0, key.1).await;
+        });
+    });
+
     let state = IB_LIGHTBOX.read().clone();
     let Some(state) = state else {
         return rsx! {};
@@ -492,6 +522,22 @@ pub fn IbLightbox() -> Element {
         } else {
             current.link_path.as_deref()
         },
+    );
+    let discovered_cid = if share_is_unlisted {
+        None
+    } else {
+        crate::util::media_share::lookup_discovered_canonical_page(
+            current.media.sha256,
+            current.media.nsfw,
+        )
+    };
+    let existing_standalone_cid = existing_standalone
+        .as_ref()
+        .map(|r| r.contract_id.clone())
+        .or(discovered_cid);
+    let canonical_cid_expected = crate::util::media_share::canonical_media_page_contract_id(
+        current.media.sha256,
+        current.media.nsfw,
     );
 
     let mut close = move || {
@@ -687,10 +733,36 @@ pub fn IbLightbox() -> Element {
                                 span { {t("Copy thread link")} }
                             }
                         }
-                        if let Some(ref existing) = existing_standalone {
+                        if let Some(ref cid_existing) = existing_standalone_cid {
                             {
-                                let open_href = crate::util::media_share::standalone_page_local_url(&existing.contract_id);
-                                let cid_copy = existing.contract_id.clone();
+                                let is_canonical = cid_existing == &canonical_cid_expected;
+                                let (ctx_title, ctx_route, ctx_label) = if !is_canonical || share_is_unlisted {
+                                    (String::new(), None, None)
+                                } else if let Some(ref rec) = existing_standalone {
+                                    (
+                                        rec.title.clone(),
+                                        rec.source_route.clone().or_else(|| link_for_share.clone()),
+                                        rec.source_label.clone().or_else(|| share_source_label.clone()),
+                                    )
+                                } else {
+                                    (
+                                        share_default_title.clone().unwrap_or_default(),
+                                        link_for_share.clone(),
+                                        share_source_label.clone(),
+                                    )
+                                };
+                                let open_href = crate::util::media_share::standalone_page_local_url_with_context(
+                                    cid_existing,
+                                    &ctx_title,
+                                    ctx_route.as_deref(),
+                                    ctx_label.as_deref(),
+                                );
+                                let share_url_copy = crate::util::media_share::standalone_page_share_url_with_context(
+                                    cid_existing,
+                                    &ctx_title,
+                                    ctx_route.as_deref(),
+                                    ctx_label.as_deref(),
+                                );
                                 rsx! {
                                     a {
                                         href: "{open_href}",
@@ -706,8 +778,7 @@ pub fn IbLightbox() -> Element {
                                         class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-medium transition-colors",
                                         title: t("Copy standalone page link"),
                                         onclick: move |_| {
-                                            let url = crate::util::media_share::standalone_page_share_url(&cid_copy);
-                                            crate::util::copy_to_clipboard(&url);
+                                            crate::util::copy_to_clipboard(&share_url_copy);
                                             crate::components::app::toasts::show(t("Standalone page link copied."));
                                         },
                                         Ld { icon: LdCopy, size: 12 }
@@ -1219,6 +1290,17 @@ fn IbMediaCard(
             link_path.as_deref()
         },
     );
+    let discovered_cid = if is_unlisted {
+        None
+    } else {
+        crate::util::media_share::lookup_discovered_canonical_page(sha, media.nsfw)
+    };
+    let existing_standalone_cid = existing_standalone
+        .as_ref()
+        .map(|r| r.contract_id.clone())
+        .or(discovered_cid);
+    let canonical_cid_expected =
+        crate::util::media_share::canonical_media_page_contract_id(sha, media.nsfw);
     let can_repair_as_author = get_local_media_upload_record(&instance).is_some();
     let short_sha = short_id_b58(&sha);
     let thumb_data_url: Option<String> = if hide_preview {
@@ -1648,10 +1730,36 @@ fn IbMediaCard(
                                     Ld { icon: LdMaximize2, size: 11 }
                                     span { class: "hidden sm:inline", {t("Expand")} }
                                 }
-                                if let Some(ref existing) = existing_standalone {
+                                if let Some(ref cid_existing) = existing_standalone_cid {
                                     {
-                                        let open_href = crate::util::media_share::standalone_page_local_url(&existing.contract_id);
-                                        let cid_copy = existing.contract_id.clone();
+                                        let is_canonical = cid_existing == &canonical_cid_expected;
+                                        let (ctx_title, ctx_route, ctx_label) = if !is_canonical || is_unlisted {
+                                            (String::new(), None, None)
+                                        } else if let Some(ref rec) = existing_standalone {
+                                            (
+                                                rec.title.clone(),
+                                                rec.source_route.clone().or_else(|| link_for_share.clone()),
+                                                rec.source_label.clone().or_else(|| src_lbl_share.clone()),
+                                            )
+                                        } else {
+                                            (
+                                                ttl_share.clone().unwrap_or_default(),
+                                                link_for_share.clone(),
+                                                src_lbl_share.clone(),
+                                            )
+                                        };
+                                        let open_href = crate::util::media_share::standalone_page_local_url_with_context(
+                                            cid_existing,
+                                            &ctx_title,
+                                            ctx_route.as_deref(),
+                                            ctx_label.as_deref(),
+                                        );
+                                        let share_url_copy = crate::util::media_share::standalone_page_share_url_with_context(
+                                            cid_existing,
+                                            &ctx_title,
+                                            ctx_route.as_deref(),
+                                            ctx_label.as_deref(),
+                                        );
                                         rsx! {
                                             a {
                                                 href: "{open_href}",
@@ -1669,8 +1777,7 @@ fn IbMediaCard(
                                                 title: t("Copy standalone page link"),
                                                 aria_label: t("Copy standalone page link"),
                                                 onclick: move |_| {
-                                                    let url = crate::util::media_share::standalone_page_share_url(&cid_copy);
-                                                    crate::util::copy_to_clipboard(&url);
+                                                    crate::util::copy_to_clipboard(&share_url_copy);
                                                     crate::components::app::toasts::show(t("Standalone page link copied."));
                                                 },
                                                 Ld { icon: LdCopy, size: 11 }

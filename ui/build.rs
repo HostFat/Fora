@@ -305,6 +305,7 @@ fn generate_wasm_hashes() {
         ("IMAGEBOARD_CONTRACT_CODE_HASH", "fora_imageboard_contract.wasm"),
         ("POW_SIGNAL_CONTRACT_CODE_HASH", "fora_pow_signal_contract.wasm"),
         ("POW_SIGNAL_ARGON2_CONTRACT_CODE_HASH", "fora_pow_signal_argon2_contract.wasm"),
+        ("MEDIA_PAGE_CONTRACT_CODE_HASH", "fora_media_page_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),
     ];

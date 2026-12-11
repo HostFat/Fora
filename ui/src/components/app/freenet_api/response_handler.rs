@@ -119,6 +119,11 @@ impl ResponseHandler {
                 ) {
                     return Ok(flags);
                 }
+                if crate::util::media_share::handle_media_page_contract_response(
+                    &contract_response,
+                ) {
+                    return Ok(flags);
+                }
                 if crate::components::app::web_update::is_web_container_response(
                     &contract_response,
                 ) {

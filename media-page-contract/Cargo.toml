@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "fora-media-page-contract"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0"
+
+[dependencies]
+blake3 = "1.5.3"
+fora-media-page-core = { path = "../media-page-core" }
+freenet-stdlib = { version = "0.12.3", features = ["contract"] }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["freenet-main-contract"]
+contract = ["freenet-stdlib/contract"]
+freenet-main-contract = []
+trace = ["freenet-stdlib/trace"]
+
+[profile.release]
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = 'abort'
+strip = true
+
+[profile.release.package."*"]
+opt-level = 'z'
+
+[profile.release.package.sha2]
+opt-level = 3

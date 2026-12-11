@@ -13,16 +13,17 @@
 //!   in `chat_delegate` (`media_shares_v1`) and synced E2E-encrypted inside the
 //!   user's Personal Vault (`VaultPayloadV1.media_shares`).
 
-#[cfg(all(target_arch = "wasm32", not(feature = "no-sync")))]
-use crate::util::site_mirror::{
-    build_web_container_state, compute_web_container_contract_id, sha256_hex,
-};
-use crate::util::site_mirror::{assemble_single_block_tar_xz, escape_html_text};
+#[cfg(test)]
+use crate::util::site_mirror::assemble_single_block_tar_xz;
+use crate::util::site_mirror::escape_html_text;
 use dioxus::prelude::*;
-use freenet_stdlib::prelude::serde_json;
+use freenet_stdlib::client_api::ContractResponse;
+use freenet_stdlib::prelude::{serde_json, ContractInstanceId, ContractKey, Parameters};
+use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 /// Maximum file size for direct static image uploads on `#/media` (5 MiB).
 pub const MAX_DIRECT_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
@@ -369,6 +370,268 @@ pub fn standalone_page_share_url(contract_id: &str) -> String {
 
 pub fn standalone_page_open_url(contract_id: &str) -> String {
     format!("https://freenet.org/open/#{contract_id}/")
+}
+
+/// Percent-encode a single UTF-8 query parameter value (`t`, `r`, or `l`).
+fn encode_query_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Build an optional `?t=...&r=...&l=...` query string for a canonical media page URL.
+/// Returns empty string if no title or valid public Fora route is provided.
+/// NEVER includes private/unlisted routes (callers must pass `None` for private sources).
+pub fn build_context_query(
+    title: &str,
+    public_source_route: Option<&str>,
+    public_source_label: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let clean_title: String = title.trim().chars().take(120).collect();
+    if !clean_title.is_empty() {
+        parts.push(format!("t={}", encode_query_component(&clean_title)));
+    }
+    if let Some(raw_route) = public_source_route {
+        let r = raw_route.trim().trim_start_matches('#');
+        if r.starts_with("/ib/") || r.starts_with("/forum/") {
+            parts.push(format!("r={}", encode_query_component(r)));
+            if let Some(raw_label) = public_source_label {
+                let clean_label: String = raw_label.trim().chars().take(80).collect();
+                if !clean_label.is_empty() {
+                    parts.push(format!("l={}", encode_query_component(&clean_label)));
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
+pub fn standalone_page_local_url_with_context(
+    contract_id: &str,
+    title: &str,
+    public_source_route: Option<&str>,
+    public_source_label: Option<&str>,
+) -> String {
+    let qs = build_context_query(title, public_source_route, public_source_label);
+    format!("{}{qs}", standalone_page_local_url(contract_id))
+}
+
+pub fn standalone_page_share_url_with_context(
+    contract_id: &str,
+    title: &str,
+    public_source_route: Option<&str>,
+    public_source_label: Option<&str>,
+) -> String {
+    let qs = build_context_query(title, public_source_route, public_source_label);
+    format!("{}{qs}", standalone_page_share_url(contract_id))
+}
+
+pub fn standalone_page_open_url_with_context(
+    contract_id: &str,
+    title: &str,
+    public_source_route: Option<&str>,
+    public_source_label: Option<&str>,
+) -> String {
+    let qs = build_context_query(title, public_source_route, public_source_label);
+    format!("{}{qs}", standalone_page_open_url(contract_id))
+}
+
+/// Parse a 64-char hex SHA-256 string into `[u8; 32]`.
+pub fn parse_sha256_hex_32(hex: &str) -> Option<[u8; 32]> {
+    let h = hex.trim();
+    if h.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Synchronously derive the canonical content-addressed `ContractKey` for `(sha256, nsfw)`.
+pub fn canonical_media_page_key(sha256: [u8; 32], nsfw: bool) -> ContractKey {
+    let params = fora_media_page_core::MediaPageParamsV1::new(sha256, nsfw);
+    crate::constants::contract_key_for(
+        crate::constants::WasmAsset::MediaPageContract,
+        Parameters::from(params.to_bytes().to_vec()),
+    )
+}
+
+/// Synchronously derive the base58 canonical `ContractInstanceId` string for `(sha256, nsfw)`.
+pub fn canonical_media_page_contract_id(sha256: [u8; 32], nsfw: bool) -> String {
+    canonical_media_page_key(sha256, nsfw).id().to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Canonical media page contract waiters + session discovery cache
+// ---------------------------------------------------------------------------
+
+static PENDING_MEDIA_PAGE_PUTS: LazyLock<
+    Mutex<HashMap<ContractInstanceId, oneshot::Sender<Result<(), String>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static PENDING_MEDIA_PAGE_GETS: LazyLock<
+    Mutex<HashMap<ContractInstanceId, Vec<oneshot::Sender<Result<bool, String>>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Session-scoped cache of canonical media pages discovered on Freenet (published by any user),
+/// keyed by `(sha256, nsfw)` -> `contract_id`.
+pub static DISCOVERED_CANONICAL_PAGES: GlobalSignal<HashMap<([u8; 32], bool), String>> =
+    Global::new(HashMap::new);
+
+pub fn lookup_discovered_canonical_page(sha256: [u8; 32], nsfw: bool) -> Option<String> {
+    DISCOVERED_CANONICAL_PAGES
+        .read()
+        .get(&(sha256, nsfw))
+        .cloned()
+}
+
+pub fn lookup_discovered_canonical_page_hex(sha256_hex: &str, nsfw: bool) -> Option<String> {
+    let sha = parse_sha256_hex_32(sha256_hex)?;
+    lookup_discovered_canonical_page(sha, nsfw)
+}
+
+pub fn record_discovered_canonical_page(sha256: [u8; 32], nsfw: bool, contract_id: String) {
+    let already = DISCOVERED_CANONICAL_PAGES
+        .peek()
+        .get(&(sha256, nsfw))
+        .is_some_and(|c| c == &contract_id);
+    if !already {
+        DISCOVERED_CANONICAL_PAGES
+            .write()
+            .insert((sha256, nsfw), contract_id);
+    }
+}
+
+/// Route `PutResponse` and `GetResponse` for `fora-media-page-contract` to pending waiters.
+pub fn handle_media_page_contract_response(response: &ContractResponse) -> bool {
+    match response {
+        ContractResponse::PutResponse { key } => {
+            if let Ok(mut map) = PENDING_MEDIA_PAGE_PUTS.lock() {
+                if let Some(tx) = map.remove(key.id()) {
+                    let _ = tx.send(Ok(()));
+                    return true;
+                }
+            }
+        }
+        ContractResponse::GetResponse { key, state, .. } => {
+            if let Ok(mut map) = PENDING_MEDIA_PAGE_GETS.lock() {
+                if let Some(waiters) = map.remove(key.id()) {
+                    let found = !state.as_ref().is_empty();
+                    for tx in waiters {
+                        let _ = tx.send(Ok(found));
+                    }
+                    return true;
+                }
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// Fast-fail pending canonical media page probes when the Freenet node reports
+/// `contract not found` so callers don't wait for the 4-second timeout.
+pub fn notify_media_page_contract_not_found(contract_id_str: &str) -> bool {
+    if let Ok(mut map) = PENDING_MEDIA_PAGE_GETS.lock() {
+        let matched = map
+            .keys()
+            .find(|id| id.to_string() == contract_id_str)
+            .copied();
+        if let Some(id) = matched {
+            if let Some(waiters) = map.remove(&id) {
+                for tx in waiters {
+                    let _ = tx.send(Ok(false));
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Lightweight, non-subscribing `GET` probe checking whether a canonical content-addressed
+/// media page for `(sha256, nsfw)` already exists on Freenet (published by any user).
+///
+/// Privacy rule: callers MUST NEVER invoke this automatically in the background for files
+/// whose only known source is a private forum or unlisted imageboard.
+#[cfg(target_arch = "wasm32")]
+pub async fn probe_canonical_media_page(sha256: [u8; 32], nsfw: bool) -> Option<String> {
+    if let Some(cached) = DISCOVERED_CANONICAL_PAGES.peek().get(&(sha256, nsfw)).cloned() {
+        return Some(cached);
+    }
+    if cfg!(feature = "no-sync") {
+        return None;
+    }
+    let key = canonical_media_page_key(sha256, nsfw);
+    let instance_id = *key.id();
+    let contract_id = instance_id.to_string();
+
+    let (tx, rx) = oneshot::channel();
+    let need_send = if let Ok(mut map) = PENDING_MEDIA_PAGE_GETS.lock() {
+        let entry = map.entry(instance_id).or_default();
+        let first = entry.is_empty();
+        entry.push(tx);
+        first
+    } else {
+        return None;
+    };
+
+    if need_send {
+        let req = freenet_stdlib::client_api::ClientRequest::ContractOp(
+            freenet_stdlib::client_api::ContractRequest::Get {
+                key: instance_id,
+                return_contract_code: false,
+                subscribe: false,
+                blocking_subscribe: false,
+            },
+        );
+        if crate::components::app::send_client_request(req).await.is_err() {
+            if let Ok(mut map) = PENDING_MEDIA_PAGE_GETS.lock() {
+                map.remove(&instance_id);
+            }
+            return None;
+        }
+    }
+
+    use futures::future::{select, Either};
+    let timeout = futures_timer::Delay::new(std::time::Duration::from_secs(4));
+    futures::pin_mut!(rx);
+    futures::pin_mut!(timeout);
+    match select(rx, timeout).await {
+        Either::Left((Ok(Ok(true)), _)) => {
+            record_discovered_canonical_page(sha256, nsfw, contract_id.clone());
+            Some(contract_id)
+        }
+        _ => {
+            if let Ok(mut map) = PENDING_MEDIA_PAGE_GETS.lock() {
+                map.remove(&instance_id);
+            }
+            None
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn probe_canonical_media_page(_sha256: [u8; 32], _nsfw: bool) -> Option<String> {
+    None
 }
 
 pub fn standalone_asset_local_url(contract_id: &str, mime: &str, filename: &str) -> String {
@@ -955,16 +1218,11 @@ pub async fn publish_standalone_media<F>(
 where
     F: FnMut(&'static str),
 {
-    use crate::util::site_mirror::{
-        clear_mirror_put_waiter, fetch_verified_web_contract_wasm, register_mirror_put_waiter,
-    };
-    use ed25519_dalek::SigningKey;
+    use crate::constants::{load_contract_code, WasmAsset};
     use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
     use freenet_stdlib::prelude::{
-        ContractCode, ContractContainer, ContractWasmAPIVersion, Parameters, RelatedContracts,
-        WrappedContract, WrappedState,
+        ContractContainer, ContractWasmAPIVersion, RelatedContracts, WrappedContract, WrappedState,
     };
-    use std::sync::Arc;
     use std::time::Duration;
 
     if req.bytes.is_empty() {
@@ -977,67 +1235,101 @@ where
         ));
     }
 
-    let content_sha = sha256_hex(&req.bytes);
+    let sha_bytes = fora_media_page_core::sha256_bytes(&req.bytes);
+    let content_sha = fora_media_page_core::hex_encode_32(&sha_bytes);
+    let fmt = fora_media_page_core::detect_canonical_media_format(&req.bytes).ok_or_else(|| {
+        "Unsupported media format. Use PNG, JPEG, WebP, GIF, AVIF, WebM, MP4, OGV, or MOV."
+            .to_string()
+    })?;
+    let dl_filename = sanitize_download_filename(&req.filename, fmt.asset_name);
+
+    // 1. Check local share history first (instant zero-network reuse).
     if req.allow_dedup {
         if let Some(existing) =
             find_existing_share_by_sha256_peek(&content_sha, req.public_source_route.as_deref())
         {
-            let local_url = standalone_page_local_url(&existing.contract_id);
-            let open_url = standalone_page_open_url(&existing.contract_id);
-            return Ok(StandalonePublishResult {
-                record: existing,
-                local_url,
-                open_url,
-                reused: true,
-            });
+            if existing.nsfw == req.nsfw {
+                let local_url = standalone_page_local_url_with_context(
+                    &existing.contract_id,
+                    &existing.title,
+                    existing.source_route.as_deref(),
+                    existing.source_label.as_deref(),
+                );
+                let open_url = standalone_page_open_url_with_context(
+                    &existing.contract_id,
+                    &existing.title,
+                    existing.source_route.as_deref(),
+                    existing.source_label.as_deref(),
+                );
+                return Ok(StandalonePublishResult {
+                    record: existing,
+                    local_url,
+                    open_url,
+                    reused: true,
+                });
+            }
         }
     }
 
-    on_progress("Preparing Freenet web container…");
-    let web_contract_wasm = fetch_verified_web_contract_wasm().await?;
+    // 2. Probe Freenet for an existing canonical page (published by any user) before uploading!
+    on_progress("Checking if standalone page already exists…");
+    if let Some(existing_cid) = probe_canonical_media_page(sha_bytes, req.nsfw).await {
+        let now_ms = now_unix_ms();
+        let record = LocalMediaShareRecord {
+            contract_id: existing_cid.clone(),
+            sha256_hex: content_sha,
+            filename: dl_filename,
+            mime: fmt.mime.to_string(),
+            total_bytes: req.bytes.len() as u64,
+            width: req.width,
+            height: req.height,
+            title: req.title.trim().to_string(),
+            nsfw: req.nsfw,
+            created_at_ms: now_ms,
+            thumb_webp_b64: req.thumb_webp_b64,
+            source_route: req.public_source_route,
+            source_label: req.public_source_label,
+        };
+        record_media_share(record.clone());
+        let local_url = standalone_page_local_url_with_context(
+            &existing_cid,
+            &record.title,
+            record.source_route.as_deref(),
+            record.source_label.as_deref(),
+        );
+        let open_url = standalone_page_open_url_with_context(
+            &existing_cid,
+            &record.title,
+            record.source_route.as_deref(),
+            record.source_label.as_deref(),
+        );
+        return Ok(StandalonePublishResult {
+            record,
+            local_url,
+            open_url,
+            reused: true,
+        });
+    }
 
-    // Fresh throwaway Ed25519 burn-key: immutable forever once published.
-    let mut rng = rand::rngs::OsRng;
-    let signing_key = SigningKey::generate(&mut rng);
-    let verifying_key = signing_key.verifying_key();
-    let (contract_key, contract_id) =
-        compute_web_container_contract_id(&web_contract_wasm, &verifying_key);
+    // 3. Not found on Freenet yet — package and publish the canonical immutable contract!
+    on_progress("Preparing Freenet web container…");
+    let contract_code = load_contract_code(WasmAsset::MediaPageContract).await?;
 
     on_progress("Packaging standalone page…");
-    let asset_name = standalone_asset_filename(&req.mime, &req.filename);
-    let dl_filename = sanitize_download_filename(&req.filename, asset_name);
-    let fora_cid = current_fora_container_id();
-    let html = render_standalone_media_html(&StandaloneHtmlParams {
-        contract_id: &contract_id,
-        asset_name,
-        download_filename: &dl_filename,
-        mime: &req.mime,
-        sha256_hex: &content_sha,
-        total_bytes: req.bytes.len() as u64,
-        width: req.width,
-        height: req.height,
-        title: &req.title,
-        nsfw: req.nsfw,
-        fora_container_id: fora_cid.as_deref(),
-        public_source_route: req.public_source_route.as_deref(),
-        public_source_label: req.public_source_label.as_deref(),
-    });
-
-    let archive_tar_xz =
-        assemble_single_block_tar_xz(&[("index.html", html.as_bytes()), (asset_name, &req.bytes)])?;
-    let state_bytes = build_web_container_state(&signing_key, 1, &archive_tar_xz)?;
-    // Drop burn-key immediately so this standalone page is strictly immutable.
-    drop(signing_key);
+    let (params, state_bytes, fmt) =
+        fora_media_page_core::build_canonical_media_page_state(&req.bytes, req.nsfw)?;
+    let contract_key = canonical_media_page_key(sha_bytes, req.nsfw);
+    let instance_id = *contract_key.id();
+    let contract_id = instance_id.to_string();
 
     on_progress("Publishing to Freenet network…");
-    let instance_id = *contract_key.id();
-    let rx = register_mirror_put_waiter(instance_id);
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut map) = PENDING_MEDIA_PAGE_PUTS.lock() {
+        map.insert(instance_id, tx);
+    }
 
     let contract_container = ContractContainer::from(ContractWasmAPIVersion::V1(
-        WrappedContract::new(
-            Arc::new(ContractCode::from(web_contract_wasm)),
-            Parameters::from(verifying_key.to_bytes().to_vec()),
-        ),
+        WrappedContract::new(contract_code, Parameters::from(params.to_bytes().to_vec())),
     ));
 
     let put_request = ClientRequest::ContractOp(ContractRequest::Put {
@@ -1049,8 +1341,12 @@ where
     });
 
     if let Err(err) = crate::components::app::send_client_request(put_request).await {
-        clear_mirror_put_waiter(&instance_id);
-        return Err(format!("Failed to send publish request to Freenet node: {err}"));
+        if let Ok(mut map) = PENDING_MEDIA_PAGE_PUTS.lock() {
+            map.remove(&instance_id);
+        }
+        return Err(format!(
+            "Failed to send publish request to Freenet node: {err}"
+        ));
     }
 
     use futures::future::{select, Either};
@@ -1064,7 +1360,9 @@ where
             return Err("Publish response channel closed unexpectedly.".to_string());
         }
         Either::Right((_, _)) => {
-            clear_mirror_put_waiter(&instance_id);
+            if let Ok(mut map) = PENDING_MEDIA_PAGE_PUTS.lock() {
+                map.remove(&instance_id);
+            }
             return Err(
                 "Timed out waiting for Freenet node confirmation (60s). Check node connection and try again."
                     .to_string(),
@@ -1072,12 +1370,14 @@ where
         }
     }
 
+    record_discovered_canonical_page(sha_bytes, req.nsfw, contract_id.clone());
+
     let now_ms = now_unix_ms();
     let record = LocalMediaShareRecord {
         contract_id: contract_id.clone(),
         sha256_hex: content_sha,
         filename: dl_filename,
-        mime: req.mime,
+        mime: fmt.mime.to_string(),
         total_bytes: req.bytes.len() as u64,
         width: req.width,
         height: req.height,
@@ -1090,8 +1390,18 @@ where
     };
     record_media_share(record.clone());
 
-    let local_url = standalone_page_local_url(&contract_id);
-    let open_url = standalone_page_open_url(&contract_id);
+    let local_url = standalone_page_local_url_with_context(
+        &contract_id,
+        &record.title,
+        record.source_route.as_deref(),
+        record.source_label.as_deref(),
+    );
+    let open_url = standalone_page_open_url_with_context(
+        &contract_id,
+        &record.title,
+        record.source_route.as_deref(),
+        record.source_label.as_deref(),
+    );
     Ok(StandalonePublishResult {
         record,
         local_url,

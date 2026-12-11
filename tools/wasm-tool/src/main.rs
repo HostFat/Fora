@@ -548,6 +548,13 @@ const WASM_TARGETS: &[WasmTarget] = &[
         destinations: &["ui/public/contracts/fora_pow_signal_argon2_contract.wasm"],
         watch_paths: &["pow-signal-argon2-contract", "pow-signal-argon2-core"],
     },
+    WasmTarget {
+        package: "fora-media-page-contract",
+        manifest_dir: "media-page-contract",
+        wasm_file: "fora_media_page_contract.wasm",
+        destinations: &["ui/public/contracts/fora_media_page_contract.wasm"],
+        watch_paths: &["media-page-contract", "media-page-core"],
+    },
 ];
 
 fn newest_mtime(path: &Path) -> Option<std::time::SystemTime> {

@@ -919,6 +919,13 @@ impl FreenetSynchronizer {
                                                 "Evicted pending HD gap-limit probe for missing contract ID {}",
                                                 contract_id
                                             );
+                                        } else if crate::util::media_share::notify_media_page_contract_not_found(
+                                            contract_id,
+                                        ) {
+                                            info!(
+                                                "Canonical media page not found on network for contract ID {}",
+                                                contract_id
+                                            );
                                         } else if crate::util::images::fail_blob_not_found(
                                             contract_id,
                                         ) {
