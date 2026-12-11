@@ -9,25 +9,28 @@
 //! - Non-favorite Contested / Deboosted imageboards excluded from the unified gallery by default.
 
 use crate::components::app::file_contract::{
-    detect_video_mime_from_bytes, extract_file_tokens_with_flags, generate_image_thumbnail_webp,
-    generate_video_thumbnail_webp, is_video_declared, trigger_binary_download, FileDownloadStatus,
-    FILE_DOWNLOADS,
+    detect_video_mime_from_bytes, download_file_attachment, extract_file_tokens_with_flags,
+    generate_image_thumbnail_webp, generate_video_thumbnail_webp, is_video_declared,
+    trigger_binary_download, FileDownloadStatus, FILE_DOWNLOADS,
 };
+use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::imageboard_contract::{
-    is_media_hash_locally_blocked, IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_PREFS,
-    IB_THREADS,
+    fetch_beta_directory, fetch_ib_board_with_migration, ib_board_instance_from_parts,
+    is_ib_board_burned, is_media_hash_locally_blocked, resolve_current_board_instance, IB_BOARDS,
+    IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::pow_signal_contract::{
-    evaluate_signal, median_deboost_for_target, read_pow_signal_snapshot,
+    ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
+    read_pow_signal_snapshot,
 };
 use crate::components::app::topic_contract::{
     effective_post_content, effective_post_images, effective_topic_content, effective_topic_images,
-    read_post_content, TopicPartState, TOPIC_CACHE,
+    load_topic, read_post_content, TopicPartState, TOPIC_CACHE,
 };
-use crate::components::app::{navigate_hash, sync_current_hash, BOARDS};
+use crate::components::app::{navigate_hash, sync_current_hash, BOARDS, SYNC_STATUS, WEB_API};
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
-use crate::util::images::{ImageStatus, IMAGES};
+use crate::util::images::{request_image, ImageStatus, IMAGES};
 use crate::util::media_share::{
     close_standalone_share_modal, find_existing_share_by_sha256, format_badge_for_media,
     format_human_bytes, is_video_mime_or_name, open_standalone_share_modal,
@@ -43,11 +46,13 @@ use dioxus_free_icons::icons::ld_icons::{
     LdCheck, LdCopy, LdDownload, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdGlobe, LdImage, LdLink,
     LdLock, LdPlay, LdSearch, LdShieldAlert, LdTrash2, LdUpload, LdX,
 };
+use fora_core::board_state::message::MessageId;
 use fora_core::board_state::privacy::PrivacyMode;
+use fora_core::crypto::KeySetId;
 use fora_imageboard_core::ContentRatingV2;
 use fora_pow_signal_core::{PowSignalScope, PowSignalStatus};
 use fora_topic_core::TopicPostContentV1;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MediaTab {
@@ -1094,9 +1099,365 @@ pub fn MediaView() -> Element {
     let mut last_published = use_signal(|| Option::<(LocalMediaShareRecord, bool)>::None);
     let mut confirm_remove_cid = use_signal(|| Option::<String>::None);
     let mut saving_item_key = use_signal(|| Option::<String>::None);
+    let mut prefetched_ib_boards = use_signal(HashSet::<[u8; 32]>::new);
+    let mut prefetched_forum_topics = use_signal(HashSet::<(KeySetId, [u8; 32])>::new);
+    let mut prefetched_forum_thumbs = use_signal(HashSet::<[u8; 32]>::new);
+    let mut active_sync_tasks = use_signal(|| 0usize);
 
     use_effect(move || {
         sync_current_hash("/media");
+    });
+
+    // Hydrate Imageboards directory + PoW signals from the local Freenet node
+    // when opening `#/media` directly (or after a full page reload).
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        let pow_engine = IB_PREFS.read().pow_signal_engine;
+        if !ready {
+            return;
+        }
+        ensure_recent_pow_signal_shards_loaded(PowSignalScope::ImageboardsDirectory, pow_engine);
+        spawn(async move {
+            active_sync_tasks.with_mut(|c| *c = c.saturating_add(1));
+            fetch_beta_directory().await;
+            active_sync_tasks.with_mut(|c| *c = c.saturating_sub(1));
+        });
+    });
+
+    // Hydrate imageboard contracts into RAM from the local Freenet node:
+    // - Always fetches SFW favorites, known boards, and public directory boards.
+    // - Keeps zero requests toward NSFW/Spicy boards while `Show NSFW` is OFF;
+    //   as soon as the user enables `Show NSFW`, fetches NSFW/Spicy boards on demand.
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if !ready {
+            return;
+        }
+        let allow_nsfw = *show_nsfw.read();
+        let dir_snap = IB_DIRECTORY.read().clone();
+        let prefs_snap = IB_PREFS.read().clone();
+        let live_snap = IB_BOARDS.read().clone();
+        let already = prefetched_ib_boards.peek().clone();
+
+        // Map live/legacy board instance -> directory entry for rating & delist checks.
+        let mut dir_by_inst: HashMap<[u8; 32], &fora_imageboard_core::IbDirectoryEntryV1> =
+            HashMap::new();
+        for entry in dir_snap.entries.values() {
+            let live_inst =
+                ib_board_instance_from_parts(entry.owner_founding, entry.salt, entry.fork_of);
+            dir_by_inst.insert(entry.board_instance, entry);
+            dir_by_inst.insert(live_inst, entry);
+        }
+
+        let pow_snapshot = read_pow_signal_snapshot(
+            PowSignalScope::ImageboardsDirectory,
+            prefs_snap.pow_signal_engine,
+        );
+        let dir_targets: Vec<[u8; 32]> = dir_snap.entries.keys().copied().collect();
+
+        let mut to_fetch: Vec<[u8; 32]> = Vec::new();
+        let mut queued: HashSet<[u8; 32]> = HashSet::new();
+
+        // 1. User's Favorites + known/owned/visited boards first
+        let mut personal_ids: Vec<String> = prefs_snap.favorites.iter().cloned().collect();
+        for bid in prefs_snap.known_boards.keys() {
+            if !prefs_snap.favorites.contains(bid) {
+                personal_ids.push(bid.clone());
+            }
+        }
+        for bid_b58 in personal_ids {
+            let Ok(raw) = bs58::decode(&bid_b58).into_vec() else {
+                continue;
+            };
+            let Ok(raw_inst) = <[u8; 32]>::try_from(raw.as_slice()) else {
+                continue;
+            };
+            let live_inst = resolve_current_board_instance(raw_inst);
+            let live_b58 = bs58::encode(live_inst).into_string();
+            if is_ib_board_burned(&prefs_snap, live_inst)
+                || is_ib_board_burned(&prefs_snap, raw_inst)
+            {
+                continue;
+            }
+            let is_fav = prefs_snap.favorites.contains(&bid_b58)
+                || prefs_snap.favorites.contains(&live_b58);
+            if !is_fav
+                && (prefs_snap.hidden_boards.contains(&bid_b58)
+                    || prefs_snap.hidden_boards.contains(&live_b58))
+            {
+                continue;
+            }
+            // If we already know from the directory that this board is NSFW/Spicy,
+            // do not fetch it until the user explicitly enables `Show NSFW`.
+            if let Some(entry) = dir_by_inst.get(&live_inst).or_else(|| dir_by_inst.get(&raw_inst))
+            {
+                let rating = entry.effective_content_rating();
+                if matches!(rating, ContentRatingV2::Nsfw | ContentRatingV2::Spicy) && !allow_nsfw {
+                    continue;
+                }
+            }
+            if !live_snap.contains_key(&live_inst)
+                && !already.contains(&live_inst)
+                && queued.insert(live_inst)
+            {
+                to_fetch.push(live_inst);
+            }
+        }
+
+        // 2. Public directory boards (up to 24 additional boards)
+        let mut dir_added = 0usize;
+        for entry in dir_snap.entries.values() {
+            let live_inst =
+                ib_board_instance_from_parts(entry.owner_founding, entry.salt, entry.fork_of);
+            if dir_snap.delisted.contains_key(&entry.board_instance)
+                || dir_snap.delisted.contains_key(&live_inst)
+                || is_ib_board_burned(&prefs_snap, live_inst)
+                || is_ib_board_burned(&prefs_snap, entry.board_instance)
+            {
+                continue;
+            }
+            let b58 = bs58::encode(live_inst).into_string();
+            let is_fav = prefs_snap.favorites.contains(&b58);
+            if !is_fav && prefs_snap.hidden_boards.contains(&b58) {
+                continue;
+            }
+            if entry.owner_stepped_down && !prefs_snap.show_abandoned && !is_fav {
+                continue;
+            }
+            let rating = live_snap
+                .get(&live_inst)
+                .map(|lb| lb.config.effective_content_rating())
+                .unwrap_or_else(|| entry.effective_content_rating());
+            if matches!(rating, ContentRatingV2::Nsfw | ContentRatingV2::Spicy) && !allow_nsfw {
+                continue;
+            }
+            if prefs_snap.pow_signal_filter && !is_fav {
+                let med = median_deboost_for_target(&pow_snapshot, &dir_targets, live_inst);
+                let eval = evaluate_signal(
+                    PowSignalScope::ImageboardsDirectory,
+                    &pow_snapshot,
+                    live_inst,
+                    0,
+                    med,
+                );
+                if matches!(
+                    eval.status,
+                    PowSignalStatus::Deboosted | PowSignalStatus::Contested
+                ) {
+                    continue;
+                }
+            }
+            if !live_snap.contains_key(&live_inst)
+                && !already.contains(&live_inst)
+                && queued.insert(live_inst)
+            {
+                to_fetch.push(live_inst);
+                dir_added += 1;
+                if dir_added >= 24 {
+                    break;
+                }
+            }
+        }
+
+        if !to_fetch.is_empty() {
+            prefetched_ib_boards.with_mut(|s| {
+                for inst in &to_fetch {
+                    s.insert(*inst);
+                }
+            });
+            spawn(async move {
+                active_sync_tasks.with_mut(|c| *c = c.saturating_add(1));
+                for inst in to_fetch {
+                    let _ = fetch_ib_board_with_migration(inst, false).await;
+                }
+                active_sync_tasks.with_mut(|c| *c = c.saturating_sub(1));
+            });
+        }
+    });
+
+    // Hydrate recent topics from the user's joined Forums into `TOPIC_CACHE`
+    // (capped at 20 total topics so we stay well below `MAX_CACHED_TOPICS = 48`).
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if !ready {
+            return;
+        }
+        let boards_snap = BOARDS.read().clone();
+        let cache_snap = TOPIC_CACHE.read().clone();
+        let already = prefetched_forum_topics.peek().clone();
+
+        let mut loaded_topics: HashSet<(KeySetId, [u8; 32])> = HashSet::new();
+        for conv in cache_snap.values() {
+            if conv.synced && conv.state.is_loaded() {
+                loaded_topics.insert((conv.params.board_owner, conv.params.topic_id));
+            }
+        }
+
+        let mut candidates: Vec<(i64, KeySetId, MessageId)> = Vec::new();
+        for (&owner, board) in &boards_snap.map {
+            if board.spectator {
+                continue;
+            }
+            let mut per_board: Vec<(i64, MessageId)> = board
+                .board_state
+                .topics
+                .entries
+                .iter()
+                .filter(|e| {
+                    !board.board_state.topics.is_hidden(&e.entry.topic_id)
+                        && board.board_state.topics.merged_into(&e.entry.topic_id).is_none()
+                })
+                .map(|e| (e.entry.created_at, e.entry.topic_id))
+                .collect();
+            per_board.sort_by(|a, b| b.0.cmp(&a.0));
+            for (ts, tid) in per_board.into_iter().take(5) {
+                let key = (owner, *tid.as_bytes());
+                if !loaded_topics.contains(&key) && !already.contains(&key) {
+                    candidates.push((ts, owner, tid));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.truncate(20);
+
+        if !candidates.is_empty() {
+            prefetched_forum_topics.with_mut(|s| {
+                for &(_, owner, tid) in &candidates {
+                    s.insert((owner, *tid.as_bytes()));
+                }
+            });
+            spawn(async move {
+                active_sync_tasks.with_mut(|c| *c = c.saturating_add(1));
+                for (_, owner, tid) in candidates {
+                    let _ = load_topic(owner, tid, 0).await;
+                }
+                active_sync_tasks.with_mut(|c| *c = c.saturating_sub(1));
+            });
+        }
+    });
+
+    // Hydrate lightweight Forum media thumbnails (only tiny `thumb` attachments &
+    // legacy blob images, respecting the session-only `Show NSFW` flag).
+    use_effect(move || {
+        let ready = cfg!(feature = "no-sync")
+            || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
+                && WEB_API.read().is_some());
+        if !ready {
+            return;
+        }
+        let allow_nsfw = *show_nsfw.read();
+        let boards_snap = BOARDS.read().clone();
+        let cache_snap = TOPIC_CACHE.read().clone();
+        let file_dl_snap = FILE_DOWNLOADS.read().clone();
+        let img_snap = IMAGES.read().clone();
+        let already = prefetched_forum_thumbs.peek().clone();
+
+        let mut file_thumbs_to_fetch: Vec<(KeySetId, fora_file_core::FileAttachmentRefV1)> =
+            Vec::new();
+        let mut blob_imgs_to_fetch: Vec<([u8; 32], [u8; 32])> = Vec::new();
+        let mut queued: HashSet<[u8; 32]> = HashSet::new();
+
+        for conv in cache_snap.values() {
+            let owner = conv.params.board_owner;
+            let Some(board) = boards_snap.map.get(&owner) else {
+                continue;
+            };
+            let consider_text = |queued: &mut HashSet<[u8; 32]>,
+                                 out: &mut Vec<(KeySetId, fora_file_core::FileAttachmentRefV1)>,
+                                 body: &str| {
+                let (_, files) = extract_file_tokens_with_flags(body);
+                for f in files {
+                    if !is_forum_file_visual_media(&f.att.filename, &f.att.mime) {
+                        continue;
+                    }
+                    if f.nsfw && !allow_nsfw {
+                        continue;
+                    }
+                    if let Some(t_att) = f.thumb {
+                        if !file_dl_snap.contains_key(&t_att.instance)
+                            && !already.contains(&t_att.instance)
+                            && queued.insert(t_att.instance)
+                            && out.len() < 24
+                        {
+                            out.push((owner, t_att));
+                        }
+                    }
+                }
+            };
+
+            if let TopicPartState::Head(ref st) = conv.state {
+                if let Some((_, body_sealed)) = effective_topic_content(board, st) {
+                    if let Some(TopicPostContentV1::Text(body)) =
+                        read_post_content(board, &body_sealed)
+                    {
+                        consider_text(&mut queued, &mut file_thumbs_to_fetch, &body);
+                    }
+                }
+                for img in effective_topic_images(board, st) {
+                    if img.nsfw && !allow_nsfw {
+                        continue;
+                    }
+                    if !img_snap.contains_key(&img.instance)
+                        && !already.contains(&img.instance)
+                        && queued.insert(img.instance)
+                        && blob_imgs_to_fetch.len() < 24
+                    {
+                        blob_imgs_to_fetch.push((img.instance, img.sha256));
+                    }
+                }
+            }
+            for (&pid, _) in conv.state.posts() {
+                if conv.state.is_deleted(pid) {
+                    continue;
+                }
+                if let Some(body_sealed) = effective_post_content(board, &conv.state, pid) {
+                    if let Some(TopicPostContentV1::Text(body)) =
+                        read_post_content(board, &body_sealed)
+                    {
+                        consider_text(&mut queued, &mut file_thumbs_to_fetch, &body);
+                    }
+                }
+                for img in effective_post_images(board, &conv.state, pid) {
+                    if img.nsfw && !allow_nsfw {
+                        continue;
+                    }
+                    if !img_snap.contains_key(&img.instance)
+                        && !already.contains(&img.instance)
+                        && queued.insert(img.instance)
+                        && blob_imgs_to_fetch.len() < 24
+                    {
+                        blob_imgs_to_fetch.push((img.instance, img.sha256));
+                    }
+                }
+            }
+        }
+
+        if !blob_imgs_to_fetch.is_empty() || !file_thumbs_to_fetch.is_empty() {
+            prefetched_forum_thumbs.with_mut(|s| {
+                for &(inst, _) in &blob_imgs_to_fetch {
+                    s.insert(inst);
+                }
+                for (_, t_att) in &file_thumbs_to_fetch {
+                    s.insert(t_att.instance);
+                }
+            });
+            for (inst, sha) in blob_imgs_to_fetch {
+                request_image(inst, sha);
+            }
+            if !file_thumbs_to_fetch.is_empty() {
+                spawn(async move {
+                    for (owner, t_att) in file_thumbs_to_fetch {
+                        let _ = download_file_attachment(owner, t_att).await;
+                    }
+                });
+            }
+        }
     });
 
     let nsfw_on = *show_nsfw.read();
@@ -1142,23 +1503,30 @@ pub fn MediaView() -> Element {
         .collect();
 
     let is_busy = *upload_preparing.read() || *upload_publishing.read();
+    let is_syncing_sources = *active_sync_tasks.read() > 0;
     let staged_cur = staged.read().clone();
     let last_pub_cur = last_published.read().clone();
 
     rsx! {
-        div { class: "w-full max-w-6xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-5",
-            // Top page heading (concise, private scope clear)
-            div { class: "flex flex-wrap items-center justify-between gap-3",
-                div { class: "min-w-0 space-y-0.5",
-                    div { class: "flex items-center gap-2",
-                        h1 { class: "text-lg sm:text-xl font-bold text-text", {t("Media")} }
-                        span {
-                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted",
-                            title: t("Private to your device and encrypted Vault — nothing is listed publicly unless you share a link."),
-                            Ld { icon: LdLock, size: 10 }
-                            span { {t("Personal")} }
+        div { class: "flex-1 min-h-0 overflow-y-auto",
+            div { class: "w-full max-w-6xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-5",
+                // Top page heading (concise, private scope clear)
+                div { class: "flex flex-wrap items-center justify-between gap-3",
+                    div { class: "min-w-0 space-y-0.5",
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            h1 { class: "text-lg sm:text-xl font-bold text-text", {t("Media")} }
+                            span {
+                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted",
+                                title: t("Private to your device and encrypted Vault — nothing is listed publicly unless you share a link."),
+                                Ld { icon: LdLock, size: 10 }
+                                span { {t("Personal")} }
+                            }
+                            if is_syncing_sources {
+                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent/10 border border-accent/25 text-[10px] font-medium text-accent",
+                                    {t("Syncing…")}
+                                }
+                            }
                         }
-                    }
                     p { class: "text-xs text-text-muted",
                         {t("Upload files directly as standalone Freenet pages, or browse media from your synced imageboards and forums.")}
                     }
@@ -1813,6 +2181,7 @@ pub fn MediaView() -> Element {
                         }
                     }
                 }
+            }
             }
         }
     }
