@@ -55,9 +55,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdCrown, LdDownload, LdEllipsisVertical,
-    LdEye, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdMaximize2,
-    LdMessageSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck, LdSlidersHorizontal,
-    LdSparkles, LdStar, LdTrash2, LdX,
+    LdEye, LdEyeOff, LdFilm, LdFlag, LdGitFork, LdHistory, LdImage, LdInfo, LdLink, LdLock,
+    LdMaximize2, LdMessageSquare, LdPin, LdPlay, LdPlus, LdRefreshCw, LdShieldCheck,
+    LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -1757,8 +1757,96 @@ pub fn ImageboardsBetaView() -> Element {
             deduped.insert(logical_key, (live_inst, entry.clone()));
         }
     }
+    let dir_logical_keys: HashSet<([u8; 32], [u8; 16], Option<[u8; 32]>)> =
+        deduped.keys().copied().collect();
     let mut entries: Vec<([u8; 32], fora_imageboard_core::IbDirectoryEntryV1)> =
         deduped.into_values().collect();
+    // Owned boards that are NOT listed in the public directory (and not explicitly delisted).
+    let mut owned_unlisted_by_logical: BTreeMap<
+        ([u8; 32], [u8; 16], Option<[u8; 32]>),
+        ([u8; 32], String, Option<String>),
+    > = BTreeMap::new();
+    for rec in prefs.known_boards.values() {
+        if rec.owner_seed.is_none() {
+            continue;
+        }
+        let logical_key = (rec.owner_founding, rec.salt, rec.fork_of);
+        if dir_logical_keys.contains(&logical_key) {
+            continue;
+        }
+        let live_inst =
+            ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
+        if dir.delisted.contains_key(&rec.board_instance) || dir.delisted.contains_key(&live_inst) {
+            continue;
+        }
+        let live_b58 = bs58::encode(live_inst).into_string();
+        let slug = live_boards
+            .get(&live_inst)
+            .map(|st| st.config.slug.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                rec.slug
+                    .as_deref()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                prefs
+                    .board_slugs
+                    .get(&live_b58)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        owned_unlisted_by_logical
+            .entry(logical_key)
+            .and_modify(|(_, _, existing_slug)| {
+                if existing_slug.is_none() && slug.is_some() {
+                    *existing_slug = slug.clone();
+                }
+            })
+            .or_insert((live_inst, live_b58, slug));
+    }
+    let mut owned_unlisted_all: Vec<([u8; 32], String, Option<String>)> =
+        owned_unlisted_by_logical.into_values().collect();
+    owned_unlisted_all.sort_by(|(_, a_id, a_slug), (_, b_id, b_slug)| {
+        a_slug.cmp(b_slug).then_with(|| a_id.cmp(b_id))
+    });
+    let hidden_unlisted_count = owned_unlisted_all
+        .iter()
+        .filter(|(_, b58, _)| prefs.hidden_boards.contains(b58))
+        .count();
+    let my_unlisted_boards: Vec<([u8; 32], String, String, bool)> = owned_unlisted_all
+        .into_iter()
+        .filter_map(|(inst, b58, slug_opt)| {
+            let is_hidden = prefs.hidden_boards.contains(&b58);
+            if !include_hidden && is_hidden {
+                return None;
+            }
+            let alias = prefs.aliases.get(&b58).cloned();
+            let label = alias.unwrap_or_else(|| match slug_opt.as_deref() {
+                Some(s) if !s.is_empty() => format!("/{s}/"),
+                _ => {
+                    if b58.len() > 8 {
+                        format!("#{}…", &b58[..6])
+                    } else {
+                        b58.clone()
+                    }
+                }
+            });
+            if !q.is_empty() {
+                let hay = format!(
+                    "{} {} {}",
+                    label.to_ascii_lowercase(),
+                    slug_opt.as_deref().unwrap_or("").to_ascii_lowercase(),
+                    b58.to_ascii_lowercase()
+                );
+                if !hay.contains(&q) {
+                    return None;
+                }
+            }
+            Some((inst, b58, label, is_hidden))
+        })
+        .collect();
     let hidden_spicy_count = entries
         .iter()
         .filter(|(inst, e)| {
@@ -1782,7 +1870,8 @@ pub fn ImageboardsBetaView() -> Element {
     let hidden_local_count = entries
         .iter()
         .filter(|(inst, _)| prefs.hidden_boards.contains(&bs58::encode(inst).into_string()))
-        .count();
+        .count()
+        + hidden_unlisted_count;
     let hidden_abandoned_count = entries
         .iter()
         .filter(|(inst, e)| {
@@ -1982,14 +2071,37 @@ pub fn ImageboardsBetaView() -> Element {
                             span { class: "text-text-muted font-medium", {t("Favorites:")} }
                             for fav_id in prefs.favorites.iter().cloned() {
                                 {
+                                    let parsed_fav = parse_32_b58(&fav_id);
                                     let label = prefs
                                         .aliases
                                         .get(&fav_id)
                                         .cloned()
                                         .or_else(|| {
-                                            parse_32_b58(&fav_id)
+                                            parsed_fav
                                                 .and_then(|b| dir.entries.get(&b))
+                                                .filter(|e| !e.slug.trim().is_empty())
                                                 .map(|e| format!("/{}/", e.slug))
+                                        })
+                                        .or_else(|| {
+                                            parsed_fav
+                                                .and_then(|b| IB_BOARDS.read().get(&b).map(|st| st.config.slug.clone()))
+                                                .filter(|s| !s.trim().is_empty())
+                                                .map(|s| format!("/{s}/"))
+                                        })
+                                        .or_else(|| {
+                                            prefs
+                                                .known_boards
+                                                .get(&fav_id)
+                                                .and_then(|r| r.slug.as_deref())
+                                                .filter(|s| !s.trim().is_empty())
+                                                .map(|s| format!("/{s}/"))
+                                        })
+                                        .or_else(|| {
+                                            prefs
+                                                .board_slugs
+                                                .get(&fav_id)
+                                                .filter(|s| !s.trim().is_empty())
+                                                .map(|s| format!("/{s}/"))
                                         })
                                         .unwrap_or_else(|| {
                                             if fav_id.len() > 8 {
@@ -2019,6 +2131,60 @@ pub fn ImageboardsBetaView() -> Element {
                                                 aria_label: t("Remove from favorites"),
                                                 onclick: move |_| toggle_ib_favorite(&unfav_id),
                                                 Ld { icon: LdX, size: 11 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // My unlisted boards quick bar (only shown when user owns unlisted boards)
+                    if !my_unlisted_boards.is_empty() {
+                        div { class: "flex items-center gap-1.5 flex-wrap pb-2 border-b border-border/60 text-xs",
+                            span { class: "text-text-muted font-medium", {t("My unlisted boards:")} }
+                            for (_inst, unlisted_id, label, is_hidden) in my_unlisted_boards {
+                                {
+                                    let nav_id = unlisted_id.clone();
+                                    let hide_id = unlisted_id.clone();
+                                    let action_label = if is_hidden {
+                                        t("Unhide board")
+                                    } else {
+                                        t("Hide board locally")
+                                    };
+                                    rsx! {
+                                        div {
+                                            key: "unlisted-{unlisted_id}",
+                                            class: if is_hidden {
+                                                "inline-flex items-center rounded-full bg-surface/60 border border-border/70 border-dashed text-xs font-medium text-text-muted opacity-75 overflow-hidden"
+                                            } else {
+                                                "inline-flex items-center rounded-full bg-surface border border-border text-xs font-medium text-text overflow-hidden"
+                                            },
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 px-2.5 py-1 hover:bg-surface-hover",
+                                                title: "{unlisted_id}",
+                                                onclick: move |_| {
+                                                    navigator().push(Route::ImageboardBoard { board_id: nav_id.clone() });
+                                                },
+                                                Ld { icon: LdLock, size: 11, class: "text-text-muted flex-shrink-0" }
+                                                span { "{label}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: if is_hidden {
+                                                    "px-1.5 py-1 hover:bg-accent/20 text-text-muted hover:text-accent border-l border-border/50"
+                                                } else {
+                                                    "px-1.5 py-1 hover:bg-red-500/20 text-text-muted hover:text-red-400 border-l border-border/50"
+                                                },
+                                                title: "{action_label}",
+                                                aria_label: "{action_label}",
+                                                onclick: move |_| toggle_ib_hidden(&hide_id),
+                                                if is_hidden {
+                                                    Ld { icon: LdEye, size: 11 }
+                                                } else {
+                                                    Ld { icon: LdX, size: 11 }
+                                                }
                                             }
                                         }
                                     }

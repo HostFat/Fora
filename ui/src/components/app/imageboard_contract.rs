@@ -78,6 +78,10 @@ pub struct LocalIbBoardRecord {
     /// Safety Mod seed bytes (present if this device holds a delegated Safety Mod key).
     #[serde(default)]
     pub safety_mod_seed: Option<[u8; 32]>,
+    /// Cached board slug (e.g. `tech`) so unlisted/private boards still show `/slug/`
+    /// in the Favorites quick bar even when absent from the public Beta Directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
 }
 
 /// Lightweight local repair key saved for the author's recent ~50 Media v2 uploads
@@ -110,6 +114,10 @@ pub struct LocalIbPrefs {
     pub hidden_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
+    /// Cached board slugs (`board_id_b58 -> slug`) so favorited or owned unlisted
+    /// boards render as `/slug/` instead of `#9niorf…` across reloads and devices.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_slugs: BTreeMap<String, String>,
     #[serde(default)]
     pub local_blocked_hashes: BTreeSet<String>,
     #[serde(default)]
@@ -165,6 +173,8 @@ pub struct VaultIbPrefsV1 {
     pub hidden_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_slugs: BTreeMap<String, String>,
     #[serde(default)]
     pub local_blocked_hashes: BTreeSet<String>,
     /// Only boards where this user holds `owner_seed` or `safety_mod_seed`.
@@ -206,6 +216,10 @@ fn merge_board_record(cur: &mut LocalIbBoardRecord, incoming: &LocalIbBoardRecor
     }
     if cur.fork_of.is_none() && incoming.fork_of.is_some() {
         cur.fork_of = incoming.fork_of;
+        changed = true;
+    }
+    if cur.slug.is_none() && incoming.slug.is_some() {
+        cur.slug = incoming.slug.clone();
         changed = true;
     }
     changed
@@ -356,6 +370,9 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         for (k, v) in loaded.aliases {
             cur.aliases.entry(k).or_insert(v);
         }
+        for (k, v) in loaded.board_slugs {
+            cur.board_slugs.entry(k).or_insert(v);
+        }
         for h in loaded.local_blocked_hashes {
             cur.local_blocked_hashes.insert(h);
         }
@@ -406,6 +423,7 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         && p.hidden_boards.is_empty()
         && p.hidden_lww.is_empty()
         && p.aliases.is_empty()
+        && p.board_slugs.is_empty()
         && p.local_blocked_hashes.is_empty()
         && !p.show_abandoned
         && p.view_mode == IbViewMode::default()
@@ -419,6 +437,7 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         hidden_boards: p.hidden_boards.clone(),
         hidden_lww: p.hidden_lww.clone(),
         aliases: p.aliases.clone(),
+        board_slugs: p.board_slugs.clone(),
         local_blocked_hashes: p.local_blocked_hashes.clone(),
         owned_boards,
         device_mod_seed: p.device_mod_seed,
@@ -459,6 +478,9 @@ pub fn merge_vault_ib_prefs(
             );
             for (k, v) in &r.aliases {
                 out.aliases.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            for (k, v) in &r.board_slugs {
+                out.board_slugs.entry(k.clone()).or_insert_with(|| v.clone());
             }
             for h in &r.local_blocked_hashes {
                 out.local_blocked_hashes.insert(h.clone());
@@ -508,6 +530,12 @@ pub fn merge_ib_prefs_from_vault(remote: Option<&VaultIbPrefsV1>) -> bool {
         for (k, v) in &r.aliases {
             if !cur.aliases.contains_key(k) {
                 cur.aliases.insert(k.clone(), v.clone());
+                changed = true;
+            }
+        }
+        for (k, v) in &r.board_slugs {
+            if !cur.board_slugs.contains_key(k) {
+                cur.board_slugs.insert(k.clone(), v.clone());
                 changed = true;
             }
         }
@@ -614,6 +642,7 @@ fn migrate_ib_prefs_records_to_current_wasm(prefs: &mut LocalIbPrefs) -> bool {
             fork_of: rec.fork_of,
             owner_seed: rec.owner_seed,
             safety_mod_seed: rec.safety_mod_seed,
+            slug: rec.slug.clone(),
         };
         if let Some(existing) = prefs.known_boards.get_mut(&cur_b58) {
             if merge_board_record(existing, &migrated_rec) {
@@ -670,7 +699,13 @@ fn migrate_ib_prefs_records_to_current_wasm(prefs: &mut LocalIbPrefs) -> bool {
         }
         if let Some(alias) = prefs.aliases.get(&old_b58).cloned() {
             if !prefs.aliases.contains_key(&cur_b58) {
-                prefs.aliases.insert(cur_b58, alias);
+                prefs.aliases.insert(cur_b58.clone(), alias);
+                changed = true;
+            }
+        }
+        if let Some(slug) = prefs.board_slugs.get(&old_b58).cloned() {
+            if !prefs.board_slugs.contains_key(&cur_b58) {
+                prefs.board_slugs.insert(cur_b58.clone(), slug);
                 changed = true;
             }
         }
@@ -820,10 +855,40 @@ pub fn set_ib_show_abandoned(show: bool) {
 
 pub fn toggle_ib_favorite(board_id_b58: &str) {
     let ts = now_ms();
+    let live_slug = bs58::decode(board_id_b58)
+        .into_vec()
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v).ok())
+        .and_then(|inst| {
+            IB_BOARDS
+                .peek()
+                .get(&inst)
+                .map(|st| st.config.slug.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    IB_DIRECTORY
+                        .peek()
+                        .entries
+                        .get(&inst)
+                        .map(|e| e.slug.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+        });
     IB_PREFS.with_mut(|p| {
         let next = !p.favorites.contains(board_id_b58);
         set_lww_flag(&mut p.favorites, &mut p.favorites_lww, board_id_b58, next, ts);
-        if !next {
+        if next {
+            let resolved_slug = live_slug.or_else(|| {
+                p.known_boards
+                    .get(board_id_b58)
+                    .and_then(|r| r.slug.as_deref())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            if let Some(slug) = resolved_slug {
+                p.board_slugs.insert(board_id_b58.to_string(), slug);
+            }
+        } else {
             for old_id in legacy_ids_for_board(p, board_id_b58) {
                 set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &old_id, false, ts);
             }
@@ -1436,7 +1501,14 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
                         }
                     }
                     let key = bs58::encode(cur_inst).into_string();
-                    if !p.known_boards.contains_key(&key) {
+                    if let Some(existing) = p.known_boards.get_mut(&key) {
+                        if existing.slug.as_deref() != Some(entry.slug.as_str())
+                            && !entry.slug.trim().is_empty()
+                        {
+                            existing.slug = Some(entry.slug.clone());
+                            changed = true;
+                        }
+                    } else {
                         p.known_boards.insert(
                             key,
                             LocalIbBoardRecord {
@@ -1446,6 +1518,7 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
                                 fork_of: entry.fork_of,
                                 owner_seed: None,
                                 safety_mod_seed: None,
+                                slug: (!entry.slug.trim().is_empty()).then(|| entry.slug.clone()),
                             },
                         );
                         changed = true;
@@ -1470,6 +1543,33 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
                 }
             });
             if let Some(snapshot) = merged_for_tm {
+                if !snapshot.config.slug.trim().is_empty() {
+                    let slug = snapshot.config.slug.trim().to_string();
+                    IB_PREFS.with_mut(|p| {
+                        let mut changed = false;
+                        let mut vault_changed = false;
+                        if let Some(rec) = p.known_boards.get_mut(&board_b58) {
+                            if rec.slug.as_deref() != Some(slug.as_str()) {
+                                rec.slug = Some(slug.clone());
+                                changed = true;
+                            }
+                        }
+                        if (p.favorites.contains(&board_b58)
+                            || p.known_boards.contains_key(&board_b58))
+                            && p.board_slugs.get(&board_b58).map(|s| s.as_str())
+                                != Some(slug.as_str())
+                        {
+                            p.board_slugs.insert(board_b58.clone(), slug);
+                            changed = true;
+                            vault_changed = true;
+                        }
+                        if vault_changed {
+                            save_ib_prefs_and_sync_vault(p);
+                        } else if changed {
+                            save_ib_prefs(p);
+                        }
+                    });
+                }
                 crate::components::app::ib_time_machine::record_board_observation(
                     instance, &snapshot,
                 );
@@ -2002,6 +2102,11 @@ pub async fn create_imageboard_with_replies(
         m.insert(board_instance, board.clone());
     });
     IB_PREFS.with_mut(|p| {
+        let slug_opt = (!board.config.slug.trim().is_empty())
+            .then(|| board.config.slug.trim().to_string());
+        if let Some(ref s) = slug_opt {
+            p.board_slugs.insert(board_b58.clone(), s.clone());
+        }
         p.known_boards.insert(
             board_b58.clone(),
             LocalIbBoardRecord {
@@ -2011,9 +2116,15 @@ pub async fn create_imageboard_with_replies(
                 fork_of,
                 owner_seed: Some(owner_seed),
                 safety_mod_seed: None,
+                slug: slug_opt,
             },
         );
-        set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, true, now_ms());
+        // Only auto-favorite boards published to the public directory.
+        // Unlisted boards appear in the dedicated "My unlisted boards" bar on `/#/ib`
+        // so Favorites stays clean unless explicitly starred.
+        if publish_to_directory {
+            set_lww_flag(&mut p.favorites, &mut p.favorites_lww, &board_b58, true, now_ms());
+        }
         save_ib_prefs_and_sync_vault(p);
     });
 
@@ -3399,6 +3510,7 @@ mod tests {
                 fork_of: None,
                 owner_seed: Some([13u8; 32]),
                 safety_mod_seed: None,
+                slug: Some("privA".to_string()),
             },
         );
 
@@ -3416,6 +3528,7 @@ mod tests {
                 fork_of: Some([10u8; 32]),
                 owner_seed: Some([23u8; 32]),
                 safety_mod_seed: None,
+                slug: Some("privB".to_string()),
             },
         );
 
@@ -3431,8 +3544,16 @@ mod tests {
             Some([13u8; 32])
         );
         assert_eq!(
+            merged.owned_boards.get("boardA").and_then(|r| r.slug.as_deref()),
+            Some("privA")
+        );
+        assert_eq!(
             merged.owned_boards.get("boardB").and_then(|r| r.owner_seed),
             Some([23u8; 32])
+        );
+        assert_eq!(
+            merged.owned_boards.get("boardB").and_then(|r| r.slug.as_deref()),
+            Some("privB")
         );
     }
 
@@ -3478,12 +3599,17 @@ mod tests {
                 fork_of: None,
                 owner_seed: Some([3u8; 32]),
                 safety_mod_seed: None,
+                slug: Some("migrated".to_string()),
             },
         );
         prefs.favorites.insert(old_b58.clone());
         assert!(migrate_ib_prefs_records_to_current_wasm(&mut prefs));
         assert!(prefs.favorites.contains(&cur_b58));
         assert!(!prefs.favorites.contains(&old_b58));
+        assert_eq!(
+            prefs.known_boards.get(&cur_b58).and_then(|r| r.slug.as_deref()),
+            Some("migrated")
+        );
 
         // Now unfavorite `cur_b58` and run migration again (e.g. after a stale Vault merge):
         // `cur_b58` must stay unfavorited!
@@ -3723,5 +3849,75 @@ mod tests {
         let legacy: LocalIbPrefs =
             freenet_stdlib::prelude::serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.device_thread_id_salt, None);
+    }
+
+    #[test]
+    fn board_slugs_sync_across_vault_and_survive_legacy_migration() {
+        let old_inst = [0x42u8; 32];
+        let old_b58 = bs58::encode(old_inst).into_string();
+        let owner_founding = [0x77u8; 32];
+        let salt = [0x13u8; 16];
+        let cur_inst = ib_board_instance_from_parts(owner_founding, salt, None);
+        let cur_b58 = bs58::encode(cur_inst).into_string();
+        assert_ne!(old_b58, cur_b58);
+
+        let mut dev_a = VaultIbPrefsV1::default();
+        dev_a.board_slugs.insert("thirdPartyUnlisted".to_string(), "secret".to_string());
+        dev_a.owned_boards.insert(
+            old_b58.clone(),
+            LocalIbBoardRecord {
+                board_instance: old_inst,
+                owner_founding,
+                salt,
+                fork_of: None,
+                owner_seed: Some([0x99u8; 32]),
+                safety_mod_seed: None,
+                slug: Some("privata".to_string()),
+            },
+        );
+
+        let mut dev_b = VaultIbPrefsV1::default();
+        dev_b.owned_boards.insert(
+            old_b58.clone(),
+            LocalIbBoardRecord {
+                board_instance: old_inst,
+                owner_founding,
+                salt,
+                fork_of: None,
+                owner_seed: Some([0x99u8; 32]),
+                safety_mod_seed: None,
+                slug: None,
+            },
+        );
+
+        let merged = merge_vault_ib_prefs(Some(&dev_b), Some(&dev_a)).unwrap();
+        assert_eq!(
+            merged.board_slugs.get("thirdPartyUnlisted").map(|s| s.as_str()),
+            Some("secret")
+        );
+        assert_eq!(
+            merged.owned_boards.get(&old_b58).and_then(|r| r.slug.as_deref()),
+            Some("privata")
+        );
+
+        // Migrating legacy IDs preserves both `known_boards[cur].slug` and `board_slugs[cur]`
+        let mut prefs = LocalIbPrefs::default();
+        prefs.known_boards.insert(old_b58.clone(), merged.owned_boards[&old_b58].clone());
+        prefs.board_slugs.insert(old_b58.clone(), "privata".to_string());
+        assert!(migrate_ib_prefs_records_to_current_wasm(&mut prefs));
+        assert_eq!(
+            prefs.known_boards.get(&cur_b58).and_then(|r| r.slug.as_deref()),
+            Some("privata")
+        );
+        assert_eq!(
+            prefs.board_slugs.get(&cur_b58).map(|s| s.as_str()),
+            Some("privata")
+        );
+
+        // Backward-compatible decoding of legacy JSON lacking `slug` and `board_slugs`
+        let legacy_json = r#"{"favorites":["abc"],"known_boards":{}}"#;
+        let parsed: LocalIbPrefs =
+            freenet_stdlib::prelude::serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.board_slugs.is_empty());
     }
 }
