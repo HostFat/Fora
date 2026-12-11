@@ -993,9 +993,11 @@ fn load_directory_filter_prefs() -> DirectoryFilterPrefsV1 {
             .and_then(|w| w.local_storage().ok().flatten())
             .and_then(|s| s.get_item("fora-directory-filters").ok().flatten())
         {
-            if let Ok(parsed) =
+            if let Ok(mut parsed) =
                 freenet_stdlib::prelude::serde_json::from_str::<DirectoryFilterPrefsV1>(&raw)
             {
+                // `pow_signal_filter` is session-only (always starts enabled on reload).
+                parsed.pow_signal_filter = true;
                 return parsed.normalized();
             }
         }
@@ -1006,7 +1008,9 @@ fn load_directory_filter_prefs() -> DirectoryFilterPrefsV1 {
 fn save_directory_filter_prefs_to_local_storage(prefs: &DirectoryFilterPrefsV1) {
     #[cfg(target_arch = "wasm32")]
     {
-        if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(prefs) {
+        let mut to_save = prefs.clone();
+        to_save.pow_signal_filter = true;
+        if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(&to_save) {
             if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
             {
                 let _ = storage.set_item("fora-directory-filters", &json);
@@ -1552,7 +1556,12 @@ impl UiPrefsSnapshot {
             board_aliases: Some(self.board_aliases.clone()),
             board_switcher_layout: Some(self.board_switcher_layout.storage_value().to_string()),
             language: Some(self.language.storage_value().to_string()),
-            directory_filters: Some(self.directory_filters.clone()),
+            directory_filters: Some({
+                let mut df = self.directory_filters.clone();
+                // Keep PoW filter session-only so an earlier toggle never sticks off across reloads.
+                df.pow_signal_filter = true;
+                df
+            }),
             dismissed_board_notices: if self.dismissed_board_notices.is_empty() {
                 None
             } else {
@@ -1672,7 +1681,11 @@ fn merge_ui_prefs(
         }
         if dirty_mask & UI_PREF_DIRTY_DIRECTORY_FILTERS == 0 {
             if let Some(filters) = prefs.directory_filters {
+                let session_pow_filter = merged.directory_filters.pow_signal_filter;
                 merged.directory_filters = filters.normalized();
+                // Preserve the active session's PoW filter state; never let an old persisted
+                // `false` silently turn off the community PoW filter after delegate hydration.
+                merged.directory_filters.pow_signal_filter = session_pow_filter;
             }
         }
         if dirty_mask & UI_PREF_DIRTY_DISMISSED_NOTICES == 0 {
@@ -4888,6 +4901,30 @@ mod ui_prefs_tests {
         );
         assert!(parse_board_id_for_blacklist("").is_err());
         assert!(parse_board_id_for_blacklist("not-a-valid-key").is_err());
+    }
+
+    #[test]
+    fn pow_signal_filter_is_session_only_and_never_disabled_by_persisted_prefs() {
+        let mut session = defaults();
+        assert!(session.directory_filters.pow_signal_filter);
+
+        // Even if an older chat_delegate payload saved `pow_signal_filter: false`,
+        // merging persisted prefs must keep the session's active filter enabled.
+        let mut persisted = PersistedUiPrefs::default();
+        let mut loaded_filters = DirectoryFilterPrefsV1::default();
+        loaded_filters.pow_signal_filter = false;
+        loaded_filters.hide_inactive_30d = true;
+        persisted.directory_filters = Some(loaded_filters);
+
+        let (merged, _) = merge_ui_prefs(session.clone(), Some(persisted), 0);
+        assert!(merged.directory_filters.pow_signal_filter);
+        assert!(merged.directory_filters.hide_inactive_30d);
+
+        // Persisting a session where the user temporarily turned the filter off
+        // must still serialize `pow_signal_filter: true` for future reloads.
+        session.directory_filters.pow_signal_filter = false;
+        let wire = session.to_persisted();
+        assert!(wire.directory_filters.unwrap().pow_signal_filter);
     }
 }
 

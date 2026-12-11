@@ -257,11 +257,14 @@ static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
 static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_DIR_LAYOUT_TOUCHED: AtomicBool = AtomicBool::new(false);
-static IB_POW_SIGNAL_FILTER_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_POW_SIGNAL_ENGINE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
+/// Session-only Community PoW filter toggle (`true` by default on every reload,
+/// matching `Show NSFW` / `Show Spicy` so a previous tap on "Show unfiltered directory"
+/// never silently disables the filter seconds after startup when `chat_delegate` loads).
+pub static IB_POW_SIGNAL_FILTER_ON: GlobalSignal<bool> = Global::new(|| true);
 /// Dedicated view-mode signal (`Classic` / `Feed` / `Catalog`) decoupled from `IB_PREFS`
 /// so switching tabs never re-renders top bar or re-triggers board/directory network effects.
 /// Initialized independently from local storage so it never re-entrantly borrows `IB_PREFS`.
@@ -644,12 +647,13 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         {
             cur.dir_layout = loaded.dir_layout;
         }
-        if !IB_POW_SIGNAL_FILTER_TOUCHED.load(Ordering::SeqCst)
-            && cur.pow_signal_filter
-            && !loaded.pow_signal_filter
-        {
-            cur.pow_signal_filter = false;
+        // `pow_signal_filter` is session-only (always starts enabled on reload, like
+        // Show NSFW / Show Spicy). Never let an older persisted `false` disable it;
+        // self-heal stale persisted payloads back to `true`.
+        if !loaded.pow_signal_filter {
+            needs_persist = true;
         }
+        cur.pow_signal_filter = true;
         if !IB_POW_SIGNAL_ENGINE_TOUCHED.load(Ordering::SeqCst)
             && cur.pow_signal_engine == crate::components::app::pow_signal_contract::PowSignalEngine::default()
             && loaded.pow_signal_engine != crate::components::app::pow_signal_contract::PowSignalEngine::default()
@@ -1103,6 +1107,7 @@ fn load_ib_prefs() -> LocalIbPrefs {
             if let Ok(mut parsed) =
                 freenet_stdlib::prelude::serde_json::from_str::<LocalIbPrefs>(&raw)
             {
+                parsed.pow_signal_filter = true;
                 let _ = migrate_ib_prefs_records_to_current_wasm(&mut parsed);
                 return parsed;
             }
@@ -1114,6 +1119,7 @@ fn load_ib_prefs() -> LocalIbPrefs {
 pub fn save_ib_prefs(prefs: &LocalIbPrefs) {
     let mut to_save = prefs.clone();
     to_save.view_mode = *IB_VIEW_MODE.peek();
+    to_save.pow_signal_filter = true;
     let json_bytes = freenet_stdlib::prelude::serde_json::to_vec(&to_save).ok();
     #[cfg(target_arch = "wasm32")]
     {
@@ -1219,11 +1225,7 @@ pub fn set_ib_dir_layout(layout: IbDirLayout) {
 }
 
 pub fn set_ib_pow_signal_filter(enabled: bool) {
-    IB_POW_SIGNAL_FILTER_TOUCHED.store(true, Ordering::SeqCst);
-    IB_PREFS.with_mut(|p| {
-        p.pow_signal_filter = enabled;
-        save_ib_prefs(p);
-    });
+    *IB_POW_SIGNAL_FILTER_ON.write() = enabled;
 }
 
 pub fn set_ib_pow_signal_engine(

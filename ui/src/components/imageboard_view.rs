@@ -35,7 +35,8 @@ use crate::components::app::imageboard_contract::{
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
     update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
-    IB_BOARDS, IB_DIRECTORY, IB_PREFS, IB_THREADS, IB_VIEW_MODE, STABLE_POST_NO_MIN,
+    IB_BOARDS, IB_DIRECTORY, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS, IB_VIEW_MODE,
+    STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -2462,7 +2463,7 @@ pub fn ImageboardsBetaView() -> Element {
         .values()
         .map(|e| resolve_current_board_instance(e.board_instance))
         .collect();
-    let pow_filter_on = prefs.pow_signal_filter;
+    let pow_filter_on = *IB_POW_SIGNAL_FILTER_ON.read();
     let mut visible_entries: Vec<(
         [u8; 32],
         fora_imageboard_core::IbDirectoryEntryV1,
