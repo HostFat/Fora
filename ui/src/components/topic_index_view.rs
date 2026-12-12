@@ -2295,7 +2295,7 @@ pub fn TopicIndexView(
                                                         }
                                                     }
                                                 }
-                                                div { class: "mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-text-muted",
+                                                div { class: "mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text-muted",
                                                     span {
                                                         class: "inline-flex items-center gap-1",
                                                         title: "{author_title}",
@@ -2307,14 +2307,15 @@ pub fn TopicIndexView(
                                                             }
                                                         }
                                                     }
-                                                    span { "·" }
-                                                    span {
-                                                        {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
-                                                    }
-                                                    span { "·" }
-                                                    span {
-                                                        title: "{format_full_time(last_at)}",
-                                                        "{format_time(last_at)}"
+                                                    span { class: "inline-flex items-center gap-x-1.5 whitespace-nowrap",
+                                                        span {
+                                                            {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
+                                                        }
+                                                        span { "·" }
+                                                        span {
+                                                            title: "{format_full_time(last_at)}",
+                                                            "{format_time(last_at)}"
+                                                        }
                                                     }
                                                 }
                                             }

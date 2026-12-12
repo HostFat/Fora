@@ -3,9 +3,11 @@
 
 use fora_core::sort::CompactSort;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
+use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::LdMessageSquare;
 use fora_core::board_state::member::MemberId;
 use std::str::FromStr;
 
@@ -228,24 +230,48 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
         }
     };
 
+    let dm_nickname = nickname.clone();
+
     rsx! {
         div { class: "flex-1 flex flex-col min-w-0 min-h-0 bg-bg",
-            div { class: "flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
-                button {
-                    r#type: "button",
-                    class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
-                    title: t("Back to forum"),
-                    aria_label: t("Back to forum"),
-                    onclick: move |_| {
-                        let target = format!("/forum/{board_id}");
-                        if let Some(window) = web_sys::window() {
-                            let _ = window.location().set_hash(&target);
-                        }
-                    },
-                    crate::components::icons::BackHomeIcons { size: 14 }
-                    span { {t("Forum")} }
+            div { class: "flex items-center justify-between gap-2 px-4 sm:px-6 py-3 border-b border-border",
+                div { class: "flex items-center gap-2 min-w-0",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                        title: t("Back to forum"),
+                        aria_label: t("Back to forum"),
+                        onclick: move |_| {
+                            let target = format!("/forum/{board_id}");
+                            if let Some(window) = web_sys::window() {
+                                let _ = window.location().set_hash(&target);
+                            }
+                        },
+                        crate::components::icons::BackHomeIcons { size: 14 }
+                        span { {t("Forum")} }
+                    }
+                    h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 min-w-0 truncate", "{nickname}" }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 min-w-0 truncate", "{nickname}" }
+                if !is_self_profile && !viewer_is_spectator {
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                        title: t("Send DM"),
+                        aria_label: t("Send DM"),
+                        onclick: move |_| {
+                            let nick = dm_nickname.clone();
+                            crate::util::safe_spawn_local(async move {
+                                crate::components::app::dm_inbox_contract::open_dm_with_member(
+                                    target,
+                                    nick,
+                                )
+                                .await;
+                            });
+                        },
+                        Ld { icon: LdMessageSquare, size: 14 }
+                        span { {t("Send DM")} }
+                    }
+                }
             }
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",

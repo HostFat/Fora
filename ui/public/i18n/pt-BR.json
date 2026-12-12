@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ 5 pings válidos",
   "★ Recommended": "★ Recomendado",
   "⚑ Reported": "⚑ Denunciado",
-  "⚑ Reported ({n})": "⚑ Denunciado ({n})"
+  "⚑ Reported ({n})": "⚑ Denunciado ({n})",
+  "New DM from {user}": "Nova mensagem direta de {user}",
+  "You cannot send a DM to yourself.": "Você não pode enviar uma mensagem direta para si mesmo.",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "Você bloqueou este usuário. Desbloqueie-o primeiro em Mensagens → Bloqueados."
 }

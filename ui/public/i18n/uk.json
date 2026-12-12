@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ 5 відповідних пінгів",
   "★ Recommended": "★ Рекомендовано",
   "⚑ Reported": "⚑ Скарга",
-  "⚑ Reported ({n})": "⚑ Скарга ({n})"
+  "⚑ Reported ({n})": "⚑ Скарга ({n})",
+  "New DM from {user}": "Нове приватне повідомлення від {user}",
+  "You cannot send a DM to yourself.": "Ви не можете надіслати приватне повідомлення самому собі.",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "Ви заблокували цього користувача. Спочатку розблокуйте його в розділі Повідомлення → Заблоковані."
 }

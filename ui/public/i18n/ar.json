@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ 5 إشارات مطابقة",
   "★ Recommended": "★ موصى به",
   "⚑ Reported": "⚑ مُبلّغ عنه",
-  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})"
+  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})",
+  "New DM from {user}": "رسالة خاصة جديدة من {user}",
+  "You cannot send a DM to yourself.": "لا يمكنك إرسال رسالة خاصة إلى نفسك.",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "لقد حظرت هذا المستخدم. ألغِ حظره من قائمة المحظورين في الرسائل أولاً."
 }

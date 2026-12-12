@@ -713,6 +713,8 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if let Some((root_id, active_part)) = auto_load_active {
                 let _ = ensure_part_loaded(root_id, active_part).await;
             }
+            let notify_id = part_target.map(|(root_id, _)| root_id).unwrap_or(*key.id());
+            crate::components::app::dm_inbox_contract::on_conversation_state_updated(notify_id);
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);
@@ -818,6 +820,8 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if let Some((root_id, active_part)) = auto_load_active {
                 let _ = ensure_part_loaded(root_id, active_part).await;
             }
+            let notify_id = part_target.map(|(root_id, _)| root_id).unwrap_or(*key.id());
+            crate::components::app::dm_inbox_contract::on_conversation_state_updated(notify_id);
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
             if subscribed && is_dm_key(&key) && !is_dm_key_synced(key.id()) {

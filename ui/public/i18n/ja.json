@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ 5 件の一致 Ping",
   "★ Recommended": "★ おすすめ",
   "⚑ Reported": "⚑ 通報あり",
-  "⚑ Reported ({n})": "⚑ 通報あり ({n})"
+  "⚑ Reported ({n})": "⚑ 通報あり ({n})",
+  "New DM from {user}": "{user} からの新しいDM",
+  "You cannot send a DM to yourself.": "自分自身にDMを送ることはできません。",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "このユーザーをブロックしています。先にメッセージ → ブロックリストから解除してください。"
 }

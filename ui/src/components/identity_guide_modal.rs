@@ -9,13 +9,21 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdCpu, LdInfo, LdKeyRound, LdShieldCheck, LdX};
 
 pub static IDENTITY_GUIDE_MODAL: GlobalSignal<bool> = Global::new(|| false);
+pub static IDENTITY_GUIDE_CONTEXT: GlobalSignal<Option<String>> = Global::new(|| None);
 
 pub fn open() {
+    *IDENTITY_GUIDE_CONTEXT.write() = None;
+    *IDENTITY_GUIDE_MODAL.write() = true;
+}
+
+pub fn open_with_context(context_note: String) {
+    *IDENTITY_GUIDE_CONTEXT.write() = Some(context_note);
     *IDENTITY_GUIDE_MODAL.write() = true;
 }
 
 pub fn close() {
     *IDENTITY_GUIDE_MODAL.write() = false;
+    *IDENTITY_GUIDE_CONTEXT.write() = None;
 }
 
 #[component]
@@ -68,6 +76,11 @@ pub fn IdentityGuideModal() -> Element {
 
                 // Body
                 div { class: "px-5 py-4 space-y-3.5 overflow-y-auto text-xs text-text-muted leading-relaxed",
+                    if let Some(ref ctx_note) = *IDENTITY_GUIDE_CONTEXT.read() {
+                        div { class: "rounded-xl border border-accent/40 bg-accent/15 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-text",
+                            "{ctx_note}"
+                        }
+                    }
                     // 30-second visual mental model
                     div { class: "rounded-xl border border-accent/30 bg-accent/10 px-3.5 py-2.5 text-text space-y-1.5",
                         div { class: "font-semibold text-xs text-text",

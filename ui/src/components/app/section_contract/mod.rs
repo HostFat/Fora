@@ -453,6 +453,28 @@ pub fn is_known_section_board(key: &ContractInstanceId) -> bool {
     SECTION_BOARDS.peek().contains_key(key)
 }
 
+/// True once persisted section pages have finished hydrating from the local delegate.
+pub fn is_section_load_complete() -> bool {
+    SECTION_LOAD_COMPLETE.load(Ordering::SeqCst)
+}
+
+/// True when page 0 of `section` on `owner` has arrived, verified, and synced
+/// with the local node (used by the Time Machine to avoid false-positive
+/// mass-deletion alerts while section contracts are still loading after a refresh).
+pub fn is_section_page0_ready_and_synced(owner: KeySetId, section: SectionId) -> bool {
+    let key = section_page_key(owner, section, 0);
+    SECTION_BOARDS.peek().get(key.id()).is_some_and(|sb| {
+        #[cfg(feature = "no-sync")]
+        {
+            sb.ready
+        }
+        #[cfg(not(feature = "no-sync"))]
+        {
+            sb.ready && sb.synced
+        }
+    })
+}
+
 /// Topic index slice held by a loaded section page (`page == 0` includes flags, non-reactive).
 pub(crate) fn section_page_index_peek(
     owner: KeySetId,

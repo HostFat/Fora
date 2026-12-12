@@ -475,40 +475,42 @@ pub fn TopBar() -> Element {
                 } else {
                     tf("free {min_pow}-bit anti-spam PoW", &[("min_pow", &min_pow.to_string())])
                 };
+                let join_note = tf(
+                    "Join this forum to post ({req_summary}).",
+                    &[("req_summary", &req_summary)],
+                );
                 rsx! {
-                    div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
-                        div { class: "flex items-center gap-2 min-w-0 flex-wrap",
-                            span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold",
+                    if open_join {
+                        div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center gap-2 flex-nowrap overflow-x-auto text-xs sm:text-sm",
+                            span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold whitespace-nowrap flex-shrink-0",
                                 {t("Read-only preview")}
                             }
-                            if open_join {
-                                span { class: "text-text-muted text-xs",
-                                    {tf("Join this forum to post ({req_summary}).", &[("req_summary", &req_summary)])}
-                                }
-                                if min_pow > 0 || gk_only {
-                                    button {
-                                        r#type: "button",
-                                        class: "text-xs text-accent hover:underline flex-shrink-0",
-                                        onclick: move |_| {
-                                            crate::components::identity_guide_modal::open();
-                                        },
-                                        {t("How it works?")}
-                                    }
-                                }
-                            } else {
-                                span { class: "text-text-muted text-xs",
-                                    {t("An invite link from the owner or a member is required to join and post.")}
-                                }
-                            }
-                        }
-                        if open_join {
                             button {
                                 r#type: "button",
-                                class: "px-3 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors flex-shrink-0",
+                                class: "px-2.5 sm:px-3 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap flex-shrink-0",
                                 onclick: move |_| {
                                     crate::components::open_join_modal::open(owner_vk);
                                 },
                                 {t("Join Forum")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "text-[11px] sm:text-xs text-accent hover:underline whitespace-nowrap flex-shrink-0",
+                                onclick: move |_| {
+                                    crate::components::identity_guide_modal::open_with_context(
+                                        join_note.clone(),
+                                    );
+                                },
+                                {t("How it works?")}
+                            }
+                        }
+                    } else {
+                        div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center gap-2 flex-wrap text-xs sm:text-sm",
+                            span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold whitespace-nowrap flex-shrink-0",
+                                {t("Read-only preview")}
+                            }
+                            span { class: "text-text-muted text-xs",
+                                {t("An invite link from the owner or a member is required to join and post.")}
                             }
                         }
                     }

@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ ۵ پینگ منطبق",
   "★ Recommended": "★ پیشنهادی",
   "⚑ Reported": "⚑ گزارش‌شده",
-  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})"
+  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})",
+  "New DM from {user}": "پیام خصوصی جدید از {user}",
+  "You cannot send a DM to yourself.": "نمی‌توانید به خودتان پیام خصوصی بفرستید.",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "این کاربر را مسدود کرده‌اید. ابتدا از بخش پیام‌ها ← فهرست مسدودشده‌ها او را رفع مسدودیت کنید."
 }

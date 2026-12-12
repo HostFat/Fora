@@ -25,7 +25,15 @@ use std::collections::{HashMap, HashSet};
 const DM_DEFAULT_REACTIONS: [&str; 2] = ["👍", "❤️"];
 const MAX_DM_REACTIONS_PER_MESSAGE: usize = 3;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmDraftTarget {
+    pub board_owner: fora_core::crypto::KeySetId,
+    pub member_id: MemberId,
+    pub nickname: String,
+}
+
 pub static DM_SELECTED: GlobalSignal<Option<ContractInstanceId>> = Global::new(|| None);
+pub static DM_DRAFT_TARGET: GlobalSignal<Option<DmDraftTarget>> = Global::new(|| None);
 pub static DM_FOCUS_MESSAGE: GlobalSignal<Option<DmMessageId>> = Global::new(|| None);
 
 #[derive(Clone, PartialEq)]
@@ -407,12 +415,20 @@ pub fn MessagesView() -> Element {
                 *DM_SELECTED.write() = None;
             }
         }
+        let stale_draft = DM_DRAFT_TARGET
+            .peek()
+            .as_ref()
+            .is_some_and(|d| is_spectator || Some(d.board_owner) != owner);
+        if stale_draft {
+            *DM_DRAFT_TARGET.write() = None;
+        }
         if is_spectator {
             return;
         }
         crate::util::safe_spawn_local(async move {
             let _ = dm_delegate::ensure_identity_and_device().await;
             let _ = dm_contract::load_conversations().await;
+            dm_inbox_contract::dedup_empty_peer_conversations().await;
             dm_inbox_contract::ensure_own_inbox_loaded().await;
             if let Some(owner) = owner {
                 crate::components::app::member_contract::load_all_member_shards(owner).await;
@@ -610,6 +626,8 @@ pub fn MessagesView() -> Element {
     }
 
     let selected = *DM_SELECTED.read();
+    let draft_target = DM_DRAFT_TARGET.read().clone();
+    let has_active_pane = selected.is_some() || draft_target.is_some();
     let in_archive_mode = *show_archived.read();
     let my_dm_id = dm_delegate::active_identity_for_ops();
 
@@ -708,13 +726,11 @@ pub fn MessagesView() -> Element {
         hits
     };
 
-    let width_class = crate::components::app::READING_WIDTH.read().container_class();
-
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
-            // Page header matching Members / Manage / Notifications
+            // Full-bleed Telegram-Web style header (edge-to-edge on mobile and desktop)
             div { class: "border-b border-border flex-shrink-0",
-                div { class: "{width_class} py-3 flex items-center justify-between gap-2",
+                div { class: "w-full px-3 sm:px-4 py-3 flex items-center justify-between gap-2",
                 div { class: "flex items-center gap-2.5",
                     button {
                         r#type: "button",
@@ -744,12 +760,12 @@ pub fn MessagesView() -> Element {
                 }
             }
 
-            // 2-column layout on desktop (md:flex-row), single-pane on mobile
+            // Full-bleed 2-column layout on desktop (md:flex-row), edge-to-edge single-pane on mobile
             div { class: "flex-1 flex min-h-0 overflow-hidden",
-            div { class: "{width_class} flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden",
+            div { class: "w-full flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden",
                 // Left column: search + archive/blocked icons + conversations list
                 div {
-                    class: if selected.is_some() {
+                    class: if has_active_pane {
                         "hidden md:flex md:w-80 lg:w-96 flex-col border-r border-border min-h-0 bg-panel/25 flex-shrink-0"
                     } else {
                         "flex flex-1 md:flex-none md:w-80 lg:w-96 flex-col md:border-r border-border min-h-0 bg-panel/25 flex-shrink-0"
@@ -926,16 +942,10 @@ pub fn MessagesView() -> Element {
                                                             starting_with.set(Some(mid));
                                                             let nick = nick.clone();
                                                             spawn(async move {
-                                                                match dm_inbox_contract::ensure_dm_with_member(mid, nick).await {
-                                                                    Ok(cid) => {
-                                                                        if dm_inbox_contract::is_conversation_archived(cid) {
-                                                                            dm_inbox_contract::set_conversation_archived(cid, false);
-                                                                        }
+                                                                match dm_inbox_contract::open_dm_with_member_in_place(mid, nick).await {
+                                                                    Ok(()) => {
                                                                         show_archived.set(false);
-                                                                        *DM_SELECTED.write() = Some(cid);
-                                                                        dm_inbox_contract::mark_conversation_read(cid);
                                                                         search_query.set(String::new());
-                                                                        let _ = dm_contract::fetch_conversation(cid).await;
                                                                     }
                                                                     Err(err) => {
                                                                         crate::components::app::toasts::show_error(
@@ -986,6 +996,7 @@ pub fn MessagesView() -> Element {
                                                         class: "w-full px-3 py-2 text-left hover:bg-surface transition-colors space-y-0.5",
                                                         onclick: move |_| {
                                                             show_archived.set(dm_inbox_contract::is_conversation_archived(cid));
+                                                            *DM_DRAFT_TARGET.write() = None;
                                                             *DM_SELECTED.write() = Some(cid);
                                                             *DM_FOCUS_MESSAGE.write() = Some(msg_id);
                                                             dm_inbox_contract::mark_conversation_read(cid);
@@ -1100,6 +1111,7 @@ pub fn MessagesView() -> Element {
                                                 class: "flex-1 min-w-0 text-left px-3 py-2.5 pr-1 flex items-center gap-3",
                                                 onclick: move |_| {
                                                     open_conv_menu.set(None);
+                                                    *DM_DRAFT_TARGET.write() = None;
                                                     *DM_SELECTED.write() = Some(id);
                                                     dm_inbox_contract::mark_conversation_read(id);
                                                     crate::util::safe_spawn_local(async move {
@@ -1306,9 +1318,9 @@ pub fn MessagesView() -> Element {
                     }
                 }
 
-                // Right column: active conversation chat pane
+                // Right column: active conversation chat pane (or lazy draft)
                 div {
-                    class: if selected.is_some() {
+                    class: if has_active_pane {
                         "flex-1 flex flex-col min-w-0 min-h-0"
                     } else {
                         "hidden md:flex flex-1 flex-col min-w-0 min-h-0"
@@ -1319,6 +1331,10 @@ pub fn MessagesView() -> Element {
                                 ChatPane { contract_id: cid }
                             }
                         }
+                    } else if let Some(target) = draft_target.clone() {
+                        div { key: "draft-{target.member_id}", class: "contents",
+                            DraftChatPane { target }
+                        }
                     } else {
                         div { class: "flex-1 flex items-center justify-center p-6 text-center text-sm text-text-muted",
                             {t("Select a conversation or search for a member to start a direct message.")}
@@ -1328,7 +1344,7 @@ pub fn MessagesView() -> Element {
             }
             }
             div {
-                class: if selected.is_some() {
+                class: if has_active_pane {
                     "hidden md:block flex-shrink-0"
                 } else {
                     "flex-shrink-0"
@@ -2428,6 +2444,170 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         },
                         {if *sending.read() { t("Sending…") } else { t("Send") }}
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Lazy draft pane shown before a brand-new 1:1 DM conversation has been
+/// created. No Freenet DM contract or recipient inbox invite is published until
+/// the user actually sends their first message.
+#[component]
+fn DraftChatPane(target: DmDraftTarget) -> Element {
+    let mut draft = use_signal(String::new);
+    let mut sending = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut composer_emoji_open = use_signal(|| false);
+
+    let peer_avatar = get_avatar(&target.member_id);
+    let peer_name = target.nickname.clone();
+    let target_member_id = target.member_id;
+    let target_nickname = target.nickname.clone();
+
+    let send_action = move || {
+        let text = draft.read().trim().to_string();
+        if text.is_empty() || *sending.peek() {
+            return;
+        }
+        sending.set(true);
+        error.set(None);
+        let nick = target_nickname.clone();
+        crate::util::safe_spawn_local(async move {
+            match dm_inbox_contract::send_first_dm_to_member(target_member_id, nick, text).await {
+                Ok(_) => {
+                    crate::util::with_runtime(|| {
+                        if let Ok(mut w) = draft.try_write() {
+                            *w = String::new();
+                        }
+                        if let Ok(mut w) = sending.try_write() {
+                            *w = false;
+                        }
+                    });
+                }
+                Err(message) => {
+                    crate::util::with_runtime(|| {
+                        if let Ok(mut w) = error.try_write() {
+                            *w = Some(message);
+                        }
+                        if let Ok(mut w) = sending.try_write() {
+                            *w = false;
+                        }
+                    });
+                }
+            }
+        });
+    };
+    let mut send_on_click = send_action.clone();
+    let mut send_on_enter = send_action;
+
+    rsx! {
+        // Chat header
+        div { class: "flex items-center justify-between gap-2 px-4 py-3 border-b border-border bg-surface flex-shrink-0",
+            div { class: "flex items-center gap-2 min-w-0",
+                button {
+                    r#type: "button",
+                    class: "md:hidden inline-flex items-center justify-center px-2.5 py-1 bg-panel hover:bg-surface-hover border border-border text-text text-xs rounded-lg flex-shrink-0",
+                    title: t("Back"),
+                    aria_label: t("Back"),
+                    onclick: move |_| *DM_DRAFT_TARGET.write() = None,
+                    Ld { icon: LdArrowLeft, size: 14 }
+                }
+                img {
+                    src: "{peer_avatar}",
+                    alt: "",
+                    class: "w-7 h-7 rounded-full flex-shrink-0",
+                }
+                h3 { class: "text-base font-semibold text-text truncate",
+                    "{peer_name}"
+                }
+            }
+        }
+
+        // Empty thread area
+        div {
+            id: "dm-message-scroll",
+            class: "flex-1 overflow-y-auto px-4 py-4 flex flex-col",
+            p { class: "text-sm text-text-muted", {t("No messages yet. Say hello.")} }
+        }
+
+        if let Some(message) = error.read().as_ref() {
+            p { class: "px-4 pb-2 text-xs text-red-400", "{message}" }
+        }
+
+        // Composer area
+        div { class: "border-t border-border bg-panel/30 flex-shrink-0",
+            div { class: "px-4 py-3 flex items-center gap-2",
+                div { class: "relative flex-1 min-w-0",
+                    button {
+                        id: "dm-composer-emoji-btn",
+                        r#type: "button",
+                        tabindex: "-1",
+                        class: if *composer_emoji_open.read() {
+                            "absolute left-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-accent bg-accent/15 transition-colors cursor-pointer"
+                        } else {
+                            "absolute left-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface-hover transition-colors cursor-pointer"
+                        },
+                        title: t("Insert emoji"),
+                        aria_label: t("Insert emoji"),
+                        onmousedown: move |evt| evt.prevent_default(),
+                        onpointerdown: move |evt| evt.prevent_default(),
+                        onclick: move |evt| {
+                            evt.stop_propagation();
+                            let next = !*composer_emoji_open.peek();
+                            composer_emoji_open.set(next);
+                            focus_dm_composer_input();
+                        },
+                        Ld { icon: LdSmile, size: 16 }
+                    }
+                    input {
+                        id: "dm-composer-input",
+                        class: "w-full pl-9 pr-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
+                        placeholder: t("Write a message…"),
+                        value: "{draft}",
+                        oninput: move |event| draft.set(event.value()),
+                        onkeydown: move |event: KeyboardEvent| {
+                            if event.key() == Key::Enter && !event.modifiers().shift() {
+                                event.prevent_default();
+                                composer_emoji_open.set(false);
+                                send_on_enter();
+                            }
+                        },
+                    }
+                    if *composer_emoji_open.read() {
+                        div {
+                            class: "fixed inset-0 z-50",
+                            onmousedown: move |evt| evt.prevent_default(),
+                            onpointerdown: move |evt| evt.prevent_default(),
+                            onclick: move |evt| {
+                                evt.stop_propagation();
+                                composer_emoji_open.set(false);
+                            },
+                        }
+                        div {
+                            class: "absolute start-0 bottom-full mb-2 z-[60] w-max max-w-[calc(100vw-1rem)]",
+                            EmojiPicker {
+                                close_on_select: false,
+                                on_select: move |emoji: String| {
+                                    let mut next = draft.peek().clone();
+                                    next.push_str(&emoji);
+                                    draft.set(next);
+                                    focus_dm_composer_input();
+                                },
+                                on_close: move |_| composer_emoji_open.set(false),
+                            }
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors flex-shrink-0",
+                    disabled: *sending.read() || draft.read().trim().is_empty(),
+                    onclick: move |_| {
+                        composer_emoji_open.set(false);
+                        send_on_click();
+                    },
+                    {if *sending.read() { t("Sending…") } else { t("Send") }}
                 }
             }
         }

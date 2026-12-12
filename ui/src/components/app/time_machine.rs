@@ -51,21 +51,20 @@ pub fn apply_persisted_time_machine(raw: Option<Vec<u8>>) {
         return;
     };
     TIME_MACHINE_RECORDS.with_mut(|map| {
-        for (b58, rec) in loaded.records {
+        for (b58, mut rec) in loaded.records {
             if let Ok(owner) = KeySetId::from_base58(&b58) {
                 if let Ok(mut h) = HYDRATED_BOARDS.lock() {
                     h.insert(b58.clone());
                 }
+                // Always keep the persisted healthy snapshot intact, but require
+                // the live synced board to re-confirm any alert so stale partial-
+                // hydration alerts never flash after a reload.
+                rec.alert = None;
                 let should_insert = match map.get(&owner) {
                     None => true,
                     Some(existing) => {
-                        if rec.alert.is_some() && existing.alert.is_none() {
-                            true
-                        } else if existing.alert.is_some() {
-                            false
-                        } else {
-                            rec.healthy.captured_at_ms > existing.healthy.captured_at_ms
-                        }
+                        existing.alert.is_none()
+                            && rec.healthy.captured_at_ms > existing.healthy.captured_at_ms
                     }
                 };
                 if should_insert {
@@ -118,6 +117,13 @@ static HYDRATED_BOARDS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static HYDRATING_BOARDS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Debounce map tracking when a potential mass-deletion drop was first observed
+/// with all relevant section contracts fully synced (`owner -> first_seen_ms`),
+/// preventing transient false positives during rapid refreshes or reconnects.
+static PENDING_MASS_DELETION_SINCE: LazyLock<Mutex<HashMap<KeySetId, i64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const MASS_DELETION_CONFIRM_MS: i64 = 2_500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeMachineSectionSnapshot {
@@ -500,12 +506,105 @@ pub fn apply_observation_to_record(
     }
 }
 
+/// True when the board and every active section that previously held healthy
+/// topics have finished loading and syncing from the node, so a drop in visible
+/// topic counts cannot be a partial-hydration artifact after a rapid refresh.
+fn sections_ready_for_mass_deletion_check(
+    bd: &BoardData,
+    healthy: &BoardTimeMachineSnapshotV1,
+) -> bool {
+    if bd.is_awaiting_initial_sync() {
+        return false;
+    }
+    if bd.board_state.mode == fora_core::board_state::BoardModeV1::SectionedTopicIndex {
+        if !crate::components::app::section_contract::is_section_load_complete() {
+            return false;
+        }
+        let active_sections: HashSet<[u8; 32]> = bd
+            .board_state
+            .sections
+            .sections
+            .iter()
+            .filter(|s| !s.section.deleted && !s.section.is_group && !s.section.hidden)
+            .map(|s| *s.section.id.as_bytes())
+            .collect();
+        let mut required_sections: HashSet<[u8; 32]> = HashSet::new();
+        for t in &healthy.topics {
+            if t.section_id != [0u8; 32] && active_sections.contains(&t.section_id) {
+                required_sections.insert(t.section_id);
+            }
+        }
+        for sec_bytes in required_sections {
+            let sec_id = MessageId::from_bytes(sec_bytes);
+            if !crate::components::app::section_contract::is_section_page0_ready_and_synced(
+                bd.owner_vk,
+                sec_id,
+            ) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn evaluate_guarded_observation(
+    owner: KeySetId,
+    bd: &BoardData,
+    existing: Option<BoardTimeMachineRecord>,
+    live: BoardTimeMachineSnapshotV1,
+    now: i64,
+) -> (Option<BoardTimeMachineRecord>, bool) {
+    if let Some(ref rec) = existing {
+        if evaluate_mass_deletion(&rec.healthy, &live, now).is_some() {
+            if !sections_ready_for_mass_deletion_check(bd, &rec.healthy) {
+                if let Ok(mut pending) = PENDING_MASS_DELETION_SINCE.lock() {
+                    pending.remove(&owner);
+                }
+                // Keep the healthy snapshot frozen in RAM without flashing or
+                // persisting a false-positive alert while sections are still loading.
+                let mut quiet = rec.clone();
+                quiet.alert = None;
+                return (Some(quiet), false);
+            }
+            let first_seen = if let Ok(mut pending) = PENDING_MASS_DELETION_SINCE.lock() {
+                let is_new = !pending.contains_key(&owner);
+                let ts = *pending.entry(owner).or_insert(now);
+                (ts, is_new)
+            } else {
+                (now, false)
+            };
+            if first_seen.1 {
+                crate::util::safe_spawn_local(async move {
+                    crate::util::sleep(std::time::Duration::from_millis(
+                        (MASS_DELETION_CONFIRM_MS as u64) + 150,
+                    ))
+                    .await;
+                    observe_board_for_time_machine(owner);
+                });
+            }
+            if now.saturating_sub(first_seen.0) < MASS_DELETION_CONFIRM_MS {
+                let mut quiet = rec.clone();
+                quiet.alert = None;
+                return (Some(quiet), false);
+            }
+        } else if let Ok(mut pending) = PENDING_MASS_DELETION_SINCE.lock() {
+            pending.remove(&owner);
+        }
+    } else if let Ok(mut pending) = PENDING_MASS_DELETION_SINCE.lock() {
+        pending.remove(&owner);
+    }
+    apply_observation_to_record(existing, live, now)
+}
+
 /// Observe a loaded forum and update / freeze its Time Machine snapshot (also hydrating IndexedDB).
 pub fn observe_board_for_time_machine(owner: KeySetId) {
     let key_b58 = owner.to_base58();
     let Some(bd) = BOARDS.peek().map.get(&owner).cloned() else {
         return;
     };
+    if bd.is_awaiting_initial_sync() {
+        return;
+    }
     let live = capture_live_snapshot(&bd);
     let now = now_ms();
 
@@ -530,18 +629,26 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
             if let Ok(mut ing) = HYDRATING_BOARDS.lock() {
                 ing.remove(&key_clone);
             }
-            let current_live = BOARDS
-                .peek()
-                .map
-                .get(&owner)
-                .map(capture_live_snapshot)
-                .unwrap_or(live);
+            let Some(current_bd) = BOARDS.peek().map.get(&owner).cloned() else {
+                return;
+            };
+            if current_bd.is_awaiting_initial_sync() {
+                if let Some(mut rec) = idb_rec {
+                    rec.alert = None;
+                    TIME_MACHINE_RECORDS.with_mut(|m| {
+                        m.entry(owner).or_insert(rec);
+                    });
+                }
+                return;
+            }
+            let current_live = capture_live_snapshot(&current_bd);
             let existing = TIME_MACHINE_RECORDS
                 .peek()
                 .get(&owner)
                 .cloned()
                 .or(idb_rec);
-            let (next_opt, dirty) = apply_observation_to_record(existing, current_live, now_ms());
+            let (next_opt, dirty) =
+                evaluate_guarded_observation(owner, &current_bd, existing, current_live, now_ms());
             if let Some(next_rec) = next_opt {
                 TIME_MACHINE_RECORDS.with_mut(|m| {
                     m.insert(owner, next_rec.clone());
@@ -561,7 +668,7 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
     }
 
     let existing = TIME_MACHINE_RECORDS.peek().get(&owner).cloned();
-    let (next_opt, dirty) = apply_observation_to_record(existing, live, now);
+    let (next_opt, dirty) = evaluate_guarded_observation(owner, &bd, existing, live, now);
     if let Some(next_rec) = next_opt {
         if dirty {
             TIME_MACHINE_RECORDS.with_mut(|m| {

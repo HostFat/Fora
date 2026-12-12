@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號",
   "★ Recommended": "★ 推薦",
   "⚑ Reported": "⚑ 已檢舉",
-  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})"
+  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})",
+  "New DM from {user}": "來自 {user} 的新私訊",
+  "You cannot send a DM to yourself.": "不能給自己發送私訊。",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "你已封鎖此使用者。請先在訊息 → 已封鎖使用者中取消封鎖。"
 }

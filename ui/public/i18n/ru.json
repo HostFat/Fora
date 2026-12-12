@@ -2897,5 +2897,8 @@
   "≥ 5 matching pings": "≥ 5 подходящих пингов",
   "★ Recommended": "★ Рекомендуется",
   "⚑ Reported": "⚑ Жалоба",
-  "⚑ Reported ({n})": "⚑ Жалоба ({n})"
+  "⚑ Reported ({n})": "⚑ Жалоба ({n})",
+  "New DM from {user}": "Новое личное сообщение от {user}",
+  "You cannot send a DM to yourself.": "Нельзя отправить личное сообщение самому себе.",
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "Вы заблокировали этого пользователя. Сначала разблокируйте его в разделе Сообщения → Заблокированные."
 }

@@ -83,17 +83,172 @@ pub(crate) fn active_ib_header_title(active_hash: &str) -> String {
     }
 }
 
-/// Side-by-side `Forums | Imageboards | Media` navigation buttons rendered on the
-/// left of the top bar (icon-only on mobile, icon + label on desktop).
+/// Side-by-side `Forums | Imageboards | Media` navigation buttons rendered on
+/// desktop (`sm:inline-flex`), collapsed into a single active-icon dropdown
+/// with a chevron indicator on mobile (`sm:hidden`) so the top bar stays roomy.
 #[component]
 pub(crate) fn ForumsImageboardsToggle(
     on_explore: bool,
     on_imageboards: bool,
     #[props(default = false)] on_media: bool,
 ) -> Element {
+    let mut mobile_menu_open = use_signal(|| false);
+    let on_forums_section = !on_imageboards && !on_media;
+    let active_label = if on_imageboards {
+        t("Imageboards")
+    } else if on_media {
+        t("Media")
+    } else {
+        t("Forums")
+    };
+
     rsx! {
+        // Mobile: single active-section icon + chevron dropdown
+        div { class: "relative inline-flex sm:hidden flex-shrink-0 justify-self-start",
+            button {
+                r#type: "button",
+                class: "inline-flex items-center justify-center gap-1 h-8 px-2 rounded-xl bg-surface hover:bg-surface-hover border border-border text-accent transition-colors",
+                title: "{active_label}",
+                aria_label: "{active_label}",
+                aria_haspopup: "menu",
+                aria_expanded: if *mobile_menu_open.read() { "true" } else { "false" },
+                onclick: move |evt| {
+                    evt.stop_propagation();
+                    let next = !*mobile_menu_open.peek();
+                    mobile_menu_open.set(next);
+                },
+                if on_imageboards {
+                    Ld { icon: LdImage, size: 15, class: "text-accent flex-shrink-0" }
+                } else if on_media {
+                    Ld { icon: LdFilm, size: 15, class: "text-accent flex-shrink-0" }
+                } else {
+                    svg {
+                        xmlns: "http://www.w3.org/2000/svg",
+                        view_box: "0 0 64 64",
+                        class: "w-4 h-4 flex-shrink-0",
+                        "aria-hidden": "true",
+                        g {
+                            fill: "none",
+                            stroke: "#007FFF",
+                            stroke_width: "4",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
+                            path { d: "M12 48V34a6 6 0 0 1 12 0v14" }
+                            path { d: "M24 48V34a6 6 0 0 1 12 0v14" }
+                            path { d: "M36 48V34a6 6 0 0 1 12 0v14" }
+                            path { d: "M8 48h48" }
+                            path { d: "M8 16h48" }
+                            path { d: "M14 16v12M50 16v12" }
+                        }
+                    }
+                }
+                Ld {
+                    icon: LdChevronDown,
+                    size: 12,
+                    class: if *mobile_menu_open.read() {
+                        "text-text-muted transition-transform rotate-180 flex-shrink-0"
+                    } else {
+                        "text-text-muted transition-transform flex-shrink-0"
+                    },
+                }
+            }
+            if *mobile_menu_open.read() {
+                div {
+                    class: "fixed inset-0 z-40",
+                    onclick: move |_| mobile_menu_open.set(false),
+                }
+                div {
+                    class: "absolute start-0 top-full mt-1.5 w-44 max-w-[calc(100vw-1rem)] bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                    role: "menu",
+                    onclick: move |evt| evt.stop_propagation(),
+                    button {
+                        r#type: "button",
+                        role: "menuitem",
+                        class: if on_forums_section {
+                            "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-semibold text-accent bg-accent/10 transition-colors text-left"
+                        } else {
+                            "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-text hover:bg-surface transition-colors text-left"
+                        },
+                        onclick: move |_| {
+                            mobile_menu_open.set(false);
+                            crate::components::device_drawer::close();
+                            crate::components::app::navigate_hash("/explore");
+                        },
+                        div { class: "flex items-center gap-2.5 min-w-0",
+                            svg {
+                                xmlns: "http://www.w3.org/2000/svg",
+                                view_box: "0 0 64 64",
+                                class: "w-4 h-4 flex-shrink-0",
+                                "aria-hidden": "true",
+                                g {
+                                    fill: "none",
+                                    stroke: "#007FFF",
+                                    stroke_width: "4",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    path { d: "M12 48V34a6 6 0 0 1 12 0v14" }
+                                    path { d: "M24 48V34a6 6 0 0 1 12 0v14" }
+                                    path { d: "M36 48V34a6 6 0 0 1 12 0v14" }
+                                    path { d: "M8 48h48" }
+                                    path { d: "M8 16h48" }
+                                    path { d: "M14 16v12M50 16v12" }
+                                }
+                            }
+                            span { class: "truncate", {t("Forums")} }
+                        }
+                        if on_forums_section {
+                            Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "menuitem",
+                        class: if on_imageboards {
+                            "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-semibold text-accent bg-accent/10 transition-colors text-left"
+                        } else {
+                            "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-text hover:bg-surface transition-colors text-left"
+                        },
+                        onclick: move |_| {
+                            mobile_menu_open.set(false);
+                            crate::components::device_drawer::close();
+                            crate::components::app::navigate_hash("/ib");
+                        },
+                        div { class: "flex items-center gap-2.5 min-w-0",
+                            Ld { icon: LdImage, size: 15, class: "text-accent flex-shrink-0" }
+                            span { class: "truncate", {t("Imageboards")} }
+                        }
+                        if on_imageboards {
+                            Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "menuitem",
+                        class: if on_media {
+                            "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-semibold text-accent bg-accent/10 transition-colors text-left"
+                        } else {
+                            "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-text hover:bg-surface transition-colors text-left"
+                        },
+                        onclick: move |_| {
+                            mobile_menu_open.set(false);
+                            crate::components::device_drawer::close();
+                            crate::components::app::navigate_hash("/media");
+                        },
+                        div { class: "flex items-center gap-2.5 min-w-0",
+                            Ld { icon: LdFilm, size: 15, class: "text-accent flex-shrink-0" }
+                            span { class: "truncate", {t("Media")} }
+                        }
+                        if on_media {
+                            Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Desktop: side-by-side 3-tab switcher
         div {
-            class: "inline-flex items-center p-0.5 rounded-xl bg-surface border border-border gap-0.5 flex-shrink-0 justify-self-start",
+            class: "hidden sm:inline-flex items-center p-0.5 rounded-xl bg-surface border border-border gap-0.5 flex-shrink-0 justify-self-start",
             role: "tablist",
             button {
                 r#type: "button",

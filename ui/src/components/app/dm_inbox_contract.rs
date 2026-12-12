@@ -10,7 +10,7 @@
 
 use fora_core::sort::CompactSort;
 use crate::components::app::{dm_contract, dm_delegate, send_client_request, BOARDS, CURRENT_BOARD};
-use crate::components::messages_view::DM_SELECTED;
+use crate::components::messages_view::{DmDraftTarget, DM_DRAFT_TARGET, DM_SELECTED};
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{info, warn};
@@ -186,6 +186,27 @@ static DM_UNBLOCKED_THIS_SESSION: LazyLock<Mutex<HashSet<String>>> =
 /// tasks from signing duplicate policy generations for the same inbox contract.
 static POLICY_REFRESH_IN_FLIGHT: LazyLock<Mutex<HashSet<ContractInstanceId>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// In-flight guard keyed by `DmPeerStore::peer_key` preventing concurrent DM
+/// creation clicks from spawning duplicate 1:1 contracts for the same peer.
+static ENSURE_DM_IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Newly auto-joined conversations awaiting their first real visible peer
+/// message before displaying the `"New DM from …"` toast.
+static PENDING_DM_INVITE_TOAST: LazyLock<Mutex<HashMap<ContractInstanceId, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct EnsureDmGuard(String);
+
+impl Drop for EnsureDmGuard {
+    fn drop(&mut self) {
+        ENSURE_DM_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
 
 struct PolicyRefreshGuard(ContractInstanceId);
 
@@ -916,54 +937,86 @@ pub fn unread_count_for_conversation(
     };
     let cid = contract_id.to_string();
     let last_read = DM_LAST_READ.read().get(&cid).copied().unwrap_or(0);
-    let unread_msgs = conv
-        .all_messages()
+    conv.all_messages()
         .iter()
         .filter(|m| {
             is_message_visible(contract_id, m, Some(my_id))
                 && m.message.created_at > last_read
                 && m.message.author != my_id
         })
-        .count();
-    let unopened = last_read == 0 && DM_UNOPENED.read().contains(&cid);
-    if unread_msgs > 0 {
-        unread_msgs
-    } else if unopened {
-        1
-    } else {
-        0
-    }
+        .count()
 }
 
 /// Total unread DM count for the currently active board (excluding muted,
 /// archived, blocked, and cleared conversations).
+/// Only counts conversations with real visible unread messages from the peer
+/// so empty/unwritten conversations never trigger phantom badges or alerts.
 pub fn total_unread_dms() -> usize {
     if !*DM_UI_STATE_LOADED.read() {
         return 0;
     }
     let conversations = dm_contract::DM_CONVERSATIONS.read();
     let mut total = 0usize;
-    let mut counted = HashSet::new();
     for (id, conv) in conversations.iter() {
-        counted.insert(id.to_string());
         total += unread_count_for_conversation(*id, conv);
     }
-    let last_read = DM_LAST_READ.read();
-    for cid in DM_UNOPENED.read().iter() {
-        if counted.contains(cid) || last_read.get(cid).copied().unwrap_or(0) > 0 {
-            continue;
-        }
-        if let Ok(parsed) = cid.parse::<ContractInstanceId>() {
-            if conversation_belongs_to_current_board(parsed)
-                && !is_conversation_muted(parsed)
-                && !is_conversation_archived(parsed)
-                && !is_conversation_peer_blocked(parsed)
-            {
-                total += 1;
-            }
-        }
-    }
     total
+}
+
+/// Non-reactive unread count for a single conversation, used by background
+/// response handlers to decide whether to display a new-DM toast.
+fn unread_peer_messages_peek(contract_id: ContractInstanceId) -> usize {
+    if is_conversation_muted_peek(contract_id)
+        || is_conversation_archived_peek(contract_id)
+        || is_conversation_peer_blocked_peek(contract_id)
+    {
+        return 0;
+    }
+    let Some(my_id) = dm_delegate::active_identity_for_ops() else {
+        return 0;
+    };
+    let cid = contract_id.to_string();
+    let last_read = DM_LAST_READ.peek().get(&cid).copied().unwrap_or(0);
+    dm_contract::DM_CONVERSATIONS
+        .peek()
+        .get(&contract_id)
+        .map(|conv| {
+            conv.all_messages()
+                .iter()
+                .filter(|m| {
+                    is_message_visible_peek(contract_id, m, Some(my_id))
+                        && m.message.created_at > last_read
+                        && m.message.author != my_id
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Called after a DM conversation's state updates (`GetResponse` / `UpdateNotification`).
+/// Fires the `"New DM from …"` toast ONLY once real visible peer messages exist,
+/// never on empty invited conversations.
+pub fn on_conversation_state_updated(contract_id: ContractInstanceId) {
+    if *DM_SELECTED.peek() == Some(contract_id) {
+        PENDING_DM_INVITE_TOAST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&contract_id);
+        return;
+    }
+    if unread_peer_messages_peek(contract_id) == 0 {
+        return;
+    }
+    let pending_name = PENDING_DM_INVITE_TOAST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&contract_id);
+    if let Some(name) = pending_name {
+        crate::components::app::toasts::show(crate::i18n::tf(
+            "New DM from {user}",
+            &[("user", &name)],
+        ));
+    }
 }
 
 /// Navigate to the integrated `/board/:board_id/messages` page.
@@ -1266,6 +1319,201 @@ fn find_peer_contract(
         .get(&key)
         .map(|rec| rec.contract_id.clone())?;
     contract_str.parse::<ContractInstanceId>().ok()
+}
+
+fn is_conversation_reusable_peek(contract_id: ContractInstanceId) -> bool {
+    dm_contract::DM_CONVERSATIONS
+        .peek()
+        .get(&contract_id)
+        .is_some_and(|conv| {
+            !conv.synced
+                || conv.state.members.members.is_empty()
+                || dm_contract::is_local_member_in_conversation_peek(contract_id)
+        })
+}
+
+/// Find the best existing reusable 1:1 DM conversation with `peer_member_id`
+/// on `board_owner`, checking both `by_peer` and all known contracts in
+/// `DM_CONVERSATIONS` / `by_contract_member` (preferring conversations with
+/// messages, then latest activity).
+fn find_existing_conversation_for_peer(
+    board_owner: KeySetId,
+    self_id: KeySetId,
+    peer_member_id: MemberId,
+) -> Option<ContractInstanceId> {
+    let board_b58 = bs58::encode(board_owner.as_bytes()).into_string();
+    let peer_str = peer_member_id.to_string();
+    let mut candidates: Vec<ContractInstanceId> = Vec::new();
+    let mut seen: HashSet<ContractInstanceId> = HashSet::new();
+
+    if let Some(primary) = find_peer_contract(board_owner, self_id, peer_member_id) {
+        if is_conversation_reusable_peek(primary) && seen.insert(primary) {
+            candidates.push(primary);
+        }
+    }
+
+    let store = DM_PEERS.peek();
+    for (cid_str, mid_str) in store.by_contract_member.iter() {
+        if mid_str != &peer_str {
+            continue;
+        }
+        if let Some(rec_board) = store.by_contract_board.get(cid_str) {
+            if rec_board != &board_b58 {
+                continue;
+            }
+        }
+        if let Ok(cid) = cid_str.parse::<ContractInstanceId>() {
+            if is_conversation_reusable_peek(cid) && seen.insert(cid) {
+                candidates.push(cid);
+            }
+        }
+    }
+    drop(store);
+
+    if candidates.is_empty() {
+        return None;
+    }
+    let convs = dm_contract::DM_CONVERSATIONS.peek();
+    candidates.sort_by(|a, b| {
+        let ca = convs.get(a);
+        let cb = convs.get(b);
+        let a_has_msgs = ca.is_some_and(|c| c.total_message_count() > 0);
+        let b_has_msgs = cb.is_some_and(|c| c.total_message_count() > 0);
+        let a_ts = ca.map(latest_activity_for_conversation).unwrap_or(0);
+        let b_ts = cb.map(latest_activity_for_conversation).unwrap_or(0);
+        b_has_msgs
+            .cmp(&a_has_msgs)
+            .then_with(|| b_ts.cmp(&a_ts))
+            .then_with(|| a.cmp(b))
+    });
+    candidates.into_iter().next()
+}
+
+/// Remove redundant empty (0-message) duplicate DM conversations for the same
+/// peer on the same board, always preserving every conversation with real
+/// messages and keeping at most one empty chat per peer.
+pub async fn dedup_empty_peer_conversations() {
+    let mut groups: HashMap<(String, String), Vec<ContractInstanceId>> = HashMap::new();
+    {
+        let convs = dm_contract::DM_CONVERSATIONS.peek();
+        let store = DM_PEERS.peek();
+        for &cid in convs.keys() {
+            let cid_str = cid.to_string();
+            let peer_mid = store
+                .by_contract_member
+                .get(&cid_str)
+                .cloned()
+                .or_else(|| {
+                    store
+                        .by_peer
+                        .values()
+                        .find(|rec| rec.contract_id == cid_str)
+                        .map(|rec| rec.peer_member_id.clone())
+                });
+            let Some(peer_mid) = peer_mid else {
+                continue;
+            };
+            let board_scope = store
+                .by_contract_board
+                .get(&cid_str)
+                .cloned()
+                .or_else(|| {
+                    store.by_peer.iter().find_map(|(k, rec)| {
+                        if rec.contract_id == cid_str {
+                            k.split(':').next().map(|s| s.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or_default();
+            groups
+                .entry((board_scope, peer_mid))
+                .or_default()
+                .push(cid);
+        }
+    }
+
+    let mut to_remove: Vec<(ContractInstanceId, ContractInstanceId)> = Vec::new();
+    {
+        let convs = dm_contract::DM_CONVERSATIONS.peek();
+        for (_key, mut ids) in groups {
+            if ids.len() <= 1 {
+                continue;
+            }
+            ids.sort_by(|a, b| {
+                let ca = convs.get(a);
+                let cb = convs.get(b);
+                let a_has_msgs = ca.is_some_and(|c| c.total_message_count() > 0);
+                let b_has_msgs = cb.is_some_and(|c| c.total_message_count() > 0);
+                let a_synced = ca.is_some_and(|c| c.synced);
+                let b_synced = cb.is_some_and(|c| c.synced);
+                let a_ts = ca.map(latest_activity_for_conversation).unwrap_or(0);
+                let b_ts = cb.map(latest_activity_for_conversation).unwrap_or(0);
+                b_has_msgs
+                    .cmp(&a_has_msgs)
+                    .then_with(|| b_synced.cmp(&a_synced))
+                    .then_with(|| b_ts.cmp(&a_ts))
+                    .then_with(|| a.cmp(b))
+            });
+            let primary = ids[0];
+            for dup_id in ids.into_iter().skip(1) {
+                let is_empty = convs
+                    .get(&dup_id)
+                    .is_some_and(|c| c.total_message_count() == 0);
+                if is_empty {
+                    to_remove.push((dup_id, primary));
+                }
+            }
+        }
+    }
+
+    if to_remove.is_empty() {
+        return;
+    }
+
+    let mut peers_changed = false;
+    for (dup_id, primary_id) in to_remove {
+        if *DM_SELECTED.peek() == Some(dup_id) {
+            *DM_SELECTED.write() = Some(primary_id);
+        }
+        let dup_str = dup_id.to_string();
+        let primary_str = primary_id.to_string();
+        PENDING_DM_INVITE_TOAST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&dup_id);
+        DM_UNOPENED.with_mut(|set| {
+            if set.remove(&dup_str) {
+                save_unopened(set);
+            }
+        });
+        DM_PEERS.with_mut(|store| {
+            for rec in store.by_peer.values_mut() {
+                if rec.contract_id == dup_str {
+                    rec.contract_id = primary_str.clone();
+                    peers_changed = true;
+                }
+            }
+            if store.by_contract.remove(&dup_str).is_some() {
+                peers_changed = true;
+            }
+            if store.by_contract_member.remove(&dup_str).is_some() {
+                peers_changed = true;
+            }
+            if store.by_contract_board.remove(&dup_str).is_some() {
+                peers_changed = true;
+            }
+            if peers_changed {
+                store.save();
+            }
+        });
+        let _ = dm_contract::remove_conversation(dup_id).await;
+        info!("Removed duplicate empty DM conversation {dup_id} (kept {primary_id})");
+    }
+    if peers_changed {
+        schedule_persist_ui_state();
+    }
 }
 
 #[derive(Clone)]
@@ -2151,24 +2399,24 @@ async fn process_incoming_entries(
                         seen.insert(entry_id_str.clone());
                         save_seen_ids(seen);
                     });
-                    let dm_cid_str = dm_contract_id.to_string();
-                    let already_read = DM_LAST_READ
-                        .peek()
-                        .get(&dm_cid_str)
-                        .copied()
-                        .unwrap_or(0)
-                        > 0;
+                    // Queue the "New DM from …" toast so it fires ONLY after at least
+                    // one real visible message arrives from the peer (never on empty chats).
                     let currently_open = *DM_SELECTED.peek() == Some(dm_contract_id);
-                    if !already_read && !currently_open {
-                        DM_UNOPENED.with_mut(|set| {
-                            set.insert(dm_cid_str);
-                            save_unopened(set);
-                        });
+                    if !currently_open
+                        && !is_conversation_muted_peek(dm_contract_id)
+                        && !is_conversation_archived_peek(dm_contract_id)
+                    {
+                        PENDING_DM_INVITE_TOAST
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(dm_contract_id, name_for_toast.clone());
                     }
                     schedule_persist_ui_state();
                     if dm_delegate::active_identity_for_ops() == Some(joined_identity) {
                         let _ = dm_contract::fetch_conversation(dm_contract_id).await;
                     }
+                    dedup_empty_peer_conversations().await;
+                    on_conversation_state_updated(dm_contract_id);
                     // Dismiss the consumed entry from our personal inbox contract.
                     // Never copy untrusted `entry.created_at` into `dismissed_at`.
                     let dismissed_at =
@@ -2201,13 +2449,6 @@ async fn process_incoming_entries(
                         .await;
                     }
                     info!("Auto-joined DM conversation {dm_contract_id} from {name_for_toast}");
-                    if !is_conversation_muted_peek(dm_contract_id)
-                        && !is_conversation_archived_peek(dm_contract_id)
-                    {
-                        crate::components::app::toasts::show(format!(
-                            "New DM from {name_for_toast}"
-                        ));
-                    }
                 }
                 Err(e) => {
                     warn!("Failed to auto-join DM conversation {dm_contract_id} (will retry): {e}");
@@ -2304,10 +2545,88 @@ async fn publish_inbox_entry(
     }
 }
 
+/// Resolve a board member's verifying keys, loading their member shard on
+/// demand if not yet cached in memory.
+async fn resolve_member_vk_with_load(
+    board_owner: KeySetId,
+    board_data: &crate::board_data::BoardData,
+    target_member_id: MemberId,
+) -> Option<VerifyingKeySet> {
+    if let Some(vks) = resolve_member_vk(board_data, target_member_id) {
+        return Some(vks);
+    }
+    crate::components::app::member_contract::load_member_shards_for(
+        board_owner,
+        [target_member_id],
+    )
+    .await;
+    BOARDS
+        .peek()
+        .map
+        .get(&board_owner)
+        .and_then(|bd| resolve_member_vk(bd, target_member_id))
+}
+
+async fn deliver_dm_invite_to_inbox(
+    board_owner: KeySetId,
+    board_data: &crate::board_data::BoardData,
+    target_vks: &VerifyingKeySet,
+    contract_id: ContractInstanceId,
+    token: [u8; 32],
+    key_version: u32,
+    key: [u8; 32],
+) -> Result<(), String> {
+    let self_member_id = board_data.self_sk.member_id();
+    let target_id = identity_key_set_id(target_vks);
+    let sender_nickname = board_data
+        .display_nickname(self_member_id)
+        .unwrap_or_else(|| crate::util::format_short_member_id(&self_member_id.to_string()));
+    let contract_bytes: [u8; 32] = contract_id
+        .as_bytes()
+        .try_into()
+        .map_err(|_| "DM contract id is not 32 bytes".to_string())?;
+
+    let payload = DmInboxPayloadV1 {
+        contract_id: contract_bytes,
+        token,
+        key_version,
+        key,
+        board_owner,
+        sender_nickname,
+    };
+    let payload_bytes = to_cbor_vec(&payload);
+    let (ciphertext, nonce, ephemeral_pk) =
+        crate::util::ecies::try_encrypt(target_vks, &payload_bytes)?;
+
+    let board_secret: Option<[u8; 32]> = if board_data.is_private() {
+        board_data.current_secret().copied().or_else(|| {
+            board_data
+                .secrets
+                .iter()
+                .max_by_key(|(version, _)| *version)
+                .map(|(_, secret)| *secret)
+        })
+    } else {
+        None
+    };
+    let created_at = now_ms().clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
+    let entry = DmInboxEntryV1::new_with_board_proof(
+        &target_id,
+        &board_data.self_sk,
+        created_at,
+        ephemeral_pk.to_bytes(),
+        nonce,
+        ciphertext,
+        board_secret.as_ref(),
+    );
+
+    publish_inbox_entry(target_id, entry).await
+}
+
 /// Ensure a 1:1 personal DM contract exists with `target_member_id` on the
-/// current board. Reuses an existing conversation if already linked; otherwise
-/// creates a new 1:1 `plaza-dm` contract and delivers an ECIES-encrypted invite
-/// into the recipient's personal DM inbox contract.
+/// current board. Always hydrates persisted conversations from the DM delegate
+/// first so an existing conversation (even empty) is reused rather than
+/// duplicated; creates a new 1:1 `plaza-dm` contract only when none exists.
 pub async fn ensure_dm_with_member(
     target_member_id: MemberId,
     target_nickname: String,
@@ -2338,38 +2657,40 @@ pub async fn ensure_dm_with_member(
         );
     }
 
-    // Reuse existing 1:1 DM conversation with this member ONLY if it is known
-    // and healthy (either still syncing or our local DM identity is a member).
-    // If an older conversation failed `accept_invite` (member missing), create
-    // a clean working 1:1 conversation instead of failing with `member not found`.
-    if let Some(existing_id) = find_peer_contract(board_owner, self_id, target_member_id) {
-        let reusable = dm_contract::DM_CONVERSATIONS
-            .peek()
-            .get(&existing_id)
-            .is_some_and(|conv| {
-                !conv.synced
-                    || conv.state.members.members.is_empty()
-                    || dm_contract::is_local_member_in_conversation_peek(existing_id)
-            });
-        if reusable {
-            register_peer(
-                board_owner,
-                self_id,
-                target_member_id,
-                existing_id,
-                target_nickname,
-            );
-            return Ok(existing_id);
-        }
+    // Hydrate existing DM conversations from the delegate BEFORE checking reuse
+    // so reloading or clicking Send DM from Members/Profile never misses an
+    // existing chat and spawns a duplicate.
+    let _ = dm_delegate::ensure_identity_and_device().await;
+    let _ = dm_contract::load_conversations().await;
+    dedup_empty_peer_conversations().await;
+
+    let peer_lock_key = DmPeerStore::peer_key(board_owner, self_id, target_member_id);
+    let acquired = ENSURE_DM_IN_FLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(peer_lock_key.clone());
+    if !acquired {
+        return Err("Opening conversation…".to_string());
+    }
+    let _guard = EnsureDmGuard(peer_lock_key);
+
+    if let Some(existing_id) =
+        find_existing_conversation_for_peer(board_owner, self_id, target_member_id)
+    {
+        register_peer(
+            board_owner,
+            self_id,
+            target_member_id,
+            existing_id,
+            target_nickname,
+        );
+        return Ok(existing_id);
     }
 
-    let target_vks = resolve_member_vk(&board_data, target_member_id)
+    let target_vks = resolve_member_vk_with_load(board_owner, &board_data, target_member_id)
+        .await
         .ok_or_else(|| "Could not find this member's public key yet. Try again in a moment.".to_string())?;
     let target_id = identity_key_set_id(&target_vks);
-
-    let sender_nickname = board_data
-        .display_nickname(self_member_id)
-        .unwrap_or_else(|| crate::util::format_short_member_id(&self_member_id.to_string()));
 
     let (contract_id, token, key_version, key) = dm_contract::create_conversation_with_invite(
         target_id.to_bytes(),
@@ -2377,51 +2698,17 @@ pub async fn ensure_dm_with_member(
     )
     .await?;
 
-    let publish_res: Result<(), String> = async {
-        let contract_bytes: [u8; 32] = contract_id
-            .as_bytes()
-            .try_into()
-            .map_err(|_| "DM contract id is not 32 bytes".to_string())?;
-
-        let payload = DmInboxPayloadV1 {
-            contract_id: contract_bytes,
-            token,
-            key_version,
-            key,
-            board_owner,
-            sender_nickname,
-        };
-        let payload_bytes = to_cbor_vec(&payload);
-        let (ciphertext, nonce, ephemeral_pk) =
-            crate::util::ecies::try_encrypt(&target_vks, &payload_bytes)?;
-
-        let board_secret: Option<[u8; 32]> = if board_data.is_private() {
-            board_data.current_secret().copied().or_else(|| {
-                board_data
-                    .secrets
-                    .iter()
-                    .max_by_key(|(version, _)| *version)
-                    .map(|(_, secret)| *secret)
-            })
-        } else {
-            None
-        };
-        let created_at = now_ms().clamp(1, fora_core::dm_inbox::MAX_DM_INBOX_TIMESTAMP_MS);
-        let entry = DmInboxEntryV1::new_with_board_proof(
-            &target_id,
-            &board_data.self_sk,
-            created_at,
-            ephemeral_pk.to_bytes(),
-            nonce,
-            ciphertext,
-            board_secret.as_ref(),
-        );
-
-        publish_inbox_entry(target_id, entry).await
-    }
-    .await;
-
-    if let Err(err) = publish_res {
+    if let Err(err) = deliver_dm_invite_to_inbox(
+        board_owner,
+        &board_data,
+        &target_vks,
+        contract_id,
+        token,
+        key_version,
+        key,
+    )
+    .await
+    {
         let _ = dm_contract::remove_conversation(contract_id).await;
         return Err(err);
     }
@@ -2433,6 +2720,124 @@ pub async fn ensure_dm_with_member(
         contract_id,
         target_nickname,
     );
+    Ok(contract_id)
+}
+
+/// Lazily create (or reuse) a 1:1 DM conversation and send its first real message
+/// before publishing the invite to the recipient's inbox so the peer never sees
+/// an empty conversation or premature notification.
+pub async fn send_first_dm_to_member(
+    target_member_id: MemberId,
+    target_nickname: String,
+    text: String,
+) -> Result<ContractInstanceId, String> {
+    let (board_owner, board_data) = {
+        let owner = CURRENT_BOARD
+            .peek()
+            .owner_key
+            .ok_or_else(|| "No forum selected".to_string())?;
+        let boards = BOARDS.peek();
+        let data = boards
+            .map
+            .get(&owner)
+            .ok_or_else(|| "Forum not found".to_string())?
+            .clone();
+        (owner, data)
+    };
+
+    if board_data.spectator {
+        return Err("Join this forum before sending private messages.".to_string());
+    }
+
+    let self_id = board_data.self_sk.key_set_id();
+    let self_member_id = board_data.self_sk.member_id();
+    if target_member_id == self_member_id {
+        return Err("You cannot send a DM to yourself.".to_string());
+    }
+    if is_member_blocked_peek(&target_member_id.to_string()) {
+        return Err(
+            "You blocked this user. Unblock them from Messages → Blocked list first.".to_string(),
+        );
+    }
+
+    let _ = dm_delegate::ensure_identity_and_device().await;
+    let _ = dm_contract::load_conversations().await;
+    dedup_empty_peer_conversations().await;
+
+    let peer_lock_key = DmPeerStore::peer_key(board_owner, self_id, target_member_id);
+    let acquired = ENSURE_DM_IN_FLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(peer_lock_key.clone());
+    if !acquired {
+        return Err("Sending message…".to_string());
+    }
+    let _guard = EnsureDmGuard(peer_lock_key);
+
+    // If a conversation already exists with this peer (even empty), reuse it.
+    if let Some(existing_id) =
+        find_existing_conversation_for_peer(board_owner, self_id, target_member_id)
+    {
+        register_peer(
+            board_owner,
+            self_id,
+            target_member_id,
+            existing_id,
+            target_nickname,
+        );
+        if is_conversation_archived_peek(existing_id) {
+            set_conversation_archived(existing_id, false);
+        }
+        let cid = send_or_recover_dm_with_reply(existing_id, text, None).await?;
+        *DM_DRAFT_TARGET.write() = None;
+        *DM_SELECTED.write() = Some(cid);
+        mark_conversation_read(cid);
+        return Ok(cid);
+    }
+
+    let target_vks = resolve_member_vk_with_load(board_owner, &board_data, target_member_id)
+        .await
+        .ok_or_else(|| "Could not find this member's public key yet. Try again in a moment.".to_string())?;
+    let target_id = identity_key_set_id(&target_vks);
+
+    let (contract_id, token, key_version, key) = dm_contract::create_conversation_with_invite(
+        target_id.to_bytes(),
+        Some(target_nickname.clone()),
+    )
+    .await?;
+
+    // Send the first message BEFORE delivering the inbox invite so the peer's
+    // initial fetch already includes the real message.
+    if let Err(err) = dm_contract::send_message_with_reply(contract_id, text, None).await {
+        let _ = dm_contract::remove_conversation(contract_id).await;
+        return Err(err);
+    }
+
+    if let Err(err) = deliver_dm_invite_to_inbox(
+        board_owner,
+        &board_data,
+        &target_vks,
+        contract_id,
+        token,
+        key_version,
+        key,
+    )
+    .await
+    {
+        let _ = dm_contract::remove_conversation(contract_id).await;
+        return Err(err);
+    }
+
+    register_peer(
+        board_owner,
+        self_id,
+        target_member_id,
+        contract_id,
+        target_nickname,
+    );
+    *DM_DRAFT_TARGET.write() = None;
+    *DM_SELECTED.write() = Some(contract_id);
+    mark_conversation_read(contract_id);
     Ok(contract_id)
 }
 
@@ -2501,35 +2906,107 @@ pub async fn send_or_recover_dm_with_reply(
     }
 }
 
-/// Open the integrated Messages page directly on the 1:1 DM chat with `target_member_id`.
-pub async fn open_dm_with_member(target_member_id: MemberId, target_nickname: String) {
-    let is_spectator = CURRENT_BOARD.peek().owner_key.is_some_and(|key| {
-        BOARDS
+/// Open an existing 1:1 DM conversation with `target_member_id` if one already
+/// exists on this board (even empty), or stage a local lazy draft without
+/// creating a Freenet contract or notifying the peer until the first message
+/// is actually sent.
+async fn open_dm_with_member_inner(
+    target_member_id: MemberId,
+    target_nickname: String,
+    navigate: bool,
+) -> Result<(), String> {
+    let (board_owner, board_data) = {
+        let owner = CURRENT_BOARD
             .peek()
+            .owner_key
+            .ok_or_else(|| "No forum selected".to_string())?;
+        let boards = BOARDS.peek();
+        let data = boards
             .map
-            .get(&key)
-            .is_some_and(|board| board.spectator)
-    });
-    if is_spectator {
-        crate::components::app::toasts::show_error(crate::i18n::t(
-            "Join this forum before sending private messages.",
+            .get(&owner)
+            .ok_or_else(|| "Forum not found".to_string())?
+            .clone();
+        (owner, data)
+    };
+    if board_data.spectator {
+        return Err(crate::i18n::t("Join this forum before sending private messages."));
+    }
+    let self_id = board_data.self_sk.key_set_id();
+    let self_member_id = board_data.self_sk.member_id();
+    if target_member_id == self_member_id {
+        return Err(crate::i18n::t("You cannot send a DM to yourself."));
+    }
+    if is_member_blocked_peek(&target_member_id.to_string()) {
+        return Err(crate::i18n::t(
+            "You blocked this user. Unblock them from Messages → Blocked list first.",
         ));
-        return;
     }
-    match ensure_dm_with_member(target_member_id, target_nickname).await {
-        Ok(contract_id) => {
-            if is_conversation_archived_peek(contract_id) {
-                set_conversation_archived(contract_id, false);
-            }
-            *DM_SELECTED.write() = Some(contract_id);
-            mark_conversation_read(contract_id);
+
+    let _ = dm_delegate::ensure_identity_and_device().await;
+    let _ = dm_contract::load_conversations().await;
+    dedup_empty_peer_conversations().await;
+
+    if let Some(existing_id) =
+        find_existing_conversation_for_peer(board_owner, self_id, target_member_id)
+    {
+        register_peer(
+            board_owner,
+            self_id,
+            target_member_id,
+            existing_id,
+            target_nickname,
+        );
+        if is_conversation_archived_peek(existing_id) {
+            set_conversation_archived(existing_id, false);
+        }
+        *DM_DRAFT_TARGET.write() = None;
+        *DM_SELECTED.write() = Some(existing_id);
+        mark_conversation_read(existing_id);
+        if navigate {
             navigate_to_messages_page();
-            let _ = dm_contract::fetch_conversation(contract_id).await;
         }
-        Err(error) => {
-            crate::components::app::toasts::show_error(format!("Could not start DM: {error}"));
-        }
+        let _ = dm_contract::fetch_conversation(existing_id).await;
+        return Ok(());
     }
+
+    // Warm up the target member's shard in the background if needed, without
+    // creating any DM contract or notifying the recipient yet.
+    if resolve_member_vk(&board_data, target_member_id).is_none() {
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::member_contract::load_member_shards_for(
+                board_owner,
+                [target_member_id],
+            )
+            .await;
+        });
+    }
+
+    *DM_SELECTED.write() = None;
+    *DM_DRAFT_TARGET.write() = Some(DmDraftTarget {
+        board_owner,
+        member_id: target_member_id,
+        nickname: target_nickname,
+    });
+    if navigate {
+        navigate_to_messages_page();
+    }
+    Ok(())
+}
+
+/// Open the integrated Messages page directly on the 1:1 DM chat (or lazy draft)
+/// with `target_member_id`.
+pub async fn open_dm_with_member(target_member_id: MemberId, target_nickname: String) {
+    if let Err(error) = open_dm_with_member_inner(target_member_id, target_nickname, true).await {
+        crate::components::app::toasts::show_error(error);
+    }
+}
+
+/// Open a 1:1 DM chat (or lazy draft) while already on the Messages page.
+pub async fn open_dm_with_member_in_place(
+    target_member_id: MemberId,
+    target_nickname: String,
+) -> Result<(), String> {
+    open_dm_with_member_inner(target_member_id, target_nickname, false).await
 }
 
 /// Send the same private message individually to each selected member via their
