@@ -2915,5 +2915,20 @@
   "Your role as board owner": "板オーナーとしての役割",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "モデレーションとレーティング: スパムや違法コンテンツを削除し、レーティング（General / Spicy / NSFW）を適切に保ち、必要に応じて信頼できるモデレーターを任命します。",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "維持と引き継ぎ: 定期的なチェックインで板をアクティブに保ちます。オーナー権限の譲渡や退任はいつでも可能です。",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "鍵はこの端末に保存されます: 24語のリカバリーフレーズをバックアップしてください — 誰もあなたの代わりに板の鍵を復旧・管理できません。"
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "鍵はこの端末に保存されます: 24語のリカバリーフレーズをバックアップしてください — 誰もあなたの代わりに板の鍵を復旧・管理できません。",
+  "New Forum": "新しいフォーラム",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "「{topic}」のフォーラムはまだありません — 新しく作成し、あなたがオーナーになります。",
+  "Your role as forum owner": "フォーラムオーナーとしての役割",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "構成とモデレーション: セクション・ルール・モデレーターを管理でき、オーナー権限はいつでも譲渡できます。",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "公開設定: 公開フォーラム（フォーラム設定 → 公開ディレクトリから一覧に掲載可能）または招待制のプライベートE2Eフォーラムを作成できます。",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "鍵はこの端末に保存されます: 24語のリカバリーフレーズをバックアップしてください — 誰もあなたの代わりにフォーラムの鍵を復旧・管理できません。",
+  "No forum found for \"{query}\".": "「{query}」に一致するフォーラムはありません。",
+  "Want to start this community yourself and become its owner?": "このコミュニティを自分で立ち上げてオーナーになりますか？",
+  "Create forum \"{query}\"": "フォーラム「{query}」を作成",
+  "Technology": "テクノロジー",
+  "Privacy & P2P": "プライバシー & P2P",
+  "Art & Design": "アート & デザイン",
+  "Gaming": "ゲーム",
+  "Science": "科学",
+  "Start a missing forum:": "まだないフォーラムを始める:"
 }

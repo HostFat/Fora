@@ -2915,5 +2915,20 @@
   "Your role as board owner": "Pano sahibi olarak sorumluluğun",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Moderasyon ve derecelendirme: spam veya yasa dışı içerikleri kaldır, derecelendirmeyi doğru tut (General / Spicy / NSFW) ve gerekirse güvendiğin moderatörler ata.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Aktiflik ve devir: ara sıra kontrol ederek panoyu canlı tut; istediğin zaman sahipliği devredebilir veya görevden ayrılabilirsin.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Anahtarlar bu cihazda: 24 kelimelik kurtarma ifadeni yedekle — kimse pano anahtarını senin yerine kurtaramaz veya yönetemez."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Anahtarlar bu cihazda: 24 kelimelik kurtarma ifadeni yedekle — kimse pano anahtarını senin yerine kurtaramaz veya yönetemez.",
+  "New Forum": "Yeni forum",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "Henüz listelenmiş bir \"{topic}\" forumu yok — yeni bir forum oluşturuyorsun ve sahibi olacaksın.",
+  "Your role as forum owner": "Forum sahibi olarak sorumluluğun",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "Yapı ve moderasyon: bölümleri, kuralları ve moderatörleri yönetirsin; sahipliği istediğin zaman devredebilirsin.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "Görünürlük: herkese açık bir forum (Forum Ayarları → Genel Dizin üzerinden Keşfet’te listelenebilir) veya yalnızca davetli özel bir E2E forum oluştur.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "Anahtarlar bu cihazda: 24 kelimelik kurtarma ifadeni yedekle — kimse forum anahtarını senin yerine kurtaramaz veya yönetemez.",
+  "No forum found for \"{query}\".": "\"{query}\" için forum bulunamadı.",
+  "Want to start this community yourself and become its owner?": "Bu topluluğu kendin başlatıp sahibi olmak ister misin?",
+  "Create forum \"{query}\"": "\"{query}\" forumunu oluştur",
+  "Technology": "Teknoloji",
+  "Privacy & P2P": "Gizlilik ve P2P",
+  "Art & Design": "Sanat ve Tasarım",
+  "Gaming": "Oyun",
+  "Science": "Bilim",
+  "Start a missing forum:": "Eksik bir forum başlat:"
 }

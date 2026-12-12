@@ -27,9 +27,14 @@ pub fn CreateBoardModal() -> Element {
     let mut import_include_members = use_signal(|| true);
     let mut import_include_topics = use_signal(|| true);
     let mut public_note_info = use_signal(|| false);
+    let mut origin_topic = use_signal(|| None::<String>);
 
     use_effect(move || {
-        let open_now = CREATE_BOARD_MODAL.read().show;
+        let modal_snap = CREATE_BOARD_MODAL.read();
+        let open_now = modal_snap.show;
+        let prefill = modal_snap.prefill_name.clone();
+        let origin = modal_snap.suggested_origin.clone();
+        drop(modal_snap);
         let current_hash = crate::components::app::CURRENT_HASH
             .read()
             .clone();
@@ -40,14 +45,28 @@ pub fn CreateBoardModal() -> Element {
             import_pass.set(String::new());
             import_verified.set(None);
             opened_hash.set(current_hash);
+            if let Some(name) = prefill {
+                board_name.set(name);
+            } else if origin_topic.peek().is_some() {
+                board_name.set(String::new());
+            }
+            origin_topic.set(origin);
         } else if open_now && *was_open.peek() && *opened_hash.peek() != current_hash {
             // Close the modal automatically if the user navigates to another route.
             error_msg.set(None);
             CREATE_BOARD_MODAL.with_mut(|modal| {
                 modal.show = false;
+                modal.prefill_name = None;
+                modal.suggested_origin = None;
             });
             was_open.set(false);
             return;
+        }
+        if !open_now && *was_open.peek() {
+            CREATE_BOARD_MODAL.with_mut(|modal| {
+                modal.prefill_name = None;
+                modal.suggested_origin = None;
+            });
         }
         if *was_open.peek() != open_now {
             was_open.set(open_now);
@@ -579,6 +598,31 @@ pub fn CreateBoardModal() -> Element {
                         }
                     } else {
                         div { class: "space-y-4",
+
+                    div { class: "rounded-xl border border-accent/35 bg-accent/10 p-3 space-y-1.5 text-xs",
+                        if let Some(ref topic_name) = *origin_topic.read() {
+                            p { class: "font-semibold text-text",
+                                {tf(
+                                    "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.",
+                                    &[("topic", topic_name)],
+                                )}
+                            }
+                        }
+                        p { class: "font-semibold text-accent",
+                            {t("Your role as forum owner")}
+                        }
+                        ul { class: "list-disc pl-4 space-y-1 text-[11px] text-text-muted leading-relaxed",
+                            li {
+                                {t("Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.")}
+                            }
+                            li {
+                                {t("Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.")}
+                            }
+                            li {
+                                {t("Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.")}
+                            }
+                        }
+                    }
 
                     div {
                         div { class: "flex items-center justify-between mb-1",

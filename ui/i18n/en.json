@@ -2915,5 +2915,20 @@
   "Your role as board owner": "Your role as board owner",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.",
+  "New Forum": "New Forum",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.",
+  "Your role as forum owner": "Your role as forum owner",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.",
+  "No forum found for \"{query}\".": "No forum found for \"{query}\".",
+  "Want to start this community yourself and become its owner?": "Want to start this community yourself and become its owner?",
+  "Create forum \"{query}\"": "Create forum \"{query}\"",
+  "Technology": "Technology",
+  "Privacy & P2P": "Privacy & P2P",
+  "Art & Design": "Art & Design",
+  "Gaming": "Gaming",
+  "Science": "Science",
+  "Start a missing forum:": "Start a missing forum:"
 }

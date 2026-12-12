@@ -2915,5 +2915,20 @@
   "Your role as board owner": "Il tuo ruolo come proprietario della board",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Moderazione e rating: rimuovi spam o contenuti illegali, mantieni il rating corretto (General / Spicy / NSFW) e nomina moderatori fidati se serve.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Presenza e passaggio di consegne: tieni viva la board con check-in periodici; puoi cedere la proprietà o lasciare il ruolo in qualsiasi momento.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Chiavi su questo dispositivo: salva la frase di recupero da 24 parole — nessuno può recuperare o gestire la chiave della board al posto tuo."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Chiavi su questo dispositivo: salva la frase di recupero da 24 parole — nessuno può recuperare o gestire la chiave della board al posto tuo.",
+  "New Forum": "Nuovo forum",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "Non c’è ancora un forum \"{topic}\" in elenco — ne stai creando uno nuovo e ne diventerai il proprietario.",
+  "Your role as forum owner": "Il tuo ruolo come proprietario del forum",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "Struttura e moderazione: gestisci sezioni, regole e moderatori, e puoi trasferire la proprietà in qualsiasi momento.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "Visibilità: crea un forum pubblico (elencabile su Esplora da Impostazioni forum → Elenco pubblico) oppure un forum privato E2E solo su invito.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "Chiavi su questo dispositivo: salva la frase di recupero da 24 parole — nessuno può recuperare o gestire la chiave del forum al posto tuo.",
+  "No forum found for \"{query}\".": "Nessun forum trovato per \"{query}\".",
+  "Want to start this community yourself and become its owner?": "Vuoi avviare tu questa community e diventarne il proprietario?",
+  "Create forum \"{query}\"": "Crea forum \"{query}\"",
+  "Technology": "Tecnologia",
+  "Privacy & P2P": "Privacy e P2P",
+  "Art & Design": "Arte e Design",
+  "Gaming": "Gaming",
+  "Science": "Scienza",
+  "Start a missing forum:": "Avvia un forum mancante:"
 }

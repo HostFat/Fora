@@ -2915,5 +2915,20 @@
   "Your role as board owner": "作為版塊擁有者的職責",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "審核與分級：移除垃圾訊息或違法內容，維持準確分級（General / Spicy / NSFW），必要時可指派信任的版主。",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "活躍與交接：透過定期簽到保持版塊活躍；你隨時可以轉讓所有權或卸任。",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "金鑰僅保存在此裝置：請備份你的 24 字復原片語 — 沒有人能替你找回或管理版塊金鑰。"
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "金鑰僅保存在此裝置：請備份你的 24 字復原片語 — 沒有人能替你找回或管理版塊金鑰。",
+  "New Forum": "建立新論壇",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "目前還沒有列出「{topic}」論壇 — 你正在建立新論壇並將成為其擁有者。",
+  "Your role as forum owner": "作為論壇擁有者的職責",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "結構與管理：你可以管理分區、規則與版主，並隨時轉讓所有權。",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "可見性：可建立公開論壇（在論壇設定 → 公開目錄中可選擇列於探索頁），或僅限邀請的端對端加密私密論壇。",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "金鑰僅保存在此裝置：請備份你的 24 字復原片語 — 沒有人能替你找回或管理論壇金鑰。",
+  "No forum found for \"{query}\".": "找不到與「{query}」相符的論壇。",
+  "Want to start this community yourself and become its owner?": "想自己發起這個社群並成為擁有者嗎？",
+  "Create forum \"{query}\"": "建立論壇「{query}」",
+  "Technology": "科技",
+  "Privacy & P2P": "隱私與 P2P",
+  "Art & Design": "藝術與設計",
+  "Gaming": "遊戲",
+  "Science": "科學",
+  "Start a missing forum:": "開啟尚缺的論壇："
 }

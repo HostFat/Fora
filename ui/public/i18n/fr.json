@@ -2915,5 +2915,20 @@
   "Your role as board owner": "Votre rôle en tant que propriétaire",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Modération et classification : supprimez le spam ou les contenus illégaux, gardez la classification exacte (General / Spicy / NSFW) et nommez des modérateurs de confiance si besoin.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Présence et passation : gardez le board actif par des visites ponctuelles ; vous pouvez transférer la propriété ou vous retirer à tout moment.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Clés sur cet appareil : sauvegardez votre phrase de récupération de 24 mots — personne ne peut récupérer ou gérer la clé de votre board à votre place."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Clés sur cet appareil : sauvegardez votre phrase de récupération de 24 mots — personne ne peut récupérer ou gérer la clé de votre board à votre place.",
+  "New Forum": "Nouveau forum",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "Aucun forum « {topic} » n’est encore répertorié — vous en créez un nouveau et en deviendrez le propriétaire.",
+  "Your role as forum owner": "Votre rôle en tant que propriétaire du forum",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "Structure et modération : vous gérez les sections, les règles et les modérateurs, et pouvez transférer la propriété à tout moment.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "Visibilité : créez un forum public (listable dans Explorer via Paramètres du forum → Annuaire public) ou un forum privé E2E sur invitation uniquement.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "Clés sur cet appareil : sauvegardez votre phrase de récupération de 24 mots — personne ne peut récupérer ou gérer la clé de votre forum à votre place.",
+  "No forum found for \"{query}\".": "Aucun forum trouvé pour « {query} ».",
+  "Want to start this community yourself and become its owner?": "Voulez-vous lancer cette communauté vous-même et en devenir le propriétaire ?",
+  "Create forum \"{query}\"": "Créer le forum « {query} »",
+  "Technology": "Technologie",
+  "Privacy & P2P": "Vie privée & P2P",
+  "Art & Design": "Art & Design",
+  "Gaming": "Jeux vidéo",
+  "Science": "Sciences",
+  "Start a missing forum:": "Lancer un forum manquant :"
 }

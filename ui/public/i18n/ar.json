@@ -2915,5 +2915,20 @@
   "Your role as board owner": "دورك بصفتك مالك اللوحة",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "الإشراف والتصنيف: أزل الرسائل المزعجة والمحتوى غير القانوني، حافظ على دقة التصنيف (General / Spicy / NSFW)، وعيّن مشرفين موثوقين عند الحاجة.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "الحضور ونقل الملكية: أبقِ اللوحة نشطة بتفقد دوري؛ يمكنك نقل الملكية أو التنحي في أي وقت.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "المفاتيح على هذا الجهاز: احتفظ بنسخة احتياطية من عبارة الاسترداد المكوّنة من 24 كلمة — لا أحد يستطيع استعادة مفتاح لوحتك أو إدارتها نيابةً عنك."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "المفاتيح على هذا الجهاز: احتفظ بنسخة احتياطية من عبارة الاسترداد المكوّنة من 24 كلمة — لا أحد يستطيع استعادة مفتاح لوحتك أو إدارتها نيابةً عنك.",
+  "New Forum": "منتدى جديد",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "لا يوجد منتدى «{topic}» مدرج بعد — أنت تنشئ منتدى جديداً وستصبح مالكه.",
+  "Your role as forum owner": "دورك بصفتك مالك المنتدى",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "الهيكلة والإشراف: تدير الأقسام والقواعد والمشرفين، ويمكنك نقل الملكية في أي وقت.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "الظهور: أنشئ منتدى عاماً (يمكن إدراجه في استكشف من إعدادات المنتدى ← الدليل العام) أو منتدى خاصاً مشفراً بالدعوة فقط.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "المفاتيح على هذا الجهاز: احتفظ بنسخة احتياطية من عبارة الاسترداد المكوّنة من 24 كلمة — لا أحد يستطيع استعادة مفتاح منتداك أو إدارته نيابةً عنك.",
+  "No forum found for \"{query}\".": "لم يتم العثور على منتدى لـ «{query}».",
+  "Want to start this community yourself and become its owner?": "هل تريد إنشاء هذا المجتمع بنفسك وتصبح مالكه؟",
+  "Create forum \"{query}\"": "إنشاء منتدى «{query}»",
+  "Technology": "التقنية",
+  "Privacy & P2P": "الخصوصية والند للند",
+  "Art & Design": "الفن والتصميم",
+  "Gaming": "الألعاب",
+  "Science": "العلوم",
+  "Start a missing forum:": "ابدأ منتدى غير موجود:"
 }

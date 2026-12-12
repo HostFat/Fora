@@ -3666,32 +3666,6 @@ pub fn ImageboardsBetaView() -> Element {
                                     }
                                 }
                             }
-                            if q.is_empty() {
-                                button {
-                                    r#type: "button",
-                                    class: "w-full text-left rounded-xl border border-dashed border-accent/45 bg-panel/40 hover:bg-accent/5 hover:border-accent p-4 transition-colors cursor-pointer flex items-center justify-between gap-3",
-                                    onclick: move |_| {
-                                        suggested_origin_slug.set(None);
-                                        show_create.set(true);
-                                    },
-                                    div { class: "flex items-center gap-3 min-w-0",
-                                        span { class: "w-9 h-9 rounded-lg bg-accent/15 border border-accent/30 text-accent inline-flex items-center justify-center flex-shrink-0",
-                                            Ld { icon: LdPlus, size: 18 }
-                                        }
-                                        div { class: "min-w-0",
-                                            p { class: "text-sm font-semibold text-text truncate",
-                                                {t("Create your own imageboard")}
-                                            }
-                                            p { class: "text-xs text-text-muted line-clamp-2 break-words",
-                                                {t("Pick a /slug/, set the rules, and go live on Freenet — no server or account.")}
-                                            }
-                                        }
-                                    }
-                                    span { class: "px-2.5 py-1 rounded-lg bg-accent/15 text-accent text-xs font-semibold flex-shrink-0",
-                                        {t("Create")}
-                                    }
-                                }
-                            }
                         }
                     }
 

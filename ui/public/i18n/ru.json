@@ -2915,5 +2915,20 @@
   "Your role as board owner": "Ваша роль как владельца доски",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Модерация и рейтинг: удаляйте спам и незаконный контент, поддерживайте точный рейтинг (General / Spicy / NSFW) и при необходимости назначайте доверенных модераторов.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Присутствие и передача: поддерживайте активность доски периодическими отметками; вы можете передать права или сложить полномочия в любой момент.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Ключи на этом устройстве: сохраните фразу восстановления из 24 слов — никто не сможет восстановить ключ или управлять доской за вас."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Ключи на этом устройстве: сохраните фразу восстановления из 24 слов — никто не сможет восстановить ключ или управлять доской за вас.",
+  "New Forum": "Новый форум",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "Форума «{topic}» пока нет в каталоге — вы создаёте новый и станете его владельцем.",
+  "Your role as forum owner": "Ваша роль как владельца форума",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "Структура и модерация: вы управляете разделами, правилами и модераторами и можете передать права в любой момент.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "Видимость: создайте публичный форум (можно добавить в Обзор через Настройки форума → Публичный каталог) или приватный E2E-форум по приглашениям.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "Ключи на этом устройстве: сохраните фразу восстановления из 24 слов — никто не сможет восстановить ключ или управлять форумом за вас.",
+  "No forum found for \"{query}\".": "Форум по запросу «{query}» не найден.",
+  "Want to start this community yourself and become its owner?": "Хотите создать это сообщество сами и стать его владельцем?",
+  "Create forum \"{query}\"": "Создать форум «{query}»",
+  "Technology": "Технологии",
+  "Privacy & P2P": "Приватность и P2P",
+  "Art & Design": "Искусство и дизайн",
+  "Gaming": "Игры",
+  "Science": "Наука",
+  "Start a missing forum:": "Запустите недостающий форум:"
 }

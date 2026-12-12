@@ -2329,8 +2329,13 @@ pub static ABOUT_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static EXPLORE_INFO_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static EDIT_BOARD_MODAL: GlobalSignal<EditBoardModalSignal> =
     Global::new(|| EditBoardModalSignal { board: None });
-pub static CREATE_BOARD_MODAL: GlobalSignal<CreateBoardModalSignal> =
-    Global::new(|| CreateBoardModalSignal { show: false });
+pub static CREATE_BOARD_MODAL: GlobalSignal<CreateBoardModalSignal> = Global::new(|| {
+    CreateBoardModalSignal {
+        show: false,
+        prefill_name: None,
+        suggested_origin: None,
+    }
+});
 pub static PENDING_INVITES: GlobalSignal<PendingInvites> = Global::new(PendingInvites::new);
 pub static SYNC_STATUS: GlobalSignal<SynchronizerStatus> =
     Global::new(|| SynchronizerStatus::Connecting);
@@ -4588,6 +4593,8 @@ pub struct EditBoardModalSignal {
 
 pub struct CreateBoardModalSignal {
     pub show: bool,
+    pub prefill_name: Option<String>,
+    pub suggested_origin: Option<String>,
 }
 
 pub struct MemberInfoModalSignal {

@@ -2915,5 +2915,20 @@
   "Your role as board owner": "مسئولیت تو به عنوان مالک بورد",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "مدیریت و رده‌بندی: هرزنامه یا محتوای غیرقانونی را حذف کن، رده‌بندی را دقیق نگه دار (General / Spicy / NSFW) و در صورت نیاز ناظران مورد اعتماد تعیین کن.",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "حضور و واگذاری: با سرکشی دوره‌ای بورد را فعال نگه دار؛ هر زمان می‌توانی مالکیت را منتقل کنی یا کناره‌گیری کنی.",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "کلیدها روی همین دستگاه است: از عبارت بازیابی ۲۴ کلمه‌ای پشتیبان بگیر — هیچ‌کس نمی‌تواند کلید بوردت را برایت بازیابی یا مدیریت کند."
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "کلیدها روی همین دستگاه است: از عبارت بازیابی ۲۴ کلمه‌ای پشتیبان بگیر — هیچ‌کس نمی‌تواند کلید بوردت را برایت بازیابی یا مدیریت کند.",
+  "New Forum": "انجمن جدید",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "هنوز انجمنی با نام «{topic}» فهرست نشده است — داری انجمن تازه‌ای می‌سازی و مالک آن خواهی شد.",
+  "Your role as forum owner": "مسئولیت تو به عنوان مالک انجمن",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "ساختار و مدیریت: بخش‌ها، قوانین و مدیران را اداره می‌کنی و هر زمان می‌توانی مالکیت را منتقل کنی.",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "نمایش: انجمن عمومی بساز (قابل ثبت در کاوش از تنظیمات انجمن ← فهرست عمومی) یا انجمن خصوصی رمزنگاری‌شده فقط با دعوت‌نامه.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "کلیدها روی همین دستگاه است: از عبارت بازیابی ۲۴ کلمه‌ای پشتیبان بگیر — هیچ‌کس نمی‌تواند کلید انجمنت را برایت بازیابی یا مدیریت کند.",
+  "No forum found for \"{query}\".": "انجمنی برای «{query}» پیدا نشد.",
+  "Want to start this community yourself and become its owner?": "می‌خواهی خودت این جامعه را راه بیندازی و مالکش شوی؟",
+  "Create forum \"{query}\"": "ساخت انجمن «{query}»",
+  "Technology": "فناوری",
+  "Privacy & P2P": "حریم خصوصی و P2P",
+  "Art & Design": "هنر و طراحی",
+  "Gaming": "بازی",
+  "Science": "علم",
+  "Start a missing forum:": "راه‌اندازی یک انجمن جدید:"
 }

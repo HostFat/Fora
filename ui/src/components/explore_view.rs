@@ -18,8 +18,9 @@ use crate::components::app::{
         ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
         read_pow_signal_snapshot, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
     },
-    set_directory_filter_prefs, unhide_directory_board, BOARDS, DIRECTORY_FILTER_PREFS,
-    DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, SYNC_STATUS, WEB_API,
+    set_directory_filter_prefs, unhide_directory_board, BOARDS, CREATE_BOARD_MODAL,
+    DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL,
+    SYNC_STATUS, WEB_API,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
@@ -29,8 +30,8 @@ use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdChevronDown, LdChevronUp, LdClock, LdEyeOff, LdFlag, LdFlame, LdInfo, LdLink, LdSearch,
-    LdSettings, LdShieldCheck, LdSparkles, LdTriangleAlert, LdUsers, LdX,
+    LdChevronDown, LdChevronUp, LdClock, LdEyeOff, LdFlag, LdFlame, LdInfo, LdLink, LdPlus,
+    LdSearch, LdSettings, LdShieldCheck, LdSparkles, LdTriangleAlert, LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{
@@ -963,35 +964,69 @@ pub fn ExploreView() -> Element {
 
     let show_new_only = *only_new.read();
     let current_mobile_tab = *mobile_tab.read();
+    let trimmed_search = search_query.read().trim().to_string();
+    let existing_forum_terms: Vec<String> = DIRECTORY_STATE
+        .read()
+        .entries
+        .iter()
+        .flat_map(|e| {
+            [
+                e.listing.name.to_lowercase(),
+                e.listing.tag.to_lowercase(),
+            ]
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    let search_has_no_results = !trimmed_search.is_empty()
+        && ((show_new_only && newest_boards.is_empty())
+            || (!show_new_only && active_now.is_empty() && top_30d.is_empty()));
+    let open_create_forum = |prefill: Option<String>, origin: Option<String>| {
+        CREATE_BOARD_MODAL.with_mut(|m| {
+            m.prefill_name = prefill;
+            m.suggested_origin = origin;
+            m.show = true;
+        });
+    };
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             // Main scrollable body
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 space-y-4 flex-1",
-                    // Search + New filter + Tag chips
+                    // New Forum + Search + New filter + Directory settings + Tag chips
                     div { class: "flex flex-col gap-2.5",
                         div { class: "flex items-center gap-2 flex-wrap",
-                            div { class: "relative flex-1 min-w-[200px]",
-                                span { class: "absolute start-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
-                                    Ld { icon: LdSearch, size: 14 }
+                            div { class: "flex items-center gap-2 flex-1 min-w-[200px]",
+                                button {
+                                    r#type: "button",
+                                    class: "h-8 sm:h-9 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors flex-shrink-0 cursor-pointer",
+                                    title: t("New Forum"),
+                                    aria_label: t("New Forum"),
+                                    onclick: move |_| open_create_forum(None, None),
+                                    Ld { icon: LdPlus, size: 14 }
+                                    span { class: "hidden sm:inline", {t("New Forum")} }
                                 }
-                                input {
-                                    id: "explore-search-input",
-                                    name: "explore_search",
-                                    aria_label: t("Search public forums by name, description, or tag…"),
-                                    r#type: "text",
-                                    class: "w-full h-8 sm:h-9 ps-9 pe-8 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                    placeholder: t("Search public forums by name, description, or tag…"),
-                                    value: "{search_query}",
-                                    oninput: move |evt| search_query.set(evt.value()),
-                                }
-                                if !search_query.read().is_empty() {
-                                    button {
-                                        r#type: "button",
-                                        class: "absolute end-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text",
-                                        aria_label: t("Clear search"),
-                                        onclick: move |_| search_query.set(String::new()),
-                                        Ld { icon: LdX, size: 14 }
+                                div { class: "relative flex-1 min-w-0",
+                                    span { class: "absolute start-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
+                                        Ld { icon: LdSearch, size: 14 }
+                                    }
+                                    input {
+                                        id: "explore-search-input",
+                                        name: "explore_search",
+                                        aria_label: t("Search public forums by name, description, or tag…"),
+                                        r#type: "text",
+                                        class: "w-full h-8 sm:h-9 ps-9 pe-8 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                        placeholder: t("Search public forums by name, description, or tag…"),
+                                        value: "{search_query}",
+                                        oninput: move |evt| search_query.set(evt.value()),
+                                    }
+                                    if !search_query.read().is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "absolute end-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text",
+                                            aria_label: t("Clear search"),
+                                            onclick: move |_| search_query.set(String::new()),
+                                            Ld { icon: LdX, size: 14 }
+                                        }
                                     }
                                 }
                             }
@@ -1133,10 +1168,19 @@ pub fn ExploreView() -> Element {
                             {t("Loading public forums from Freenet…")}
                         }
                     } else if total_raw == 0 {
-                        div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
+                        div { class: "rounded-xl border border-dashed border-border bg-panel p-8 text-center space-y-3",
                             p { class: "text-base font-medium text-text", {t("No public forums listed yet")} }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
                                 {t("Forum owners can publish a public forum anytime under Forum Settings → Public Directory.")}
+                            }
+                            div { class: "pt-1",
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer",
+                                    onclick: move |_| open_create_forum(None, None),
+                                    Ld { icon: LdPlus, size: 14 }
+                                    span { {t("New Forum")} }
+                                }
                             }
                         }
                     } else if total_non_blacklisted == 0 {
@@ -1330,6 +1374,99 @@ pub fn ExploreView() -> Element {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Empty search CTA: let users start the forum they were looking for in 1 click
+                    if search_has_no_results {
+                        {
+                            let q_for_btn = trimmed_search.clone();
+                            let q_for_click = trimmed_search.clone();
+                            rsx! {
+                                div { class: "rounded-xl border border-dashed border-accent/45 bg-panel/60 p-4 flex flex-wrap items-center justify-between gap-3",
+                                    div { class: "space-y-0.5 min-w-0",
+                                        p { class: "text-xs sm:text-sm font-semibold text-text",
+                                            {tf("No forum found for \"{query}\".", &[("query", &q_for_btn)])}
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            {t("Want to start this community yourself and become its owner?")}
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors flex-shrink-0 cursor-pointer",
+                                        onclick: move |_| {
+                                            open_create_forum(
+                                                Some(q_for_click.clone()),
+                                                Some(q_for_click.clone()),
+                                            );
+                                        },
+                                        Ld { icon: LdPlus, size: 14 }
+                                        span { {tf("Create forum \"{query}\"", &[("query", &q_for_btn)])} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Suggested missing forum topics (shown while directory has < 10 forums and no active search/tag)
+                    if total_raw < 10 && trimmed_search.is_empty() && cur_tag.is_empty() && !show_new_only {
+                        {
+                            let curated: [(&str, String); 6] = [
+                                ("technology", t("Technology")),
+                                ("privacy", t("Privacy & P2P")),
+                                ("art", t("Art & Design")),
+                                ("music", t("Music")),
+                                ("gaming", t("Gaming")),
+                                ("science", t("Science")),
+                            ];
+                            let missing: Vec<(&str, String)> = curated
+                                .into_iter()
+                                .filter(|(kw, label)| {
+                                    let lbl_lower = label.to_lowercase();
+                                    !existing_forum_terms.iter().any(|term| {
+                                        term.contains(kw) || term.contains(&lbl_lower)
+                                    })
+                                })
+                                .collect();
+                            if !missing.is_empty() {
+                                rsx! {
+                                    div { class: "rounded-xl border border-border/80 bg-panel/50 p-3.5 space-y-2.5",
+                                        div { class: "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5",
+                                            span { class: "text-xs font-semibold text-text",
+                                                {t("Start a missing forum:")}
+                                            }
+                                            span { class: "text-[11px] text-text-muted",
+                                                {t("Click a topic to create it and become its owner.")}
+                                            }
+                                        }
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            for (kw, label) in missing {
+                                                {
+                                                    let name_val = label.clone();
+                                                    rsx! {
+                                                        button {
+                                                            key: "suggest-forum-{kw}",
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-border hover:border-accent bg-surface/70 hover:bg-accent/10 text-xs font-medium text-text hover:text-accent transition-colors cursor-pointer",
+                                                            onclick: move |_| {
+                                                                open_create_forum(
+                                                                    Some(name_val.clone()),
+                                                                    Some(name_val.clone()),
+                                                                );
+                                                            },
+                                                            Ld { icon: LdPlus, size: 12, class: "text-accent flex-shrink-0" }
+                                                            span { "{label}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
                             }
                         }
                     }

@@ -2915,5 +2915,20 @@
   "Your role as board owner": "作为版块所有者的职责",
   "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "审核与分级：移除垃圾信息或违法内容，保持准确分级（General / Spicy / NSFW），必要时可任命可信版主。",
   "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "活跃与交接：通过定期签到保持版块活跃；你随时可以转让所有权或卸任。",
-  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "密钥仅保存在本设备：请备份你的 24 词恢复短语 — 没有人能替你找回或管理版块密钥。"
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "密钥仅保存在本设备：请备份你的 24 词恢复短语 — 没有人能替你找回或管理版块密钥。",
+  "New Forum": "新建论坛",
+  "No \"{topic}\" forum is listed yet — you are creating a new one and will become its owner.": "目前还没有列出“{topic}”论坛 — 你正在创建新论坛并将成为其所有者。",
+  "Your role as forum owner": "作为论坛所有者的职责",
+  "Structure & moderation: you manage sections, rules, and moderators, and can transfer ownership at any time.": "结构与管理：你可以管理分区、规则和版主，并随时转让所有权。",
+  "Visibility: create a public forum (optionally listed in Explore under Forum Settings → Public Directory) or a private invite-only E2E forum.": "可见性：可创建公开论坛（在论坛设置 → 公共目录中可选列出到探索页），或仅限邀请的端到端加密私密论坛。",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your forum key for you.": "密钥仅保存在本设备：请备份你的 24 词恢复短语 — 没有人能替你找回或管理论坛密钥。",
+  "No forum found for \"{query}\".": "未找到与“{query}”相关的论坛。",
+  "Want to start this community yourself and become its owner?": "想自己发起这个社区并成为所有者吗？",
+  "Create forum \"{query}\"": "创建论坛“{query}”",
+  "Technology": "科技",
+  "Privacy & P2P": "隐私与 P2P",
+  "Art & Design": "艺术与设计",
+  "Gaming": "游戏",
+  "Science": "科学",
+  "Start a missing forum:": "开启尚缺的论坛："
 }
