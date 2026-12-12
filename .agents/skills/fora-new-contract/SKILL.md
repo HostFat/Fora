@@ -37,14 +37,24 @@ Before wiring UI code, verify the core state satisfies Freenet CRDT invariants:
    ```
 3. Run `git status --short` and verify **only** the new `.wasm` file appears under `ui/public/contracts/`.
 
-## 4. Wire Lazy WASM Loading in `ui/`
+## 4. Wire Lazy WASM Loading & Extension Container Packaging
 
-All contract/delegate WASMs are fetched lazily at runtime and verified against build-time BLAKE3 hashes:
-1. Add the new WASM asset to `ui/build.rs` so its expected BLAKE3 hash is emitted at build time.
-2. Add a corresponding variant to `WasmAsset` in `ui/src/constants.rs`.
-3. Add a dedicated contract client module under `ui/src/components/app/<feature>_contract.rs` using the lazy asset loader.
+All contract/delegate WASMs are fetched lazily at runtime and verified against build-time BLAKE3 hashes. For a new isolated `ext` contract, register it in all of the following places:
+1. `Cargo.toml` (`members`, `exclude`, `[workspace.dependencies]`) and `ui/Cargo.toml` (for `<feature>-core`).
+2. `ui/build.rs` so its expected BLAKE3 hash is emitted at build time.
+3. `ui/src/constants.rs`: add a variant to `WasmAsset`, include it in `WasmAsset::ALL`, and mark it in `is_extension_contract()` so it routes to the immutable `ext` contracts container.
+4. `deploy-fast.ps1`: add the artifact to `$wasmArtifacts` and `$extContractWasmNames`.
+5. `scripts/verify-fora-container.py`: add the filename to `CONTRACT_WASMS` and `EXT_CONTRACT_WASMS`.
+6. `.github/workflows/rust.yml`: add watch patterns and contract unit tests to CI.
+7. Add a dedicated contract client module under `ui/src/components/app/<feature>_contract.rs` using the lazy asset loader.
 
-## 5. Verification Before Commit
+## 5. Web-Served Contracts (`/v1/contract/web/<id>/`)
+
+- `freenet-core` serves any contract whose state uses native `WebApp` framing (`[meta_len: u64 BE][meta][web_len: u64 BE][tar_xz]`, including `meta_len = 0`) regardless of `code_hash` (Wasmtime limits: 256 MiB RAM, 50 MiB state, ~5s timeout).
+- For content-addressed web pages (`fora-media-page-contract`), verify magic bytes, `SHA-256`, and deterministic `index.html` in streaming inside `validate_state` to prevent squatting and XSS.
+- Inside sandboxed web-container HTML: use `target="_top" rel="noopener"` for cross-contract links, never accept an arbitrary target container ID from URL params (anti-phishing), render optional URL text strictly via `textContent`, and pass optional context in query params (`?t=&r=&l=`) so `https://freenet.org/open/#<CID>/?...` keeps a single `#`.
+
+## 6. Verification Before Commit
 
 - Run unit tests for `<feature>-core`, `<feature>-contract`, and `fora-ui`:
   ```bash
@@ -53,5 +63,5 @@ All contract/delegate WASMs are fetched lazily at runtime and verified against b
   cargo check --locked -p fora-ui --target wasm32-unknown-unknown
   cargo test --locked -p fora-ui --bin fora-ui
   ```
-- Run `cargo make check-migration` to confirm no delegate registries were broken.
+- Run `cargo make check-migration` (or directly `cargo run --manifest-path tools/wasm-tool/Cargo.toml -- check`) to confirm no delegate registries were broken.
 - Stage files explicitly by name (never `git add -A`/`.`/`-u`).

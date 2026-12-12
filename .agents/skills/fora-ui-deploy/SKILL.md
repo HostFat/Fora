@@ -50,7 +50,7 @@ After publishing completes:
    ```bash
    python3 scripts/verify-fora-container.py <CONTRACT_ID>
    ```
-   Confirm `PASS`, 15/15 contract & delegate WASMs matching source byte-for-byte, and zero external scripts.
+   Confirm `PASS`, all contract & delegate WASMs (currently 27/27) matching source byte-for-byte, and zero external scripts.
 
 ## 5. Clean Selective Commit
 
