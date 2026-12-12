@@ -32,6 +32,13 @@ pub const IB_DIR_POW_DOMAIN: &[u8] = b"fora-ib-v1-dir-pow";
 pub const IB_DIR_DELIST_SIG_DOMAIN: &[u8] = b"fora-ib-v1-dir-delist";
 pub const IB_THREAD_POW_SIG_DOMAIN: &[u8] = b"fora-ib-v2-thread-pow";
 pub const IB_REPORT_RETRACT_DOMAIN: &[u8] = b"fora-ib-v2-report-retract";
+pub const IB_POST_EDIT_SIG_DOMAIN: &[u8] = b"fora-ib-v3-post-edit";
+
+/// Maximum window (5 minutes) during which an anonymous author may edit their
+/// own post before any subsequent reply arrives.
+pub const AUTHOR_EDIT_WINDOW_MS: u64 = 5 * 60 * 1000;
+pub const MAX_BOARD_POST_EDITS: usize = 600;
+pub const MAX_THREAD_POST_EDITS: usize = MAX_REPLIES_PER_THREAD + 1;
 
 /// Default singleton salt for the Beta Imageboards directory.
 pub const BETA_DIRECTORY_SALT: [u8; 16] = *b"fora-ib-beta-v01";
@@ -773,6 +780,277 @@ impl IbPostV1 {
     }
 }
 
+/// Classification of a signed Imageboard post edit (v3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum IbPostEditKindV1 {
+    /// Anonymous post author quick edit using the post's own `author_keys`,
+    /// permitted only within [`AUTHOR_EDIT_WINDOW_MS`] (5 min) and strictly
+    /// before any subsequent reply in the thread.
+    AuthorQuickEdit,
+    /// Board owner update to a thread OP (e.g. pinned announcements/rules/FAQ),
+    /// signed with the board's founding owner key (`owner_founding`), allowed
+    /// anytime while preserving all thread replies.
+    OwnerPinnedOpEdit,
+}
+
+/// Cryptographically signed post edit overlay (v3). Keeps the original
+/// [`IbPostV1::post_id`] immutable so `>>N` citations and CRDT keys stay stable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbPostEditV1 {
+    pub post_id: [u8; 32],
+    pub thread_id: [u8; 32],
+    pub kind: IbPostEditKindV1,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub body: String,
+    pub edited_at_ms: u64,
+    pub signer_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct PostEditToSign<'a> {
+    board_scope: [u8; 32],
+    thread_id: [u8; 32],
+    post_id: [u8; 32],
+    kind: IbPostEditKindV1,
+    version: u32,
+    subject: &'a Option<String>,
+    body: &'a str,
+    edited_at_ms: u64,
+}
+
+impl IbPostEditV1 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_author_edit(
+        board_scope: [u8; 32],
+        target_post: &IbPostV1,
+        version: u32,
+        subject: Option<String>,
+        body: String,
+        edited_at_ms: u64,
+        author_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        let signer_keys = author_sk.verifying_keys();
+        if identity_key_set_id(&signer_keys) != target_post.author_ephemeral_id {
+            return Err("author edit key does not match original post author".to_string());
+        }
+        Self::sign_inner(
+            board_scope,
+            target_post,
+            IbPostEditKindV1::AuthorQuickEdit,
+            version,
+            subject,
+            body,
+            edited_at_ms,
+            signer_keys,
+            author_sk,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_owner_pinned_op_edit(
+        board_scope: [u8; 32],
+        target_op: &IbPostV1,
+        version: u32,
+        subject: Option<String>,
+        body: String,
+        edited_at_ms: u64,
+        owner_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        if !target_op.is_op {
+            return Err("owner pinned edit applies only to thread OPs".to_string());
+        }
+        let signer_keys = owner_sk.verifying_keys();
+        Self::sign_inner(
+            board_scope,
+            target_op,
+            IbPostEditKindV1::OwnerPinnedOpEdit,
+            version,
+            subject,
+            body,
+            edited_at_ms,
+            signer_keys,
+            owner_sk,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sign_inner(
+        board_scope: [u8; 32],
+        target_post: &IbPostV1,
+        kind: IbPostEditKindV1,
+        version: u32,
+        subject: Option<String>,
+        body: String,
+        edited_at_ms: u64,
+        signer_keys: VerifyingKeySet,
+        signer_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        if version == 0 {
+            return Err("edit version must be >= 1".to_string());
+        }
+        if body.len() > MAX_BODY_LEN {
+            return Err("edited body exceeds maximum length".to_string());
+        }
+        if target_post.media.is_none() && body.trim().is_empty() {
+            return Err("edited post body cannot be empty without media".to_string());
+        }
+        if let Some(ref s) = subject {
+            if !target_post.is_op {
+                return Err("only thread OPs may edit subject".to_string());
+            }
+            if s.len() > MAX_SUBJECT_LEN {
+                return Err("edited subject exceeds maximum length".to_string());
+            }
+        }
+        let to_sign = PostEditToSign {
+            board_scope,
+            thread_id: target_post.thread_id,
+            post_id: target_post.post_id,
+            kind,
+            version,
+            subject: &subject,
+            body: &body,
+            edited_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let signature = signer_sk
+            .sign(IB_POST_EDIT_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("post edit sign failed: {e:?}"))?;
+        Ok(Self {
+            post_id: target_post.post_id,
+            thread_id: target_post.thread_id,
+            kind,
+            version,
+            subject,
+            body,
+            edited_at_ms,
+            signer_keys,
+            signature,
+        })
+    }
+
+    fn verify_sig_for_scope(&self, scope: [u8; 32]) -> Result<(), String> {
+        let to_sign = PostEditToSign {
+            board_scope: scope,
+            thread_id: self.thread_id,
+            post_id: self.post_id,
+            kind: self.kind,
+            version: self.version,
+            subject: &self.subject,
+            body: &self.body,
+            edited_at_ms: self.edited_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        self.signer_keys
+            .verify_exact(HYBRID_DEFAULT, IB_POST_EDIT_SIG_DOMAIN, &msg, &self.signature)
+            .map_err(|e| format!("invalid post edit signature: {e}"))
+    }
+
+    pub fn validate_against_post(
+        &self,
+        board_scope: [u8; 32],
+        fork_origin_scope: Option<[u8; 32]>,
+        owner_founding: [u8; 32],
+        target_post: &IbPostV1,
+        first_later_reply_created_at_ms: Option<u64>,
+    ) -> Result<(), String> {
+        if self.version == 0 {
+            return Err("edit version must be >= 1".to_string());
+        }
+        if self.post_id != target_post.post_id || self.thread_id != target_post.thread_id {
+            return Err("post edit target mismatch".to_string());
+        }
+        if self.body.len() > MAX_BODY_LEN {
+            return Err("edited body exceeds maximum length".to_string());
+        }
+        if target_post.media.is_none() && self.body.trim().is_empty() {
+            return Err("edited post body cannot be empty without media".to_string());
+        }
+        if let Some(ref s) = self.subject {
+            if !target_post.is_op {
+                return Err("only thread OPs may edit subject".to_string());
+            }
+            if s.len() > MAX_SUBJECT_LEN {
+                return Err("edited subject exceeds maximum length".to_string());
+            }
+        }
+        if self.edited_at_ms < target_post.created_at_ms {
+            return Err("edit timestamp precedes original post creation".to_string());
+        }
+
+        let signer_id = identity_key_set_id(&self.signer_keys);
+        match self.kind {
+            IbPostEditKindV1::AuthorQuickEdit => {
+                if signer_id != target_post.author_ephemeral_id {
+                    return Err("author quick edit signer does not match post author".to_string());
+                }
+                if self.edited_at_ms > target_post.created_at_ms.saturating_add(AUTHOR_EDIT_WINDOW_MS) {
+                    return Err("author quick edit exceeds 5-minute window".to_string());
+                }
+                if let Some(next_ts) = first_later_reply_created_at_ms {
+                    if self.edited_at_ms >= next_ts {
+                        return Err("author quick edit is not allowed after a subsequent reply".to_string());
+                    }
+                }
+            }
+            IbPostEditKindV1::OwnerPinnedOpEdit => {
+                if !target_post.is_op {
+                    return Err("owner pinned edit applies only to thread OPs".to_string());
+                }
+                if signer_id != owner_founding {
+                    return Err("owner pinned OP edit must be signed by board owner".to_string());
+                }
+            }
+        }
+
+        match self.verify_sig_for_scope(board_scope) {
+            Ok(()) => Ok(()),
+            Err(primary_err) => {
+                if let Some(parent_scope) = fork_origin_scope {
+                    if self.verify_sig_for_scope(parent_scope).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(primary_err)
+            }
+        }
+    }
+}
+
+fn should_replace_edit(cur: &IbPostEditV1, incoming: &IbPostEditV1) -> Result<bool, String> {
+    let cur_rank = (cur.kind, cur.version, cur.edited_at_ms);
+    let inc_rank = (incoming.kind, incoming.version, incoming.edited_at_ms);
+    if inc_rank > cur_rank {
+        Ok(true)
+    } else if inc_rank < cur_rank {
+        Ok(false)
+    } else {
+        Ok(encode_cbor(incoming)? < encode_cbor(cur)?)
+    }
+}
+
+fn merge_edit_map(
+    dst: &mut BTreeMap<[u8; 32], IbPostEditV1>,
+    src: &BTreeMap<[u8; 32], IbPostEditV1>,
+) -> Result<(), String> {
+    for (pid, inc) in src {
+        match dst.get(pid) {
+            None => {
+                dst.insert(*pid, inc.clone());
+            }
+            Some(cur) => {
+                if should_replace_edit(cur, inc)? {
+                    dst.insert(*pid, inc.clone());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Deterministic board-scope digest used to bind posts to a specific imageboard.
 pub fn board_scope_id(owner_founding: &[u8; 32], salt: &[u8; 16], fork_of: Option<[u8; 32]>) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -965,6 +1243,14 @@ pub struct IbBoardStateV1 {
     /// Anonymous commit-reveal report cancellations (v2).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retracted_reports: BTreeMap<[u8; 32], IbReportRetractionV2>,
+    /// Deterministic set of media-bearing post IDs in the current `presidio.epoch`
+    /// (v3). Cleared ONLY when `presidio.epoch` increments so 3 plain text replies
+    /// rotating out `last_replies` can never bypass quarantine/freeze limits.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub epoch_media_ids: BTreeSet<[u8; 32]>,
+    /// Signed post edit overlays for OPs and preview replies (v3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_edits: BTreeMap<[u8; 32], IbPostEditV1>,
 }
 
 impl IbBoardStateV1 {
@@ -1011,6 +1297,8 @@ impl IbBoardStateV1 {
             threads: BTreeMap::new(),
             reports: BTreeMap::new(),
             retracted_reports: BTreeMap::new(),
+            epoch_media_ids: BTreeSet::new(),
+            post_edits: BTreeMap::new(),
         };
         st.validate(owner_founding, salt, fork_of)?;
         Ok(st)
@@ -1084,21 +1372,43 @@ impl IbBoardStateV1 {
         Ok(())
     }
 
-    /// Number of media attachments currently present in the active presidio epoch.
+    /// Number of media attachments accounted for in the active presidio epoch
+    /// (union of `epoch_media_ids` and any current-epoch media OPs / preview
+    /// replies still in `threads`, excluding removed posts/threads).
     pub fn media_count_in_current_epoch(&self) -> u16 {
         let ep = self.presidio.epoch;
-        let mut count = 0u16;
+        let mut ids: BTreeSet<[u8; 32]> = self
+            .epoch_media_ids
+            .iter()
+            .copied()
+            .filter(|pid| {
+                !self.presidio.removed_posts.contains(pid)
+                    && !self.presidio.removed_threads.contains(pid)
+            })
+            .collect();
         for t in self.threads.values() {
             if t.op.media.is_some() && t.op.media_epoch == ep {
-                count = count.saturating_add(1);
+                ids.insert(t.op.post_id);
             }
             for r in &t.last_replies {
                 if r.media.is_some() && r.media_epoch == ep {
-                    count = count.saturating_add(1);
+                    ids.insert(r.post_id);
                 }
             }
         }
-        count
+        ids.len().min(u16::MAX as usize) as u16
+    }
+
+    /// Record a media post in the current presidio epoch's durable media set so
+    /// subsequent plain text replies rotating out `last_replies` can never drop
+    /// it from quarantine/freeze accounting.
+    pub fn record_epoch_media(&mut self, post_id: [u8; 32], media_epoch: u64) {
+        if media_epoch == self.presidio.epoch
+            && !self.presidio.removed_posts.contains(&post_id)
+            && !self.presidio.removed_threads.contains(&post_id)
+        {
+            self.epoch_media_ids.insert(post_id);
+        }
     }
 
     pub fn is_media_frozen(&self) -> bool {
@@ -1180,7 +1490,15 @@ impl IbBoardStateV1 {
         if self.threads.len() > self.config.max_threads as usize {
             return Err("thread count exceeds config.max_threads".to_string());
         }
-        let mut media_in_cur_epoch = 0u16;
+        let mut active_epoch_media: BTreeSet<[u8; 32]> = BTreeSet::new();
+        for pid in &self.epoch_media_ids {
+            if self.presidio.removed_posts.contains(pid)
+                || self.presidio.removed_threads.contains(pid)
+            {
+                return Err("removed post must not remain in epoch_media_ids".to_string());
+            }
+            active_epoch_media.insert(*pid);
+        }
         for (tid, summary) in &self.threads {
             if tid != &summary.thread_id || summary.op.thread_id != *tid || !summary.op.is_op {
                 return Err("thread summary key/op mismatch".to_string());
@@ -1211,7 +1529,7 @@ impl IbBoardStateV1 {
                     return Err("blocked media hash present in thread OP".to_string());
                 }
                 if !op_inherited && summary.op.media_epoch == self.presidio.epoch {
-                    media_in_cur_epoch = media_in_cur_epoch.saturating_add(1);
+                    active_epoch_media.insert(summary.op.post_id);
                 }
             }
             if summary.last_replies.len() > MAX_PREVIEW_REPLIES {
@@ -1236,13 +1554,46 @@ impl IbBoardStateV1 {
                         return Err("blocked media hash present in preview reply".to_string());
                     }
                     if !rep_inherited && rep.media_epoch == self.presidio.epoch {
-                        media_in_cur_epoch = media_in_cur_epoch.saturating_add(1);
+                        active_epoch_media.insert(rep.post_id);
                     }
                 }
             }
         }
-        if media_in_cur_epoch > self.config.freeze_after_media {
+        if active_epoch_media.len() > self.config.freeze_after_media as usize {
             return Err("activity-budget freeze: media uploads in current epoch exceed cap".to_string());
+        }
+        if self.post_edits.len() > MAX_BOARD_POST_EDITS {
+            return Err("board post_edits exceeds cap".to_string());
+        }
+        for (pid, edit) in &self.post_edits {
+            if pid != &edit.post_id {
+                return Err("board post_edits map key mismatch".to_string());
+            }
+            let summary = self
+                .threads
+                .get(&edit.thread_id)
+                .ok_or_else(|| "board post edit targets missing thread".to_string())?;
+            let (target_post, first_later_ts) = if summary.op.post_id == *pid {
+                let next_ts = summary.last_replies.iter().map(|r| r.created_at_ms).min();
+                (&summary.op, next_ts)
+            } else if let Some(rep) = summary.last_replies.iter().find(|r| r.post_id == *pid) {
+                let next_ts = summary
+                    .last_replies
+                    .iter()
+                    .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                    .map(|o| o.created_at_ms)
+                    .min();
+                (rep, next_ts)
+            } else {
+                return Err("board post edit targets missing post".to_string());
+            };
+            edit.validate_against_post(
+                scope,
+                fork_origin,
+                owner_founding,
+                target_post,
+                first_later_ts,
+            )?;
         }
         if self.retracted_reports.len() > MAX_RETRACTED_REPORTS {
             return Err("retracted report set exceeds cap".to_string());
@@ -1293,6 +1644,7 @@ impl IbBoardStateV1 {
         let rep_pow_no_media = self.required_pow_for_post(false, false);
         let rep_pow_media = self.required_pow_for_post(false, true);
 
+        let mut inherited_posts: BTreeSet<[u8; 32]> = BTreeSet::new();
         self.threads.retain(|tid, t| {
             if removed_threads.contains(tid) {
                 return false;
@@ -1317,6 +1669,9 @@ impl IbBoardStateV1 {
                     &gf_prefixes,
                 ) {
                     Ok(inherited) => {
+                        if inherited {
+                            inherited_posts.insert(t.op.post_id);
+                        }
                         if !inherited && !is_gf && req_media_for_thread && t.op.media.is_none() {
                             return false;
                         }
@@ -1340,16 +1695,19 @@ impl IbBoardStateV1 {
                     } else {
                         rep_pow_no_media
                     };
-                    if r.validate_with_epoch_and_fork(
+                    match r.validate_with_epoch_and_fork(
                         scope,
                         fork_origin,
                         req,
                         pow_nonce,
                         &gf_prefixes,
-                    )
-                    .is_err()
-                    {
-                        return false;
+                    ) {
+                        Ok(inherited) => {
+                            if inherited {
+                                inherited_posts.insert(r.post_id);
+                            }
+                        }
+                        Err(_) => return false,
                     }
                 }
                 true
@@ -1366,46 +1724,60 @@ impl IbBoardStateV1 {
         let pinned_set: BTreeSet<[u8; 32]> = self.config.pinned_threads.iter().copied().collect();
 
         // Deterministic Activity-Budget Freeze enforcement during merge:
-        // keep pinned media OPs first, then earliest OPs up to `freeze_after_media`.
+        // keep durable `epoch_media_ids` in sync with all active current-epoch
+        // media posts so 3 plain text replies rotating `last_replies` can never
+        // drop a media reply from epoch accounting.
         let cur_ep = self.presidio.epoch;
         let cap = self.config.freeze_after_media as usize;
-        let mut epoch_media_ops: Vec<(bool, u64, [u8; 32])> = self
-            .threads
-            .values()
-            .filter(|t| t.op.media.is_some() && t.op.media_epoch == cur_ep)
-            .map(|t| (!pinned_set.contains(&t.thread_id), t.op.created_at_ms, t.thread_id))
-            .collect();
-        epoch_media_ops.sort();
-        if epoch_media_ops.len() > cap {
-            for (_, _, tid) in epoch_media_ops.into_iter().skip(cap) {
-                self.threads.remove(&tid);
+        self.epoch_media_ids
+            .retain(|pid| !removed_posts.contains(pid) && !removed_threads.contains(pid));
+        for t in self.threads.values() {
+            if t.op.media.is_some()
+                && t.op.media_epoch == cur_ep
+                && !inherited_posts.contains(&t.op.post_id)
+            {
+                self.epoch_media_ids.insert(t.op.post_id);
             }
-        }
-        // If preview replies push current-epoch media count above `freeze_after_media`,
-        // trim newest media preview replies deterministically so merged states always validate.
-        let op_media_used = self
-            .threads
-            .values()
-            .filter(|t| t.op.media.is_some() && t.op.media_epoch == cur_ep)
-            .count();
-        let remaining_media_slots = cap.saturating_sub(op_media_used);
-        let mut epoch_media_reps: Vec<(u64, [u8; 32], [u8; 32])> = Vec::new();
-        for (tid, t) in &self.threads {
             for r in &t.last_replies {
-                if r.media.is_some() && r.media_epoch == cur_ep {
-                    epoch_media_reps.push((r.created_at_ms, r.post_id, *tid));
+                if r.media.is_some()
+                    && r.media_epoch == cur_ep
+                    && !inherited_posts.contains(&r.post_id)
+                {
+                    self.epoch_media_ids.insert(r.post_id);
                 }
             }
         }
-        if epoch_media_reps.len() > remaining_media_slots {
-            epoch_media_reps.sort();
-            let drop_pids: BTreeSet<[u8; 32]> = epoch_media_reps
-                .into_iter()
-                .skip(remaining_media_slots)
-                .map(|(_, pid, _)| pid)
+        if self.epoch_media_ids.len() > cap {
+            // Prioritize pinned media OPs first, then earliest/lowest post_ids deterministically.
+            let pinned_media_ops: BTreeSet<[u8; 32]> = self
+                .threads
+                .values()
+                .filter(|t| {
+                    pinned_set.contains(&t.thread_id)
+                        && t.op.media.is_some()
+                        && t.op.media_epoch == cur_ep
+                })
+                .map(|t| t.op.post_id)
                 .collect();
+            let mut ordered: Vec<(bool, [u8; 32])> = self
+                .epoch_media_ids
+                .iter()
+                .map(|pid| (!pinned_media_ops.contains(pid), *pid))
+                .collect();
+            ordered.sort();
+            let kept: BTreeSet<[u8; 32]> = ordered.into_iter().take(cap).map(|(_, pid)| pid).collect();
+            self.epoch_media_ids = kept.clone();
+            self.threads.retain(|_, t| {
+                !(t.op.media.is_some()
+                    && t.op.media_epoch == cur_ep
+                    && !kept.contains(&t.op.post_id))
+            });
             for t in self.threads.values_mut() {
-                t.last_replies.retain(|r| !drop_pids.contains(&r.post_id));
+                t.last_replies.retain(|r| {
+                    !(r.media.is_some()
+                        && r.media_epoch == cur_ep
+                        && !kept.contains(&r.post_id))
+                });
             }
         }
 
@@ -1423,6 +1795,53 @@ impl IbBoardStateV1 {
             let evict_n = order.len() - max_t;
             for (_, _, tid) in order.into_iter().take(evict_n) {
                 self.threads.remove(&tid);
+            }
+        }
+
+        // Prune stale or invalidated board post edits (e.g. target thread evicted,
+        // preview reply rotated out, or concurrent earlier reply arrived before edit).
+        let owner_id = identity_key_set_id(&self.config_owner_keys);
+        let threads_ref = &self.threads;
+        self.post_edits.retain(|pid, edit| {
+            if pid != &edit.post_id {
+                return false;
+            }
+            let Some(summary) = threads_ref.get(&edit.thread_id) else {
+                return false;
+            };
+            let (target_post, first_later_ts) = if summary.op.post_id == *pid {
+                let next_ts = summary.last_replies.iter().map(|r| r.created_at_ms).min();
+                (&summary.op, next_ts)
+            } else if let Some(rep) = summary.last_replies.iter().find(|r| r.post_id == *pid) {
+                let next_ts = summary
+                    .last_replies
+                    .iter()
+                    .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                    .map(|o| o.created_at_ms)
+                    .min();
+                (rep, next_ts)
+            } else {
+                return false;
+            };
+            if let Some((scope, fork_origin)) = scope_opt {
+                edit.validate_against_post(scope, fork_origin, owner_id, target_post, first_later_ts)
+                    .is_ok()
+            } else if edit.kind == IbPostEditKindV1::AuthorQuickEdit {
+                first_later_ts.is_none_or(|next_ts| edit.edited_at_ms < next_ts)
+            } else {
+                true
+            }
+        });
+        if self.post_edits.len() > MAX_BOARD_POST_EDITS {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .post_edits
+                .iter()
+                .map(|(pid, e)| (e.edited_at_ms, *pid))
+                .collect();
+            order.sort();
+            let drop_n = order.len() - MAX_BOARD_POST_EDITS;
+            for (_, pid) in order.into_iter().take(drop_n) {
+                self.post_edits.remove(&pid);
             }
         }
 
@@ -1481,10 +1900,17 @@ impl IbBoardStateV1 {
             self.config_signature = other.config_signature.clone();
         }
         // Higher presidio epoch wins; tiebreak by (last_heartbeat_ms, last_signer).
+        let prev_epoch = self.presidio.epoch;
+        let other_epoch = other.presidio.epoch;
         if (other.presidio.epoch, other.presidio.last_heartbeat_ms, other.presidio.last_signer)
             > (self.presidio.epoch, self.presidio.last_heartbeat_ms, self.presidio.last_signer)
         {
             self.presidio = other.presidio.clone();
+        }
+        if other_epoch > prev_epoch {
+            self.epoch_media_ids = other.epoch_media_ids.clone();
+        } else if other_epoch == prev_epoch {
+            self.epoch_media_ids.extend(other.epoch_media_ids.iter().copied());
         }
         self.created_at_ms = self.created_at_ms.min(other.created_at_ms);
 
@@ -1523,6 +1949,7 @@ impl IbBoardStateV1 {
                 }
             }
         }
+        merge_edit_map(&mut self.post_edits, &other.post_edits)?;
         let scope = board_scope_id(&owner_founding, &salt, fork_of);
         let fork_origin = self.config.fork_origin_scope;
         self.enforce_caps_with_scope(scope, fork_origin);
@@ -1744,6 +2171,10 @@ pub struct IbThreadStateV1 {
     /// `pow_bits_reply`/`pow_bits_media` so PoW can be both raised and lowered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pow_policy: Option<ThreadPowPolicyV2>,
+    /// Latest verified post edit per `post_id` (v3: 5-min author quick edit
+    /// before next reply, or unlimited owner pinned OP update).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edits: BTreeMap<[u8; 32], IbPostEditV1>,
 }
 
 impl IbThreadStateV1 {
@@ -1855,6 +2286,35 @@ impl IbThreadStateV1 {
                 gf_prefixes,
             )?;
         }
+        if self.edits.len() > MAX_THREAD_POST_EDITS {
+            return Err("thread edits exceed cap".to_string());
+        }
+        for (pid, edit) in &self.edits {
+            if pid != &edit.post_id || edit.thread_id != thread_id {
+                return Err("thread edit key/thread mismatch".to_string());
+            }
+            let (target_post, first_later_ts) = if let Some(op) = self.op.as_ref().filter(|o| o.post_id == *pid) {
+                let next_ts = self.replies.values().map(|r| r.created_at_ms).min();
+                (op, next_ts)
+            } else if let Some(rep) = self.replies.get(pid) {
+                let next_ts = self
+                    .replies
+                    .values()
+                    .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                    .map(|o| o.created_at_ms)
+                    .min();
+                (rep, next_ts)
+            } else {
+                return Err("thread edit targets missing post".to_string());
+            };
+            edit.validate_against_post(
+                self.board_scope,
+                self.fork_origin_scope,
+                owner_founding,
+                target_post,
+                first_later_ts,
+            )?;
+        }
         Ok(())
     }
 
@@ -1938,6 +2398,35 @@ impl IbThreadStateV1 {
                 self.replies.remove(&pid);
             }
         }
+        merge_edit_map(&mut self.edits, &other.edits)?;
+        let op_ref = self.op.as_ref();
+        let replies_ref = &self.replies;
+        self.edits.retain(|pid, edit| {
+            if pid != &edit.post_id || edit.thread_id != thread_id {
+                return false;
+            }
+            let (target_post, first_later_ts) = if let Some(op) = op_ref.filter(|o| o.post_id == *pid) {
+                let next_ts = replies_ref.values().map(|r| r.created_at_ms).min();
+                (op, next_ts)
+            } else if let Some(rep) = replies_ref.get(pid) {
+                let next_ts = replies_ref
+                    .values()
+                    .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                    .map(|o| o.created_at_ms)
+                    .min();
+                (rep, next_ts)
+            } else {
+                return false;
+            };
+            edit.validate_against_post(
+                board_scope,
+                fork_origin,
+                owner_founding,
+                target_post,
+                first_later_ts,
+            )
+            .is_ok()
+        });
         Ok(())
     }
 }
@@ -3014,6 +3503,7 @@ mod tests {
             replies: BTreeMap::from([(rep_old.post_id, rep_old.clone())]),
             moderation: None,
             pow_policy: None,
+            edits: BTreeMap::new(),
         };
         let gf_t = thread.collect_current_post_prefixes();
         thread.pow_policy = Some(
@@ -3241,5 +3731,268 @@ mod tests {
         let decoded_entry: IbDirectoryEntryV1 =
             ciborium::de::from_reader(entry_bytes.as_slice()).unwrap();
         decoded_entry.validate().unwrap();
+    }
+
+    #[test]
+    fn v3_epoch_media_ids_cannot_be_bypassed_by_three_text_replies() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0xA1);
+        let (poster_sk, _, _) = mk_keys(0xA2);
+        let salt = [0x51; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+        let sample_media = |n: u8| MediaRefV2 {
+            instance: [n; 32],
+            sha256: [n.wrapping_add(10); 32],
+            filename: format!("img_{n}.png"),
+            mime: "image/png".into(),
+            width: 320,
+            height: 240,
+            total_bytes: 12_345,
+            sealed: false,
+            nsfw: false,
+            thumb_webp: None,
+        };
+
+        // Freeze after 2 media uploads, quarantine after 1.
+        let mut cfg = sample_config(20, 2);
+        cfg.quarantine_after_media = 1;
+        cfg.pow_bits_thread = 4;
+        cfg.pow_bits_reply = 4;
+        cfg.pow_bits_media = 4;
+        let mut board =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk.clone(), &owner_sk)
+                .unwrap();
+
+        let tid = [0x44; 32];
+        let op = IbPostV1::sign_and_mine(
+            scope, tid, true, None, "Thread".into(), "text op".into(), None, 1, false, 1_100, 4, &poster_sk,
+        )
+        .unwrap();
+        let media_rep = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "pic 1".into(),
+            Some(sample_media(1)),
+            1,
+            false,
+            1_200,
+            4,
+            &poster_sk,
+        )
+        .unwrap();
+        let media_rep_id = media_rep.post_id;
+        board.threads.insert(
+            tid,
+            IbThreadSummaryV1 {
+                thread_id: tid,
+                op,
+                last_replies: vec![media_rep],
+                reply_count: 1,
+                media_count: 1,
+                last_bump_ms: 1_200,
+                locked: false,
+            },
+        );
+        board.record_epoch_media(media_rep_id, 1);
+        board.enforce_caps_with_scope(scope, None);
+        assert_eq!(board.media_count_in_current_epoch(), 1);
+        assert!(board.is_media_quarantined());
+
+        // Now push 3 plain text replies so `media_rep` is evicted from `last_replies`.
+        for i in 0..3u64 {
+            let txt = IbPostV1::sign_and_mine(
+                scope,
+                tid,
+                false,
+                None,
+                String::new(),
+                format!("bump {i}"),
+                None,
+                1,
+                false,
+                1_300 + i * 10,
+                4,
+                &poster_sk,
+            )
+            .unwrap();
+            board.threads.get_mut(&tid).unwrap().last_replies.push(txt);
+        }
+        board.enforce_caps_with_scope(scope, None);
+        assert_eq!(board.threads.get(&tid).unwrap().last_replies.len(), MAX_PREVIEW_REPLIES);
+        assert!(
+            !board.threads.get(&tid).unwrap().last_replies.iter().any(|r| r.post_id == media_rep_id),
+            "media reply must have rotated out of 3-reply preview"
+        );
+        // Accounting STILL remembers `media_rep_id` in epoch 1!
+        assert_eq!(board.media_count_in_current_epoch(), 1);
+        assert!(board.is_media_quarantined());
+        board.validate(owner_id, salt, None).unwrap();
+
+        // A second media reply pushes epoch media count to 2 (frozen!).
+        let media_rep2 = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "pic 2".into(),
+            Some(sample_media(2)),
+            1,
+            false,
+            1_400,
+            4,
+            &poster_sk,
+        )
+        .unwrap();
+        board.record_epoch_media(media_rep2.post_id, 1);
+        board.threads.get_mut(&tid).unwrap().last_replies.push(media_rep2);
+        board.enforce_caps_with_scope(scope, None);
+        assert_eq!(board.media_count_in_current_epoch(), 2);
+        assert!(board.is_media_frozen());
+
+        // Advancing presidio epoch to 2 via merge clears epoch 1 media accounting!
+        let mut board_ep2 = board.clone();
+        board_ep2.presidio = PresidioStateV1::sign(
+            owner_id,
+            salt,
+            2,
+            2_000,
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            owner_vk,
+            &owner_sk,
+        )
+        .unwrap();
+        board_ep2.epoch_media_ids.clear();
+        board_ep2.validate(owner_id, salt, None).unwrap();
+        board.merge(owner_id, salt, None, &board_ep2).unwrap();
+        assert_eq!(board.presidio.epoch, 2);
+        assert_eq!(board.media_count_in_current_epoch(), 0);
+        assert!(!board.is_media_frozen());
+    }
+
+    #[test]
+    fn v3_author_quick_edit_and_owner_pinned_op_edit_rules_and_merge() {
+        let (owner_sk, _owner_vk, owner_id) = mk_keys(0xB1);
+        let (author_sk, _, _) = mk_keys(0xB2);
+        let (other_sk, _, _) = mk_keys(0xB3);
+        let salt = [0x61; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+        let board_inst = [0x62; 32];
+        let tid = [0x63; 32];
+
+        let op = IbPostV1::sign_and_mine(
+            scope, tid, true, None, "Welcome".into(), "Initial rules".into(), None, 1, false, 10_000, 4, &author_sk,
+        )
+        .unwrap();
+        let mut thread = IbThreadStateV1 {
+            board_scope: scope,
+            fork_origin_scope: None,
+            pow_bits_reply: 4,
+            pow_bits_media: 4,
+            op: Some(op.clone()),
+            replies: BTreeMap::new(),
+            moderation: None,
+            pow_policy: None,
+            edits: BTreeMap::new(),
+        };
+
+        // 1. Author quick edit within 5 minutes and before any reply succeeds.
+        let quick_edit = IbPostEditV1::sign_author_edit(
+            scope,
+            &op,
+            1,
+            Some("Welcome!".into()),
+            "Fixed typo".into(),
+            10_000 + 60_000, // +1 min
+            &author_sk,
+        )
+        .unwrap();
+        thread.edits.insert(op.post_id, quick_edit.clone());
+        thread.validate(board_inst, owner_id, tid).unwrap();
+
+        // 2. Author quick edit AFTER 5 minutes fails validation.
+        let late_edit = IbPostEditV1::sign_author_edit(
+            scope,
+            &op,
+            2,
+            None,
+            "Too late".into(),
+            10_000 + AUTHOR_EDIT_WINDOW_MS + 1,
+            &author_sk,
+        )
+        .unwrap();
+        let mut bad_late = thread.clone();
+        bad_late.edits.insert(op.post_id, late_edit);
+        assert!(bad_late.validate(board_inst, owner_id, tid).is_err());
+
+        // 3. A subsequent reply arriving AFTER the 1-min edit preserves the valid edit!
+        let reply_after = IbPostV1::sign_and_mine(
+            scope, tid, false, None, String::new(), "Nice!".into(), None, 1, false, 10_000 + 120_000, 4, &other_sk,
+        )
+        .unwrap();
+        thread.replies.insert(reply_after.post_id, reply_after.clone());
+        thread.validate(board_inst, owner_id, tid).unwrap();
+
+        // 4. An author quick edit timestamped AFTER `reply_after` is rejected (and dropped on CRDT merge).
+        let edit_after_reply = IbPostEditV1::sign_author_edit(
+            scope,
+            &op,
+            2,
+            None,
+            "Sneaky rewrite".into(),
+            10_000 + 130_000,
+            &author_sk,
+        )
+        .unwrap();
+        let t_edit_only = IbThreadStateV1 {
+            board_scope: scope,
+            fork_origin_scope: None,
+            pow_bits_reply: 4,
+            pow_bits_media: 4,
+            op: Some(op.clone()),
+            replies: BTreeMap::new(),
+            moderation: None,
+            pow_policy: None,
+            edits: BTreeMap::from([(op.post_id, edit_after_reply)]),
+        };
+        t_edit_only.validate(board_inst, owner_id, tid).unwrap();
+        // Merge concurrent `reply_after` (120s) with `edit_after_reply` (130s): late edit is dropped!
+        let mut merged_ab = t_edit_only.clone();
+        merged_ab.merge(board_inst, owner_id, tid, &thread).unwrap();
+        merged_ab.validate(board_inst, owner_id, tid).unwrap();
+        assert!(!merged_ab.edits.contains_key(&op.post_id));
+
+        // 5. Owner pinned OP edit succeeds even 10 days later with replies underneath!
+        let owner_edit = IbPostEditV1::sign_owner_pinned_op_edit(
+            scope,
+            &op,
+            1,
+            Some("Welcome (Updated)".into()),
+            "Updated pinned announcement".into(),
+            10_000 + 10 * 86_400_000,
+            &owner_sk,
+        )
+        .unwrap();
+        thread.edits.insert(op.post_id, owner_edit);
+        thread.validate(board_inst, owner_id, tid).unwrap();
+
+        // 6. Non-owner forging OwnerPinnedOpEdit fails validation.
+        let forged = IbPostEditV1::sign_owner_pinned_op_edit(
+            scope,
+            &op,
+            2,
+            None,
+            "Forged".into(),
+            10_000 + 20_000,
+            &other_sk,
+        )
+        .unwrap();
+        let mut bad_forged = thread.clone();
+        bad_forged.edits.insert(op.post_id, forged);
+        assert!(bad_forged.validate(board_inst, owner_id, tid).is_err());
     }
 }

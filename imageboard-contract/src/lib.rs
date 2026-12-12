@@ -333,11 +333,54 @@ mod tests {
 
         // Final merged state validates cleanly!
         let val = ImageboardContract::validate_state(
-            Parameters::from(p_bytes),
+            Parameters::from(p_bytes.clone()),
             State::from(ab_c),
             RelatedContracts::default(),
         )
         .unwrap();
         assert_eq!(val, ValidateResult::Valid);
+
+        // v3: author quick edit + owner pinned OP edit + durable epoch_media_ids
+        let mut s1 = state_b.clone();
+        let quick = fora_imageboard_core::IbPostEditV1::sign_author_edit(
+            scope,
+            &op,
+            1,
+            Some("Hello!".into()),
+            "world (typo fixed)".into(),
+            1600,
+            &anon_sk,
+        )
+        .unwrap();
+        s1.post_edits.insert(op.post_id, quick);
+        s1.record_epoch_media([0xEE; 32], s1.presidio.epoch);
+
+        let mut s2 = state_b.clone();
+        let owner_upd = fora_imageboard_core::IbPostEditV1::sign_owner_pinned_op_edit(
+            scope,
+            &op,
+            1,
+            Some("Pinned Announcement".into()),
+            "Updated by owner".into(),
+            500_000,
+            &owner_sk,
+        )
+        .unwrap();
+        s2.post_edits.insert(op.post_id, owner_upd);
+        s2.record_epoch_media([0xDD; 32], s2.presidio.epoch);
+
+        let b1 = enc(&s1);
+        let b2 = enc(&s2);
+        let m12 = merge_bytes(&b1, &b2);
+        let m21 = merge_bytes(&b2, &b1);
+        assert_eq!(m12, m21, "v3 edit + epoch_media merge must be commutative");
+        assert_eq!(m12, merge_bytes(&m12, &m12), "v3 merge must be idempotent");
+        let val_v3 = ImageboardContract::validate_state(
+            Parameters::from(p_bytes),
+            State::from(m12),
+            RelatedContracts::default(),
+        )
+        .unwrap();
+        assert_eq!(val_v3, ValidateResult::Valid);
     }
 }

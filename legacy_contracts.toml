@@ -260,3 +260,10 @@ version = "V2"
 description = "Imageboard v2: board settings, dynamic PoW raid mode, rules, 3-tier ratings, pinned threads, report cancellation"
 date = "2026-12-10"
 code_hash = "6df656055ad7312ef9b5b5a9fd7fc2805dc8a21571d181b4db976e8c79571ce1"
+
+[[entry]]
+kind = "imageboard"
+version = "V3"
+description = "Imageboard v3: epoch_media_ids accounting, 5-min author edit before reply, owner pinned OP edit"
+date = "2026-12-12"
+code_hash = "bb7a2b2173f70c781566d65de92760cc7c220427cbf6fbc2b56a216db799a1f1"

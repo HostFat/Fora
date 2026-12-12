@@ -53,8 +53,12 @@ fn add_hard_breaks_outside_fences(text: &str) -> String {
         }
 
         out.push_str(line);
-        if lines.peek().is_some() {
-            if !in_fence_before && fence_char.is_none() {
+        if let Some(next_line) = lines.peek() {
+            if !in_fence_before
+                && fence_char.is_none()
+                && !line.trim().is_empty()
+                && !next_line.trim().is_empty()
+            {
                 out.push_str("  \n");
             } else {
                 out.push('\n');
@@ -600,6 +604,15 @@ mod tests {
         assert!(
             img.contains("href=\"HTTP://example.com/p.png\""),
             "uppercase HTTP image must degrade to clickable link: {img}"
+        );
+    }
+
+    #[test]
+    fn double_newlines_create_separate_paragraphs() {
+        let html = text_to_html("First paragraph\n\nSecond paragraph\nSame paragraph line 2");
+        assert!(
+            html.contains("<p>First paragraph</p>\n<p>Second paragraph<br />\nSame paragraph line 2</p>"),
+            "double newline must create distinct <p> elements without stray <br /> before blank line: {html}"
         );
     }
 }

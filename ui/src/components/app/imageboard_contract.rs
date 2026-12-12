@@ -14,12 +14,13 @@ use crate::util::to_cbor_vec;
 use dioxus::prelude::*;
 use fora_imageboard_core::{
     board_scope_id, compute_retract_hash, identity_key_set_id, BoardConfigV1, ContentRatingV2,
-    IbBoardStateV1, IbDirectoryDelistTombstoneV1, IbDirectoryEntryV1, IbDirectoryStateV1, IbPostV1,
-    IbReportRetractionV2, IbReportV1, IbThreadStateV1, IbThreadSummaryV1, ImageboardParamsV1,
-    ImageboardStateV1, MediaRefV2, OwnerDelegatorRole, PresidioStateV1,
-    SafetyModDelegationPayloadV1, SafetyModDelegationV1, SigningKeySet, ThreadModerationStateV1,
-    ThreadPowPolicyV2, HYBRID_DEFAULT, MAX_GRANDFATHERED_PREFIXES, MAX_PINNED_THREADS,
-    MAX_PREVIEW_REPLIES, MAX_REPLIES_PER_THREAD, PROTOCOL_VERSION,
+    IbBoardStateV1, IbDirectoryDelistTombstoneV1, IbDirectoryEntryV1, IbDirectoryStateV1,
+    IbPostEditKindV1, IbPostEditV1, IbPostV1, IbReportRetractionV2, IbReportV1, IbThreadStateV1,
+    IbThreadSummaryV1, ImageboardParamsV1, ImageboardStateV1, MediaRefV2, OwnerDelegatorRole,
+    PresidioStateV1, SafetyModDelegationPayloadV1, SafetyModDelegationV1, SigningKeySet,
+    ThreadModerationStateV1, ThreadPowPolicyV2, AUTHOR_EDIT_WINDOW_MS, HYBRID_DEFAULT,
+    MAX_GRANDFATHERED_PREFIXES, MAX_PINNED_THREADS, MAX_PREVIEW_REPLIES, MAX_REPLIES_PER_THREAD,
+    PROTOCOL_VERSION,
 };
 #[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
@@ -1648,6 +1649,49 @@ pub fn handle_contract_response(response: &ContractResponse) -> bool {
 static HEALED_IB_THREAD_REPLIES: LazyLock<Mutex<HashSet<([u8; 32], [u8; 32])>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Compare two edits with the same precedence order enforced by `fora-imageboard-core`.
+fn ib_edit_replaces(cur: &IbPostEditV1, incoming: &IbPostEditV1) -> bool {
+    let cur_rank = (cur.kind, cur.version, cur.edited_at_ms);
+    let inc_rank = (incoming.kind, incoming.version, incoming.edited_at_ms);
+    if inc_rank != cur_rank {
+        return inc_rank > cur_rank;
+    }
+    to_cbor_vec(incoming) < to_cbor_vec(cur)
+}
+
+/// Resolve the winning edit for `post_id` across cached Thread and Board states.
+pub fn effective_ib_post_edit<'a>(
+    board: Option<&'a IbBoardStateV1>,
+    thread: Option<&'a IbThreadStateV1>,
+    post_id: &[u8; 32],
+) -> Option<&'a IbPostEditV1> {
+    let b_edit = board.and_then(|b| b.post_edits.get(post_id));
+    let t_edit = thread.and_then(|t| t.edits.get(post_id));
+    match (b_edit, t_edit) {
+        (Some(be), Some(te)) => {
+            if ib_edit_replaces(be, te) {
+                Some(te)
+            } else {
+                Some(be)
+            }
+        }
+        (Some(be), None) => Some(be),
+        (None, Some(te)) => Some(te),
+        (None, None) => None,
+    }
+}
+
+/// Return the effective `(subject, body)` for a post after applying an optional verified edit.
+pub fn effective_ib_post_text(post: &IbPostV1, edit: Option<&IbPostEditV1>) -> (String, String) {
+    match edit {
+        Some(ed) => (
+            ed.subject.clone().unwrap_or_else(|| post.subject.clone()),
+            ed.body.clone(),
+        ),
+        None => (post.subject.clone(), post.body.clone()),
+    }
+}
+
 /// Pure CRDT merge of two `IbBoardStateV1` snapshots for client live cache:
 /// never discards newer local replies or threads when an older Freenet snapshot arrives.
 pub(crate) fn merge_live_board_state(
@@ -1670,6 +1714,8 @@ pub(crate) fn merge_live_board_state(
         cur.config_owner_keys = incoming.config_owner_keys;
         cur.config_signature = incoming.config_signature;
     }
+    let prev_epoch = cur.presidio.epoch;
+    let inc_epoch = incoming.presidio.epoch;
     if (
         incoming.presidio.epoch,
         incoming.presidio.last_heartbeat_ms,
@@ -1680,6 +1726,11 @@ pub(crate) fn merge_live_board_state(
         cur.presidio.last_signer,
     ) {
         cur.presidio = incoming.presidio;
+    }
+    if inc_epoch > prev_epoch {
+        cur.epoch_media_ids = incoming.epoch_media_ids;
+    } else if inc_epoch == prev_epoch {
+        cur.epoch_media_ids.extend(incoming.epoch_media_ids);
     }
     cur.created_at_ms = cur.created_at_ms.min(incoming.created_at_ms);
     for (tid, ot) in incoming.threads {
@@ -1707,6 +1758,18 @@ pub(crate) fn merge_live_board_state(
                     merged_reps.drain(0..drop_n);
                 }
                 existing.last_replies = merged_reps;
+            }
+        }
+    }
+    for (pid, inc_edit) in incoming.post_edits {
+        match cur.post_edits.get(&pid) {
+            None => {
+                cur.post_edits.insert(pid, inc_edit);
+            }
+            Some(existing_edit) => {
+                if ib_edit_replaces(existing_edit, &inc_edit) {
+                    cur.post_edits.insert(pid, inc_edit);
+                }
             }
         }
     }
@@ -1751,6 +1814,18 @@ pub(crate) fn merge_live_thread_state(cur: &mut IbThreadStateV1, incoming: IbThr
     for (pid, rep) in incoming.replies {
         cur.replies.entry(pid).or_insert(rep);
     }
+    for (pid, inc_edit) in incoming.edits {
+        match cur.edits.get(&pid) {
+            None => {
+                cur.edits.insert(pid, inc_edit);
+            }
+            Some(existing_edit) => {
+                if ib_edit_replaces(existing_edit, &inc_edit) {
+                    cur.edits.insert(pid, inc_edit);
+                }
+            }
+        }
+    }
     if let Some(m) = &cur.moderation {
         cur.replies.retain(|pid, _| !m.removed_posts.contains(pid));
     }
@@ -1765,6 +1840,31 @@ pub(crate) fn merge_live_thread_state(cur: &mut IbThreadStateV1, incoming: IbThr
             cur.replies.remove(&pid);
         }
     }
+    let op_ref = cur.op.as_ref();
+    let replies_ref = &cur.replies;
+    cur.edits.retain(|pid, edit| {
+        if let Some(op) = op_ref {
+            if op.post_id == *pid {
+                if edit.kind == IbPostEditKindV1::AuthorQuickEdit {
+                    let next_ts = replies_ref.values().map(|r| r.created_at_ms).min();
+                    return next_ts.is_none_or(|t| edit.edited_at_ms < t);
+                }
+                return true;
+            }
+        }
+        if let Some(rep) = replies_ref.get(pid) {
+            if edit.kind == IbPostEditKindV1::AuthorQuickEdit {
+                let next_ts = replies_ref
+                    .values()
+                    .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                    .map(|o| o.created_at_ms)
+                    .min();
+                return next_ts.is_none_or(|t| edit.edited_at_ms < t);
+            }
+            return true;
+        }
+        false
+    });
 }
 
 /// Minimum value for deterministic 7-digit 4chan-style post numbers (`1_000_000..=9_999_999`).
@@ -2571,6 +2671,7 @@ pub async fn create_imageboard_with_replies(
                 replies: replies_map,
                 moderation: None,
                 pow_policy: None,
+                edits: BTreeMap::new(),
             };
             if let Ok(fork_t_inst) = put_ib_contract(
                 &fork_t_params,
@@ -3102,6 +3203,7 @@ pub async fn publish_ib_thread(
         replies: BTreeMap::new(),
         moderation: None,
         pow_policy: None,
+        edits: BTreeMap::new(),
     };
     let thread_inst = put_ib_contract(
         &thread_params,
@@ -3112,6 +3214,8 @@ pub async fn publish_ib_thread(
 
     // 2. Update Board Index contract BEFORE publishing into local UI signals so the
     // new thread never appears below the still-open composer while posting is in progress.
+    let op_post_id = op.post_id;
+    let op_media_epoch = op.media_epoch;
     let summary = IbThreadSummaryV1 {
         thread_id,
         op,
@@ -3122,6 +3226,9 @@ pub async fn publish_ib_thread(
         locked: false,
     };
     board.threads.insert(thread_id, summary);
+    if media_ref.is_some() {
+        board.record_epoch_media(op_post_id, op_media_epoch);
+    }
     board.enforce_caps();
     let board_params = ImageboardParamsV1::Board {
         protocol_version: PROTOCOL_VERSION,
@@ -3179,6 +3286,314 @@ fn ensure_device_thread_id_salt() -> [u8; 32] {
 fn load_or_create_session_thread_seed(thread_id: &[u8; 32]) -> [u8; 32] {
     let salt = ensure_device_thread_id_salt();
     derive_thread_ephemeral_seed(&salt, thread_id)
+}
+
+static LOCAL_THREAD_AUTHOR_IDS: LazyLock<Mutex<HashMap<([u8; 32], [u8; 32]), [u8; 32]>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Return this device's deterministic ephemeral `author_ephemeral_id` for `thread_id`
+/// if a local `device_thread_id_salt` has already been initialized. Cached in RAM so
+/// render-time ownership checks never repeat PQ keygen.
+pub fn local_ephemeral_author_id_for_thread(thread_id: &[u8; 32]) -> Option<[u8; 32]> {
+    let salt = IB_PREFS.peek().device_thread_id_salt?;
+    let cache_key = (salt, *thread_id);
+    if let Ok(guard) = LOCAL_THREAD_AUTHOR_IDS.lock() {
+        if let Some(id) = guard.get(&cache_key) {
+            return Some(*id);
+        }
+    }
+    let seed = derive_thread_ephemeral_seed(&salt, thread_id);
+    let sk = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT).ok()?;
+    let id = identity_key_set_id(&sk.verifying_keys());
+    if let Ok(mut guard) = LOCAL_THREAD_AUTHOR_IDS.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(cache_key, id);
+    }
+    Some(id)
+}
+
+/// True when this device authored `post` in `thread_id`, no subsequent reply exists,
+/// and the 5-minute quick-edit window is still open.
+pub fn can_author_quick_edit_ib_post(
+    thread_id: &[u8; 32],
+    post: &IbPostV1,
+    has_later_reply: bool,
+    now_ms_val: u64,
+) -> bool {
+    if has_later_reply {
+        return false;
+    }
+    if now_ms_val > post.created_at_ms.saturating_add(AUTHOR_EDIT_WINDOW_MS) {
+        return false;
+    }
+    local_ephemeral_author_id_for_thread(thread_id) == Some(post.author_ephemeral_id)
+}
+
+/// Submit an anonymous 5-minute author quick edit (only valid before any subsequent reply).
+pub async fn edit_ib_post_as_author(
+    board_instance: [u8; 32],
+    thread_id: [u8; 32],
+    post_id: [u8; 32],
+    new_subject: Option<String>,
+    new_body: String,
+) -> Result<(), String> {
+    let rec = resolve_board_record_readonly(board_instance)
+        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded yet.".to_string())?;
+    let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
+    let thread_params = ImageboardParamsV1::Thread {
+        protocol_version: PROTOCOL_VERSION,
+        board_instance,
+        owner_founding: rec.owner_founding,
+        thread_id,
+    };
+    let thread_inst = ib_instance_bytes(&thread_params);
+    let mut thread_state = IB_THREADS.peek().get(&thread_inst).cloned();
+    if thread_state.is_none() {
+        if let Ok(raw) = get_ib_contract(thread_inst, false).await {
+            if let Ok(ImageboardStateV1::Thread(ts)) =
+                fora_core::cbor_de::decode_slice::<ImageboardStateV1>(&raw)
+            {
+                thread_state = Some(ts);
+            }
+        }
+    }
+    let target_post = thread_state
+        .as_ref()
+        .and_then(|ts| {
+            if ts.op.as_ref().is_some_and(|op| op.post_id == post_id) {
+                ts.op.clone()
+            } else {
+                ts.replies.get(&post_id).cloned()
+            }
+        })
+        .or_else(|| {
+            board.threads.get(&thread_id).and_then(|s| {
+                if s.op.post_id == post_id {
+                    Some(s.op.clone())
+                } else {
+                    s.last_replies.iter().find(|r| r.post_id == post_id).cloned()
+                }
+            })
+        })
+        .ok_or_else(|| "Post not found.".to_string())?;
+
+    let has_later_reply = if target_post.is_op {
+        thread_state
+            .as_ref()
+            .is_some_and(|ts| !ts.replies.is_empty())
+            || board
+                .threads
+                .get(&thread_id)
+                .is_some_and(|s| s.reply_count > 0 || !s.last_replies.is_empty())
+    } else {
+        let later_in_thread = thread_state.as_ref().is_some_and(|ts| {
+            ts.replies.values().any(|o| {
+                (o.created_at_ms, o.post_id) > (target_post.created_at_ms, target_post.post_id)
+            })
+        });
+        let later_in_board = board.threads.get(&thread_id).is_some_and(|s| {
+            s.last_replies.iter().any(|o| {
+                (o.created_at_ms, o.post_id) > (target_post.created_at_ms, target_post.post_id)
+            })
+        });
+        later_in_thread || later_in_board
+    };
+    if has_later_reply {
+        return Err("Cannot edit: someone has already replied after this post.".to_string());
+    }
+
+    let edited_at = now_ms();
+    if edited_at > target_post.created_at_ms.saturating_add(AUTHOR_EDIT_WINDOW_MS) {
+        return Err("The 5-minute edit window has expired.".to_string());
+    }
+
+    let eph_seed = load_or_create_session_thread_seed(&thread_id);
+    let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
+    if identity_key_set_id(&eph_sk.verifying_keys()) != target_post.author_ephemeral_id {
+        return Err("Only the original author can edit this post.".to_string());
+    }
+
+    let prev_ver = effective_ib_post_edit(Some(&board), thread_state.as_ref(), &post_id)
+        .map(|e| e.version)
+        .unwrap_or(0);
+    let subject_opt = if target_post.is_op {
+        new_subject
+    } else {
+        None
+    };
+    let edit = IbPostEditV1::sign_author_edit(
+        scope,
+        &target_post,
+        prev_ver.saturating_add(1),
+        subject_opt,
+        new_body,
+        edited_at,
+        &eph_sk,
+    )?;
+
+    // 1. Update Thread contract
+    let mut ts = thread_state.unwrap_or_else(|| IbThreadStateV1 {
+        board_scope: scope,
+        fork_origin_scope: board.config.fork_origin_scope,
+        pow_bits_reply: board.config.pow_bits_reply,
+        pow_bits_media: board.config.pow_bits_media,
+        op: board.threads.get(&thread_id).map(|s| s.op.clone()),
+        replies: board
+            .threads
+            .get(&thread_id)
+            .map(|s| {
+                s.last_replies
+                    .iter()
+                    .map(|r| (r.post_id, r.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        moderation: None,
+        pow_policy: None,
+        edits: BTreeMap::new(),
+    });
+    ts.edits.insert(post_id, edit.clone());
+    let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(ts.clone())).await;
+    IB_THREADS.with_mut(|m| {
+        match m.get_mut(&thread_inst) {
+            Some(cur) => merge_live_thread_state(cur, ts),
+            None => {
+                m.insert(thread_inst, ts);
+            }
+        }
+    });
+
+    // 2. Update Board contract if post is OP or in preview replies
+    let on_board = board.threads.get(&thread_id).is_some_and(|s| {
+        s.op.post_id == post_id || s.last_replies.iter().any(|r| r.post_id == post_id)
+    });
+    if on_board {
+        board.post_edits.insert(post_id, edit);
+        board.enforce_caps_with_scope(scope, board.config.fork_origin_scope);
+        let board_params = ImageboardParamsV1::Board {
+            protocol_version: PROTOCOL_VERSION,
+            owner_founding: rec.owner_founding,
+            salt: rec.salt,
+            fork_of: rec.fork_of,
+        };
+        let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
+        IB_BOARDS.with_mut(|m| {
+            m.insert(board_instance, board);
+        });
+    }
+    Ok(())
+}
+
+/// Submit an Owner-signed edit of a pinned thread OP (unlimited time, preserves replies).
+pub async fn edit_ib_pinned_op_as_owner(
+    board_instance: [u8; 32],
+    thread_id: [u8; 32],
+    new_subject: Option<String>,
+    new_body: String,
+) -> Result<(), String> {
+    let rec = resolve_board_record_readonly(board_instance)
+        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let owner_seed = rec
+        .owner_seed
+        .ok_or_else(|| "Only the board owner can update a pinned thread OP.".to_string())?;
+    let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT)
+        .map_err(|e| format!("Owner keygen failed: {e:?}"))?;
+    let mut board = IB_BOARDS
+        .peek()
+        .get(&board_instance)
+        .cloned()
+        .ok_or_else(|| "Board state not loaded yet.".to_string())?;
+    if !board.config.pinned_threads.contains(&thread_id) {
+        return Err("Pin this thread first to update its OP as board owner.".to_string());
+    }
+    let summary = board
+        .threads
+        .get(&thread_id)
+        .cloned()
+        .ok_or_else(|| "Thread not found on board.".to_string())?;
+    let op = summary.op.clone();
+    let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
+    let thread_params = ImageboardParamsV1::Thread {
+        protocol_version: PROTOCOL_VERSION,
+        board_instance,
+        owner_founding: rec.owner_founding,
+        thread_id,
+    };
+    let thread_inst = ib_instance_bytes(&thread_params);
+    let mut thread_state = IB_THREADS.peek().get(&thread_inst).cloned();
+    if thread_state.is_none() {
+        if let Ok(raw) = get_ib_contract(thread_inst, false).await {
+            if let Ok(ImageboardStateV1::Thread(ts)) =
+                fora_core::cbor_de::decode_slice::<ImageboardStateV1>(&raw)
+            {
+                thread_state = Some(ts);
+            }
+        }
+    }
+
+    let prev_ver = effective_ib_post_edit(Some(&board), thread_state.as_ref(), &op.post_id)
+        .filter(|e| e.kind == IbPostEditKindV1::OwnerPinnedOpEdit)
+        .map(|e| e.version)
+        .unwrap_or(0);
+    let edit = IbPostEditV1::sign_owner_pinned_op_edit(
+        scope,
+        &op,
+        prev_ver.saturating_add(1),
+        new_subject,
+        new_body,
+        now_ms(),
+        &owner_sk,
+    )?;
+
+    // 1. Update Thread contract
+    let mut ts = thread_state.unwrap_or_else(|| IbThreadStateV1 {
+        board_scope: scope,
+        fork_origin_scope: board.config.fork_origin_scope,
+        pow_bits_reply: board.config.pow_bits_reply,
+        pow_bits_media: board.config.pow_bits_media,
+        op: Some(op.clone()),
+        replies: summary
+            .last_replies
+            .iter()
+            .map(|r| (r.post_id, r.clone()))
+            .collect(),
+        moderation: None,
+        pow_policy: None,
+        edits: BTreeMap::new(),
+    });
+    ts.edits.insert(op.post_id, edit.clone());
+    let _ = update_ib_contract(&thread_params, &ImageboardStateV1::Thread(ts.clone())).await;
+    IB_THREADS.with_mut(|m| {
+        match m.get_mut(&thread_inst) {
+            Some(cur) => merge_live_thread_state(cur, ts),
+            None => {
+                m.insert(thread_inst, ts);
+            }
+        }
+    });
+
+    // 2. Update Board contract
+    board.post_edits.insert(op.post_id, edit);
+    board.enforce_caps_with_scope(scope, board.config.fork_origin_scope);
+    let board_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding: rec.owner_founding,
+        salt: rec.salt,
+        fork_of: rec.fork_of,
+    };
+    let _ = update_ib_contract(&board_params, &ImageboardStateV1::Board(board.clone())).await;
+    IB_BOARDS.with_mut(|m| {
+        m.insert(board_instance, board);
+    });
+    Ok(())
 }
 
 /// Publish an anonymous reply to an imageboard thread (supporting `sage`, tripcode, and Media v2).
@@ -3307,6 +3722,7 @@ pub async fn publish_ib_reply(
             replies: seeded_replies,
             moderation: None,
             pow_policy: None,
+            edits: BTreeMap::new(),
         }
     });
     if thread_state.op.is_none() {
@@ -3327,6 +3743,8 @@ pub async fn publish_ib_reply(
     }
 
     // 2. Update Board Index summary (preview last 3 replies + bump if !sage and < bump_limit)
+    let reply_post_id = reply.post_id;
+    let reply_media_epoch = reply.media_epoch;
     if let Some(summary) = board.threads.get_mut(&thread_id) {
         summary.reply_count = summary.reply_count.saturating_add(1);
         if media_ref.is_some() {
@@ -3343,6 +3761,9 @@ pub async fn publish_ib_reply(
             let drop_n = summary.last_replies.len() - MAX_PREVIEW_REPLIES;
             summary.last_replies.drain(0..drop_n);
         }
+    }
+    if media_ref.is_some() {
+        board.record_epoch_media(reply_post_id, reply_media_epoch);
     }
     board.enforce_caps();
     let board_params = ImageboardParamsV1::Board {
@@ -3894,6 +4315,7 @@ pub async fn presidio_advance_and_cleanup(
         signer_sk.verifying_keys(),
         &signer_sk,
     )?;
+    board.epoch_media_ids.clear();
     board.enforce_caps();
     IB_BOARDS.with_mut(|m| {
         m.insert(board_instance, board.clone());
@@ -4282,6 +4704,7 @@ mod tests {
             replies: BTreeMap::new(),
             moderation: None,
             pow_policy: None,
+            edits: BTreeMap::new(),
         };
 
         let (ordered, missing) = assemble_thread_posts(&board, Some(&empty_thread), tid);

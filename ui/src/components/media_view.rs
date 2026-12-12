@@ -15,9 +15,10 @@ use crate::components::app::file_contract::{
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::imageboard_contract::{
-    fetch_beta_directory, fetch_ib_board_with_migration, ib_board_instance_from_parts,
-    is_ib_board_burned, is_media_hash_locally_blocked, resolve_current_board_instance, IB_BOARDS,
-    IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_PREFS, IB_THREADS,
+    effective_ib_post_edit, effective_ib_post_text, fetch_beta_directory,
+    fetch_ib_board_with_migration, ib_board_instance_from_parts, is_ib_board_burned,
+    is_media_hash_locally_blocked, resolve_current_board_instance, IB_BOARDS, IB_DIRECTORY,
+    IB_DIRECTORY_SYNCED, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::pow_signal_contract::{
     ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
@@ -27,7 +28,9 @@ use crate::components::app::topic_contract::{
     effective_post_content, effective_post_images, effective_topic_content, effective_topic_images,
     load_topic, read_post_content, TopicPartState, TOPIC_CACHE,
 };
-use crate::components::app::{navigate_hash, sync_current_hash, BOARDS, SYNC_STATUS, WEB_API};
+use crate::components::app::{
+    navigate_hash, sync_current_hash, BOARDS, DIRECTORY_HIDDEN_BOARDS, SYNC_STATUS, WEB_API,
+};
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use crate::util::images::{request_image, ImageStatus, IMAGES};
@@ -492,6 +495,14 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
 
         for (board_inst, board) in ib_boards.iter() {
             let bid_b58 = bs58::encode(board_inst).into_string();
+            if is_ib_board_burned(&ib_prefs, *board_inst)
+                || ib_prefs.hidden_boards.contains(&bid_b58)
+            {
+                continue;
+            }
+            if board.config.owner_stepped_down && !ib_prefs.show_abandoned {
+                continue;
+            }
             let rec_opt = ib_prefs.known_boards.get(&bid_b58);
             let is_listed_in_dir = ib_dir.entries.contains_key(board_inst)
                 || rec_opt.is_some_and(|rec| {
@@ -621,10 +632,12 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
             };
 
             for (tid, summary) in &board.threads {
+                let op_edit = effective_ib_post_edit(Some(board), None, &summary.op.post_id);
+                let (eff_op_subj, _) = effective_ib_post_text(&summary.op, op_edit);
                 if let Some(ref m) = summary.op.media {
                     push_ib_post(
                         *tid,
-                        &summary.op.subject,
+                        &eff_op_subj,
                         summary.op.created_at_ms,
                         summary.op.media_epoch,
                         m,
@@ -634,7 +647,7 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                     if let Some(ref m) = rep.media {
                         push_ib_post(
                             *tid,
-                            &summary.op.subject,
+                            &eff_op_subj,
                             rep.created_at_ms,
                             rep.media_epoch,
                             m,
@@ -649,7 +662,7 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                         if let Some(ref m) = rep.media {
                             push_ib_post(
                                 *tid,
-                                &summary.op.subject,
+                                &eff_op_subj,
                                 rep.created_at_ms,
                                 rep.media_epoch,
                                 m,
@@ -664,6 +677,7 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
     // 3. Synced Forums (`BOARDS` + `TOPIC_CACHE`)
     {
         let boards = BOARDS.read();
+        let hidden_forums = DIRECTORY_HIDDEN_BOARDS.read();
         let topic_cache = TOPIC_CACHE.read();
         let file_dl = FILE_DOWNLOADS.read();
         let img_cache = IMAGES.read();
@@ -671,12 +685,18 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
 
         for conv in topic_cache.values() {
             let owner = conv.params.board_owner;
+            if boards.is_archived(owner) {
+                continue;
+            }
+            let board_id_b58 = bs58::encode(owner.to_bytes()).into_string();
+            if hidden_forums.contains_key(&board_id_b58) {
+                continue;
+            }
             let Some(board) = boards.map.get(&owner) else {
                 continue;
             };
             let is_private =
                 board.board_state.configuration.configuration.privacy_mode == PrivacyMode::Private;
-            let board_id_b58 = bs58::encode(owner.to_bytes()).into_string();
             let topic_id_b58 = bs58::encode(conv.params.topic_id).into_string();
             let route = format!("/forum/{board_id_b58}/topic/{topic_id_b58}");
             let board_name = board.display_name();
@@ -1515,11 +1535,8 @@ pub fn MediaView() -> Element {
             {
                 continue;
             }
-            let is_fav = prefs_snap.favorites.contains(&bid_b58)
-                || prefs_snap.favorites.contains(&live_b58);
-            if !is_fav
-                && (prefs_snap.hidden_boards.contains(&bid_b58)
-                    || prefs_snap.hidden_boards.contains(&live_b58))
+            if prefs_snap.hidden_boards.contains(&bid_b58)
+                || prefs_snap.hidden_boards.contains(&live_b58)
             {
                 continue;
             }
@@ -1554,10 +1571,10 @@ pub fn MediaView() -> Element {
             }
             let b58 = bs58::encode(live_inst).into_string();
             let is_fav = prefs_snap.favorites.contains(&b58);
-            if !is_fav && prefs_snap.hidden_boards.contains(&b58) {
+            if prefs_snap.hidden_boards.contains(&b58) {
                 continue;
             }
-            if entry.owner_stepped_down && !prefs_snap.show_abandoned && !is_fav {
+            if entry.owner_stepped_down && !prefs_snap.show_abandoned {
                 continue;
             }
             let rating = live_snap
@@ -1621,6 +1638,7 @@ pub fn MediaView() -> Element {
             return;
         }
         let boards_snap = BOARDS.read().clone();
+        let hidden_forums = DIRECTORY_HIDDEN_BOARDS.read().clone();
         let cache_snap = TOPIC_CACHE.read().clone();
         let already = prefetched_forum_topics.peek().clone();
 
@@ -1633,7 +1651,10 @@ pub fn MediaView() -> Element {
 
         let mut candidates: Vec<(i64, KeySetId, MessageId)> = Vec::new();
         for (&owner, board) in &boards_snap.map {
-            if board.spectator {
+            if board.spectator || boards_snap.is_archived(owner) {
+                continue;
+            }
+            if hidden_forums.contains_key(&bs58::encode(owner.to_bytes()).into_string()) {
                 continue;
             }
             let mut per_board: Vec<(i64, MessageId)> = board
@@ -1685,6 +1706,7 @@ pub fn MediaView() -> Element {
         }
         let allow_nsfw = *show_nsfw.read();
         let boards_snap = BOARDS.read().clone();
+        let hidden_forums = DIRECTORY_HIDDEN_BOARDS.read().clone();
         let cache_snap = TOPIC_CACHE.read().clone();
         let file_dl_snap = FILE_DOWNLOADS.read().clone();
         let img_snap = IMAGES.read().clone();
@@ -1697,6 +1719,11 @@ pub fn MediaView() -> Element {
 
         for conv in cache_snap.values() {
             let owner = conv.params.board_owner;
+            if boards_snap.is_archived(owner)
+                || hidden_forums.contains_key(&bs58::encode(owner.to_bytes()).into_string())
+            {
+                continue;
+            }
             let Some(board) = boards_snap.map.get(&owner) else {
                 continue;
             };
