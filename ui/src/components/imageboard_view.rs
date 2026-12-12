@@ -7219,9 +7219,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 }
                                                             } else {
                                                                 span {
-                                                                    class: "px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted text-[10px] whitespace-nowrap",
+                                                                    class: "text-[11px] italic text-text-muted/80 whitespace-nowrap",
                                                                     title: format_age_short(ed.edited_at_ms, now),
-                                                                    {t("Edited")}
+                                                                    "· " {t("Edited")}
                                                                 }
                                                             }
                                                         }
@@ -7487,9 +7487,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                     span { class: "whitespace-nowrap", "{format_age_short(rep.created_at_ms, now)}" }
                                                                                     if let Some(ref ed) = rep_edit {
                                                                                         span {
-                                                                                            class: "px-1.5 py-0.5 rounded bg-panel border border-border text-text-muted text-[10px] whitespace-nowrap",
+                                                                                            class: "text-[10px] italic text-text-muted/80 whitespace-nowrap",
                                                                                             title: format_age_short(ed.edited_at_ms, now),
-                                                                                            {t("Edited")}
+                                                                                            "· " {t("Edited")}
                                                                                         }
                                                                                     }
                                                                                     span { class: "font-mono text-text-muted whitespace-nowrap", "No. {stable_post_no(&rep.post_id)}" }
@@ -8458,9 +8458,9 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                         }
                                                     } else {
                                                         span {
-                                                            class: "px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted text-[10px] whitespace-nowrap",
+                                                            class: "text-[11px] italic text-text-muted/80 whitespace-nowrap",
                                                             title: format_age_short(ed.edited_at_ms, now),
-                                                            {t("Edited")}
+                                                            "· " {t("Edited")}
                                                         }
                                                     }
                                                 }

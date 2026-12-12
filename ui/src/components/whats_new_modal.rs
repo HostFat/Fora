@@ -249,6 +249,72 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Made entire thread cards clickable across all Imageboard display modes (Catalog including preview thumbnails, Feed, and Classic) for faster desktop & mobile navigation, while keeping media expand/lightbox, inline quick replies, action buttons, and drag/long-press text selection unaffected.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 933,
+        items: &[
+            "Immutable 7-digit Imageboard post numbers that never shift when replies are removed, with clear (Removed) markers on deleted quotes and inline removal confirmation.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 935,
+        items: &[
+            "Compact /slug/ Imageboard directory mode, 'My unlisted boards' bar with saved slugs, irreversible owner key-burn step-down, and visibility controls.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 937,
+        items: &[
+            "Community Proof-of-Work directory signals (Contest / Defend) with automatic Deboosted/Contested filtering, BLAKE3 default plus optional Argon2id 16 MiB engine, and streamlined Imageboard headers.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 942,
+        items: &[
+            "Refined Community PoW signals with adaptive median thresholds, automatic media preview hiding on contested public boards, unlocked previews for unlisted and favorited boards, and a how-it-works info dialog.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 943,
+        items: &[
+            "New personal Media section (#/media) gathering your direct uploads, Imageboards, and joined Forums in one gallery, plus 1-click standalone immutable Freenet share pages for images and videos.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 946,
+        items: &[
+            "Content-addressed immutable media share pages with cross-user discovery, SHA-256 deduplication across sources in #/media, automatic background hydration with on-demand NSFW loading, and full Imageboards graduation (Beta label removed).",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 947,
+        items: &[
+            "Lazy DM creation preventing duplicate chats and empty-chat notifications, full-bleed chat layout, direct Send DM button in member profiles, compact 1-icon mobile section switcher, single-row read-only forum banner, and Time Machine partial-sync guard.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 949,
+        items: &[
+            "Moved '+ New Imageboard' and '+ New Forum' buttons left of search, added empty-search creation prompts, and added suggested missing topics/slugs with clear owner responsibility notices.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 950,
+        items: &[
+            "Imageboard 5-minute quick edits before the next reply and unlimited owner updates on pinned thread OPs, durable epoch media quarantine/freeze counting, hidden-source exclusion in #/media, and proper double-newline paragraph spacing in Forums and Imageboards.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 951,
+        items: &[
+            "Author self-delete on Imageboards (delete post, delete file only, or delete an empty thread with physical Media v2 retirement), permanent board-scoped PoW signals preserving historical votes across upgrades, fixed Hidden (N) toggle for hidden NSFW/Spicy boards, and resilient async board loading.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 952,
+        items: &[
+            "Lighter, unobtrusive '· Edited' indicator for 5-minute author quick edits on Imageboards and updated in-app changelog history.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
