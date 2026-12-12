@@ -6,7 +6,7 @@
 //! locally and NEVER resurrecting SHA-256 media hashes blocked for illegal content.
 
 use crate::components::app::imageboard_contract::{
-    ib_instance_bytes, now_ms, IB_PREFS, IB_THREADS,
+    ib_instance_bytes, now_ms, resolve_board_record_readonly, IB_THREADS,
 };
 use dioxus::prelude::*;
 use fora_imageboard_core::{
@@ -15,15 +15,20 @@ use fora_imageboard_core::{
 use freenet_stdlib::prelude::serde_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const SNAPSHOT_VERSION: u16 = 1;
 const MIN_REFRESH_SPACING_MS: u64 = 15_000;
-const MAX_SNAPSHOT_REPLIES_PER_THREAD: usize = 200;
+const MAX_SNAPSHOT_FULL_REPLY_THREADS: usize = 16;
+const MAX_SNAPSHOT_REPLIES_PER_THREAD: usize = 60;
 const MAX_PERSISTED_BOARDS: usize = 20;
+const MAX_DELEGATE_PAYLOAD_BYTES: usize = 512 * 1024;
+const DELEGATE_PERSIST_DEBOUNCE_MS: u64 = 90_000;
 
 static IB_TIME_MACHINE_LOADED: AtomicBool = AtomicBool::new(false);
+static IB_DELEGATE_PERSIST_GEN: AtomicU64 = AtomicU64::new(0);
+static IB_DELEGATE_PERSIST_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn is_ib_time_machine_loaded() -> bool {
     IB_TIME_MACHINE_LOADED.load(Ordering::SeqCst)
@@ -37,13 +42,14 @@ struct PersistedIbTimeMachineV1 {
 
 /// Apply Imageboard Time Machine snapshots persisted in `chat_delegate` (survives
 /// Freenet's opaque-origin sandboxed iframe where IndexedDB is blocked).
+/// Accepts both compact `FTM1` (CBOR+LZ4) blobs and legacy JSON blobs.
 pub fn apply_persisted_ib_time_machine(raw: Option<Vec<u8>>) {
     IB_TIME_MACHINE_LOADED.store(true, Ordering::SeqCst);
     let Some(bytes) = raw else {
         return;
     };
     let Ok(loaded) =
-        serde_json::from_slice::<PersistedIbTimeMachineV1>(&bytes)
+        crate::util::compact_codec::decode_compact_or_json::<PersistedIbTimeMachineV1>(&bytes)
     else {
         return;
     };
@@ -76,25 +82,143 @@ pub fn apply_persisted_ib_time_machine(raw: Option<Vec<u8>>) {
     });
 }
 
-fn persist_ib_time_machine_to_delegate() {
+fn cap_full_replies_to_recent_threads(
+    threads: &BTreeMap<[u8; 32], IbThreadSummaryV1>,
+    full_replies: &mut BTreeMap<[u8; 32], Vec<IbPostV1>>,
+) {
+    full_replies.retain(|tid, _| threads.contains_key(tid));
+    for reps in full_replies.values_mut() {
+        if reps.len() > MAX_SNAPSHOT_REPLIES_PER_THREAD {
+            let skip = reps.len() - MAX_SNAPSHOT_REPLIES_PER_THREAD;
+            reps.drain(0..skip);
+        }
+    }
+    if full_replies.len() <= MAX_SNAPSHOT_FULL_REPLY_THREADS {
+        return;
+    }
+    let mut ranked: Vec<([u8; 32], u64)> = full_replies
+        .keys()
+        .map(|tid| {
+            let bump = threads.get(tid).map(|t| t.last_bump_ms).unwrap_or(0);
+            (*tid, bump)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let keep: HashSet<[u8; 32]> = ranked
+        .into_iter()
+        .take(MAX_SNAPSHOT_FULL_REPLY_THREADS)
+        .map(|(tid, _)| tid)
+        .collect();
+    full_replies.retain(|tid, _| keep.contains(tid));
+}
+
+fn encode_persisted_ib_time_machine_budgeted(
+    mut entries: Vec<(String, IbTimeMachineRecord)>,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    entries.sort_by(|a, b| {
+        b.1.alert
+            .is_some()
+            .cmp(&a.1.alert.is_some())
+            .then_with(|| b.1.healthy.captured_at_ms.cmp(&a.1.healthy.captured_at_ms))
+    });
+    entries.truncate(MAX_PERSISTED_BOARDS);
+    // Strip `previous` before delegate persistence to halve storage size while keeping
+    // the frozen `healthy` baseline and any active `alert` intact.
+    for (_, rec) in &mut entries {
+        rec.previous = None;
+    }
+
+    let try_encode = |list: &[(String, IbTimeMachineRecord)]| -> Option<Vec<u8>> {
+        let payload = PersistedIbTimeMachineV1 {
+            records: list.iter().cloned().collect(),
+        };
+        crate::util::compact_codec::encode_compact(&payload).ok()
+    };
+
+    let mut bytes = try_encode(&entries)?;
+    if bytes.len() <= max_bytes {
+        return Some(bytes);
+    }
+
+    // Step 1: drop optional `full_replies` on non-alerted boards (keeps all thread OPs & preview replies).
+    for (_, rec) in &mut entries {
+        if rec.alert.is_none() {
+            rec.healthy.full_replies.clear();
+        }
+    }
+    bytes = try_encode(&entries)?;
+    if bytes.len() <= max_bytes {
+        return Some(bytes);
+    }
+
+    // Step 2: drop oldest non-alerted boards one by one (never evicting alerted boards).
+    while entries.len() > 1 && entries.last().is_some_and(|(_, r)| r.alert.is_none()) {
+        entries.pop();
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+
+    // Step 3: extreme fallback if alerted boards alone exceed budget — trim their `full_replies`
+    // progressively, then trim oldest thread summaries only if still above `max_bytes`.
+    for cap in [16usize, 0usize] {
+        for (_, rec) in &mut entries {
+            if cap == 0 {
+                rec.healthy.full_replies.clear();
+            } else {
+                for reps in rec.healthy.full_replies.values_mut() {
+                    if reps.len() > cap {
+                        let skip = reps.len() - cap;
+                        reps.drain(0..skip);
+                    }
+                }
+            }
+        }
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+    for keep_threads in [50usize, 20usize, 10usize] {
+        for (_, rec) in &mut entries {
+            if rec.healthy.threads.len() > keep_threads {
+                let mut ranked: Vec<([u8; 32], u64)> = rec
+                    .healthy
+                    .threads
+                    .iter()
+                    .map(|(tid, t)| (*tid, t.last_bump_ms))
+                    .collect();
+                ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let keep: HashSet<[u8; 32]> = ranked
+                    .into_iter()
+                    .take(keep_threads)
+                    .map(|(tid, _)| tid)
+                    .collect();
+                rec.healthy.threads.retain(|tid, _| keep.contains(tid));
+            }
+        }
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+
+    Some(bytes)
+}
+
+fn flush_ib_time_machine_to_delegate_now() {
     #[cfg(not(feature = "no-sync"))]
     {
-        let mut entries: Vec<(String, IbTimeMachineRecord)> = IB_TIME_MACHINE_RECORDS
+        let entries: Vec<(String, IbTimeMachineRecord)> = IB_TIME_MACHINE_RECORDS
             .peek()
             .iter()
             .map(|(inst, rec)| (bs58::encode(inst).into_string(), rec.clone()))
             .collect();
-        entries.sort_by(|a, b| {
-            b.1.alert
-                .is_some()
-                .cmp(&a.1.alert.is_some())
-                .then_with(|| b.1.healthy.captured_at_ms.cmp(&a.1.healthy.captured_at_ms))
-        });
-        entries.truncate(MAX_PERSISTED_BOARDS);
-        let payload = PersistedIbTimeMachineV1 {
-            records: entries.into_iter().collect(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
+        if let Some(bytes) =
+            encode_persisted_ib_time_machine_budgeted(entries, MAX_DELEGATE_PAYLOAD_BYTES)
+        {
             crate::util::safe_spawn_local(async move {
                 crate::components::app::chat_delegate::store_auxiliary_key(
                     crate::components::app::chat_delegate::IB_TIME_MACHINE_STORAGE_KEY,
@@ -103,6 +227,38 @@ fn persist_ib_time_machine_to_delegate() {
                 .await;
             });
         }
+    }
+}
+
+/// Schedule a delegate write for Imageboard Time Machine snapshots.
+/// - `urgent == true` (first snapshot, alert triggered/cleared, dismiss, forget): flush immediately.
+/// - `urgent == false` (routine snapshot refresh): coalesce writes over `DELEGATE_PERSIST_DEBOUNCE_MS`.
+fn persist_ib_time_machine_to_delegate(urgent: bool) {
+    #[cfg(not(feature = "no-sync"))]
+    {
+        if urgent {
+            IB_DELEGATE_PERSIST_GEN.fetch_add(1, Ordering::SeqCst);
+            IB_DELEGATE_PERSIST_PENDING.store(false, Ordering::SeqCst);
+            flush_ib_time_machine_to_delegate_now();
+            return;
+        }
+        if IB_DELEGATE_PERSIST_PENDING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let gen = IB_DELEGATE_PERSIST_GEN.load(Ordering::SeqCst);
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(DELEGATE_PERSIST_DEBOUNCE_MS))
+                .await;
+            if IB_DELEGATE_PERSIST_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            IB_DELEGATE_PERSIST_PENDING.store(false, Ordering::SeqCst);
+            flush_ib_time_machine_to_delegate_now();
+        });
+    }
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = urgent;
     }
 }
 
@@ -193,22 +349,27 @@ pub fn capture_live_snapshot(
     board: &IbBoardStateV1,
     captured_at_ms: u64,
 ) -> IbTimeMachineSnapshotV1 {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let owner_founding = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .map(|r| r.owner_founding);
+    let owner_founding =
+        resolve_board_record_readonly(board_instance).map(|r| r.owner_founding);
 
     let mut full_replies: BTreeMap<[u8; 32], Vec<IbPostV1>> = BTreeMap::new();
     if let Some(owner_f) = owner_founding {
         let cached_threads = IB_THREADS.peek();
-        for tid in board.threads.keys() {
+        let mut ranked_tids: Vec<([u8; 32], u64)> = board
+            .threads
+            .iter()
+            .map(|(tid, t)| (*tid, t.last_bump_ms))
+            .collect();
+        ranked_tids.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (tid, _) in ranked_tids {
+            if full_replies.len() >= MAX_SNAPSHOT_FULL_REPLY_THREADS {
+                break;
+            }
             let t_inst = ib_instance_bytes(&ImageboardParamsV1::Thread {
                 protocol_version: PROTOCOL_VERSION,
                 board_instance,
                 owner_founding: owner_f,
-                thread_id: *tid,
+                thread_id: tid,
             });
             if let Some(ts) = cached_threads.get(&t_inst) {
                 if !ts.replies.is_empty() {
@@ -218,7 +379,7 @@ pub fn capture_live_snapshot(
                         let skip = list.len() - MAX_SNAPSHOT_REPLIES_PER_THREAD;
                         list.drain(0..skip);
                     }
-                    full_replies.insert(*tid, list);
+                    full_replies.insert(tid, list);
                 }
             }
         }
@@ -280,7 +441,7 @@ fn apply_observation_to_record(
             }
 
             // Preserve any cached full replies from the previous healthy snapshot for
-            // threads that are still alive in the new snapshot.
+            // threads that are still alive in the new snapshot, capped to the most recent threads.
             let mut merged_live = live;
             for (tid, prev_reps) in &rec.healthy.full_replies {
                 if merged_live.threads.contains_key(tid) {
@@ -290,6 +451,7 @@ fn apply_observation_to_record(
                     }
                 }
             }
+            cap_full_replies_to_recent_threads(&merged_live.threads, &mut merged_live.full_replies);
 
             if changed {
                 rec.previous = Some(rec.healthy);
@@ -328,6 +490,8 @@ pub fn record_board_observation(board_instance: [u8; 32], board: &IbBoardStateV1
                 if let Ok(mut hg) = HYDRATING_IB_BOARDS.lock() {
                     hg.remove(&board_instance);
                 }
+                let had_stored = stored.is_some();
+                let prev_had_alert = stored.as_ref().is_some_and(|r| r.alert.is_some());
                 let updated = apply_observation_to_record(stored.clone(), live_snap);
                 let final_rec = updated.clone().or(stored);
                 if let Some(rec) = final_rec {
@@ -335,7 +499,8 @@ pub fn record_board_observation(board_instance: [u8; 32], board: &IbBoardStateV1
                         m.insert(board_instance, rec.clone());
                     });
                     if updated.is_some() {
-                        persist_ib_time_machine_to_delegate();
+                        let urgent = !had_stored || prev_had_alert != rec.alert.is_some();
+                        persist_ib_time_machine_to_delegate(urgent);
                         idb_save_record(&key_str, &rec).await;
                     }
                 }
@@ -346,11 +511,14 @@ pub fn record_board_observation(board_instance: [u8; 32], board: &IbBoardStateV1
 
     let live_snap = capture_live_snapshot(board_instance, board, now_ms());
     let existing = IB_TIME_MACHINE_RECORDS.peek().get(&board_instance).cloned();
+    let had_existing = existing.is_some();
+    let prev_had_alert = existing.as_ref().is_some_and(|r| r.alert.is_some());
     if let Some(next_rec) = apply_observation_to_record(existing, live_snap) {
+        let urgent = !had_existing || prev_had_alert != next_rec.alert.is_some();
         IB_TIME_MACHINE_RECORDS.with_mut(|m| {
             m.insert(board_instance, next_rec.clone());
         });
-        persist_ib_time_machine_to_delegate();
+        persist_ib_time_machine_to_delegate(urgent);
         let key_str = bs58::encode(board_instance).into_string();
         crate::util::safe_spawn_local(async move {
             idb_save_record(&key_str, &next_rec).await;
@@ -370,7 +538,7 @@ pub fn dismiss_alert_and_accept_current(board_instance: [u8; 32], board: &IbBoar
     IB_TIME_MACHINE_RECORDS.with_mut(|m| {
         m.insert(board_instance, rec.clone());
     });
-    persist_ib_time_machine_to_delegate();
+    persist_ib_time_machine_to_delegate(true);
     let key_str = bs58::encode(board_instance).into_string();
     crate::util::safe_spawn_local(async move {
         idb_save_record(&key_str, &rec).await;
@@ -386,7 +554,7 @@ pub fn forget_board_time_machine(board_instance: [u8; 32]) {
         hydrated.remove(&board_instance);
     }
     if removed {
-        persist_ib_time_machine_to_delegate();
+        persist_ib_time_machine_to_delegate(true);
     }
     let key_str = bs58::encode(board_instance).into_string();
     crate::util::safe_spawn_local(async move {
@@ -767,5 +935,105 @@ mod tests {
         assert_eq!(alert.prev_threads, 6);
         assert_eq!(alert.cur_threads, 1);
         assert_eq!(alert.newly_removed_threads, 5);
+    }
+
+    #[test]
+    fn persisted_ib_time_machine_strips_previous_caps_budget_and_keeps_alerts() {
+        let sk = fora_core::crypto::SigningKeySet::from_seed(
+            &[0x42u8; 32],
+            fora_core::crypto::HYBRID_DEFAULT,
+        )
+        .unwrap();
+        let mk_post = |seed: u8, idx: u8| {
+            IbPostV1::sign_and_mine(
+                [seed; 32],
+                [seed; 32],
+                idx == 0,
+                None,
+                String::new(),
+                format!(
+                    "IB post {seed}-{idx} unique content {}",
+                    (seed as usize * 313 + idx as usize * 97)
+                ),
+                None,
+                0,
+                false,
+                1_000 + idx as u64,
+                0,
+                &sk,
+            )
+            .unwrap()
+        };
+
+        let mk_heavy_board = |seed: u8, ts: u64| -> IbTimeMachineSnapshotV1 {
+            let mut snap = mk_snap(6, 0, ts);
+            snap.board_instance = [seed; 32];
+            snap.slug = format!("b{seed}");
+            for t in 1u8..=6u8 {
+                let tid = [seed.wrapping_add(t); 32];
+                snap.threads.insert(
+                    tid,
+                    IbThreadSummaryV1 {
+                        thread_id: tid,
+                        op: mk_post(seed, 0),
+                        reply_count: 8,
+                        media_count: 0,
+                        last_bump_ms: ts + t as u64,
+                        locked: false,
+                        last_replies: vec![mk_post(seed, 1), mk_post(seed, 2)],
+                    },
+                );
+                snap.full_replies
+                    .insert(tid, (1u8..=8u8).map(|r| mk_post(seed, r)).collect());
+            }
+            snap
+        };
+
+        let alerted_key = "alerted_ib_key".to_string();
+        let alerted_rec = IbTimeMachineRecord {
+            healthy: mk_heavy_board(1, 1_000),
+            previous: Some(mk_heavy_board(1, 500)),
+            alert: Some(IbMassDeletionAlert {
+                detected_at_ms: 2_000,
+                prev_threads: 10,
+                cur_threads: 1,
+                newly_removed_threads: 9,
+                snapshot_captured_at_ms: 1_000,
+            }),
+        };
+        let mut entries = vec![(alerted_key.clone(), alerted_rec)];
+        for idx in 2u8..=8u8 {
+            entries.push((
+                format!("normal_ib_{idx}"),
+                IbTimeMachineRecord {
+                    healthy: mk_heavy_board(idx, 10_000 + idx as u64),
+                    previous: Some(mk_heavy_board(idx, 5_000)),
+                    alert: None,
+                },
+            ));
+        }
+
+        let budget = 64 * 1024;
+        let encoded = encode_persisted_ib_time_machine_budgeted(entries, budget)
+            .expect("budgeted encoding must succeed");
+        assert!(
+            encoded.len() <= budget,
+            "encoded size {} exceeded budget {}",
+            encoded.len(),
+            budget
+        );
+        let decoded: PersistedIbTimeMachineV1 =
+            crate::util::compact_codec::decode_compact_or_json(&encoded)
+                .expect("compact payload must decode");
+        assert!(
+            decoded.records.contains_key(&alerted_key),
+            "alerted board must never be evicted"
+        );
+        for rec in decoded.records.values() {
+            assert!(
+                rec.previous.is_none(),
+                "persisted delegate record must strip `previous`"
+            );
+        }
     }
 }

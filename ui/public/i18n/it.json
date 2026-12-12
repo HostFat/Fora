@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 ping validi",
   "★ Recommended": "★ Consigliato",
   "⚑ Reported": "⚑ Segnalato",
-  "⚑ Reported ({n})": "⚑ Segnalato ({n})"
+  "⚑ Reported ({n})": "⚑ Segnalato ({n})",
+  "Private board": "Board privata",
+  "Private boards": "Board private",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Board non elencate di tua proprietà, salvate o nei preferiti — visibili solo a te.",
+  "Remove from saved boards": "Rimuovi dalle board salvate",
+  "Save board": "Salva board",
+  "Saved": "Salvata",
+  "Saved to Private boards — click to remove": "Salvata in Board private — clicca per rimuovere",
+  "Save board to Private boards": "Salva la board in Board private",
+  "Board saved to your Private boards list.": "Board salvata nella tua lista Board private.",
+  "Open to load latest threads from Freenet.": "Apri per caricare gli ultimi thread da Freenet.",
+  "Public boards": "Board pubbliche",
+  "Private board — not listed in the public directory.": "Board privata — non elencata nella directory pubblica.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Imageboard private: i visitatori possono ora pubblicare, rispondere, modificare, eliminare, segnalare e caricare thread completi sulle board non elencate senza errori di parametri, salvare qualsiasi board non elencata con un clic (separatamente dai Preferiti) e consultare tutte le board non elencate possedute, salvate o preferite nella sezione dedicata Board private.",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Scalabilità di Time Machine: gli snapshot locali di Forum e Imageboard usano ora archiviazione binaria compressa CBOR+LZ4 con limite rigido a 512 KiB, salvataggi in background accorpati e limiti più snelli sulle risposte, mantenendo sempre protetti gli snapshot in allerta."
 }

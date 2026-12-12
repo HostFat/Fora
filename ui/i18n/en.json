@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 matching pings",
   "★ Recommended": "★ Recommended",
   "⚑ Reported": "⚑ Reported",
-  "⚑ Reported ({n})": "⚑ Reported ({n})"
+  "⚑ Reported ({n})": "⚑ Reported ({n})",
+  "Private board": "Private board",
+  "Private boards": "Private boards",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Unlisted boards you own, saved, or favorited — visible only to you.",
+  "Remove from saved boards": "Remove from saved boards",
+  "Save board": "Save board",
+  "Saved": "Saved",
+  "Saved to Private boards — click to remove": "Saved to Private boards — click to remove",
+  "Save board to Private boards": "Save board to Private boards",
+  "Board saved to your Private boards list.": "Board saved to your Private boards list.",
+  "Open to load latest threads from Freenet.": "Open to load latest threads from Freenet.",
+  "Public boards": "Public boards",
+  "Private board — not listed in the public directory.": "Private board — not listed in the public directory.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected."
 }

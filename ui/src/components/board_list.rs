@@ -31,7 +31,7 @@ use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArchive, LdArchiveRestore, LdBell, LdBookOpen, LdCheck, LdChevronDown, LdCopy,
+    LdArchive, LdArchiveRestore, LdBell, LdBookOpen, LdBookmark, LdCheck, LdChevronDown, LdCopy,
     LdCrown, LdDownload, LdEllipsisVertical, LdFilm, LdGitFork, LdGlobe, LdGripVertical, LdHome,
     LdImage, LdInfo, LdKeyRound, LdLink, LdLock, LdMessageSquare, LdMessagesSquare, LdPanelLeft,
     LdPencil, LdPlus, LdSearch, LdSettings, LdShield, LdShieldCheck, LdSlidersHorizontal, LdStar,
@@ -1331,7 +1331,7 @@ pub fn BoardList() -> Element {
                                     }
                                     if !meta.is_listed {
                                         span {
-                                            class: "hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted flex-shrink-0",
+                                            class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted flex-shrink-0",
                                             title: t("Unlisted (invite-only by ID)"),
                                             Ld { icon: LdLock, size: 10 }
                                             span { {t("Unlisted")} }
@@ -1388,8 +1388,11 @@ pub fn BoardList() -> Element {
                             {
                                 let meta_inst = meta.board_inst;
                                 let fav_id = meta.board_id_b58.clone();
+                                let save_id = meta.board_id_b58.clone();
                                 let link_id = meta.board_id_b58.clone();
+                                let is_listed = meta.is_listed;
                                 let is_fav = meta.is_fav;
+                                let is_saved = meta.is_saved;
                                 let is_owner = meta.is_owner;
                                 let can_presidio = meta.can_presidio;
                                 let active_report_count = meta.active_report_count;
@@ -1417,6 +1420,28 @@ pub fn BoardList() -> Element {
                                                 span { class: "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-accent/20 text-accent",
                                                     "{active_mod_filter_count}"
                                                 }
+                                            }
+                                        }
+                                        if !is_listed && !is_owner {
+                                            button {
+                                                r#type: "button",
+                                                class: if is_saved {
+                                                    "h-8 inline-flex items-center justify-center gap-1 px-2 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/40 text-xs text-accent font-medium transition-colors cursor-pointer"
+                                                } else {
+                                                    "h-8 inline-flex items-center justify-center gap-1 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text hover:text-accent transition-colors cursor-pointer"
+                                                },
+                                                title: if is_saved { t("Saved to Private boards — click to remove") } else { t("Save board to Private boards") },
+                                                aria_label: if is_saved { t("Remove from saved boards") } else { t("Save board") },
+                                                aria_pressed: is_saved,
+                                                onclick: move |_| {
+                                                    let was_saved = is_saved;
+                                                    crate::components::app::imageboard_contract::toggle_ib_saved_board(&save_id);
+                                                    if !was_saved {
+                                                        crate::components::app::toasts::show(t("Board saved to your Private boards list."));
+                                                    }
+                                                },
+                                                Ld { icon: LdBookmark, size: 13 }
+                                                span { class: "hidden xl:inline", {if is_saved { t("Saved") } else { t("Save board") }} }
                                             }
                                         }
                                         button {

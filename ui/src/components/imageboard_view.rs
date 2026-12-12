@@ -30,12 +30,13 @@ use crate::components::app::imageboard_contract::{
     ib_pow_signal_target_id, is_ib_board_burned, is_ib_report_active, is_local_author_of_ib_post,
     is_media_hash_locally_blocked, is_post_locally_hidden, now_ms, presidio_advance_and_cleanup,
     publish_ib_board_to_directory, publish_ib_reply, publish_ib_thread,
-    read_ib_pow_signal_snapshot, repair_ib_media_from_file, resolve_current_board_instance,
-    resolve_presidio_role, self_delete_ib_post, set_ib_alias, set_ib_dir_layout,
-    set_ib_media_open_mode, set_ib_pow_signal_engine, set_ib_pow_signal_filter,
+    read_ib_pow_signal_snapshot, repair_ib_media_from_file, resolve_board_record_reactive,
+    resolve_current_board_instance, resolve_presidio_role, self_delete_ib_post, set_ib_alias,
+    set_ib_dir_layout, set_ib_media_open_mode, set_ib_pow_signal_engine, set_ib_pow_signal_filter,
     set_ib_show_abandoned, set_ib_view_mode, short_id_b58, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
-    toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
+    toggle_ib_favorite, toggle_ib_hidden, toggle_ib_saved_board, toggle_pin_ib_thread,
+    unhide_reported_post_locally,
     update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
     IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS,
     IB_VIEW_MODE, STABLE_POST_NO_MIN,
@@ -65,7 +66,8 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdChevronDown, LdChevronUp, LdCopy,
+    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdBookmark, LdChevronDown, LdChevronUp,
+    LdCopy,
     LdCrown, LdDownload, LdEllipsisVertical, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdFlag,
     LdFlame, LdGitFork, LdGlobe, LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock,
     LdMaximize2, LdMessageSquare, LdMessagesSquare, LdPencil, LdPin, LdPlay, LdPlus, LdRefreshCw,
@@ -2107,6 +2109,7 @@ pub(crate) struct ActiveIbBoardHeaderMeta {
     pub raid_active: bool,
     pub is_listed: bool,
     pub is_fav: bool,
+    pub is_saved: bool,
     pub is_owner: bool,
     pub can_presidio: bool,
     pub active_report_count: usize,
@@ -2125,10 +2128,11 @@ pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbB
     let cur_board_id = bs58::encode(board_inst).into_string();
     let prefs = IB_PREFS.read();
     let is_fav = prefs.favorites.contains(&cur_board_id) || prefs.favorites.contains(rest);
+    let is_saved = prefs.saved_boards.contains(&cur_board_id) || prefs.saved_boards.contains(rest);
     let pow_engine = prefs.pow_signal_engine;
     let dismissed_reports = prefs.dismissed_reports.clone();
-    let rec_opt = prefs.known_boards.get(&cur_board_id).cloned();
     drop(prefs);
+    let rec_opt = resolve_board_record_reactive(board_inst);
 
     let presidio_role = resolve_presidio_role(board_inst, &board);
     let can_presidio = presidio_role.is_some();
@@ -2176,6 +2180,7 @@ pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbB
         raid_active: board.config.pow_epoch > 0,
         is_listed,
         is_fav,
+        is_saved,
         is_owner,
         can_presidio,
         active_report_count,
@@ -2653,13 +2658,50 @@ pub fn ImageboardsBetaView() -> Element {
     let total_dir_boards = deduped.len();
     let dir_logical_keys: HashSet<([u8; 32], [u8; 16], Option<[u8; 32]>)> =
         deduped.keys().copied().collect();
+    let dir_synced =
+        cfg!(feature = "no-sync") || *IB_DIRECTORY_SYNCED.read() || !dir.entries.is_empty();
+    let mut dir_insts: HashSet<[u8; 32]> = HashSet::new();
+    for (live_inst, entry) in deduped.values() {
+        dir_insts.insert(*live_inst);
+        dir_insts.insert(entry.board_instance);
+    }
     let mut entries: Vec<([u8; 32], fora_imageboard_core::IbDirectoryEntryV1)> =
         deduped.into_values().collect();
-    // Owned boards that are NOT listed in the public directory (and not explicitly delisted).
-    let mut owned_unlisted_by_logical: BTreeMap<
-        ([u8; 32], [u8; 16], Option<[u8; 32]>),
-        ([u8; 32], String, Option<String>),
-    > = BTreeMap::new();
+
+    // Private / unlisted boards kept by this user: owned unlisted, explicitly saved, or favorited unlisted.
+    // Public boards already listed in IB_DIRECTORY are excluded; favorites are only classified as
+    // private once IB_DIRECTORY has hydrated so public favorites never flash here on cold load.
+    #[derive(Clone)]
+    struct PrivateBoardItem {
+        inst: [u8; 32],
+        b58: String,
+        slug: Option<String>,
+        is_owner: bool,
+        is_saved: bool,
+        is_fav: bool,
+    }
+    let mut private_by_inst: BTreeMap<[u8; 32], PrivateBoardItem> = BTreeMap::new();
+    let lookup_slug = |inst: [u8; 32], b58: &str| -> Option<String> {
+        live_boards
+            .get(&inst)
+            .map(|st| st.config.slug.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                prefs
+                    .known_boards
+                    .get(b58)
+                    .and_then(|r| r.slug.as_deref())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                prefs
+                    .board_slugs
+                    .get(b58)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    };
     for rec in prefs.known_boards.values() {
         if rec.owner_seed.is_none() {
             continue;
@@ -2670,75 +2712,180 @@ pub fn ImageboardsBetaView() -> Element {
         }
         let live_inst =
             ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
-        if is_ib_board_burned(&prefs, live_inst) || is_ib_board_burned(&prefs, rec.board_instance) {
+        if dir_insts.contains(&live_inst)
+            || dir_insts.contains(&rec.board_instance)
+            || is_ib_board_burned(&prefs, live_inst)
+            || is_ib_board_burned(&prefs, rec.board_instance)
+        {
             continue;
         }
         let live_b58 = bs58::encode(live_inst).into_string();
-        let slug = live_boards
-            .get(&live_inst)
-            .map(|st| st.config.slug.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                rec.slug
-                    .as_deref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
-            .or_else(|| {
-                prefs
-                    .board_slugs
-                    .get(&live_b58)
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            });
-        owned_unlisted_by_logical
-            .entry(logical_key)
-            .and_modify(|(_, _, existing_slug)| {
-                if existing_slug.is_none() && slug.is_some() {
-                    *existing_slug = slug.clone();
+        let slug = lookup_slug(live_inst, &live_b58).or_else(|| {
+            rec.slug
+                .as_deref()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+        let is_saved = prefs.saved_boards.contains(&live_b58);
+        let is_fav = prefs.favorites.contains(&live_b58);
+        private_by_inst
+            .entry(live_inst)
+            .and_modify(|item| {
+                item.is_owner = true;
+                item.is_saved |= is_saved;
+                item.is_fav |= is_fav;
+                if item.slug.is_none() && slug.is_some() {
+                    item.slug = slug.clone();
                 }
             })
-            .or_insert((live_inst, live_b58, slug));
+            .or_insert(PrivateBoardItem {
+                inst: live_inst,
+                b58: live_b58,
+                slug,
+                is_owner: true,
+                is_saved,
+                is_fav,
+            });
     }
-    let mut owned_unlisted_all: Vec<([u8; 32], String, Option<String>)> =
-        owned_unlisted_by_logical.into_values().collect();
-    owned_unlisted_all.sort_by(|(_, a_id, a_slug), (_, b_id, b_slug)| {
-        a_slug.cmp(b_slug).then_with(|| a_id.cmp(b_id))
+    for saved_id in prefs.saved_boards.iter() {
+        let Some(raw_inst) = parse_32_b58(saved_id) else {
+            continue;
+        };
+        let live_inst = resolve_current_board_instance(raw_inst);
+        if dir_insts.contains(&live_inst)
+            || dir_insts.contains(&raw_inst)
+            || is_ib_board_burned(&prefs, live_inst)
+            || is_ib_board_burned(&prefs, raw_inst)
+        {
+            continue;
+        }
+        if let Some(rec) = prefs
+            .known_boards
+            .get(saved_id)
+            .or_else(|| prefs.known_boards.get(&bs58::encode(live_inst).into_string()))
+        {
+            if dir_logical_keys.contains(&(rec.owner_founding, rec.salt, rec.fork_of)) {
+                continue;
+            }
+        }
+        let live_b58 = bs58::encode(live_inst).into_string();
+        let slug = lookup_slug(live_inst, &live_b58).or_else(|| lookup_slug(raw_inst, saved_id));
+        let is_fav = prefs.favorites.contains(&live_b58) || prefs.favorites.contains(saved_id);
+        private_by_inst
+            .entry(live_inst)
+            .and_modify(|item| {
+                item.is_saved = true;
+                item.is_fav |= is_fav;
+                if item.slug.is_none() && slug.is_some() {
+                    item.slug = slug.clone();
+                }
+            })
+            .or_insert(PrivateBoardItem {
+                inst: live_inst,
+                b58: live_b58,
+                slug,
+                is_owner: false,
+                is_saved: true,
+                is_fav,
+            });
+    }
+    if dir_synced {
+        for fav_id in prefs.favorites.iter() {
+            let Some(raw_inst) = parse_32_b58(fav_id) else {
+                continue;
+            };
+            let live_inst = resolve_current_board_instance(raw_inst);
+            if dir_insts.contains(&live_inst)
+                || dir_insts.contains(&raw_inst)
+                || is_ib_board_burned(&prefs, live_inst)
+                || is_ib_board_burned(&prefs, raw_inst)
+            {
+                continue;
+            }
+            if let Some(rec) = prefs
+                .known_boards
+                .get(fav_id)
+                .or_else(|| prefs.known_boards.get(&bs58::encode(live_inst).into_string()))
+            {
+                if dir_logical_keys.contains(&(rec.owner_founding, rec.salt, rec.fork_of)) {
+                    continue;
+                }
+            }
+            let live_b58 = bs58::encode(live_inst).into_string();
+            let slug = lookup_slug(live_inst, &live_b58).or_else(|| lookup_slug(raw_inst, fav_id));
+            let is_saved =
+                prefs.saved_boards.contains(&live_b58) || prefs.saved_boards.contains(fav_id);
+            private_by_inst
+                .entry(live_inst)
+                .and_modify(|item| {
+                    item.is_fav = true;
+                    item.is_saved |= is_saved;
+                    if item.slug.is_none() && slug.is_some() {
+                        item.slug = slug.clone();
+                    }
+                })
+                .or_insert(PrivateBoardItem {
+                    inst: live_inst,
+                    b58: live_b58,
+                    slug,
+                    is_owner: false,
+                    is_saved,
+                    is_fav: true,
+                });
+        }
+    }
+    let mut private_boards_all: Vec<PrivateBoardItem> = private_by_inst.into_values().collect();
+    private_boards_all.sort_by(|a, b| {
+        b.is_fav
+            .cmp(&a.is_fav)
+            .then_with(|| b.is_owner.cmp(&a.is_owner))
+            .then_with(|| a.slug.cmp(&b.slug))
+            .then_with(|| a.b58.cmp(&b.b58))
     });
-    let hidden_unlisted_count = owned_unlisted_all
+    let hidden_unlisted_count = private_boards_all
         .iter()
-        .filter(|(_, b58, _)| prefs.hidden_boards.contains(b58))
+        .filter(|item| prefs.hidden_boards.contains(&item.b58))
         .count();
-    let my_unlisted_boards: Vec<([u8; 32], String, String, bool)> = owned_unlisted_all
+    let private_boards: Vec<(PrivateBoardItem, String, bool)> = private_boards_all
         .into_iter()
-        .filter_map(|(inst, b58, slug_opt)| {
-            let is_hidden = prefs.hidden_boards.contains(&b58);
+        .filter_map(|item| {
+            let is_hidden = prefs.hidden_boards.contains(&item.b58);
             if !include_hidden && is_hidden {
                 return None;
             }
-            let alias = prefs.aliases.get(&b58).cloned();
-            let label = alias.unwrap_or_else(|| match slug_opt.as_deref() {
+            let alias = prefs.aliases.get(&item.b58).cloned();
+            let label = alias.unwrap_or_else(|| match item.slug.as_deref() {
                 Some(s) if !s.is_empty() => format!("/{s}/"),
                 _ => {
-                    if b58.len() > 8 {
-                        format!("#{}…", &b58[..6])
+                    if item.b58.len() > 8 {
+                        format!("#{}…", &item.b58[..6])
                     } else {
-                        b58.clone()
+                        item.b58.clone()
                     }
                 }
             });
             if !q.is_empty() {
+                let live_title = live_boards
+                    .get(&item.inst)
+                    .map(|lb| lb.config.title.as_str())
+                    .unwrap_or("");
+                let live_desc = live_boards
+                    .get(&item.inst)
+                    .map(|lb| lb.config.description.as_str())
+                    .unwrap_or("");
                 let hay = format!(
-                    "{} {} {}",
+                    "{} {} {} {} {}",
                     label.to_ascii_lowercase(),
-                    slug_opt.as_deref().unwrap_or("").to_ascii_lowercase(),
-                    b58.to_ascii_lowercase()
+                    item.slug.as_deref().unwrap_or("").to_ascii_lowercase(),
+                    live_title.to_ascii_lowercase(),
+                    live_desc.to_ascii_lowercase(),
+                    item.b58.to_ascii_lowercase()
                 );
                 if !hay.contains(&q) {
                     return None;
                 }
             }
-            Some((inst, b58, label, is_hidden))
+            Some((item, label, is_hidden))
         })
         .collect();
     let hidden_spicy_count = entries
@@ -3102,6 +3249,11 @@ pub fn ImageboardsBetaView() -> Element {
                                                 fav_id.clone()
                                             }
                                         });
+                                    let is_private_fav = dir_synced
+                                        && parsed_fav.is_some_and(|b| {
+                                            let cur = resolve_current_board_instance(b);
+                                            !dir_insts.contains(&cur) && !dir_insts.contains(&b)
+                                        });
                                     let nav_id = fav_id.clone();
                                     let unfav_id = fav_id.clone();
                                     rsx! {
@@ -3110,11 +3262,16 @@ pub fn ImageboardsBetaView() -> Element {
                                             class: "inline-flex items-center rounded-full bg-surface border border-accent/40 text-xs font-medium text-text overflow-hidden",
                                             button {
                                                 r#type: "button",
-                                                class: "px-2.5 py-1 hover:bg-surface-hover",
+                                                class: "inline-flex items-center gap-1 px-2.5 py-1 hover:bg-surface-hover",
+                                                title: if is_private_fav { t("Private board") } else { label.clone() },
                                                 onclick: move |_| {
                                                     navigate_hash(&format!("/ib/{nav_id}"));
                                                 },
-                                                "⭐ {label}"
+                                                span { "⭐" }
+                                                if is_private_fav {
+                                                    Ld { icon: LdLock, size: 10, class: "text-text-muted flex-shrink-0" }
+                                                }
+                                                span { "{label}" }
                                             }
                                             button {
                                                 r#type: "button",
@@ -3131,63 +3288,339 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                     }
 
-                    // My unlisted boards quick bar (only shown when user owns unlisted boards)
-                    if !my_unlisted_boards.is_empty() {
-                        div { class: "flex items-center gap-1.5 flex-wrap pb-2 border-b border-border/60 text-xs",
-                            span { class: "text-text-muted font-medium", {t("My unlisted boards:")} }
-                            for (_inst, unlisted_id, label, is_hidden) in my_unlisted_boards {
-                                {
-                                    let nav_id = unlisted_id.clone();
-                                    let copy_id = unlisted_id.clone();
-                                    let hide_id = unlisted_id.clone();
-                                    let action_label = if is_hidden {
-                                        t("Unhide board")
-                                    } else {
-                                        t("Hide board locally")
-                                    };
-                                    rsx! {
-                                        div {
-                                            key: "unlisted-{unlisted_id}",
-                                            class: if is_hidden {
-                                                "inline-flex items-center rounded-full bg-surface/60 border border-border/70 border-dashed text-xs font-medium text-text-muted opacity-75 overflow-hidden"
+                    // Dedicated Private boards box (separate from the public directory in both Compact & Detailed views)
+                    if !private_boards.is_empty() {
+                        div { class: "rounded-xl border border-accent/25 bg-panel/80 p-3.5 space-y-2.5",
+                            div { class: "flex flex-wrap items-center justify-between gap-2",
+                                div { class: "flex items-center gap-1.5 min-w-0",
+                                    Ld { icon: LdLock, size: 13, class: "text-accent flex-shrink-0" }
+                                    span { class: "text-xs font-semibold text-text",
+                                        {t("Private boards")}
+                                    }
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-text-muted",
+                                        "{private_boards.len()}"
+                                    }
+                                }
+                                span { class: "text-[11px] text-text-muted",
+                                    {t("Unlisted boards you own, saved, or favorited — visible only to you.")}
+                                }
+                            }
+                            if is_compact_dir {
+                                div { class: "flex flex-wrap items-center gap-2",
+                                    for (item, label, is_hidden) in private_boards.iter().cloned() {
+                                        {
+                                            let nav_id = item.b58.clone();
+                                            let copy_id = item.b58.clone();
+                                            let act_id = item.b58.clone();
+                                            let dot_color = board_color_hex(&item.inst);
+                                            let can_direct_unsave = !item.is_owner && item.is_saved && !item.is_fav && !is_hidden;
+                                            let can_direct_unfav = !item.is_owner && !item.is_saved && item.is_fav && !is_hidden;
+                                            let action_label = if can_direct_unsave {
+                                                t("Remove from saved boards")
+                                            } else if can_direct_unfav {
+                                                t("Remove from favorites")
+                                            } else if is_hidden {
+                                                t("Unhide board")
                                             } else {
-                                                "inline-flex items-center rounded-full bg-surface border border-border text-xs font-medium text-text overflow-hidden"
-                                            },
-                                            button {
-                                                r#type: "button",
-                                                class: "inline-flex items-center gap-1 px-2.5 py-1 hover:bg-surface-hover",
-                                                title: "{unlisted_id}",
-                                                onclick: move |_| {
-                                                    navigate_hash(&format!("/ib/{nav_id}"));
-                                                },
-                                                Ld { icon: LdLock, size: 11, class: "text-text-muted flex-shrink-0" }
-                                                span { "{label}" }
+                                                t("Hide board locally")
+                                            };
+                                            rsx! {
+                                                div {
+                                                    key: "private-compact-{item.b58}",
+                                                    class: if is_hidden {
+                                                        "inline-flex items-center rounded-lg bg-surface/60 border border-border/70 border-dashed text-xs font-medium text-text-muted opacity-75 overflow-hidden max-w-full"
+                                                    } else {
+                                                        "inline-flex items-center rounded-lg bg-surface border border-border hover:border-accent/60 text-xs font-medium text-text overflow-hidden max-w-full transition-colors"
+                                                    },
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 hover:bg-surface-hover cursor-pointer min-w-0 max-w-full",
+                                                        title: "{item.b58}",
+                                                        onclick: move |_| {
+                                                            navigate_hash(&format!("/ib/{nav_id}"));
+                                                        },
+                                                        span {
+                                                            class: "w-2 h-2 rounded-full flex-shrink-0",
+                                                            style: "background-color: {dot_color};",
+                                                        }
+                                                        Ld { icon: LdLock, size: 11, class: "text-text-muted flex-shrink-0" }
+                                                        if item.is_fav {
+                                                            span { class: "text-[11px] leading-none flex-shrink-0", "⭐" }
+                                                        }
+                                                        span { class: "font-mono font-bold truncate", "{label}" }
+                                                        if item.is_owner {
+                                                            span { class: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9px] font-semibold leading-none flex-shrink-0",
+                                                                {t("Owner")}
+                                                            }
+                                                        }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-1.5 py-1.5 hover:bg-surface-hover text-text-muted hover:text-text border-l border-border/50 flex-shrink-0",
+                                                        title: t("Copy board ID"),
+                                                        aria_label: t("Copy board ID"),
+                                                        onclick: move |_| {
+                                                            crate::util::copy_to_clipboard(&copy_id);
+                                                            crate::components::app::toasts::show(t("Board ID copied."));
+                                                        },
+                                                        Ld { icon: LdCopy, size: 11 }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if is_hidden {
+                                                            "px-1.5 py-1.5 hover:bg-accent/20 text-text-muted hover:text-accent border-l border-border/50 flex-shrink-0"
+                                                        } else {
+                                                            "px-1.5 py-1.5 hover:bg-red-500/20 text-text-muted hover:text-red-400 border-l border-border/50 flex-shrink-0"
+                                                        },
+                                                        title: "{action_label}",
+                                                        aria_label: "{action_label}",
+                                                        onclick: move |_| {
+                                                            if can_direct_unsave {
+                                                                toggle_ib_saved_board(&act_id);
+                                                            } else if can_direct_unfav {
+                                                                toggle_ib_favorite(&act_id);
+                                                            } else {
+                                                                toggle_ib_hidden(&act_id);
+                                                            }
+                                                        },
+                                                        if is_hidden {
+                                                            Ld { icon: LdEye, size: 11 }
+                                                        } else if can_direct_unsave || can_direct_unfav {
+                                                            Ld { icon: LdX, size: 11 }
+                                                        } else {
+                                                            Ld { icon: LdEyeOff, size: 11 }
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            button {
-                                                r#type: "button",
-                                                class: "px-1.5 py-1 hover:bg-surface-hover text-text-muted hover:text-text border-l border-border/50",
-                                                title: t("Copy board ID"),
-                                                aria_label: t("Copy board ID"),
-                                                onclick: move |_| {
-                                                    crate::util::copy_to_clipboard(&copy_id);
-                                                    crate::components::app::toasts::show(t("Board ID copied."));
-                                                },
-                                                Ld { icon: LdCopy, size: 11 }
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                class: if is_hidden {
-                                                    "px-1.5 py-1 hover:bg-accent/20 text-text-muted hover:text-accent border-l border-border/50"
-                                                } else {
-                                                    "px-1.5 py-1 hover:bg-red-500/20 text-text-muted hover:text-red-400 border-l border-border/50"
-                                                },
-                                                title: "{action_label}",
-                                                aria_label: "{action_label}",
-                                                onclick: move |_| toggle_ib_hidden(&hide_id),
-                                                if is_hidden {
-                                                    Ld { icon: LdEye, size: 11 }
-                                                } else {
-                                                    Ld { icon: LdX, size: 11 }
+                                        }
+                                    }
+                                }
+                            } else {
+                                div { class: "space-y-2.5",
+                                    for (item, label, is_hidden_local) in private_boards.iter().cloned() {
+                                        {
+                                            let b58 = item.b58.clone();
+                                            let sid = short_id_b58(&item.inst);
+                                            let dot_color = board_color_hex(&item.inst);
+                                            let alias = prefs.aliases.get(&b58).cloned();
+                                            let live_opt = live_boards.get(&item.inst).cloned();
+                                            let heading = match &live_opt {
+                                                Some(lb) if !lb.config.title.trim().is_empty() => {
+                                                    format!("/{}/ · {}", lb.config.slug, lb.config.title)
+                                                }
+                                                Some(lb) if !lb.config.slug.trim().is_empty() => {
+                                                    format!("/{}/", lb.config.slug)
+                                                }
+                                                _ => label.clone(),
+                                            };
+                                            let nav_id = b58.clone();
+                                            let copy_bid = b58.clone();
+                                            let fav_id = b58.clone();
+                                            let save_id = b58.clone();
+                                            let hide_id = b58.clone();
+                                            let alias_id = b58.clone();
+                                            let alias_cur = alias.clone().unwrap_or_default();
+                                            let is_editing = editing_alias_for.read().as_deref() == Some(b58.as_str());
+                                            rsx! {
+                                                div {
+                                                    key: "private-detail-{b58}",
+                                                    class: if is_hidden_local {
+                                                        "rounded-xl border border-dashed border-border bg-surface/60 p-3.5 opacity-75 space-y-2"
+                                                    } else {
+                                                        "rounded-xl border border-border bg-surface/80 hover:border-accent/60 p-3.5 transition-colors space-y-2"
+                                                    },
+                                                    div { class: "flex items-start justify-between gap-2 flex-wrap",
+                                                        div { class: "min-w-0 flex-1 space-y-1",
+                                                            div { class: "flex items-center gap-2 flex-wrap",
+                                                                span {
+                                                                    class: "w-2.5 h-2.5 rounded-full flex-shrink-0",
+                                                                    style: "background-color: {dot_color};",
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "font-bold text-sm text-text hover:text-accent text-left cursor-pointer",
+                                                                    onclick: move |_| {
+                                                                        navigate_hash(&format!("/ib/{nav_id}"));
+                                                                    },
+                                                                    "{heading}"
+                                                                }
+                                                                if let Some(ref al) = alias {
+                                                                    span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium",
+                                                                        "{al}"
+                                                                    }
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-6 inline-flex items-center font-mono text-[11px] px-1.5 rounded bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors cursor-pointer",
+                                                                    title: t("Copy board ID"),
+                                                                    aria_label: t("Copy board ID"),
+                                                                    onclick: move |_| {
+                                                                        crate::util::copy_to_clipboard(&copy_bid);
+                                                                        crate::components::app::toasts::show(t("Board ID copied."));
+                                                                    },
+                                                                    "{sid}"
+                                                                }
+                                                                span {
+                                                                    class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-accent/10 border border-accent/30 text-accent text-[10px] font-semibold",
+                                                                    title: t("Unlisted (invite-only by ID)"),
+                                                                    Ld { icon: LdLock, size: 10 }
+                                                                    span { {t("Private")} }
+                                                                }
+                                                                if item.is_owner {
+                                                                    span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold",
+                                                                        {t("Owner")}
+                                                                    }
+                                                                }
+                                                                if let Some(ref lb) = live_opt {
+                                                                    match lb.config.effective_content_rating() {
+                                                                        ContentRatingV2::Nsfw => rsx! {
+                                                                            span { class: "px-1.5 py-0.5 rounded-full bg-red-500/15 border border-red-500/30 text-red-400 text-[10px] font-semibold",
+                                                                                "NSFW"
+                                                                            }
+                                                                        },
+                                                                        ContentRatingV2::Spicy => rsx! {
+                                                                            span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-500 text-[10px] font-semibold",
+                                                                                {t("Spicy")}
+                                                                            }
+                                                                        },
+                                                                        ContentRatingV2::General | ContentRatingV2::Unset => rsx! {
+                                                                            span { class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-emerald-500 text-[10px] font-medium",
+                                                                                "SFW"
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                            if let Some(ref lb) = live_opt {
+                                                                if !lb.config.description.trim().is_empty() {
+                                                                    p { class: "text-xs text-text-muted line-clamp-2 break-words",
+                                                                        "{lb.config.description}"
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                p { class: "text-[11px] text-text-muted",
+                                                                    {t("Open to load latest threads from Freenet.")}
+                                                                }
+                                                            }
+                                                        }
+                                                        div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                            if !item.is_owner {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: if item.is_saved {
+                                                                        "h-6 inline-flex items-center gap-1 px-2 rounded-md bg-accent/15 border border-accent/40 text-[11px] font-medium text-accent cursor-pointer"
+                                                                    } else {
+                                                                        "h-6 inline-flex items-center gap-1 px-2 rounded-md bg-panel hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text cursor-pointer"
+                                                                    },
+                                                                    title: if item.is_saved { t("Remove from saved boards") } else { t("Save board") },
+                                                                    aria_label: if item.is_saved { t("Remove from saved boards") } else { t("Save board") },
+                                                                    onclick: move |_| {
+                                                                        toggle_ib_saved_board(&save_id);
+                                                                    },
+                                                                    Ld { icon: LdBookmark, size: 11 }
+                                                                    span { class: "hidden sm:inline", {if item.is_saved { t("Saved") } else { t("Save board") }} }
+                                                                }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: if item.is_fav {
+                                                                    "h-6 w-6 inline-flex items-center justify-center rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-400 cursor-pointer"
+                                                                } else {
+                                                                    "h-6 w-6 inline-flex items-center justify-center rounded-md bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text cursor-pointer"
+                                                                },
+                                                                title: t("Toggle favorite"),
+                                                                aria_label: t("Toggle favorite"),
+                                                                onclick: move |_| toggle_ib_favorite(&fav_id),
+                                                                Ld { icon: LdStar, size: 12 }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "h-6 inline-flex items-center justify-center px-2 rounded-md bg-panel hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text cursor-pointer",
+                                                                onclick: move |_| {
+                                                                    if is_editing {
+                                                                        editing_alias_for.set(None);
+                                                                    } else {
+                                                                        alias_draft.set(alias_cur.clone());
+                                                                        editing_alias_for.set(Some(alias_id.clone()));
+                                                                    }
+                                                                },
+                                                                {t("Alias")}
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: if is_hidden_local {
+                                                                    "h-6 w-6 inline-flex items-center justify-center rounded-md bg-accent/15 border border-accent/40 text-accent cursor-pointer"
+                                                                } else {
+                                                                    "h-6 w-6 inline-flex items-center justify-center rounded-md bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text cursor-pointer"
+                                                                },
+                                                                title: if is_hidden_local { t("Unhide board") } else { t("Hide board locally") },
+                                                                aria_label: if is_hidden_local { t("Unhide board") } else { t("Hide board locally") },
+                                                                onclick: move |_| toggle_ib_hidden(&hide_id),
+                                                                Ld { icon: LdEyeOff, size: 12 }
+                                                            }
+                                                        }
+                                                    }
+                                                    if is_editing {
+                                                        {
+                                                            let save_alias_id = b58.clone();
+                                                            rsx! {
+                                                                div { class: "flex items-center gap-2 pt-1",
+                                                                    input {
+                                                                        r#type: "text",
+                                                                        class: "flex-1 h-8 px-2.5 rounded-lg bg-panel border border-border text-xs text-text",
+                                                                        placeholder: t("Local label (only on this device)…"),
+                                                                        value: "{alias_draft}",
+                                                                        oninput: move |e| alias_draft.set(e.value()),
+                                                                    }
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "h-8 px-3 rounded-lg bg-accent text-white text-xs font-medium",
+                                                                        onclick: move |_| {
+                                                                            set_ib_alias(&save_alias_id, alias_draft.peek().clone());
+                                                                            editing_alias_for.set(None);
+                                                                        },
+                                                                        {t("Save")}
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Some(ref lb) = live_opt {
+                                                        {
+                                                            let shown_threads = lb.threads.len() as u32;
+                                                            let shown_replies: u32 = lb.threads.values().map(|t| t.reply_count).sum();
+                                                            let expired = is_canary_expired(
+                                                                lb.presidio.last_heartbeat_ms,
+                                                                lb.config.canary_window_days,
+                                                                now,
+                                                            );
+                                                            rsx! {
+                                                                div { class: "flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted pt-1 border-t border-border/50",
+                                                                    span {
+                                                                        {tf("{threads} threads · {replies} replies", &[("threads", &shown_threads.to_string()), ("replies", &shown_replies.to_string())])}
+                                                                    }
+                                                                    span {
+                                                                        {tf("Retention: max {n} threads", &[("n", &lb.config.max_threads.to_string())])}
+                                                                    }
+                                                                    span {
+                                                                        {tf("PoW {r}/{t}b", &[("r", &lb.config.pow_bits_reply.to_string()), ("t", &lb.config.pow_bits_thread.to_string())])}
+                                                                    }
+                                                                    if lb.config.owner_stepped_down {
+                                                                        span { class: "text-amber-500 font-medium", {t("Owner stepped down · Fork recommended")} }
+                                                                    } else if lb.is_media_frozen() {
+                                                                        span { class: "text-red-400 font-medium", {t("Media frozen (presidio needed)")} }
+                                                                    } else if expired {
+                                                                        span { class: "text-amber-500 font-medium", {t("Canary overdue (unattended)")} }
+                                                                    } else {
+                                                                        span { class: "text-emerald-500 font-medium",
+                                                                            {tf("Presidio active (Epoch #{ep})", &[("ep", &lb.presidio.epoch.to_string())])}
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -3197,8 +3630,16 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                     }
 
+                    // Section heading when both Private boards and Public boards are shown
+                    if !private_boards.is_empty() && !visible_entries.is_empty() {
+                        div { class: "flex items-center gap-1.5 text-xs font-semibold text-text-muted px-0.5 pt-1",
+                            Ld { icon: LdGlobe, size: 13 }
+                            span { {t("Public boards")} }
+                        }
+                    }
+
                     // Board list
-                    if visible_entries.is_empty() && deboosted_entries.is_empty() {
+                    if visible_entries.is_empty() && deboosted_entries.is_empty() && private_boards.is_empty() {
                         div { class: "rounded-xl border border-dashed border-border bg-panel p-8 text-center space-y-3",
                             p { class: "text-sm font-medium text-text",
                                 {t("No imageboards discovered yet.")}
@@ -5184,6 +5625,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let view_mode = *IB_VIEW_MODE.read();
     let is_fav = IB_PREFS.read().favorites.contains(&cur_board_id)
         || IB_PREFS.read().favorites.contains(&board_id);
+    let is_saved = IB_PREFS.read().saved_boards.contains(&cur_board_id)
+        || IB_PREFS.read().saved_boards.contains(&board_id);
     let now = now_ms();
 
     let Some(board) = board_opt else {
@@ -5266,6 +5709,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_rating = board.config.effective_content_rating();
     let board_id_for_fav = cur_board_id.clone();
     let board_id_for_fav_mob = cur_board_id.clone();
+    let board_id_for_save = cur_board_id.clone();
+    let board_id_for_save_mob = cur_board_id.clone();
+    let board_id_for_save_banner = cur_board_id.clone();
     let board_id_for_copy = cur_board_id.clone();
     let board_id_for_copy_mob = cur_board_id.clone();
     let board_id_for_copy_id = cur_board_id.clone();
@@ -5280,17 +5726,15 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let fork_threads_snapshot = board.threads.clone();
     let blocked_hashes_for_fork = board.presidio.blocked_media_hashes.clone();
     let upload_status = MEDIA_V2_UPLOAD_STATUS.read().clone();
-    let native_posts_count = IB_PREFS
-        .read()
-        .known_boards
-        .get(&cur_board_id)
+    let resolved_board_rec = resolve_board_record_reactive(board_inst);
+    let native_posts_count = resolved_board_rec
+        .as_ref()
         .map(|rec| board.new_posts_count(rec.owner_founding, rec.salt, rec.fork_of))
         .unwrap_or(0);
     let (is_listed_in_dir, dir_entry_posts) = {
         let dir = IB_DIRECTORY.read();
-        let rec_opt = IB_PREFS.read().known_boards.get(&cur_board_id).cloned();
         let entry = dir.entries.get(&board_inst).or_else(|| {
-            rec_opt.as_ref().and_then(|rec| {
+            resolved_board_rec.as_ref().and_then(|rec| {
                 dir.entries.values().find(|e| {
                     e.owner_founding == rec.owner_founding
                         && e.salt == rec.salt
@@ -5339,11 +5783,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         *reported_posts.entry(r.post_id).or_default() += 1;
     }
     let active_report_count = active_reports.len();
-    let board_owner_founding = IB_PREFS
-        .read()
-        .known_boards
-        .get(&cur_board_id)
-        .map(|rec| rec.owner_founding);
+    let board_owner_founding = resolved_board_rec.as_ref().map(|rec| rec.owner_founding);
     let board_for_tm_export = board.clone();
     let board_for_tm_export_alert = board.clone();
     let board_for_settings = board.clone();
@@ -5479,6 +5919,28 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             span { class: "px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-accent/20 text-accent",
                                                 "{active_mod_filter_count}"
                                             }
+                                        }
+                                    }
+                                    if !is_listed_in_dir && !is_owner {
+                                        button {
+                                            r#type: "button",
+                                            class: if is_saved {
+                                                "h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/40 text-xs text-accent font-medium transition-colors cursor-pointer"
+                                            } else {
+                                                "h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text hover:text-accent transition-colors cursor-pointer"
+                                            },
+                                            title: if is_saved { t("Saved to Private boards — click to remove") } else { t("Save board to Private boards") },
+                                            aria_label: if is_saved { t("Remove from saved boards") } else { t("Save board") },
+                                            aria_pressed: is_saved,
+                                            onclick: move |_| {
+                                                let was_saved = is_saved;
+                                                toggle_ib_saved_board(&board_id_for_save);
+                                                if !was_saved {
+                                                    crate::components::app::toasts::show(t("Board saved to your Private boards list."));
+                                                }
+                                            },
+                                            Ld { icon: LdBookmark, size: 13 }
+                                            span { {if is_saved { t("Saved") } else { t("Save board") }} }
                                         }
                                     }
                                     button {
@@ -5712,6 +6174,22 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     span { {t("Board rules")} }
                                                 }
                                             }
+                                            if !is_listed_in_dir && !is_owner {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-text text-left",
+                                                    onclick: move |_| {
+                                                        let was_saved = is_saved;
+                                                        toggle_ib_saved_board(&board_id_for_save_mob);
+                                                        if !was_saved {
+                                                            crate::components::app::toasts::show(t("Board saved to your Private boards list."));
+                                                        }
+                                                        show_mobile_actions.set(false);
+                                                    },
+                                                    Ld { icon: LdBookmark, size: 14, class: if is_saved { "text-accent" } else { "text-text-muted" } }
+                                                    span { {if is_saved { t("Remove from saved boards") } else { t("Save board") }} }
+                                                }
+                                            }
                                             button {
                                                 r#type: "button",
                                                 class: "w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-surface text-text text-left",
@@ -5796,6 +6274,28 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         show_new_thread.set(!cur);
                                     },
                                     Ld { icon: LdPlus, size: 15 }
+                                }
+                            }
+                        }
+
+                        // Compact inline prompt for visitors on a private/unlisted board not yet saved
+                        if dir_synced && !is_listed_in_dir && !is_owner && !is_saved {
+                            div { class: "flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-accent/8 border border-accent/25 text-xs",
+                                div { class: "flex items-center gap-1.5 text-text-muted min-w-0",
+                                    Ld { icon: LdLock, size: 12, class: "text-accent flex-shrink-0" }
+                                    span { class: "min-w-0",
+                                        {t("Private board — not listed in the public directory.")}
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "h-7 inline-flex items-center gap-1 px-2.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors flex-shrink-0 cursor-pointer",
+                                    onclick: move |_| {
+                                        toggle_ib_saved_board(&board_id_for_save_banner);
+                                        crate::components::app::toasts::show(t("Board saved to your Private boards list."));
+                                    },
+                                    Ld { icon: LdBookmark, size: 12 }
+                                    span { {t("Save board")} }
                                 }
                             }
                         }
@@ -8120,11 +8620,10 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         let (Some(b_inst), Some(tid)) = (board_bytes, thread_bytes) else {
             return;
         };
-        let b_b58 = bs58::encode(b_inst).into_string();
         let Some(board) = IB_BOARDS.read().get(&b_inst).cloned() else {
             return;
         };
-        let Some(rec) = IB_PREFS.read().known_boards.get(&b_b58).cloned() else {
+        let Some(rec) = resolve_board_record_reactive(b_inst) else {
             return;
         };
         let t_inst = ib_instance_bytes(&ImageboardParamsV1::Thread {
@@ -8163,18 +8662,15 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     };
 
     let cur_board_id = bs58::encode(board_inst).into_string();
-    let t_inst_opt = IB_PREFS
-        .read()
-        .known_boards
-        .get(&cur_board_id)
-        .map(|rec| {
-            ib_instance_bytes(&ImageboardParamsV1::Thread {
-                protocol_version: PROTOCOL_VERSION,
-                board_instance: board_inst,
-                owner_founding: rec.owner_founding,
-                thread_id: tid,
-            })
-        });
+    let thread_board_rec = resolve_board_record_reactive(board_inst);
+    let t_inst_opt = thread_board_rec.as_ref().map(|rec| {
+        ib_instance_bytes(&ImageboardParamsV1::Thread {
+            protocol_version: PROTOCOL_VERSION,
+            board_instance: board_inst,
+            owner_founding: rec.owner_founding,
+            thread_id: tid,
+        })
+    });
     let thread_state = t_inst_opt.and_then(|ti| IB_THREADS.read().get(&ti).cloned());
 
     // Assemble ordered posts (OP + chronological replies, each keyed by its immutable
@@ -8246,10 +8742,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let thread_link_path = format!("/ib/{cur_board_id}/thread/{thread_id}");
     let thread_is_listed_in_dir = {
         let dir = IB_DIRECTORY.read();
-        let prefs = IB_PREFS.read();
-        let rec_opt = prefs.known_boards.get(&cur_board_id);
         dir.entries.contains_key(&board_inst)
-            || rec_opt.is_some_and(|rec| {
+            || thread_board_rec.as_ref().is_some_and(|rec| {
                 dir.entries.values().any(|e| {
                     e.owner_founding == rec.owner_founding
                         && e.salt == rec.salt
@@ -8300,15 +8794,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let thread_hide_contested_previews = {
         let dir = IB_DIRECTORY.read();
         let prefs = IB_PREFS.read();
-        let rec_opt = prefs.known_boards.get(&cur_board_id);
-        let is_listed_in_dir = dir.entries.contains_key(&board_inst)
-            || rec_opt.is_some_and(|rec| {
-                dir.entries.values().any(|e| {
-                    e.owner_founding == rec.owner_founding
-                        && e.salt == rec.salt
-                        && e.fork_of == rec.fork_of
-                })
-            });
+        let is_listed_in_dir = thread_is_listed_in_dir;
         let dir_synced =
             cfg!(feature = "no-sync") || *IB_DIRECTORY_SYNCED.read() || !dir.entries.is_empty();
         let is_fav = prefs.favorites.contains(&cur_board_id)

@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 件の一致 Ping",
   "★ Recommended": "★ おすすめ",
   "⚑ Reported": "⚑ 通報あり",
-  "⚑ Reported ({n})": "⚑ 通報あり ({n})"
+  "⚑ Reported ({n})": "⚑ 通報あり ({n})",
+  "Private board": "プライベートボード",
+  "Private boards": "プライベートボード",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "所有・保存・お気に入り登録した非公開ボード（あなたにのみ表示されます）。",
+  "Remove from saved boards": "保存済みボードから削除",
+  "Save board": "ボードを保存",
+  "Saved": "保存済み",
+  "Saved to Private boards — click to remove": "プライベートボードに保存済み — クリックして削除",
+  "Save board to Private boards": "プライベートボードに保存",
+  "Board saved to your Private boards list.": "ボードをプライベートボード一覧に保存しました。",
+  "Open to load latest threads from Freenet.": "開いて Freenet から最新スレッドを読み込みます。",
+  "Public boards": "公開ボード",
+  "Private board — not listed in the public directory.": "プライベートボード — 公開ディレクトリには掲載されていません。",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "プライベート画像掲示板：非公開ボードの訪問者もパラメータエラーなしで投稿・返信・編集・削除・通報・全スレッド読み込みができるようになり、お気に入りとは別にワンクリックで非公開ボードを保存して、専用の「プライベートボード」セクションで所有・保存・お気に入りの非公開ボードをまとめて確認できます。",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Time Machine のスケーラビリティ：ローカルのフォーラムおよび画像掲示板スナップショットが圧縮バイナリ CBOR+LZ4 形式（上限 512 KiB）、バックグラウンド保存の統合、返信上限の最適化に対応し、アラート中のスナップショットを確実に保護します。"
 }

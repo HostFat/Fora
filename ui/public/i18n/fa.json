@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ ۵ پینگ منطبق",
   "★ Recommended": "★ پیشنهادی",
   "⚑ Reported": "⚑ گزارش‌شده",
-  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})"
+  "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})",
+  "Private board": "تابلوی خصوصی",
+  "Private boards": "تابلوهای خصوصی",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "تابلوهای فهرست‌نشده‌ای که مالک، ذخیره یا پسندیده‌اید — فقط برای شما قابل مشاهده است.",
+  "Remove from saved boards": "حذف از تابلوهای ذخیره‌شده",
+  "Save board": "ذخیره تابلو",
+  "Saved": "ذخیره شد",
+  "Saved to Private boards — click to remove": "در تابلوهای خصوصی ذخیره شد — برای حذف کلیک کنید",
+  "Save board to Private boards": "ذخیره تابلو در تابلوهای خصوصی",
+  "Board saved to your Private boards list.": "تابلو در فهرست تابلوهای خصوصی شما ذخیره شد.",
+  "Open to load latest threads from Freenet.": "برای بارگذاری آخرین رشته‌ها از Freenet باز کنید.",
+  "Public boards": "تابلوهای عمومی",
+  "Private board — not listed in the public directory.": "تابلوی خصوصی — در فهرست عمومی نمایش داده نمی‌شود.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "ایمیج‌بوردهای خصوصی: بازدیدکنندگان اکنون می‌توانند در تابلوهای فهرست‌نشده بدون خطای پارامتر ارسال، پاسخ، ویرایش، حذف، گزارش و بارگذاری کامل رشته‌ها را انجام دهند، هر تابلوی فهرست‌نشده را با یک کلیک (جدا از علاقه‌مندی‌ها) ذخیره کنند و همه تابلوهای فهرست‌نشده خود، ذخیره‌شده و محبوب را در بخش اختصاصی «تابلوهای خصوصی» ببینند.",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "مقیاس‌پذیری ماشین زمان: اسنپ‌شات‌های محلی انجمن‌ها و ایمیج‌بوردها اکنون از ذخیره‌سازی باینری فشرده CBOR+LZ4 با سقف ۵۱۲ کیلوبایت، ذخیره‌سازی ادغام‌شده در پس‌زمینه و محدودیت دقیق‌تر پاسخ‌ها استفاده می‌کنند در حالی که اسنپ‌شات‌های دارای هشدار محافظت می‌شوند."
 }

@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 eşleşen ping",
   "★ Recommended": "★ Önerilen",
   "⚑ Reported": "⚑ Bildirildi",
-  "⚑ Reported ({n})": "⚑ Bildirildi ({n})"
+  "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
+  "Private board": "Özel pano",
+  "Private boards": "Özel panolar",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Sahip olduğunuz, kaydettiğiniz veya favorilere eklediğiniz liste dışı panolar — yalnızca size görünür.",
+  "Remove from saved boards": "Kaydedilen panolardan kaldır",
+  "Save board": "Panoyu kaydet",
+  "Saved": "Kaydedildi",
+  "Saved to Private boards — click to remove": "Özel panolara kaydedildi — kaldırmak için tıklayın",
+  "Save board to Private boards": "Panoyu Özel panolara kaydet",
+  "Board saved to your Private boards list.": "Pano, Özel panolar listenize kaydedildi.",
+  "Open to load latest threads from Freenet.": "Freenet'ten en son konuları yüklemek için açın.",
+  "Public boards": "Herkese açık panolar",
+  "Private board — not listed in the public directory.": "Özel pano — herkese açık dizinde listelenmez.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Özel görüntü panoları: ziyaretçiler artık liste dışı panolarda parametre hatası olmadan paylaşım yapabilir, yanıtlayabilir, düzenleyebilir, silebilir, bildirebilir ve tam konuları yükleyebilir; herhangi bir liste dışı panoyu (Favorilerden ayrı olarak) tek tıkla kaydedebilir ve sahip olunan, kaydedilen veya favorilere eklenen tüm liste dışı panolara ayrı Özel panolar bölümünden ulaşabilir.",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Time Machine ölçeklenebilirliği: yerel Forum ve Görüntü Panosu anlık görüntüleri artık 512 KiB kalıcılık sınırı, birleştirilmiş arka plan kayıtları ve daha sıkı yanıt sınırlarıyla sıkıştırılmış ikili CBOR+LZ4 depolama kullanıyor ve uyarı altındaki anlık görüntüleri koruyor."
 }

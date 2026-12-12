@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 passende Pings",
   "★ Recommended": "★ Empfohlen",
   "⚑ Reported": "⚑ Gemeldet",
-  "⚑ Reported ({n})": "⚑ Gemeldet ({n})"
+  "⚑ Reported ({n})": "⚑ Gemeldet ({n})",
+  "Private board": "Privates Board",
+  "Private boards": "Private Boards",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Nicht gelistete Boards, die du besitzt, gespeichert oder favorisiert hast — nur für dich sichtbar.",
+  "Remove from saved boards": "Aus gespeicherten Boards entfernen",
+  "Save board": "Board speichern",
+  "Saved": "Gespeichert",
+  "Saved to Private boards — click to remove": "In Privaten Boards gespeichert — zum Entfernen klicken",
+  "Save board to Private boards": "Board in Privaten Boards speichern",
+  "Board saved to your Private boards list.": "Board in deiner Liste „Private Boards“ gespeichert.",
+  "Open to load latest threads from Freenet.": "Öffnen, um die neuesten Threads aus Freenet zu laden.",
+  "Public boards": "Öffentliche Boards",
+  "Private board — not listed in the public directory.": "Privates Board — nicht im öffentlichen Verzeichnis gelistet.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Private Imageboards: Besucher können jetzt auf nicht gelisteten Boards ohne Parameterfehler posten, antworten, bearbeiten, löschen, melden und vollständige Threads laden, jedes nicht gelistete Board mit einem Klick speichern (getrennt von Favoriten) und alle eigenen, gespeicherten und favorisierten nicht gelisteten Boards in einem eigenen Bereich „Private Boards“ durchsuchen.",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Time-Machine-Skalierbarkeit: Lokale Forum- und Imageboard-Snapshots nutzen jetzt komprimierten CBOR+LZ4-Binärspeicher mit 512-KiB-Limit, gebündelte Hintergrundspeicherungen und engere Antwortgrenzen, während gewarnte Snapshots geschützt bleiben."
 }

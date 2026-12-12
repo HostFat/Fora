@@ -321,6 +321,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Clipboard image paste (Ctrl+V): paste screenshots anywhere inside an Imageboard (automatically opens New thread or attaches to the open reply box), inside any Imageboard thread, on #/media, and directly from Forum Quick Reply.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 954,
+        items: &[
+            "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.",
+            "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 条符合条件的活动信号",
   "★ Recommended": "★ 推荐",
   "⚑ Reported": "⚑ 已举报",
-  "⚑ Reported ({n})": "⚑ 已举报 ({n})"
+  "⚑ Reported ({n})": "⚑ 已举报 ({n})",
+  "Private board": "私密板块",
+  "Private boards": "私密板块",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "你拥有、保存或收藏的未列出板块——仅对你可见。",
+  "Remove from saved boards": "从已保存板块中移除",
+  "Save board": "保存板块",
+  "Saved": "已保存",
+  "Saved to Private boards — click to remove": "已保存到私密板块——点击移除",
+  "Save board to Private boards": "保存板块到私密板块",
+  "Board saved to your Private boards list.": "已将该板块保存到你的私密板块列表。",
+  "Open to load latest threads from Freenet.": "打开以从 Freenet 加载最新主题。",
+  "Public boards": "公开板块",
+  "Private board — not listed in the public directory.": "私密板块——未在公开目录中列出。",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "私密图版：访客现在可以在未列出板块中正常发帖、回复、编辑、删除、举报和加载完整主题，不再出现参数错误；支持一键保存任意未列出板块（与收藏分开），并在专属的「私密板块」区域集中浏览所有自己拥有、已保存和收藏的未列出板块。",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Time Machine 可扩展性：本地论坛与图版快照现改用 CBOR+LZ4 压缩二进制存储（512 KiB 持久化上限）、合并后台写入并收紧回复缓存上限，同时始终保护触发告警的快照。"
 }

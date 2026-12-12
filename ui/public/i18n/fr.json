@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 pings valides",
   "★ Recommended": "★ Recommandé",
   "⚑ Reported": "⚑ Signalé",
-  "⚑ Reported ({n})": "⚑ Signalé ({n})"
+  "⚑ Reported ({n})": "⚑ Signalé ({n})",
+  "Private board": "Board privé",
+  "Private boards": "Boards privés",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Boards non répertoriés que vous possédez, avez enregistrés ou mis en favoris — visibles uniquement par vous.",
+  "Remove from saved boards": "Retirer des boards enregistrés",
+  "Save board": "Enregistrer le board",
+  "Saved": "Enregistré",
+  "Saved to Private boards — click to remove": "Enregistré dans Boards privés — cliquer pour retirer",
+  "Save board to Private boards": "Enregistrer dans Boards privés",
+  "Board saved to your Private boards list.": "Board enregistré dans votre liste de Boards privés.",
+  "Open to load latest threads from Freenet.": "Ouvrez pour charger les derniers fils depuis Freenet.",
+  "Public boards": "Boards publics",
+  "Private board — not listed in the public directory.": "Board privé — non répertorié dans l'annuaire public.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Imageboards privés : les visiteurs peuvent désormais publier, répondre, modifier, supprimer, signaler et charger des fils complets sur les boards non répertoriés sans erreur de paramètres, enregistrer un board non répertorié en un clic (séparément des Favoris) et retrouver tous leurs boards non répertoriés possédés, enregistrés ou favoris dans une section dédiée « Boards privés ».",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Évolutivité de Time Machine : les instantanés locaux des Forums et Imageboards utilisent désormais un stockage binaire compressé CBOR+LZ4 plafonné à 512 Kio, des sauvegardes regroupées en arrière-plan et des limites de réponses plus strictes tout en protégeant les instantanés en alerte."
 }

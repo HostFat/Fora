@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod avatar;
+pub mod compact_codec;
 pub mod crop_math;
 pub mod drafts;
 pub mod feedback;

@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號",
   "★ Recommended": "★ 推薦",
   "⚑ Reported": "⚑ 已檢舉",
-  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})"
+  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})",
+  "Private board": "私密板塊",
+  "Private boards": "私密板塊",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "你擁有、儲存或收藏的未列出板塊——僅對你可見。",
+  "Remove from saved boards": "從已儲存板塊中移除",
+  "Save board": "儲存板塊",
+  "Saved": "已儲存",
+  "Saved to Private boards — click to remove": "已儲存到私密板塊——點擊移除",
+  "Save board to Private boards": "儲存板塊到私密板塊",
+  "Board saved to your Private boards list.": "已將該板塊儲存到你的私密板塊清單。",
+  "Open to load latest threads from Freenet.": "開啟以從 Freenet 載入最新主題。",
+  "Public boards": "公開板塊",
+  "Private board — not listed in the public directory.": "私密板塊——未在公開目錄中列出。",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "私密圖版：訪客現在可以在未列出板塊中正常發文、回覆、編輯、刪除、檢舉並載入完整主題，不再出現參數錯誤；支援一鍵儲存任意未列出板塊（與收藏分開），並在專屬的「私密板塊」區域集中瀏覽所有自己擁有、已儲存與收藏的未列出板塊。",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Time Machine 可擴充性：本地論壇與圖版快照現改用 CBOR+LZ4 壓縮二進位儲存（512 KiB 持久化上限）、合併背景寫入並收緊回覆快取上限，同時始終保護觸發告警的快照。"
 }

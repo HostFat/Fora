@@ -134,6 +134,13 @@ pub struct LocalIbPrefs {
     /// LWW updates/tombstones for `favorites`: `board_id -> (is_favorite, updated_at_ms)`.
     #[serde(default)]
     pub favorites_lww: BTreeMap<String, (bool, u64)>,
+    /// Unlisted/private boards explicitly saved by this user (separate from Favorites,
+    /// synced E2E-encrypted inside Personal Vault).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub saved_boards: BTreeSet<String>,
+    /// LWW updates/tombstones for `saved_boards`: `board_id -> (is_saved, updated_at_ms)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_boards_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub hidden_boards: BTreeSet<String>,
     /// LWW updates/tombstones for `hidden_boards`: `board_id -> (is_hidden, updated_at_ms)`.
@@ -202,6 +209,8 @@ impl Default for LocalIbPrefs {
             pow_signal_engine: crate::components::app::pow_signal_contract::PowSignalEngine::Blake3,
             favorites: BTreeSet::new(),
             favorites_lww: BTreeMap::new(),
+            saved_boards: BTreeSet::new(),
+            saved_boards_lww: BTreeMap::new(),
             hidden_boards: BTreeSet::new(),
             hidden_lww: BTreeMap::new(),
             aliases: BTreeMap::new(),
@@ -233,6 +242,10 @@ pub struct VaultIbPrefsV1 {
     pub favorites: BTreeSet<String>,
     #[serde(default)]
     pub favorites_lww: BTreeMap<String, (bool, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub saved_boards: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_boards_lww: BTreeMap<String, (bool, u64)>,
     #[serde(default)]
     pub hidden_boards: BTreeSet<String>,
     #[serde(default)]
@@ -267,6 +280,13 @@ static IB_POW_SIGNAL_ENGINE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
+/// Transient in-memory cache of verified `(owner_founding, salt, fork_of)` board
+/// parameters extracted from Freenet `ContractContainer::params()` when visiting an
+/// unlisted/private board that is absent from `IB_DIRECTORY` and `known_boards`.
+/// Kept in RAM only so opening an unlisted link never silently persists it until
+/// the user explicitly clicks Save or Favorite.
+pub static DISCOVERED_IB_BOARD_PARAMS: GlobalSignal<HashMap<[u8; 32], LocalIbBoardRecord>> =
+    Global::new(HashMap::new);
 /// Session-only Community PoW filter toggle (`true` by default on every reload,
 /// matching `Show NSFW` / `Show Spicy` so a previous tap on "Show unfiltered directory"
 /// never silently disables the filter seconds after startup when `chat_delegate` loads).
@@ -388,6 +408,20 @@ fn scrub_burned_boards_from_prefs(prefs: &mut LocalIbPrefs) -> bool {
     if prefs.favorites_lww.len() != before_fav_lww {
         changed = true;
     }
+    let before_saved = prefs.saved_boards.len();
+    prefs
+        .saved_boards
+        .retain(|k| !is_b58_burned(&salts, &hashes, k));
+    if prefs.saved_boards.len() != before_saved {
+        changed = true;
+    }
+    let before_saved_lww = prefs.saved_boards_lww.len();
+    prefs
+        .saved_boards_lww
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if prefs.saved_boards_lww.len() != before_saved_lww {
+        changed = true;
+    }
     let before_hid = prefs.hidden_boards.len();
     prefs
         .hidden_boards
@@ -446,6 +480,18 @@ fn scrub_burned_boards_from_vault(v: &mut VaultIbPrefsV1) -> bool {
     v.favorites_lww
         .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
     if v.favorites_lww.len() != before_fav_lww {
+        changed = true;
+    }
+    let before_saved = v.saved_boards.len();
+    v.saved_boards
+        .retain(|k| !is_b58_burned(&salts, &hashes, k));
+    if v.saved_boards.len() != before_saved {
+        changed = true;
+    }
+    let before_saved_lww = v.saved_boards_lww.len();
+    v.saved_boards_lww
+        .retain(|k, _| !is_b58_burned(&salts, &hashes, k));
+    if v.saved_boards_lww.len() != before_saved_lww {
         changed = true;
     }
     let before_hid = v.hidden_boards.len();
@@ -683,6 +729,12 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             &loaded.favorites_lww,
         );
         merge_lww_set(
+            &mut cur.saved_boards,
+            &mut cur.saved_boards_lww,
+            &loaded.saved_boards,
+            &loaded.saved_boards_lww,
+        );
+        merge_lww_set(
             &mut cur.hidden_boards,
             &mut cur.hidden_lww,
             &loaded.hidden_boards,
@@ -752,6 +804,8 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         && p.device_mod_seed.is_none()
         && p.favorites.is_empty()
         && p.favorites_lww.is_empty()
+        && p.saved_boards.is_empty()
+        && p.saved_boards_lww.is_empty()
         && p.hidden_boards.is_empty()
         && p.hidden_lww.is_empty()
         && p.aliases.is_empty()
@@ -768,6 +822,8 @@ pub fn snapshot_ib_prefs_for_vault() -> Option<VaultIbPrefsV1> {
         view_mode: cur_view_mode,
         favorites: p.favorites.clone(),
         favorites_lww: p.favorites_lww.clone(),
+        saved_boards: p.saved_boards.clone(),
+        saved_boards_lww: p.saved_boards_lww.clone(),
         hidden_boards: p.hidden_boards.clone(),
         hidden_lww: p.hidden_lww.clone(),
         aliases: p.aliases.clone(),
@@ -807,6 +863,12 @@ pub fn merge_vault_ib_prefs(
                 &mut out.favorites_lww,
                 &r.favorites,
                 &r.favorites_lww,
+            );
+            merge_lww_set(
+                &mut out.saved_boards,
+                &mut out.saved_boards_lww,
+                &r.saved_boards,
+                &r.saved_boards_lww,
             );
             merge_lww_set(
                 &mut out.hidden_boards,
@@ -861,6 +923,14 @@ pub fn merge_ib_prefs_from_vault(remote: Option<&VaultIbPrefsV1>) -> bool {
             &mut cur.favorites_lww,
             &r.favorites,
             &r.favorites_lww,
+        ) {
+            changed = true;
+        }
+        if merge_lww_set(
+            &mut cur.saved_boards,
+            &mut cur.saved_boards_lww,
+            &r.saved_boards,
+            &r.saved_boards_lww,
         ) {
             changed = true;
         }
@@ -1042,6 +1112,30 @@ fn migrate_ib_prefs_records_to_current_wasm(prefs: &mut LocalIbPrefs) -> bool {
         if prefs.favorites.remove(&old_b58) {
             if !prefs.favorites_lww.contains_key(&cur_b58) {
                 prefs.favorites.insert(cur_b58.clone());
+            }
+            changed = true;
+        }
+
+        if let Some(&(old_active, old_ts)) = prefs.saved_boards_lww.get(&old_b58) {
+            let take = match prefs.saved_boards_lww.get(&cur_b58) {
+                Some(&(_, cur_ts)) => old_ts > cur_ts,
+                None => true,
+            };
+            if take {
+                prefs
+                    .saved_boards_lww
+                    .insert(cur_b58.clone(), (old_active, old_ts));
+                if old_active {
+                    prefs.saved_boards.insert(cur_b58.clone());
+                } else {
+                    prefs.saved_boards.remove(&cur_b58);
+                }
+                changed = true;
+            }
+        }
+        if prefs.saved_boards.remove(&old_b58) {
+            if !prefs.saved_boards_lww.contains_key(&cur_b58) {
+                prefs.saved_boards.insert(cur_b58.clone());
             }
             changed = true;
         }
@@ -1258,29 +1352,45 @@ pub fn set_ib_show_abandoned(show: bool) {
 
 pub fn toggle_ib_favorite(board_id_b58: &str) {
     let ts = now_ms();
-    let live_slug = bs58::decode(board_id_b58)
+    let parsed_inst = bs58::decode(board_id_b58)
         .into_vec()
         .ok()
-        .and_then(|v| <[u8; 32]>::try_from(v).ok())
-        .and_then(|inst| {
-            IB_BOARDS
-                .peek()
-                .get(&inst)
-                .map(|st| st.config.slug.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    IB_DIRECTORY
-                        .peek()
-                        .entries
-                        .get(&inst)
-                        .map(|e| e.slug.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                })
-        });
+        .and_then(|v| <[u8; 32]>::try_from(v).ok());
+    let live_slug = parsed_inst.and_then(|inst| {
+        IB_BOARDS
+            .peek()
+            .get(&inst)
+            .map(|st| st.config.slug.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                IB_DIRECTORY
+                    .peek()
+                    .entries
+                    .get(&inst)
+                    .map(|e| e.slug.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    });
+    let discovered_rec = parsed_inst.and_then(|inst| {
+        let cur = resolve_current_board_instance(inst);
+        let disc = DISCOVERED_IB_BOARD_PARAMS.peek();
+        disc.get(&cur).or_else(|| disc.get(&inst)).cloned()
+    });
     IB_PREFS.with_mut(|p| {
         let next = !p.favorites.contains(board_id_b58);
         set_lww_flag(&mut p.favorites, &mut p.favorites_lww, board_id_b58, next, ts);
         if next {
+            if let Some(mut rec) = discovered_rec {
+                if rec.slug.is_none() {
+                    rec.slug = live_slug.clone();
+                }
+                let rec_key = bs58::encode(rec.board_instance).into_string();
+                if let Some(existing) = p.known_boards.get_mut(&rec_key) {
+                    merge_board_record(existing, &rec);
+                } else {
+                    p.known_boards.insert(rec_key, rec);
+                }
+            }
             let resolved_slug = live_slug.or_else(|| {
                 p.known_boards
                     .get(board_id_b58)
@@ -1298,6 +1408,91 @@ pub fn toggle_ib_favorite(board_id_b58: &str) {
         }
         save_ib_prefs_and_sync_vault(p);
     });
+}
+
+/// Save or remove an unlisted/private imageboard in the user's dedicated Private Boards list
+/// (independent from Favorites, persisted in the local delegate and E2E-synced via Personal Vault).
+/// Returns `true` if the board is now saved, `false` if removed.
+pub fn toggle_ib_saved_board(board_id_b58: &str) -> bool {
+    let ts = now_ms();
+    let parsed_inst = bs58::decode(board_id_b58)
+        .into_vec()
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v).ok());
+    let canonical_b58 = parsed_inst
+        .map(|inst| bs58::encode(resolve_current_board_instance(inst)).into_string())
+        .unwrap_or_else(|| board_id_b58.to_string());
+    let live_slug = parsed_inst.and_then(|inst| {
+        let cur = resolve_current_board_instance(inst);
+        let boards = IB_BOARDS.peek();
+        boards
+            .get(&cur)
+            .or_else(|| boards.get(&inst))
+            .map(|st| st.config.slug.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    let discovered_rec = parsed_inst.and_then(|inst| {
+        let cur = resolve_current_board_instance(inst);
+        let disc = DISCOVERED_IB_BOARD_PARAMS.peek();
+        disc.get(&cur).or_else(|| disc.get(&inst)).cloned()
+    });
+    let mut now_saved = false;
+    IB_PREFS.with_mut(|p| {
+        let already = p.saved_boards.contains(&canonical_b58) || p.saved_boards.contains(board_id_b58);
+        let next = !already;
+        now_saved = next;
+        set_lww_flag(
+            &mut p.saved_boards,
+            &mut p.saved_boards_lww,
+            &canonical_b58,
+            next,
+            ts,
+        );
+        if board_id_b58 != canonical_b58 {
+            set_lww_flag(
+                &mut p.saved_boards,
+                &mut p.saved_boards_lww,
+                board_id_b58,
+                false,
+                ts,
+            );
+        }
+        if next {
+            if let Some(mut rec) = discovered_rec {
+                if rec.slug.is_none() {
+                    rec.slug = live_slug.clone();
+                }
+                let rec_key = bs58::encode(rec.board_instance).into_string();
+                if let Some(existing) = p.known_boards.get_mut(&rec_key) {
+                    merge_board_record(existing, &rec);
+                } else {
+                    p.known_boards.insert(rec_key, rec);
+                }
+            }
+            let resolved_slug = live_slug.or_else(|| {
+                p.known_boards
+                    .get(&canonical_b58)
+                    .and_then(|r| r.slug.as_deref())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+            if let Some(slug) = resolved_slug {
+                p.board_slugs.insert(canonical_b58.clone(), slug);
+            }
+        } else {
+            for old_id in legacy_ids_for_board(p, &canonical_b58) {
+                set_lww_flag(
+                    &mut p.saved_boards,
+                    &mut p.saved_boards_lww,
+                    &old_id,
+                    false,
+                    ts,
+                );
+            }
+        }
+        save_ib_prefs_and_sync_vault(p);
+    });
+    now_saved
 }
 
 pub fn toggle_ib_hidden(board_id_b58: &str) {
@@ -1334,17 +1529,119 @@ pub fn forget_ib_board_permanently(board_instance: [u8; 32]) {
     crate::components::app::ib_time_machine::forget_board_time_machine(board_instance);
 }
 
-fn resolve_board_record_readonly(board_instance: [u8; 32]) -> Option<LocalIbBoardRecord> {
-    let board_b58 = bs58::encode(board_instance).into_string();
+/// Pure fail-closed decoder: parses CBOR `ImageboardParamsV1::Board` bytes from a
+/// Freenet `ContractContainer::params()` and verifies that those exact parameters
+/// hash to `expected_instance` (under either the active WASM or a recorded legacy
+/// Imageboard WASM generation).
+pub fn decode_verified_ib_board_params(
+    expected_instance: [u8; 32],
+    params_bytes: &[u8],
+) -> Option<LocalIbBoardRecord> {
+    if params_bytes.is_empty() {
+        return None;
+    }
+    let decoded = fora_core::cbor_de::decode_slice::<ImageboardParamsV1>(params_bytes).ok()?;
+    let ImageboardParamsV1::Board {
+        owner_founding,
+        salt,
+        fork_of,
+        ..
+    } = decoded
+    else {
+        return None;
+    };
+    let cur_params = ImageboardParamsV1::Board {
+        protocol_version: PROTOCOL_VERSION,
+        owner_founding,
+        salt,
+        fork_of,
+    };
+    let cur_inst = ib_instance_bytes(&cur_params);
+    let matches_active = cur_inst == expected_instance;
+    let matches_legacy = !matches_active
+        && LEGACY_IMAGEBOARD_CONTRACTS.iter().any(|gen| {
+            ib_instance_bytes_for_code_hash(gen.code_hash, &decoded) == expected_instance
+                || ib_instance_bytes_for_code_hash(gen.code_hash, &cur_params) == expected_instance
+        });
+    if !matches_active && !matches_legacy {
+        return None;
+    }
+    Some(LocalIbBoardRecord {
+        board_instance: cur_inst,
+        owner_founding,
+        salt,
+        fork_of,
+        owner_seed: None,
+        safety_mod_seed: None,
+        slug: None,
+    })
+}
+
+fn cache_discovered_ib_board_params(instance: [u8; 32], params_bytes: &[u8]) {
+    let Some(rec) = decode_verified_ib_board_params(instance, params_bytes) else {
+        return;
+    };
+    let cur_inst = rec.board_instance;
+    if cur_inst != instance {
+        if let Ok(mut map) = LEGACY_BOARD_INSTANCE_MAP.lock() {
+            map.insert(instance, cur_inst);
+        }
+    }
+    DISCOVERED_IB_BOARD_PARAMS.with_mut(|m| {
+        m.insert(cur_inst, rec.clone());
+        if instance != cur_inst {
+            m.insert(instance, rec.clone());
+        }
+    });
+    // If the user has already explicitly saved or favorited this board (e.g. synced via
+    // Personal Vault onto a second device), persist the verified params into `known_boards`
+    // so future sessions don't need a contract-code fetch before posting.
+    let cur_b58 = bs58::encode(cur_inst).into_string();
+    let inst_b58 = bs58::encode(instance).into_string();
+    IB_PREFS.with_mut(|p| {
+        let is_kept = p.saved_boards.contains(&cur_b58)
+            || p.saved_boards.contains(&inst_b58)
+            || p.favorites.contains(&cur_b58)
+            || p.favorites.contains(&inst_b58);
+        if is_kept && !p.known_boards.contains_key(&cur_b58) {
+            let mut to_store = rec;
+            if to_store.slug.is_none() {
+                to_store.slug = p
+                    .board_slugs
+                    .get(&cur_b58)
+                    .or_else(|| p.board_slugs.get(&inst_b58))
+                    .cloned();
+            }
+            p.known_boards.insert(cur_b58, to_store);
+            save_ib_prefs(p);
+        }
+    });
+}
+
+pub fn resolve_board_record_readonly(board_instance: [u8; 32]) -> Option<LocalIbBoardRecord> {
+    let cur_inst = resolve_current_board_instance(board_instance);
+    let board_b58 = bs58::encode(cur_inst).into_string();
     if let Some(rec) = IB_PREFS.peek().known_boards.get(&board_b58).cloned() {
         return Some(rec);
     }
-    IB_DIRECTORY
-        .peek()
-        .entries
-        .get(&board_instance)
+    if cur_inst != board_instance {
+        let orig_b58 = bs58::encode(board_instance).into_string();
+        if let Some(rec) = IB_PREFS.peek().known_boards.get(&orig_b58).cloned() {
+            return Some(rec);
+        }
+    }
+    {
+        let disc = DISCOVERED_IB_BOARD_PARAMS.peek();
+        if let Some(rec) = disc.get(&cur_inst).or_else(|| disc.get(&board_instance)).cloned() {
+            return Some(rec);
+        }
+    }
+    let dir = IB_DIRECTORY.peek();
+    dir.entries
+        .get(&cur_inst)
+        .or_else(|| dir.entries.get(&board_instance))
         .map(|entry| LocalIbBoardRecord {
-            board_instance,
+            board_instance: cur_inst,
             owner_founding: entry.owner_founding,
             salt: entry.salt,
             fork_of: entry.fork_of,
@@ -1352,6 +1649,56 @@ fn resolve_board_record_readonly(board_instance: [u8; 32]) -> Option<LocalIbBoar
             safety_mod_seed: None,
             slug: (!entry.slug.trim().is_empty()).then(|| entry.slug.clone()),
         })
+}
+
+/// Reactive variant of [`resolve_board_record_readonly`] for Dioxus render/effects so
+/// thread loading and UI views re-run as soon as unlisted board parameters arrive.
+pub fn resolve_board_record_reactive(board_instance: [u8; 32]) -> Option<LocalIbBoardRecord> {
+    let cur_inst = resolve_current_board_instance(board_instance);
+    let board_b58 = bs58::encode(cur_inst).into_string();
+    if let Some(rec) = IB_PREFS.read().known_boards.get(&board_b58).cloned() {
+        return Some(rec);
+    }
+    if cur_inst != board_instance {
+        let orig_b58 = bs58::encode(board_instance).into_string();
+        if let Some(rec) = IB_PREFS.read().known_boards.get(&orig_b58).cloned() {
+            return Some(rec);
+        }
+    }
+    {
+        let disc = DISCOVERED_IB_BOARD_PARAMS.read();
+        if let Some(rec) = disc.get(&cur_inst).or_else(|| disc.get(&board_instance)).cloned() {
+            return Some(rec);
+        }
+    }
+    let dir = IB_DIRECTORY.read();
+    dir.entries
+        .get(&cur_inst)
+        .or_else(|| dir.entries.get(&board_instance))
+        .map(|entry| LocalIbBoardRecord {
+            board_instance: cur_inst,
+            owner_founding: entry.owner_founding,
+            salt: entry.salt,
+            fork_of: entry.fork_of,
+            owner_seed: None,
+            safety_mod_seed: None,
+            slug: (!entry.slug.trim().is_empty()).then(|| entry.slug.clone()),
+        })
+}
+
+/// Resolve board parameters from local caches/directory, or fetch the contract container
+/// (`return_contract_code: true`) once on demand so visitors to private/unlisted boards
+/// can always load threads, post, reply, edit, delete, report, and fork seamlessly.
+pub async fn resolve_board_record_or_fetch(
+    board_instance: [u8; 32],
+) -> Result<LocalIbBoardRecord, String> {
+    let cur_inst = resolve_current_board_instance(board_instance);
+    if let Some(rec) = resolve_board_record_readonly(cur_inst) {
+        return Ok(rec);
+    }
+    let _ = get_ib_contract_with_timeout_opts(cur_inst, true, 12, true).await;
+    resolve_board_record_readonly(cur_inst)
+        .ok_or_else(|| "Board parameters not loaded yet.".to_string())
 }
 
 pub fn record_local_media_upload(
@@ -1579,10 +1926,17 @@ pub fn is_imageboard_contract_response(response: &ContractResponse) -> bool {
 
 pub fn handle_contract_response(response: &ContractResponse) -> bool {
     match response {
-        ContractResponse::GetResponse { key, state, .. } => {
+        ContractResponse::GetResponse {
+            key,
+            contract,
+            state,
+        } => {
             let Ok(bytes): Result<[u8; 32], _> = key.id().as_bytes().try_into() else {
                 return false;
             };
+            if let Some(container) = contract {
+                cache_discovered_ib_board_params(bytes, container.params().as_ref());
+            }
             let raw = state.as_ref().to_vec();
             apply_live_ib_state(bytes, &raw);
             if let Some(waiters) = PENDING_IB_GETS
@@ -1659,14 +2013,10 @@ static HEALED_IB_THREAD_REPLIES: LazyLock<Mutex<HashSet<([u8; 32], [u8; 32])>>> 
 /// Falls back to `board_inst` only when board parameters are not known yet.
 pub fn ib_pow_signal_target_id(board_inst: [u8; 32]) -> [u8; 32] {
     let cur = resolve_current_board_instance(board_inst);
-    let cur_b58 = bs58::encode(cur).into_string();
-    if let Some(rec) = IB_PREFS.peek().known_boards.get(&cur_b58) {
+    if let Some(rec) = resolve_board_record_readonly(cur) {
         return board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
     }
     let dir = IB_DIRECTORY.peek();
-    if let Some(entry) = dir.entries.get(&cur).or_else(|| dir.entries.get(&board_inst)) {
-        return board_scope_id(&entry.owner_founding, &entry.salt, entry.fork_of);
-    }
     for entry in dir.entries.values() {
         let live = ib_board_instance_from_parts(entry.owner_founding, entry.salt, entry.fork_of);
         if live == cur || live == board_inst {
@@ -2124,8 +2474,7 @@ pub fn assemble_thread_posts(
 /// replies that already exist in `Board.threads[tid].last_replies` (e.g. from an earlier
 /// cross-node inline reply whose Thread `Update` missed), merge and republish them once.
 pub async fn heal_ib_thread_from_board_preview(board_instance: [u8; 32], thread_id: [u8; 32]) {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let Some(rec) = IB_PREFS.peek().known_boards.get(&board_b58).cloned() else {
+    let Some(rec) = resolve_board_record_readonly(board_instance) else {
         return;
     };
     let Some(board) = IB_BOARDS.peek().get(&board_instance).cloned() else {
@@ -2235,7 +2584,7 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
         }
         ImageboardStateV1::Board(board) => {
             let board_b58 = bs58::encode(instance).into_string();
-            let rec_opt = IB_PREFS.peek().known_boards.get(&board_b58).cloned();
+            let rec_opt = resolve_board_record_readonly(instance);
             let mut merged_for_tm: Option<IbBoardStateV1> = None;
             IB_BOARDS.with_mut(|m| {
                 if let Some(cur) = m.get_mut(&instance) {
@@ -2259,6 +2608,7 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
                             }
                         }
                         if (p.favorites.contains(&board_b58)
+                            || p.saved_boards.contains(&board_b58)
                             || p.known_boards.contains_key(&board_b58))
                             && p.board_slugs.get(&board_b58).map(|s| s.as_str())
                                 != Some(slug.as_str())
@@ -2398,13 +2748,23 @@ async fn get_ib_contract_with_timeout(
     subscribe: bool,
     timeout_secs: u64,
 ) -> Result<Vec<u8>, String> {
+    get_ib_contract_with_timeout_opts(instance, subscribe, timeout_secs, false).await
+}
+
+#[cfg(not(feature = "no-sync"))]
+async fn get_ib_contract_with_timeout_opts(
+    instance: [u8; 32],
+    subscribe: bool,
+    timeout_secs: u64,
+    return_contract_code: bool,
+) -> Result<Vec<u8>, String> {
     let (tx, rx) = oneshot::channel();
     if let Ok(mut m) = PENDING_IB_GETS.lock() {
         m.entry(instance).or_default().push(tx);
     }
     let req = ClientRequest::ContractOp(ContractRequest::Get {
         key: ContractInstanceId::new(instance),
-        return_contract_code: false,
+        return_contract_code,
         subscribe,
         blocking_subscribe: false,
     });
@@ -2437,6 +2797,16 @@ async fn get_ib_contract_with_timeout(
     _instance: [u8; 32],
     _subscribe: bool,
     _timeout_secs: u64,
+) -> Result<Vec<u8>, String> {
+    Err("Offline preview mode.".to_string())
+}
+
+#[cfg(feature = "no-sync")]
+async fn get_ib_contract_with_timeout_opts(
+    _instance: [u8; 32],
+    _subscribe: bool,
+    _timeout_secs: u64,
+    _return_contract_code: bool,
 ) -> Result<Vec<u8>, String> {
     Err("Offline preview mode.".to_string())
 }
@@ -2543,11 +2913,12 @@ pub async fn fetch_ib_board_with_migration(
     let cur_inst = resolve_current_board_instance(board_instance);
     let now = now_ms();
     let has_cached = IB_BOARDS.peek().contains_key(&cur_inst);
+    let has_params = resolve_board_record_readonly(cur_inst).is_some();
     let recent = LAST_IB_BOARD_FETCH_MS.lock().ok().is_some_and(|m| {
         m.get(&cur_inst)
             .is_some_and(|&ts| now.saturating_sub(ts) < IB_BOARD_FETCH_COOLDOWN_MS)
     });
-    if has_cached && recent {
+    if has_cached && has_params && recent {
         return Ok(Vec::new());
     }
     let acquired = IN_FLIGHT_IB_BOARD_FETCH
@@ -2571,7 +2942,10 @@ async fn fetch_ib_board_with_migration_inner(
     cur_inst: [u8; 32],
     subscribe: bool,
 ) -> Result<Vec<u8>, String> {
-    if let Ok(raw) = get_ib_contract_with_timeout(cur_inst, subscribe, 10).await {
+    let need_params = resolve_board_record_readonly(cur_inst).is_none();
+    if let Ok(raw) =
+        get_ib_contract_with_timeout_opts(cur_inst, subscribe, 10, need_params).await
+    {
         if !raw.is_empty() {
             return Ok(raw);
         }
@@ -2648,13 +3022,7 @@ pub async fn fetch_ib_thread_with_migration(
     subscribe: bool,
 ) -> Result<Vec<u8>, String> {
     let cur_board = resolve_current_board_instance(board_instance);
-    let cur_b58 = bs58::encode(cur_board).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&cur_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(cur_board).await?;
     let cur_t_params = ImageboardParamsV1::Thread {
         protocol_version: PROTOCOL_VERSION,
         board_instance: cur_board,
@@ -2775,8 +3143,7 @@ pub async fn create_imageboard_with_replies(
     let mut parent_rec_opt: Option<LocalIbBoardRecord> = None;
     let mut fork_origin_scope: Option<[u8; 32]> = None;
     if let Some(parent_inst) = fork_of {
-        let parent_b58 = bs58::encode(parent_inst).into_string();
-        if let Some(prec) = IB_PREFS.peek().known_boards.get(&parent_b58).cloned() {
+        if let Some(prec) = resolve_board_record_readonly(parent_inst) {
             let pscope = board_scope_id(&prec.owner_founding, &prec.salt, prec.fork_of);
             fork_origin_scope = Some(pscope);
             parent_rec_opt = Some(prec);
@@ -3010,13 +3377,7 @@ pub async fn sync_directory_entry_if_owner(board_instance: [u8; 32]) {
 
 /// Owner action: publish an unlisted board to the public Beta Directory.
 pub async fn publish_ib_board_to_directory(board_instance: [u8; 32]) -> Result<(), String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let owner_seed = rec
         .owner_seed
         .ok_or_else(|| "Only the board Owner can publish this board to the directory.".to_string())?;
@@ -3066,13 +3427,7 @@ pub async fn publish_ib_board_to_directory(board_instance: [u8; 32]) -> Result<(
 /// Owner action: remove an empty (0 community posts) board from the public Beta Directory
 /// so it becomes unlisted again while keeping `owner_seed` intact.
 pub async fn delist_ib_board_keep_owner(board_instance: [u8; 32]) -> Result<(), String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let owner_seed = rec
         .owner_seed
         .ok_or_else(|| "Only the board Owner can unlist this board.".to_string())?;
@@ -3150,13 +3505,7 @@ pub async fn delist_ib_board_keep_owner(board_instance: [u8; 32]) -> Result<(), 
 ///   salted burn hash, and removes the board completely from the user's page (Favorites, Unlisted,
 ///   Hidden, and Abandoned).
 pub async fn step_down_and_burn_imageboard(board_instance: [u8; 32]) -> Result<bool, String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let owner_seed = rec
         .owner_seed
         .ok_or_else(|| "Only the board Owner can perform this action.".to_string())?;
@@ -3306,8 +3655,7 @@ pub async fn publish_ib_thread(
     tripcode: Option<String>,
     media_input: Option<IbMediaUploadInput>,
 ) -> Result<String, String> {
-    let rec = resolve_board_record_readonly(board_instance)
-        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
@@ -3535,8 +3883,7 @@ pub async fn edit_ib_post_as_author(
     new_subject: Option<String>,
     new_body: String,
 ) -> Result<(), String> {
-    let rec = resolve_board_record_readonly(board_instance)
-        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
@@ -3809,8 +4156,7 @@ pub async fn self_delete_ib_post(
     post_id: [u8; 32],
     file_only: bool,
 ) -> Result<bool, String> {
-    let rec = resolve_board_record_readonly(board_instance)
-        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
@@ -3957,8 +4303,7 @@ pub async fn publish_ib_reply(
     sage: bool,
     media_input: Option<IbMediaUploadInput>,
 ) -> Result<(), String> {
-    let rec = resolve_board_record_readonly(board_instance)
-        .ok_or_else(|| "Board parameters not loaded yet.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
@@ -4157,18 +4502,12 @@ pub async fn submit_ib_report(
     if let Some(sha) = media_sha256 {
         block_media_hash_locally(&sha);
     }
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board not loaded.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
         .cloned()
-        .ok_or_else(|| "Board state not loaded.".to_string())?;
+        .ok_or_else(|| "Board state not loaded yet.".to_string())?;
     let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
     let retract_secret = random_32();
     let retract_hash = compute_retract_hash(&retract_secret);
@@ -4226,18 +4565,12 @@ pub async fn cancel_ib_report(
         unhide_reported_post_locally(&post_id, media_sha256.as_ref());
         return Ok(0);
     }
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board not loaded.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
         .cloned()
-        .ok_or_else(|| "Board state not loaded.".to_string())?;
+        .ok_or_else(|| "Board state not loaded yet.".to_string())?;
     let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
     let ts = now_ms();
     let mut retracted_count = 0usize;
@@ -4278,13 +4611,7 @@ pub async fn update_ib_board_settings(
     board_instance: [u8; 32],
     mut next_cfg: BoardConfigV1,
 ) -> Result<(), String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let owner_seed = rec
         .owner_seed
         .ok_or_else(|| "Only the board Owner can change board settings.".to_string())?;
@@ -4420,13 +4747,7 @@ pub async fn toggle_pin_ib_thread(
     board_instance: [u8; 32],
     thread_id: [u8; 32],
 ) -> Result<bool, String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let owner_seed = rec
         .owner_seed
         .ok_or_else(|| "Only the board Owner can pin threads.".to_string())?;
@@ -4556,13 +4877,7 @@ pub async fn presidio_advance_and_cleanup(
     remove_posts: Vec<([u8; 32], [u8; 32])>, // (thread_id, post_id)
     retire_media: Vec<MediaRefV2>,
 ) -> Result<u64, String> {
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let mut board = IB_BOARDS
         .peek()
         .get(&board_instance)
@@ -4749,13 +5064,7 @@ pub async fn add_safety_mod_to_board(
     let mod_id: [u8; 32] = raw_mod
         .try_into()
         .map_err(|_| "Safety Mod ID must decode to 32 bytes.".to_string())?;
-    let board_b58 = bs58::encode(board_instance).into_string();
-    let rec = IB_PREFS
-        .peek()
-        .known_boards
-        .get(&board_b58)
-        .cloned()
-        .ok_or_else(|| "Board parameters not found.".to_string())?;
+    let rec = resolve_board_record_or_fetch(board_instance).await?;
     let owner_seed = rec
         .owner_seed
         .ok_or_else(|| "Only the board Owner can appoint Safety Mods.".to_string())?;
@@ -5360,5 +5669,103 @@ mod tests {
             assert_eq!(m.burn_salts.len(), 2);
             assert_eq!(m.burned_owner_hashes.len(), 2);
         }
+    }
+
+    #[test]
+    fn decode_verified_ib_board_params_accepts_only_matching_board_params() {
+        let owner_founding = [0x24u8; 32];
+        let salt = [0x88u8; 16];
+        let fork_of = Some([0x55u8; 32]);
+        let params = ImageboardParamsV1::Board {
+            protocol_version: PROTOCOL_VERSION,
+            owner_founding,
+            salt,
+            fork_of,
+        };
+        let expected_inst = ib_instance_bytes(&params);
+        let mut raw = Vec::new();
+        ciborium::into_writer(&params, &mut raw).unwrap();
+
+        let rec = decode_verified_ib_board_params(expected_inst, &raw)
+            .expect("matching board params must decode and verify");
+        assert_eq!(rec.board_instance, expected_inst);
+        assert_eq!(rec.owner_founding, owner_founding);
+        assert_eq!(rec.salt, salt);
+        assert_eq!(rec.fork_of, fork_of);
+        assert!(rec.owner_seed.is_none());
+        assert!(rec.safety_mod_seed.is_none());
+
+        // Mismatched instance ID must be rejected fail-closed
+        let wrong_inst = [0x99u8; 32];
+        assert!(decode_verified_ib_board_params(wrong_inst, &raw).is_none());
+
+        // Non-Board params (e.g. Thread) must be rejected
+        let thread_params = ImageboardParamsV1::Thread {
+            protocol_version: PROTOCOL_VERSION,
+            board_instance: expected_inst,
+            owner_founding,
+            thread_id: [0x11u8; 32],
+        };
+        let mut thread_raw = Vec::new();
+        ciborium::into_writer(&thread_params, &mut thread_raw).unwrap();
+        assert!(decode_verified_ib_board_params(ib_instance_bytes(&thread_params), &thread_raw).is_none());
+
+        // Corrupted CBOR must be rejected
+        assert!(decode_verified_ib_board_params(expected_inst, &[0xFF, 0x00, 0x01]).is_none());
+    }
+
+    #[test]
+    fn saved_boards_merge_lww_migrate_and_scrub_on_burn() {
+        let owner_founding = [0x61u8; 32];
+        let salt = [0x62u8; 16];
+        let old_inst = [0x63u8; 32];
+        let old_b58 = bs58::encode(old_inst).into_string();
+        let cur_inst = ib_board_instance_from_parts(owner_founding, salt, None);
+        let cur_b58 = bs58::encode(cur_inst).into_string();
+
+        // Device A saved the board at t=100; Device B unsaved it at t=200 -> unsaved wins
+        let mut dev_a = VaultIbPrefsV1::default();
+        dev_a.saved_boards.insert(cur_b58.clone());
+        dev_a.saved_boards_lww.insert(cur_b58.clone(), (true, 100));
+
+        let mut dev_b = VaultIbPrefsV1::default();
+        dev_b.saved_boards_lww.insert(cur_b58.clone(), (false, 200));
+
+        let merged = merge_vault_ib_prefs(Some(&dev_a), Some(&dev_b)).unwrap();
+        assert!(!merged.saved_boards.contains(&cur_b58));
+        assert_eq!(merged.saved_boards_lww.get(&cur_b58), Some(&(false, 200)));
+
+        // Newer re-save at t=300 wins back
+        dev_a.saved_boards.insert(cur_b58.clone());
+        dev_a.saved_boards_lww.insert(cur_b58.clone(), (true, 300));
+        let merged2 = merge_vault_ib_prefs(Some(&dev_a), Some(&dev_b)).unwrap();
+        assert!(merged2.saved_boards.contains(&cur_b58));
+        assert_eq!(merged2.saved_boards_lww.get(&cur_b58), Some(&(true, 300)));
+
+        // Legacy ID migration remaps saved_boards + saved_boards_lww
+        let mut prefs = LocalIbPrefs::default();
+        prefs.known_boards.insert(
+            old_b58.clone(),
+            LocalIbBoardRecord {
+                board_instance: old_inst,
+                owner_founding,
+                salt,
+                fork_of: None,
+                owner_seed: None,
+                safety_mod_seed: None,
+                slug: Some("priv".to_string()),
+            },
+        );
+        prefs.saved_boards.insert(old_b58.clone());
+        prefs.saved_boards_lww.insert(old_b58.clone(), (true, 150));
+        assert!(migrate_ib_prefs_records_to_current_wasm(&mut prefs));
+        assert!(prefs.saved_boards.contains(&cur_b58));
+        assert!(!prefs.saved_boards.contains(&old_b58));
+        assert_eq!(prefs.saved_boards_lww.get(&cur_b58), Some(&(true, 150)));
+
+        // Burn scrubs saved_boards and saved_boards_lww
+        burn_and_forget_board_in_prefs(&mut prefs, cur_inst);
+        assert!(!prefs.saved_boards.contains(&cur_b58));
+        assert!(!prefs.saved_boards_lww.contains_key(&cur_b58));
     }
 }

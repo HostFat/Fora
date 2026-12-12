@@ -17,7 +17,7 @@ use fora_core::crypto::KeySetId;
 use freenet_stdlib::prelude::serde_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const SNAPSHOT_VERSION: u16 = 1;
@@ -27,8 +27,12 @@ const MAX_SNAPSHOT_TOPICS: usize = 200;
 const MAX_SNAPSHOT_REPLIES_PER_TOPIC: usize = 50;
 const MAX_SNAPSHOT_MEMBERS: usize = 500;
 const MAX_PERSISTED_FORUMS: usize = 20;
+const MAX_DELEGATE_PAYLOAD_BYTES: usize = 512 * 1024;
+const DELEGATE_PERSIST_DEBOUNCE_MS: u64 = 90_000;
 
 static TIME_MACHINE_LOADED: AtomicBool = AtomicBool::new(false);
+static DELEGATE_PERSIST_GEN: AtomicU64 = AtomicU64::new(0);
+static DELEGATE_PERSIST_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn is_time_machine_loaded() -> bool {
     TIME_MACHINE_LOADED.load(Ordering::SeqCst)
@@ -42,12 +46,15 @@ struct PersistedForumTimeMachineV1 {
 
 /// Apply Forum Time Machine snapshots persisted in `chat_delegate` (survives
 /// Freenet's opaque-origin sandboxed iframe where IndexedDB is blocked).
+/// Accepts both compact `FTM1` (CBOR+LZ4) blobs and legacy JSON blobs.
 pub fn apply_persisted_time_machine(raw: Option<Vec<u8>>) {
     TIME_MACHINE_LOADED.store(true, Ordering::SeqCst);
     let Some(bytes) = raw else {
         return;
     };
-    let Ok(loaded) = serde_json::from_slice::<PersistedForumTimeMachineV1>(&bytes) else {
+    let Ok(loaded) =
+        crate::util::compact_codec::decode_compact_or_json::<PersistedForumTimeMachineV1>(&bytes)
+    else {
         return;
     };
     TIME_MACHINE_RECORDS.with_mut(|map| {
@@ -75,25 +82,116 @@ pub fn apply_persisted_time_machine(raw: Option<Vec<u8>>) {
     });
 }
 
-fn persist_time_machine_to_delegate() {
+fn encode_persisted_time_machine_budgeted(
+    mut entries: Vec<(String, BoardTimeMachineRecord)>,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    entries.sort_by(|a, b| {
+        b.1.alert
+            .is_some()
+            .cmp(&a.1.alert.is_some())
+            .then_with(|| b.1.healthy.captured_at_ms.cmp(&a.1.healthy.captured_at_ms))
+    });
+    entries.truncate(MAX_PERSISTED_FORUMS);
+    // Strip `previous` before delegate persistence to halve storage size while keeping
+    // the frozen `healthy` baseline and any active `alert` intact.
+    for (_, rec) in &mut entries {
+        rec.previous = None;
+    }
+
+    let try_encode = |list: &[(String, BoardTimeMachineRecord)]| -> Option<Vec<u8>> {
+        let payload = PersistedForumTimeMachineV1 {
+            records: list.iter().cloned().collect(),
+        };
+        crate::util::compact_codec::encode_compact(&payload).ok()
+    };
+
+    let mut bytes = try_encode(&entries)?;
+    if bytes.len() <= max_bytes {
+        return Some(bytes);
+    }
+
+    // Step 1: trim replies on non-alerted forums (10 -> 0 per topic).
+    for cap in [10usize, 0usize] {
+        for (_, rec) in &mut entries {
+            if rec.alert.is_none() {
+                for t in &mut rec.healthy.topics {
+                    if t.replies.len() > cap {
+                        let drop_n = t.replies.len() - cap;
+                        t.replies.drain(0..drop_n);
+                    }
+                }
+            }
+        }
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+
+    // Step 2: trim topics on non-alerted forums (60 -> 25).
+    for cap in [60usize, 25usize] {
+        for (_, rec) in &mut entries {
+            if rec.alert.is_none() && rec.healthy.topics.len() > cap {
+                rec.healthy.topics.truncate(cap);
+            }
+        }
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+
+    // Step 3: drop oldest non-alerted forums one by one (always preserving alerted forums).
+    while entries.len() > 1 && entries.last().is_some_and(|(_, r)| r.alert.is_none()) {
+        entries.pop();
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+
+    // Step 4: extreme fallback if alerted forums alone exceed budget — trim replies/topics
+    // progressively while keeping forum metadata, sections, and recent topic headers.
+    for cap in [10usize, 0usize] {
+        for (_, rec) in &mut entries {
+            for t in &mut rec.healthy.topics {
+                if t.replies.len() > cap {
+                    let drop_n = t.replies.len() - cap;
+                    t.replies.drain(0..drop_n);
+                }
+            }
+        }
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+    for cap in [60usize, 25usize, 10usize] {
+        for (_, rec) in &mut entries {
+            if rec.healthy.topics.len() > cap {
+                rec.healthy.topics.truncate(cap);
+            }
+        }
+        bytes = try_encode(&entries)?;
+        if bytes.len() <= max_bytes {
+            return Some(bytes);
+        }
+    }
+
+    Some(bytes)
+}
+
+fn flush_time_machine_to_delegate_now() {
     #[cfg(not(feature = "no-sync"))]
     {
-        let mut entries: Vec<(String, BoardTimeMachineRecord)> = TIME_MACHINE_RECORDS
+        let entries: Vec<(String, BoardTimeMachineRecord)> = TIME_MACHINE_RECORDS
             .peek()
             .iter()
             .map(|(owner, rec)| (owner.to_base58(), rec.clone()))
             .collect();
-        entries.sort_by(|a, b| {
-            b.1.alert
-                .is_some()
-                .cmp(&a.1.alert.is_some())
-                .then_with(|| b.1.healthy.captured_at_ms.cmp(&a.1.healthy.captured_at_ms))
-        });
-        entries.truncate(MAX_PERSISTED_FORUMS);
-        let payload = PersistedForumTimeMachineV1 {
-            records: entries.into_iter().collect(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
+        if let Some(bytes) = encode_persisted_time_machine_budgeted(entries, MAX_DELEGATE_PAYLOAD_BYTES)
+        {
             crate::util::safe_spawn_local(async move {
                 crate::components::app::chat_delegate::store_auxiliary_key(
                     crate::components::app::chat_delegate::TIME_MACHINE_STORAGE_KEY,
@@ -102,6 +200,38 @@ fn persist_time_machine_to_delegate() {
                 .await;
             });
         }
+    }
+}
+
+/// Schedule a delegate write for Forum Time Machine snapshots.
+/// - `urgent == true` (first snapshot, alert triggered/cleared, alert dismissed): flush immediately.
+/// - `urgent == false` (routine snapshot refresh): coalesce writes over `DELEGATE_PERSIST_DEBOUNCE_MS`.
+fn persist_time_machine_to_delegate(urgent: bool) {
+    #[cfg(not(feature = "no-sync"))]
+    {
+        if urgent {
+            DELEGATE_PERSIST_GEN.fetch_add(1, Ordering::SeqCst);
+            DELEGATE_PERSIST_PENDING.store(false, Ordering::SeqCst);
+            flush_time_machine_to_delegate_now();
+            return;
+        }
+        if DELEGATE_PERSIST_PENDING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let gen = DELEGATE_PERSIST_GEN.load(Ordering::SeqCst);
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(DELEGATE_PERSIST_DEBOUNCE_MS))
+                .await;
+            if DELEGATE_PERSIST_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            DELEGATE_PERSIST_PENDING.store(false, Ordering::SeqCst);
+            flush_time_machine_to_delegate_now();
+        });
+    }
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = urgent;
     }
 }
 
@@ -647,6 +777,8 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
                 .get(&owner)
                 .cloned()
                 .or(idb_rec);
+            let had_existing = existing.is_some();
+            let prev_had_alert = existing.as_ref().is_some_and(|r| r.alert.is_some());
             let (next_opt, dirty) =
                 evaluate_guarded_observation(owner, &current_bd, existing, current_live, now_ms());
             if let Some(next_rec) = next_opt {
@@ -654,7 +786,8 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
                     m.insert(owner, next_rec.clone());
                 });
                 if dirty {
-                    persist_time_machine_to_delegate();
+                    let urgent = !had_existing || prev_had_alert != next_rec.alert.is_some();
+                    persist_time_machine_to_delegate(urgent);
                     idb_save_record(&key_clone, &next_rec).await;
                 }
             }
@@ -668,13 +801,16 @@ pub fn observe_board_for_time_machine(owner: KeySetId) {
     }
 
     let existing = TIME_MACHINE_RECORDS.peek().get(&owner).cloned();
+    let had_existing = existing.is_some();
+    let prev_had_alert = existing.as_ref().is_some_and(|r| r.alert.is_some());
     let (next_opt, dirty) = evaluate_guarded_observation(owner, &bd, existing, live, now);
     if let Some(next_rec) = next_opt {
         if dirty {
+            let urgent = !had_existing || prev_had_alert != next_rec.alert.is_some();
             TIME_MACHINE_RECORDS.with_mut(|m| {
                 m.insert(owner, next_rec.clone());
             });
-            persist_time_machine_to_delegate();
+            persist_time_machine_to_delegate(urgent);
             crate::util::safe_spawn_local(async move {
                 idb_save_record(&key_b58, &next_rec).await;
             });
@@ -699,7 +835,7 @@ pub fn dismiss_mass_deletion_alert(owner: KeySetId) {
     TIME_MACHINE_RECORDS.with_mut(|m| {
         m.insert(owner, rec.clone());
     });
-    persist_time_machine_to_delegate();
+    persist_time_machine_to_delegate(true);
     let key_b58 = owner.to_base58();
     crate::util::safe_spawn_local(async move {
         idb_save_record(&key_b58, &rec).await;
@@ -985,5 +1121,87 @@ mod tests {
         assert!(changed);
         assert!(next.alert.is_some());
         assert_eq!(next.healthy.active_topic_count, 10);
+    }
+
+    #[test]
+    fn persisted_time_machine_strips_previous_respects_budget_and_preserves_alerts() {
+        let mk_heavy_snap = |seed: u8, ts: i64| -> BoardTimeMachineSnapshotV1 {
+            let mut snap = mk_snap(4, 30, ts);
+            snap.board_owner = [seed; 32];
+            snap.topics = (0..30)
+                .map(|i| TimeMachineTopicSnapshot {
+                    topic_id: [i as u8; 32],
+                    section_id: [seed; 32],
+                    title: format!("Topic {seed}-{i}"),
+                    body: format!("Unique body content {} {}", seed, (i * 7919) % 10000),
+                    author_id: [seed; 32],
+                    author_name: "Bob".to_string(),
+                    created_at: ts + i as i64,
+                    last_activity_ms: ts + i as i64,
+                    edited: false,
+                    reply_count: 15,
+                    replies: (0..15)
+                        .map(|r| TimeMachineReplySnapshot {
+                            message_id: [(i ^ r) as u8; 32],
+                            author_id: [r as u8; 32],
+                            author_name: "Carol".to_string(),
+                            content: format!("Reply {seed}-{i}-{r} payload {}", (i * 31 + r * 97)),
+                            created_at: ts + r as i64,
+                            edited: false,
+                        })
+                        .collect(),
+                })
+                .collect();
+            snap
+        };
+
+        let alerted_key = "alerted_forum_key".to_string();
+        let alerted_rec = BoardTimeMachineRecord {
+            healthy: mk_heavy_snap(1, 1_000),
+            previous: Some(mk_heavy_snap(1, 500)),
+            alert: Some(MassDeletionAlert {
+                detected_at_ms: 2_000,
+                prev_sections: 4,
+                cur_sections: 1,
+                prev_topics: 30,
+                cur_topics: 2,
+                snapshot_captured_at_ms: 1_000,
+            }),
+        };
+        let mut entries = vec![(alerted_key.clone(), alerted_rec)];
+        for idx in 2u8..=8u8 {
+            entries.push((
+                format!("normal_forum_{idx}"),
+                BoardTimeMachineRecord {
+                    healthy: mk_heavy_snap(idx, 10_000 + idx as i64),
+                    previous: Some(mk_heavy_snap(idx, 5_000)),
+                    alert: None,
+                },
+            ));
+        }
+
+        // Tight budget forces progressive trimming while preserving the alerted forum and stripping `previous`.
+        let budget = 8 * 1024;
+        let encoded = encode_persisted_time_machine_budgeted(entries, budget)
+            .expect("budgeted encoding must succeed");
+        assert!(
+            encoded.len() <= budget,
+            "encoded size {} exceeded budget {}",
+            encoded.len(),
+            budget
+        );
+        let decoded: PersistedForumTimeMachineV1 =
+            crate::util::compact_codec::decode_compact_or_json(&encoded)
+                .expect("compact payload must decode");
+        assert!(
+            decoded.records.contains_key(&alerted_key),
+            "alerted forum must never be evicted"
+        );
+        for rec in decoded.records.values() {
+            assert!(
+                rec.previous.is_none(),
+                "persisted delegate record must strip `previous`"
+            );
+        }
     }
 }

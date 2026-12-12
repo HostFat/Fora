@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 відповідних пінгів",
   "★ Recommended": "★ Рекомендовано",
   "⚑ Reported": "⚑ Скарга",
-  "⚑ Reported ({n})": "⚑ Скарга ({n})"
+  "⚑ Reported ({n})": "⚑ Скарга ({n})",
+  "Private board": "Приватна дошка",
+  "Private boards": "Приватні дошки",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Непублічні дошки, якими ви володієте, зберегли або додали до обраного — видно лише вам.",
+  "Remove from saved boards": "Прибрати зі збережених дощок",
+  "Save board": "Зберегти дошку",
+  "Saved": "Збережено",
+  "Saved to Private boards — click to remove": "Збережено в «Приватних дошках» — натисніть, щоб прибрати",
+  "Save board to Private boards": "Зберегти дошку в «Приватні дошки»",
+  "Board saved to your Private boards list.": "Дошку збережено у вашому списку «Приватні дошки».",
+  "Open to load latest threads from Freenet.": "Відкрийте, щоб завантажити останні треди з Freenet.",
+  "Public boards": "Публічні дошки",
+  "Private board — not listed in the public directory.": "Приватна дошка — не показується у публічному каталозі.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Приватні іміджборди: відвідувачі тепер можуть публікувати, відповідати, редагувати, видаляти, скаржитися й завантажувати повні треди на непублічних дошках без помилок параметрів, зберігати будь-яку непублічну дошку в один клік (окремо від Обраного) та переглядати всі власні, збережені й обрані непублічні дошки в окремому розділі «Приватні дошки».",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Масштабованість Time Machine: локальні знімки Форумів та Іміджбордів тепер використовують стиснене бінарне сховище CBOR+LZ4 з лімітом 512 КіБ, об'єднані фонові збереження та стисліші ліміти відповідей, зберігаючи захист знімків з активним попередженням."
 }

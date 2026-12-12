@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 إشارات مطابقة",
   "★ Recommended": "★ موصى به",
   "⚑ Reported": "⚑ مُبلّغ عنه",
-  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})"
+  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})",
+  "Private board": "لوحة خاصة",
+  "Private boards": "اللوحات الخاصة",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "اللوحات غير المدرجة التي تملكها أو حفظتها أو أضفتها للمفضلة — مرئية لك فقط.",
+  "Remove from saved boards": "إزالة من اللوحات المحفوظة",
+  "Save board": "حفظ اللوحة",
+  "Saved": "محفوظة",
+  "Saved to Private boards — click to remove": "محفوظة في اللوحات الخاصة — انقر للإزالة",
+  "Save board to Private boards": "حفظ اللوحة في اللوحات الخاصة",
+  "Board saved to your Private boards list.": "تم حفظ اللوحة في قائمة اللوحات الخاصة بك.",
+  "Open to load latest threads from Freenet.": "افتح لتحميل أحدث المواضيع من Freenet.",
+  "Public boards": "اللوحات العامة",
+  "Private board — not listed in the public directory.": "لوحة خاصة — غير مدرجة في الدليل العام.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "لوحات الصور الخاصة: يمكن للزوار الآن النشر والرد والتعديل والحذف والإبلاغ وتحميل المواضيع الكاملة في اللوحات غير المدرجة دون أخطاء معلمات، وحفظ أي لوحة غير مدرجة بنقرة واحدة (بشكل منفصل عن المفضلة)، وتصفح جميع اللوحات غير المدرجة المملوكة والمحفوظة والمفضلة في قسم «اللوحات الخاصة» المخصص.",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "قابلية توسع آلة الزمن: تستخدم اللقطات المحلية للمنتديات ولوحات الصور الآن تخزين CBOR+LZ4 ثنائي مضغوط بحد أقصى 512 كيلوبايت، مع دمج عمليات الحفظ في الخلفية وحدود أكثر إحكاماً للردود مع إبقاء اللقطات المنبهة محمية."
 }

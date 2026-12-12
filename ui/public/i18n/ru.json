@@ -2968,5 +2968,19 @@
   "≥ 5 matching pings": "≥ 5 подходящих пингов",
   "★ Recommended": "★ Рекомендуется",
   "⚑ Reported": "⚑ Жалоба",
-  "⚑ Reported ({n})": "⚑ Жалоба ({n})"
+  "⚑ Reported ({n})": "⚑ Жалоба ({n})",
+  "Private board": "Приватная доска",
+  "Private boards": "Приватные доски",
+  "Unlisted boards you own, saved, or favorited — visible only to you.": "Непубличные доски, которыми вы владеете, сохранили или добавили в избранное — видны только вам.",
+  "Remove from saved boards": "Удалить из сохранённых досок",
+  "Save board": "Сохранить доску",
+  "Saved": "Сохранено",
+  "Saved to Private boards — click to remove": "Сохранено в «Приватных досках» — нажмите, чтобы убрать",
+  "Save board to Private boards": "Сохранить доску в «Приватные доски»",
+  "Board saved to your Private boards list.": "Доска сохранена в вашем списке «Приватные доски».",
+  "Open to load latest threads from Freenet.": "Откройте, чтобы загрузить последние треды из Freenet.",
+  "Public boards": "Публичные доски",
+  "Private board — not listed in the public directory.": "Приватная доска — не отображается в публичном каталоге.",
+  "Private imageboards: visitors can now post, reply, edit, delete, report, and load full threads on unlisted boards without parameter errors, save any unlisted board with one click (separate from Favorites), and browse all owned, saved, and favorited unlisted boards in a dedicated Private boards section.": "Приватные имиджборды: посетители теперь могут создавать треды, отвечать, редактировать, удалять, отправлять жалобы и загружать полные треды на непубличных досках без ошибок параметров, сохранять любую непубличную доску в один клик (отдельно от Избранного) и просматривать все свои, сохранённые и избранные непубличные доски в отдельном разделе «Приватные доски».",
+  "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.": "Масштабируемость Time Machine: локальные снимки Форумов и Имиджбордов теперь используют сжатое бинарное хранилище CBOR+LZ4 с лимитом 512 КиБ, объединённые фоновые сохранения и более строгие лимиты ответов, сохраняя защиту снимков с активным предупреждением."
 }
