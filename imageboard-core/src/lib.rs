@@ -33,12 +33,15 @@ pub const IB_DIR_DELIST_SIG_DOMAIN: &[u8] = b"fora-ib-v1-dir-delist";
 pub const IB_THREAD_POW_SIG_DOMAIN: &[u8] = b"fora-ib-v2-thread-pow";
 pub const IB_REPORT_RETRACT_DOMAIN: &[u8] = b"fora-ib-v2-report-retract";
 pub const IB_POST_EDIT_SIG_DOMAIN: &[u8] = b"fora-ib-v3-post-edit";
+pub const IB_AUTHOR_DELETE_SIG_DOMAIN: &[u8] = b"fora-ib-v4-author-delete";
 
 /// Maximum window (5 minutes) during which an anonymous author may edit their
 /// own post before any subsequent reply arrives.
 pub const AUTHOR_EDIT_WINDOW_MS: u64 = 5 * 60 * 1000;
 pub const MAX_BOARD_POST_EDITS: usize = 600;
 pub const MAX_THREAD_POST_EDITS: usize = MAX_REPLIES_PER_THREAD + 1;
+pub const MAX_BOARD_AUTHOR_DELETES: usize = 600;
+pub const MAX_THREAD_AUTHOR_DELETES: usize = MAX_REPLIES_PER_THREAD + 1;
 
 /// Default singleton salt for the Beta Imageboards directory.
 pub const BETA_DIRECTORY_SALT: [u8; 16] = *b"fora-ib-beta-v01";
@@ -1051,6 +1054,152 @@ fn merge_edit_map(
     Ok(())
 }
 
+/// Classification of an author-signed self-delete tombstone (v4).
+/// Ordered strictly by strength (`FileOnly < Post < ThreadIfEmpty`) so CRDT
+/// merges converge deterministically and never downgrade a stronger deletion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum IbAuthorDeleteKindV1 {
+    /// Remove only the attached image/video, leaving post text intact.
+    FileOnly,
+    /// Remove both text and media, showing a compact "Deleted by author" tombstone.
+    Post,
+    /// OP-only: hide the entire thread when it has 0 replies; if a concurrent reply
+    /// arrives, degrades deterministically to a "Deleted by author" OP tombstone so
+    /// community replies are never destroyed.
+    ThreadIfEmpty,
+}
+
+/// Author-signed self-delete record (v4). Verifies against the original post's
+/// `author_ephemeral_id` without requiring any moderator key or password.
+/// Never decrements `epoch_media_ids` (prevents upload/delete freeze-bypass spam).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IbAuthorDeleteV1 {
+    pub thread_id: [u8; 32],
+    pub post_id: [u8; 32],
+    pub kind: IbAuthorDeleteKindV1,
+    pub deleted_at_ms: u64,
+    pub author_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+}
+
+#[derive(Serialize)]
+struct AuthorDeleteToSign {
+    board_scope: [u8; 32],
+    thread_id: [u8; 32],
+    post_id: [u8; 32],
+    kind: IbAuthorDeleteKindV1,
+    deleted_at_ms: u64,
+}
+
+impl IbAuthorDeleteV1 {
+    pub fn sign(
+        board_scope: [u8; 32],
+        target_post: &IbPostV1,
+        kind: IbAuthorDeleteKindV1,
+        deleted_at_ms: u64,
+        author_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        if kind == IbAuthorDeleteKindV1::ThreadIfEmpty && !target_post.is_op {
+            return Err("ThreadIfEmpty delete is only valid for thread OPs".to_string());
+        }
+        let author_keys = author_sk.verifying_keys();
+        if identity_key_set_id(&author_keys) != target_post.author_ephemeral_id {
+            return Err("author delete key does not match target post author".to_string());
+        }
+        let to_sign = AuthorDeleteToSign {
+            board_scope,
+            thread_id: target_post.thread_id,
+            post_id: target_post.post_id,
+            kind,
+            deleted_at_ms,
+        };
+        let msg = encode_cbor(&to_sign)?;
+        let signature = author_sk
+            .sign(IB_AUTHOR_DELETE_SIG_DOMAIN, &msg)
+            .map_err(|e| format!("author delete sign failed: {e:?}"))?;
+        Ok(Self {
+            thread_id: target_post.thread_id,
+            post_id: target_post.post_id,
+            kind,
+            deleted_at_ms,
+            author_keys,
+            signature,
+        })
+    }
+
+    pub fn validate_against_post(
+        &self,
+        board_scope: [u8; 32],
+        fork_origin_scope: Option<[u8; 32]>,
+        target_post: &IbPostV1,
+    ) -> Result<(), String> {
+        if self.thread_id != target_post.thread_id || self.post_id != target_post.post_id {
+            return Err("author delete target mismatch".to_string());
+        }
+        if self.kind == IbAuthorDeleteKindV1::ThreadIfEmpty && !target_post.is_op {
+            return Err("ThreadIfEmpty delete is only valid for thread OPs".to_string());
+        }
+        if identity_key_set_id(&self.author_keys) != target_post.author_ephemeral_id {
+            return Err("author delete signer does not match post author".to_string());
+        }
+        let verify_for_scope = |scope: [u8; 32]| -> Result<(), String> {
+            let to_sign = AuthorDeleteToSign {
+                board_scope: scope,
+                thread_id: self.thread_id,
+                post_id: self.post_id,
+                kind: self.kind,
+                deleted_at_ms: self.deleted_at_ms,
+            };
+            let msg = encode_cbor(&to_sign)?;
+            self.author_keys
+                .verify_exact(HYBRID_DEFAULT, IB_AUTHOR_DELETE_SIG_DOMAIN, &msg, &self.signature)
+                .map_err(|e| format!("invalid author delete signature: {e}"))
+        };
+        match verify_for_scope(board_scope) {
+            Ok(()) => Ok(()),
+            Err(primary_err) => {
+                if let Some(parent_scope) = fork_origin_scope {
+                    if verify_for_scope(parent_scope).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(primary_err)
+            }
+        }
+    }
+}
+
+fn should_replace_author_delete(
+    cur: &IbAuthorDeleteV1,
+    incoming: &IbAuthorDeleteV1,
+) -> Result<bool, String> {
+    let cur_rank = (cur.kind, cur.deleted_at_ms);
+    let inc_rank = (incoming.kind, incoming.deleted_at_ms);
+    if inc_rank != cur_rank {
+        return Ok(inc_rank > cur_rank);
+    }
+    Ok(encode_cbor(incoming)? < encode_cbor(cur)?)
+}
+
+fn merge_author_delete_map(
+    dst: &mut BTreeMap<[u8; 32], IbAuthorDeleteV1>,
+    src: &BTreeMap<[u8; 32], IbAuthorDeleteV1>,
+) -> Result<(), String> {
+    for (pid, inc) in src {
+        match dst.get(pid) {
+            None => {
+                dst.insert(*pid, inc.clone());
+            }
+            Some(cur) => {
+                if should_replace_author_delete(cur, inc)? {
+                    dst.insert(*pid, inc.clone());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Deterministic board-scope digest used to bind posts to a specific imageboard.
 pub fn board_scope_id(owner_founding: &[u8; 32], salt: &[u8; 16], fork_of: Option<[u8; 32]>) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
@@ -1251,6 +1400,9 @@ pub struct IbBoardStateV1 {
     /// Signed post edit overlays for OPs and preview replies (v3).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub post_edits: BTreeMap<[u8; 32], IbPostEditV1>,
+    /// Author-signed self-delete tombstones for OPs and preview replies (v4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub author_deletes: BTreeMap<[u8; 32], IbAuthorDeleteV1>,
 }
 
 impl IbBoardStateV1 {
@@ -1299,6 +1451,7 @@ impl IbBoardStateV1 {
             retracted_reports: BTreeMap::new(),
             epoch_media_ids: BTreeSet::new(),
             post_edits: BTreeMap::new(),
+            author_deletes: BTreeMap::new(),
         };
         st.validate(owner_founding, salt, fork_of)?;
         Ok(st)
@@ -1417,6 +1570,23 @@ impl IbBoardStateV1 {
 
     pub fn is_media_quarantined(&self) -> bool {
         self.media_count_in_current_epoch() >= self.config.quarantine_after_media
+    }
+
+    /// True when a thread OP was self-deleted with `ThreadIfEmpty` and still has
+    /// zero replies (and is not pinned), so clients hide the empty thread completely.
+    pub fn is_thread_hidden_by_author_delete(&self, tid: &[u8; 32]) -> bool {
+        if self.config.pinned_threads.contains(tid) {
+            return false;
+        }
+        let Some(summary) = self.threads.get(tid) else {
+            return false;
+        };
+        if summary.reply_count > 0 || !summary.last_replies.is_empty() {
+            return false;
+        }
+        self.author_deletes
+            .get(&summary.op.post_id)
+            .is_some_and(|d| d.kind == IbAuthorDeleteKindV1::ThreadIfEmpty)
     }
 
     pub fn required_pow_for_post(&self, is_op: bool, has_media: bool) -> u8 {
@@ -1594,6 +1764,26 @@ impl IbBoardStateV1 {
                 target_post,
                 first_later_ts,
             )?;
+        }
+        if self.author_deletes.len() > MAX_BOARD_AUTHOR_DELETES {
+            return Err("board author_deletes exceeds cap".to_string());
+        }
+        for (pid, del) in &self.author_deletes {
+            if pid != &del.post_id {
+                return Err("board author_deletes map key mismatch".to_string());
+            }
+            let summary = self
+                .threads
+                .get(&del.thread_id)
+                .ok_or_else(|| "board author delete targets missing thread".to_string())?;
+            let target_post = if summary.op.post_id == *pid {
+                &summary.op
+            } else if let Some(rep) = summary.last_replies.iter().find(|r| r.post_id == *pid) {
+                rep
+            } else {
+                return Err("board author delete targets missing post".to_string());
+            };
+            del.validate_against_post(scope, fork_origin, target_post)?;
         }
         if self.retracted_reports.len() > MAX_RETRACTED_REPORTS {
             return Err("retracted report set exceeds cap".to_string());
@@ -1845,6 +2035,43 @@ impl IbBoardStateV1 {
             }
         }
 
+        // Prune stale or invalidated author self-deletes (e.g. target thread evicted
+        // or preview reply rotated out).
+        let threads_ref_del = &self.threads;
+        self.author_deletes.retain(|pid, del| {
+            if pid != &del.post_id {
+                return false;
+            }
+            let Some(summary) = threads_ref_del.get(&del.thread_id) else {
+                return false;
+            };
+            let target_post = if summary.op.post_id == *pid {
+                &summary.op
+            } else if let Some(rep) = summary.last_replies.iter().find(|r| r.post_id == *pid) {
+                rep
+            } else {
+                return false;
+            };
+            if let Some((scope, fork_origin)) = scope_opt {
+                del.validate_against_post(scope, fork_origin, target_post)
+                    .is_ok()
+            } else {
+                true
+            }
+        });
+        if self.author_deletes.len() > MAX_BOARD_AUTHOR_DELETES {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .author_deletes
+                .iter()
+                .map(|(pid, d)| (d.deleted_at_ms, *pid))
+                .collect();
+            order.sort();
+            let drop_n = order.len() - MAX_BOARD_AUTHOR_DELETES;
+            for (_, pid) in order.into_iter().take(drop_n) {
+                self.author_deletes.remove(&pid);
+            }
+        }
+
         // Cap retracted_reports deterministically (keep latest `MAX_RETRACTED_REPORTS`).
         if self.retracted_reports.len() > MAX_RETRACTED_REPORTS {
             let mut order: Vec<(u64, [u8; 32])> = self
@@ -1950,6 +2177,7 @@ impl IbBoardStateV1 {
             }
         }
         merge_edit_map(&mut self.post_edits, &other.post_edits)?;
+        merge_author_delete_map(&mut self.author_deletes, &other.author_deletes)?;
         let scope = board_scope_id(&owner_founding, &salt, fork_of);
         let fork_origin = self.config.fork_origin_scope;
         self.enforce_caps_with_scope(scope, fork_origin);
@@ -2175,6 +2403,9 @@ pub struct IbThreadStateV1 {
     /// before next reply, or unlimited owner pinned OP update).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub edits: BTreeMap<[u8; 32], IbPostEditV1>,
+    /// Author-signed self-delete tombstones per `post_id` (v4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub author_deletes: BTreeMap<[u8; 32], IbAuthorDeleteV1>,
 }
 
 impl IbThreadStateV1 {
@@ -2315,6 +2546,22 @@ impl IbThreadStateV1 {
                 first_later_ts,
             )?;
         }
+        if self.author_deletes.len() > MAX_THREAD_AUTHOR_DELETES {
+            return Err("thread author_deletes exceeds cap".to_string());
+        }
+        for (pid, del) in &self.author_deletes {
+            if pid != &del.post_id || del.thread_id != thread_id {
+                return Err("thread author delete key/thread mismatch".to_string());
+            }
+            let target_post = if let Some(op) = self.op.as_ref().filter(|o| o.post_id == *pid) {
+                op
+            } else if let Some(rep) = self.replies.get(pid) {
+                rep
+            } else {
+                return Err("thread author delete targets missing post".to_string());
+            };
+            del.validate_against_post(self.board_scope, self.fork_origin_scope, target_post)?;
+        }
         Ok(())
     }
 
@@ -2426,6 +2673,23 @@ impl IbThreadStateV1 {
                 first_later_ts,
             )
             .is_ok()
+        });
+        merge_author_delete_map(&mut self.author_deletes, &other.author_deletes)?;
+        let op_ref_del = self.op.as_ref();
+        let replies_ref_del = &self.replies;
+        self.author_deletes.retain(|pid, del| {
+            if pid != &del.post_id || del.thread_id != thread_id {
+                return false;
+            }
+            let target_post = if let Some(op) = op_ref_del.filter(|o| o.post_id == *pid) {
+                op
+            } else if let Some(rep) = replies_ref_del.get(pid) {
+                rep
+            } else {
+                return false;
+            };
+            del.validate_against_post(board_scope, fork_origin, target_post)
+                .is_ok()
         });
         Ok(())
     }
@@ -3504,6 +3768,7 @@ mod tests {
             moderation: None,
             pow_policy: None,
             edits: BTreeMap::new(),
+            author_deletes: BTreeMap::new(),
         };
         let gf_t = thread.collect_current_post_prefixes();
         thread.pow_policy = Some(
@@ -3898,6 +4163,7 @@ mod tests {
             moderation: None,
             pow_policy: None,
             edits: BTreeMap::new(),
+            author_deletes: BTreeMap::new(),
         };
 
         // 1. Author quick edit within 5 minutes and before any reply succeeds.
@@ -3958,6 +4224,7 @@ mod tests {
             moderation: None,
             pow_policy: None,
             edits: BTreeMap::from([(op.post_id, edit_after_reply)]),
+            author_deletes: BTreeMap::new(),
         };
         t_edit_only.validate(board_inst, owner_id, tid).unwrap();
         // Merge concurrent `reply_after` (120s) with `edit_after_reply` (130s): late edit is dropped!
@@ -3994,5 +4261,173 @@ mod tests {
         let mut bad_forged = thread.clone();
         bad_forged.edits.insert(op.post_id, forged);
         assert!(bad_forged.validate(board_inst, owner_id, tid).is_err());
+    }
+
+    #[test]
+    fn v4_author_self_delete_rules_and_merge() {
+        let (owner_sk, owner_vk, owner_id) = mk_keys(0xC1);
+        let (author_sk, _, _) = mk_keys(0xC2);
+        let (other_sk, _, _) = mk_keys(0xC3);
+        let salt = [0x71; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+        let board_inst = [0x72; 32];
+        let tid = [0x73; 32];
+
+        let mut cfg = sample_config(20, 2);
+        cfg.pow_bits_thread = 4;
+        cfg.pow_bits_reply = 4;
+        cfg.pow_bits_media = 4;
+        let mut board =
+            IbBoardStateV1::sign_new(owner_id, salt, None, cfg, 1_000, owner_vk, &owner_sk).unwrap();
+
+        let media = MediaRefV2 {
+            instance: [0x99; 32],
+            sha256: [0x88; 32],
+            filename: "pic.png".into(),
+            mime: "image/png".into(),
+            width: 320,
+            height: 240,
+            total_bytes: 9_000,
+            sealed: false,
+            nsfw: false,
+            thumb_webp: None,
+        };
+        let op = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            true,
+            None,
+            "Self delete test".into(),
+            "Body".into(),
+            Some(media),
+            1,
+            false,
+            10_000,
+            4,
+            &author_sk,
+        )
+        .unwrap();
+        board.threads.insert(
+            tid,
+            IbThreadSummaryV1 {
+                thread_id: tid,
+                op: op.clone(),
+                last_replies: Vec::new(),
+                reply_count: 0,
+                media_count: 1,
+                last_bump_ms: 10_000,
+                locked: false,
+            },
+        );
+        board.record_epoch_media(op.post_id, 1);
+        assert_eq!(board.media_count_in_current_epoch(), 1);
+
+        // 1. Author deletes file only first, then upgrades to ThreadIfEmpty -> stronger kind wins on merge!
+        let del_file = IbAuthorDeleteV1::sign(
+            scope,
+            &op,
+            IbAuthorDeleteKindV1::FileOnly,
+            20_000,
+            &author_sk,
+        )
+        .unwrap();
+        let del_thread = IbAuthorDeleteV1::sign(
+            scope,
+            &op,
+            IbAuthorDeleteKindV1::ThreadIfEmpty,
+            25_000,
+            &author_sk,
+        )
+        .unwrap();
+
+        let mut b_a = board.clone();
+        b_a.author_deletes.insert(op.post_id, del_file);
+        b_a.validate(owner_id, salt, None).unwrap();
+        assert!(!b_a.is_thread_hidden_by_author_delete(&tid));
+
+        let mut b_b = board.clone();
+        b_b.author_deletes.insert(op.post_id, del_thread);
+        b_b.validate(owner_id, salt, None).unwrap();
+        assert!(b_b.is_thread_hidden_by_author_delete(&tid));
+
+        let mut m_ab = b_a.clone();
+        m_ab.merge(owner_id, salt, None, &b_b).unwrap();
+        let mut m_ba = b_b.clone();
+        m_ba.merge(owner_id, salt, None, &b_a).unwrap();
+        assert_eq!(m_ab, m_ba);
+        assert_eq!(
+            m_ab.author_deletes.get(&op.post_id).unwrap().kind,
+            IbAuthorDeleteKindV1::ThreadIfEmpty
+        );
+        // Self-delete MUST NOT decrement epoch_media_ids (anti-freeze-bypass)!
+        assert_eq!(m_ab.media_count_in_current_epoch(), 1);
+
+        // 2. Concurrent reply arrives -> ThreadIfEmpty degrades cleanly (thread NOT hidden!)
+        let rep = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "Concurrent reply".into(),
+            None,
+            1,
+            false,
+            26_000,
+            4,
+            &other_sk,
+        )
+        .unwrap();
+        let mut b_rep = board.clone();
+        {
+            let s = b_rep.threads.get_mut(&tid).unwrap();
+            s.reply_count = 1;
+            s.last_replies.push(rep.clone());
+        }
+        m_ab.merge(owner_id, salt, None, &b_rep).unwrap();
+        assert!(!m_ab.is_thread_hidden_by_author_delete(&tid));
+
+        // 3. Forging delete with another author's key fails validation.
+        let mut forged = m_ab.author_deletes.get(&op.post_id).unwrap().clone();
+        forged.author_keys = other_sk.verifying_keys();
+        let mut bad_board = board.clone();
+        bad_board.author_deletes.insert(op.post_id, forged);
+        assert!(bad_board.validate(owner_id, salt, None).is_err());
+
+        // 4. ThreadIfEmpty on a non-OP reply is rejected.
+        assert!(IbAuthorDeleteV1::sign(
+            scope,
+            &rep,
+            IbAuthorDeleteKindV1::ThreadIfEmpty,
+            30_000,
+            &other_sk,
+        )
+        .is_err());
+
+        // 5. Thread contract validation + merge with reply Post delete.
+        let del_rep = IbAuthorDeleteV1::sign(
+            scope,
+            &rep,
+            IbAuthorDeleteKindV1::Post,
+            30_000,
+            &other_sk,
+        )
+        .unwrap();
+        let mut thread = IbThreadStateV1 {
+            board_scope: scope,
+            fork_origin_scope: None,
+            pow_bits_reply: 4,
+            pow_bits_media: 4,
+            op: Some(op),
+            replies: BTreeMap::from([(rep.post_id, rep.clone())]),
+            moderation: None,
+            pow_policy: None,
+            edits: BTreeMap::new(),
+            author_deletes: BTreeMap::from([(rep.post_id, del_rep)]),
+        };
+        thread.validate(board_inst, owner_id, tid).unwrap();
+        let snap = thread.clone();
+        thread.merge(board_inst, owner_id, tid, &snap).unwrap();
+        assert_eq!(thread, snap);
     }
 }

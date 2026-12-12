@@ -15,14 +15,14 @@ use crate::components::app::file_contract::{
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::imageboard_contract::{
-    effective_ib_post_edit, effective_ib_post_text, fetch_beta_directory,
-    fetch_ib_board_with_migration, ib_board_instance_from_parts, is_ib_board_burned,
-    is_media_hash_locally_blocked, resolve_current_board_instance, IB_BOARDS, IB_DIRECTORY,
+    effective_ib_author_delete, effective_ib_post_edit, effective_ib_post_text,
+    fetch_beta_directory, fetch_ib_board_with_migration, ib_board_instance_from_parts,
+    ib_pow_signal_target_id, is_ib_board_burned, is_media_hash_locally_blocked,
+    read_ib_pow_signal_snapshot, resolve_current_board_instance, IB_BOARDS, IB_DIRECTORY,
     IB_DIRECTORY_SYNCED, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::pow_signal_contract::{
     ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
-    read_pow_signal_snapshot,
 };
 use crate::components::app::topic_contract::{
     effective_post_content, effective_post_images, effective_topic_content, effective_topic_images,
@@ -488,9 +488,7 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
         let dir_synced = cfg!(feature = "no-sync")
             || *IB_DIRECTORY_SYNCED.read()
             || !ib_dir.entries.is_empty();
-        let pow_snapshot =
-            read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, ib_prefs.pow_signal_engine);
-        let dir_targets: Vec<[u8; 32]> = ib_dir.entries.keys().copied().collect();
+        let (pow_snapshot, dir_targets) = read_ib_pow_signal_snapshot(ib_prefs.pow_signal_engine);
         let mut seen_ib_media: HashSet<([u8; 32], [u8; 32])> = HashSet::new();
 
         for (board_inst, board) in ib_boards.iter() {
@@ -516,12 +514,13 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
 
             // Exclude non-favorite Contested / Deboosted listed boards from the unified gallery.
             if is_listed_in_dir && !is_fav {
+                let pow_tid = ib_pow_signal_target_id(*board_inst);
                 let median_deboost =
-                    median_deboost_for_target(&pow_snapshot, &dir_targets, *board_inst);
+                    median_deboost_for_target(&pow_snapshot, &dir_targets, pow_tid);
                 let pow_status = evaluate_signal(
                     PowSignalScope::ImageboardsDirectory,
                     &pow_snapshot,
-                    *board_inst,
+                    pow_tid,
                     0,
                     median_deboost,
                 )
@@ -632,18 +631,29 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
             };
 
             for (tid, summary) in &board.threads {
-                let op_edit = effective_ib_post_edit(Some(board), None, &summary.op.post_id);
+                if board.is_thread_hidden_by_author_delete(tid) {
+                    continue;
+                }
+                let t_state = ib_threads
+                    .values()
+                    .find(|ts| ts.op.as_ref().is_some_and(|op| op.thread_id == *tid));
+                let op_edit = effective_ib_post_edit(Some(board), t_state, &summary.op.post_id);
                 let (eff_op_subj, _) = effective_ib_post_text(&summary.op, op_edit);
-                if let Some(ref m) = summary.op.media {
-                    push_ib_post(
-                        *tid,
-                        &eff_op_subj,
-                        summary.op.created_at_ms,
-                        summary.op.media_epoch,
-                        m,
-                    );
+                if effective_ib_author_delete(Some(board), t_state, &summary.op.post_id).is_none() {
+                    if let Some(ref m) = summary.op.media {
+                        push_ib_post(
+                            *tid,
+                            &eff_op_subj,
+                            summary.op.created_at_ms,
+                            summary.op.media_epoch,
+                            m,
+                        );
+                    }
                 }
                 for rep in &summary.last_replies {
+                    if effective_ib_author_delete(Some(board), t_state, &rep.post_id).is_some() {
+                        continue;
+                    }
                     if let Some(ref m) = rep.media {
                         push_ib_post(
                             *tid,
@@ -654,11 +664,13 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                         );
                     }
                 }
-                if let Some(t_state) = ib_threads
-                    .values()
-                    .find(|ts| ts.op.as_ref().is_some_and(|op| op.thread_id == *tid))
-                {
+                if let Some(t_state) = t_state {
                     for rep in t_state.replies.values() {
+                        if effective_ib_author_delete(Some(board), Some(t_state), &rep.post_id)
+                            .is_some()
+                        {
+                            continue;
+                        }
                         if let Some(ref m) = rep.media {
                             push_ib_post(
                                 *tid,
@@ -1505,11 +1517,7 @@ pub fn MediaView() -> Element {
             dir_by_inst.insert(live_inst, entry);
         }
 
-        let pow_snapshot = read_pow_signal_snapshot(
-            PowSignalScope::ImageboardsDirectory,
-            prefs_snap.pow_signal_engine,
-        );
-        let dir_targets: Vec<[u8; 32]> = dir_snap.entries.keys().copied().collect();
+        let (pow_snapshot, dir_targets) = read_ib_pow_signal_snapshot(prefs_snap.pow_signal_engine);
 
         let mut to_fetch: Vec<[u8; 32]> = Vec::new();
         let mut queued: HashSet<[u8; 32]> = HashSet::new();
@@ -1585,11 +1593,12 @@ pub fn MediaView() -> Element {
                 continue;
             }
             if prefs_snap.pow_signal_filter && !is_fav {
-                let med = median_deboost_for_target(&pow_snapshot, &dir_targets, live_inst);
+                let pow_tid = ib_pow_signal_target_id(live_inst);
+                let med = median_deboost_for_target(&pow_snapshot, &dir_targets, pow_tid);
                 let eval = evaluate_signal(
                     PowSignalScope::ImageboardsDirectory,
                     &pow_snapshot,
-                    live_inst,
+                    pow_tid,
                     0,
                     med,
                 );

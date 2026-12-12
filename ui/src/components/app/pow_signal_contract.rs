@@ -109,6 +109,47 @@ pub struct PowSignalReadSnapshot {
     summaries: BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
 }
 
+impl PowSignalReadSnapshot {
+    /// Fold legacy/alias target IDs into each logical canonical target ID (e.g.
+    /// Imageboard `board_scope_id` absorbing historical `v1`/`v2`/`v3` contract
+    /// instance IDs) so community PoW votes survive contract WASM upgrades intact.
+    pub fn with_alias_groups(&self, groups: &[([u8; 32], Vec<[u8; 32]>)]) -> Self {
+        if groups.is_empty() || self.summaries.is_empty() {
+            return self.clone();
+        }
+        let mut out = self.summaries.clone();
+        for map in out.values_mut() {
+            for (canonical, aliases) in groups {
+                let mut agg = map.get(canonical).cloned().unwrap_or(a2::PrecomputedBucketSummary {
+                    deboost_work: 0,
+                    defend_work: 0,
+                    deboost_ballots: 0,
+                    defend_ballots: 0,
+                });
+                let mut touched = false;
+                let mut seen: HashSet<[u8; 32]> = HashSet::new();
+                seen.insert(*canonical);
+                for alias in aliases {
+                    if !seen.insert(*alias) {
+                        continue;
+                    }
+                    if let Some(a) = map.get(alias) {
+                        agg.deboost_work = agg.deboost_work.saturating_add(a.deboost_work);
+                        agg.defend_work = agg.defend_work.saturating_add(a.defend_work);
+                        agg.deboost_ballots = agg.deboost_ballots.saturating_add(a.deboost_ballots);
+                        agg.defend_ballots = agg.defend_ballots.saturating_add(a.defend_ballots);
+                        touched = true;
+                    }
+                }
+                if touched {
+                    map.insert(*canonical, agg);
+                }
+            }
+        }
+        Self { summaries: out }
+    }
+}
+
 fn summarize_blake3_shard(
     params: &PowSignalParamsV1,
     state: &PowSignalStateV1,

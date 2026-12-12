@@ -23,20 +23,22 @@ use crate::components::app::imageboard_contract::{
     add_safety_mod_to_board, assemble_thread_posts, board_color_hex, can_author_quick_edit_ib_post,
     cancel_ib_report, create_imageboard, create_imageboard_with_replies, delist_ib_board_keep_owner,
     dismiss_ib_report_locally, edit_ib_pinned_op_as_owner, edit_ib_post_as_author,
-    effective_ib_post_edit, effective_ib_post_text, fetch_beta_directory,
-    fetch_ib_board_with_migration, fetch_ib_thread_with_migration, forget_ib_board_permanently,
-    get_local_media_upload_record, has_cancelable_report_for_post,
+    effective_ib_author_delete, effective_ib_post_edit, effective_ib_post_text,
+    fetch_beta_directory, fetch_ib_board_with_migration, fetch_ib_thread_with_migration,
+    forget_ib_board_permanently, get_local_media_upload_record, has_cancelable_report_for_post,
     heal_ib_thread_from_board_preview, ib_board_instance_from_parts, ib_instance_bytes,
-    is_ib_board_burned, is_ib_report_active, is_media_hash_locally_blocked, is_post_locally_hidden,
-    now_ms, presidio_advance_and_cleanup, publish_ib_board_to_directory, publish_ib_reply,
-    publish_ib_thread, repair_ib_media_from_file, resolve_current_board_instance,
-    resolve_presidio_role, set_ib_alias, set_ib_dir_layout, set_ib_media_open_mode,
-    set_ib_pow_signal_engine, set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_view_mode,
-    short_id_b58, stable_post_no, step_down_and_burn_imageboard, submit_ib_report,
-    sync_directory_entry_if_owner, toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread,
-    unhide_reported_post_locally, update_ib_board_settings, IbDirLayout, IbMediaOpenMode,
-    IbMediaUploadInput, IbViewMode, IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_SYNCED,
-    IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS, IB_VIEW_MODE, STABLE_POST_NO_MIN,
+    ib_pow_signal_target_id, is_ib_board_burned, is_ib_report_active, is_local_author_of_ib_post,
+    is_media_hash_locally_blocked, is_post_locally_hidden, now_ms, presidio_advance_and_cleanup,
+    publish_ib_board_to_directory, publish_ib_reply, publish_ib_thread,
+    read_ib_pow_signal_snapshot, repair_ib_media_from_file, resolve_current_board_instance,
+    resolve_presidio_role, self_delete_ib_post, set_ib_alias, set_ib_dir_layout,
+    set_ib_media_open_mode, set_ib_pow_signal_engine, set_ib_pow_signal_filter,
+    set_ib_show_abandoned, set_ib_view_mode, short_id_b58, stable_post_no,
+    step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
+    toggle_ib_favorite, toggle_ib_hidden, toggle_pin_ib_thread, unhide_reported_post_locally,
+    update_ib_board_settings, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
+    IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS,
+    IB_VIEW_MODE, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -49,7 +51,7 @@ use crate::components::app::mod_overlay_contract::{
 };
 use crate::components::app::pow_signal_contract::{
     ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
-    read_pow_signal_snapshot, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
+    submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::{
@@ -73,7 +75,8 @@ use dioxus_free_icons::icons::ld_icons::{
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
     derive_tripcode, per_thread_author_tag, AnonymityMode, BoardConfigV1, ContentRatingV2,
-    IbBoardStateV1, IbPostEditKindV1, IbPostV1, ImageboardParamsV1, MediaRefV2, PROTOCOL_VERSION,
+    IbAuthorDeleteKindV1, IbBoardStateV1, IbPostEditKindV1, IbPostV1, ImageboardParamsV1,
+    MediaRefV2, PROTOCOL_VERSION,
 };
 use fora_media_v2_core::is_video_mime;
 use fora_mod_overlay_core::OverlayActionKindV1;
@@ -2099,15 +2102,6 @@ pub(crate) struct ActiveIbBoardHeaderMeta {
     pub pow_eval: PowSignalEvaluation,
 }
 
-fn all_ib_directory_targets() -> Vec<[u8; 32]> {
-    IB_DIRECTORY
-        .read()
-        .entries
-        .values()
-        .map(|e| resolve_current_board_instance(e.board_instance))
-        .collect()
-}
-
 pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbBoardHeaderMeta> {
     let rest = active_hash.strip_prefix("/ib/")?;
     if rest.is_empty() || rest.contains('/') {
@@ -2150,13 +2144,13 @@ pub(crate) fn active_ib_board_header_meta(active_hash: &str) -> Option<ActiveIbB
         .map(|p| p.subscribed_founders.len())
         .unwrap_or(0);
     let pow_eval = {
-        let snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-        let dir_targets = all_ib_directory_targets();
-        let median_deboost = median_deboost_for_target(&snapshot, &dir_targets, board_inst);
+        let (snapshot, dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
+        let pow_tid = ib_pow_signal_target_id(board_inst);
+        let median_deboost = median_deboost_for_target(&snapshot, &dir_targets, pow_tid);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &snapshot,
-            board_inst,
+            pow_tid,
             0,
             median_deboost,
         )
@@ -2314,18 +2308,19 @@ fn IbPowSignalActions(
     #[props(default = false)] always_show_defend: bool,
     #[props(default = false)] icon_only: bool,
 ) -> Element {
+    let vote_target = ib_pow_signal_target_id(target_id);
     let mining = *POW_SIGNAL_MINING.read();
     let any_mining = mining.is_some();
     let mining_deboost = mining
         == Some((
             PowSignalScope::ImageboardsDirectory,
-            target_id,
+            vote_target,
             PowSignalDirection::Deboost,
         ));
     let mining_defend = mining
         == Some((
             PowSignalScope::ImageboardsDirectory,
-            target_id,
+            vote_target,
             PowSignalDirection::Defend,
         ));
     let show_defend = always_show_defend
@@ -2384,7 +2379,7 @@ fn IbPowSignalActions(
                         match submit_pow_signal_vote(
                             PowSignalScope::ImageboardsDirectory,
                             engine,
-                            target_id,
+                            vote_target,
                             PowSignalDirection::Deboost,
                             None,
                         )
@@ -2427,7 +2422,7 @@ fn IbPowSignalActions(
                             match submit_pow_signal_vote(
                                 PowSignalScope::ImageboardsDirectory,
                                 engine,
-                                target_id,
+                                vote_target,
                                 PowSignalDirection::Defend,
                                 None,
                             )
@@ -2589,7 +2584,7 @@ pub fn ImageboardsBetaView() -> Element {
                     s.insert(*inst);
                 }
             });
-            spawn(async move {
+            crate::util::safe_spawn_local(async move {
                 for inst in to_fetch {
                     let _ = fetch_ib_board_with_migration(inst, false).await;
                     sync_directory_entry_if_owner(inst).await;
@@ -2785,25 +2780,31 @@ pub fn ImageboardsBetaView() -> Element {
         .count();
     entries.retain(|(inst, e)| {
         let b58 = bs58::encode(inst).into_string();
-        if !include_hidden && prefs.hidden_boards.contains(&b58) {
+        let is_hidden_local = prefs.hidden_boards.contains(&b58);
+        if !include_hidden && is_hidden_local {
             return false;
         }
-        let rating = live_boards
-            .get(inst)
-            .map(|lb| lb.config.effective_content_rating())
-            .unwrap_or_else(|| e.effective_content_rating());
-        if matches!(rating, ContentRatingV2::Nsfw) && !allow_nsfw {
-            return false;
-        }
-        if matches!(rating, ContentRatingV2::Spicy) && !allow_spicy {
-            return false;
-        }
-        let stepped = e.owner_stepped_down
-            || live_boards
+        // When the user explicitly clicks `Hidden (N)` to inspect/unhide their locally
+        // hidden boards, always surface those hidden boards even if they are NSFW/Spicy
+        // or abandoned (without revealing other non-hidden NSFW/Spicy boards).
+        if !(include_hidden && is_hidden_local) {
+            let rating = live_boards
                 .get(inst)
-                .is_some_and(|lb| lb.config.owner_stepped_down);
-        if stepped && !show_abandoned && !prefs.favorites.contains(&b58) {
-            return false;
+                .map(|lb| lb.config.effective_content_rating())
+                .unwrap_or_else(|| e.effective_content_rating());
+            if matches!(rating, ContentRatingV2::Nsfw) && !allow_nsfw {
+                return false;
+            }
+            if matches!(rating, ContentRatingV2::Spicy) && !allow_spicy {
+                return false;
+            }
+            let stepped = e.owner_stepped_down
+                || live_boards
+                    .get(inst)
+                    .is_some_and(|lb| lb.config.owner_stepped_down);
+            if stepped && !show_abandoned && !prefs.favorites.contains(&b58) {
+                return false;
+            }
         }
         if q.is_empty() {
             return true;
@@ -2838,14 +2839,10 @@ pub fn ImageboardsBetaView() -> Element {
         *slug_counts.entry(e.slug.clone()).or_default() += 1;
     }
 
-    // Evaluate community PoW Signal (`Deboosted / Contested`) across recent 72h epoch shards.
+    // Evaluate community PoW Signal (`Deboosted / Contested`) across recent 72h epoch shards,
+    // aggregating historical contract generations into each board's immutable `board_scope_id`.
     let pow_engine = prefs.pow_signal_engine;
-    let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-    let all_dir_targets: Vec<[u8; 32]> = dir
-        .entries
-        .values()
-        .map(|e| resolve_current_board_instance(e.board_instance))
-        .collect();
+    let (pow_snapshot, all_dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
     let pow_filter_on = *IB_POW_SIGNAL_FILTER_ON.read();
     let mut visible_entries: Vec<(
         [u8; 32],
@@ -2858,12 +2855,13 @@ pub fn ImageboardsBetaView() -> Element {
         PowSignalEvaluation,
     )> = Vec::new();
     for (live_inst, entry) in entries {
+        let pow_tid = ib_pow_signal_target_id(live_inst);
         let median_deboost =
-            median_deboost_for_target(&pow_snapshot, &all_dir_targets, live_inst);
+            median_deboost_for_target(&pow_snapshot, &all_dir_targets, pow_tid);
         let eval = evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
-            live_inst,
+            pow_tid,
             0,
             median_deboost,
         );
@@ -5008,7 +5006,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                 if let Some(cached) = IB_BOARDS.peek().get(&inst).cloned() {
                     record_board_observation(inst, &cached);
                 }
-                spawn(async move {
+                crate::util::safe_spawn_local(async move {
                     fetch_beta_directory().await;
                     let _ = fetch_ib_board_with_migration(inst, true).await;
                     sync_directory_entry_if_owner(inst).await;
@@ -5110,7 +5108,12 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let dot_color = board_color_hex(&board_inst);
 
     let q = filter_q.read().trim().to_ascii_lowercase();
-    let mut threads: Vec<_> = board.threads.values().cloned().collect();
+    let mut threads: Vec<_> = board
+        .threads
+        .values()
+        .filter(|t| !board.is_thread_hidden_by_author_delete(&t.thread_id))
+        .cloned()
+        .collect();
     if !q.is_empty() {
         threads.retain(|t| {
             let op_edit = effective_ib_post_edit(Some(&board), None, &t.op.post_id);
@@ -5239,13 +5242,13 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let board_for_settings = board.clone();
     let board_pow_eval = {
         let pow_engine = IB_PREFS.read().pow_signal_engine;
-        let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-        let dir_targets = all_ib_directory_targets();
-        let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, board_inst);
+        let (pow_snapshot, dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
+        let pow_tid = ib_pow_signal_target_id(board_inst);
+        let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, pow_tid);
         evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
-            board_inst,
+            pow_tid,
             0,
             median_deboost,
         )
@@ -6594,15 +6597,17 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     }
                                                     navigate_hash(&format!("/ib/{nav_b}/thread/{nav_t}"));
                                                 },
-                                                if let Some(m) = thr.op.media.clone() {
-                                                    IbMediaCard {
-                                                        media: m,
-                                                        quarantined: q_op,
-                                                        board_blocked: b_op,
-                                                        compact: true,
-                                                        hide_preview: hide_contested_previews,
-                                                        layout: IbMediaLayout::CatalogTile,
-                                                        link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                if effective_ib_author_delete(Some(&board), None, &thr.op.post_id).is_none() {
+                                                    if let Some(m) = thr.op.media.clone() {
+                                                        IbMediaCard {
+                                                            media: m,
+                                                            quarantined: q_op,
+                                                            board_blocked: b_op,
+                                                            compact: true,
+                                                            hide_preview: hide_contested_previews,
+                                                            layout: IbMediaLayout::CatalogTile,
+                                                            link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                        }
                                                     }
                                                 }
                                                 div { class: "flex items-center justify-between gap-1 text-[11px] font-mono text-text-muted",
@@ -6667,14 +6672,20 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     }
                                                 }
                                                 {
+                                                    let cat_op_del = effective_ib_author_delete(Some(&board), None, &thr.op.post_id);
+                                                    let cat_op_deleted = cat_op_del.is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly));
                                                     let cat_op_edit = effective_ib_post_edit(Some(&board), None, &thr.op.post_id);
                                                     let (cat_op_subject, cat_op_body) = effective_ib_post_text(&thr.op, cat_op_edit);
                                                     rsx! {
                                                         div { class: "text-left space-y-1 min-w-0 flex-1",
-                                                            if !cat_op_subject.is_empty() {
-                                                                div { class: "text-xs font-bold text-text group-hover:text-accent transition-colors line-clamp-2 break-words", "{cat_op_subject}" }
+                                                            if cat_op_deleted {
+                                                                p { class: "text-xs italic text-text-muted", {t("OP deleted by author")} }
+                                                            } else {
+                                                                if !cat_op_subject.is_empty() {
+                                                                    div { class: "text-xs font-bold text-text group-hover:text-accent transition-colors line-clamp-2 break-words", "{cat_op_subject}" }
+                                                                }
+                                                                p { class: "text-xs text-text-muted line-clamp-3 break-words", "{cat_op_body}" }
                                                             }
-                                                            p { class: "text-xs text-text-muted line-clamp-3 break-words", "{cat_op_body}" }
                                                         }
                                                     }
                                                 }
@@ -6737,6 +6748,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         let has_endorse = !eval.endorsements.is_empty();
                                         let is_pinned = pinned_list.contains(&tid);
                                         let primary_writable = writable_overlays.first().cloned();
+                                        let feed_op_del = effective_ib_author_delete(Some(&board), None, &thr.op.post_id).cloned();
+                                        let feed_op_body_del = feed_op_del.as_ref().is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly));
+                                        let feed_op_file_del = feed_op_del.is_some();
                                         let feed_op_edit = effective_ib_post_edit(Some(&board), None, &thr.op.post_id);
                                         let (feed_op_subject, feed_op_body) = effective_ib_post_text(&thr.op, feed_op_edit);
                                         let feed_op_prev = short_report_preview(&feed_op_subject, &feed_op_body);
@@ -6758,18 +6772,20 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     navigate_hash(&format!("/ib/{nav_b}/thread/{nav_t}"));
                                                 },
                                                 div { class: "flex flex-wrap items-start gap-2.5 sm:gap-3.5",
-                                                    if let Some(m) = thr.op.media.clone() {
-                                                        IbMediaCard {
-                                                            media: m,
-                                                            quarantined: q_op,
-                                                            board_blocked: b_op,
-                                                            compact: true,
-                                                            hide_preview: hide_contested_previews,
-                                                            layout: IbMediaLayout::FeedSquare,
-                                                            link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
-                                                            is_unlisted: !is_listed_in_dir,
-                                                            source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
-                                                            default_title: if feed_op_subject.trim().is_empty() { None } else { Some(feed_op_subject.clone()) },
+                                                    if !feed_op_file_del {
+                                                        if let Some(m) = thr.op.media.clone() {
+                                                            IbMediaCard {
+                                                                media: m,
+                                                                quarantined: q_op,
+                                                                board_blocked: b_op,
+                                                                compact: true,
+                                                                hide_preview: hide_contested_previews,
+                                                                layout: IbMediaLayout::FeedSquare,
+                                                                link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                                is_unlisted: !is_listed_in_dir,
+                                                                source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
+                                                                default_title: if feed_op_subject.trim().is_empty() { None } else { Some(feed_op_subject.clone()) },
+                                                            }
                                                         }
                                                     }
                                                     div { class: "flex-1 min-w-[180px] space-y-1.5",
@@ -6783,7 +6799,13 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                         }
                                                                     }
                                                                     h3 { class: "text-sm font-bold text-text group-hover:text-accent transition-colors break-words",
-                                                                        {if feed_op_subject.is_empty() { short_id_b58(&tid) } else { feed_op_subject.clone() }}
+                                                                        {if feed_op_body_del {
+                                                                            t("OP deleted by author")
+                                                                        } else if feed_op_subject.is_empty() {
+                                                                            short_id_b58(&tid)
+                                                                        } else {
+                                                                            feed_op_subject.clone()
+                                                                        }}
                                                                     }
                                                                     if feed_rep_count > 0 {
                                                                         span { class: "px-1.5 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 text-[10px] font-semibold",
@@ -6796,7 +6818,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                         }
                                                                     }
                                                                 }
-                                                                p { class: "text-xs text-text-muted line-clamp-2 break-words", "{feed_op_body}" }
+                                                                if !feed_op_body_del {
+                                                                    p { class: "text-xs text-text-muted line-clamp-2 break-words", "{feed_op_body}" }
+                                                                }
                                                             }
                                                             div {
                                                                 class: "flex items-center gap-1 flex-shrink-0",
@@ -7114,6 +7138,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         let has_endorse = !eval.endorsements.is_empty();
                                         let is_pinned = pinned_list.contains(&tid);
                                         let primary_writable = writable_overlays.first().cloned();
+                                        let classic_op_del = effective_ib_author_delete(Some(&board), None, &thr.op.post_id).cloned();
+                                        let classic_op_body_del = classic_op_del.as_ref().is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly));
+                                        let classic_op_file_del = classic_op_del.is_some();
                                         let classic_op_edit = effective_ib_post_edit(Some(&board), None, &thr.op.post_id).cloned();
                                         let (classic_op_subject, classic_op_body) = effective_ib_post_text(&thr.op, classic_op_edit.as_ref());
                                         let classic_op_prev = short_report_preview(&classic_op_subject, &classic_op_body);
@@ -7312,30 +7339,38 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     }
                                                 }
                                                 div { class: "flow-root",
-                                                    if let Some(m) = thr.op.media.clone() {
-                                                        IbMediaCard {
-                                                            media: m,
-                                                            quarantined: q_op,
-                                                            board_blocked: b_op,
-                                                            compact: true,
-                                                            hide_preview: hide_contested_previews,
-                                                            float_desktop: true,
-                                                            link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
-                                                            is_unlisted: !is_listed_in_dir,
-                                                            source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
-                                                            default_title: if classic_op_subject.trim().is_empty() { None } else { Some(classic_op_subject.clone()) },
+                                                    if classic_op_body_del {
+                                                        p { class: "text-xs italic text-text-muted", {t("OP deleted by author")} }
+                                                    } else {
+                                                        if classic_op_file_del && thr.op.media.is_some() {
+                                                            div { class: "mb-1.5 inline-flex items-center px-2 py-0.5 rounded bg-surface border border-border text-[11px] italic text-text-muted",
+                                                                {t("File deleted by author")}
+                                                            }
+                                                        } else if let Some(m) = thr.op.media.clone() {
+                                                            IbMediaCard {
+                                                                media: m,
+                                                                quarantined: q_op,
+                                                                board_blocked: b_op,
+                                                                compact: true,
+                                                                hide_preview: hide_contested_previews,
+                                                                float_desktop: true,
+                                                                link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                                is_unlisted: !is_listed_in_dir,
+                                                                source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
+                                                                default_title: if classic_op_subject.trim().is_empty() { None } else { Some(classic_op_subject.clone()) },
+                                                            }
                                                         }
-                                                    }
-                                                    IbPostBody {
-                                                        text: classic_op_body.clone(),
-                                                        on_hover_quote: None,
-                                                        on_click_quote: None,
-                                                        quote_ctx: Some(IbQuoteContext {
-                                                            op_post_no: Some(stable_post_no(&thr.op.post_id)),
-                                                            present_post_nos: None,
-                                                            removed_post_nos: board.presidio.removed_posts.iter().map(stable_post_no).collect(),
-                                                            legacy_index_to_no: Vec::new(),
-                                                        }),
+                                                        IbPostBody {
+                                                            text: classic_op_body.clone(),
+                                                            on_hover_quote: None,
+                                                            on_click_quote: None,
+                                                            quote_ctx: Some(IbQuoteContext {
+                                                                op_post_no: Some(stable_post_no(&thr.op.post_id)),
+                                                                present_post_nos: None,
+                                                                removed_post_nos: board.presidio.removed_posts.iter().map(stable_post_no).collect(),
+                                                                legacy_index_to_no: Vec::new(),
+                                                            }),
+                                                        }
                                                     }
                                                 }
 
@@ -7394,6 +7429,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     let q_rep = (is_frozen || is_quarantined || canary_expired) && rep.media_epoch == cur_epoch;
                                                                     let b_rep = rep.media.as_ref().is_some_and(|m| board.presidio.blocked_media_hashes.contains(&m.sha256));
                                                                     let rep_endorsed = !rep_eval.endorsements.is_empty();
+                                                                    let rep_del = effective_ib_author_delete(Some(&board), None, &rpid).cloned();
+                                                                    let rep_body_del = rep_del.as_ref().is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly));
+                                                                    let rep_file_del = rep_del.is_some();
                                                                     let rep_edit = effective_ib_post_edit(Some(&board), None, &rpid).cloned();
                                                                     let (_, rep_body) = effective_ib_post_text(rep, rep_edit.as_ref());
                                                                     let rep_sha = rep.media.as_ref().map(|m| m.sha256);
@@ -7475,30 +7513,38 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                 }
                                                                             }
                                                                             div { class: "flow-root",
-                                                                                if let Some(m) = rep.media.clone() {
-                                                                                    IbMediaCard {
-                                                                                        media: m,
-                                                                                        quarantined: q_rep,
-                                                                                        board_blocked: b_rep,
-                                                                                        compact: true,
-                                                                                        hide_preview: hide_contested_previews,
-                                                                                        float_desktop: true,
-                                                                                        link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
-                                                                                        is_unlisted: !is_listed_in_dir,
-                                                                                        source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
-                                                                                        default_title: if classic_op_subject.trim().is_empty() { None } else { Some(classic_op_subject.clone()) },
+                                                                                if rep_body_del {
+                                                                                    p { class: "text-xs italic text-text-muted", {t("Deleted by author")} }
+                                                                                } else {
+                                                                                    if rep_file_del && rep.media.is_some() {
+                                                                                        div { class: "mb-1 inline-flex items-center px-2 py-0.5 rounded bg-panel border border-border text-[11px] italic text-text-muted",
+                                                                                            {t("File deleted by author")}
+                                                                                        }
+                                                                                    } else if let Some(m) = rep.media.clone() {
+                                                                                        IbMediaCard {
+                                                                                            media: m,
+                                                                                            quarantined: q_rep,
+                                                                                            board_blocked: b_rep,
+                                                                                            compact: true,
+                                                                                            hide_preview: hide_contested_previews,
+                                                                                            float_desktop: true,
+                                                                                            link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                                                            is_unlisted: !is_listed_in_dir,
+                                                                                            source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
+                                                                                            default_title: if classic_op_subject.trim().is_empty() { None } else { Some(classic_op_subject.clone()) },
+                                                                                        }
                                                                                     }
-                                                                                }
-                                                                                IbPostBody {
-                                                                                    text: rep_body.clone(),
-                                                                                    on_hover_quote: None,
-                                                                                    on_click_quote: None,
-                                                                                    quote_ctx: Some(IbQuoteContext {
-                                                                                        op_post_no: Some(stable_post_no(&thr.op.post_id)),
-                                                                                        present_post_nos: None,
-                                                                                        removed_post_nos: board.presidio.removed_posts.iter().map(stable_post_no).collect(),
-                                                                                        legacy_index_to_no: Vec::new(),
-                                                                                    }),
+                                                                                    IbPostBody {
+                                                                                        text: rep_body.clone(),
+                                                                                        on_hover_quote: None,
+                                                                                        on_click_quote: None,
+                                                                                        quote_ctx: Some(IbQuoteContext {
+                                                                                            op_post_no: Some(stable_post_no(&thr.op.post_id)),
+                                                                                            present_post_nos: None,
+                                                                                            removed_post_nos: board.presidio.removed_posts.iter().map(stable_post_no).collect(),
+                                                                                            legacy_index_to_no: Vec::new(),
+                                                                                        }),
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -7832,6 +7878,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let mut edit_subject = use_signal(String::new);
     let mut edit_body = use_signal(String::new);
     let mut saving_edit = use_signal(|| false);
+    let mut confirm_self_delete = use_signal(|| None::<[u8; 32]>);
+    let mut self_deleting_post = use_signal(|| None::<[u8; 32]>);
 
     let board_bytes = parse_32_b58(&board_id).map(resolve_current_board_instance);
     let thread_bytes = parse_32_b58(&thread_id);
@@ -7852,7 +7900,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                     PowSignalScope::ImageboardsDirectory,
                     pow_engine,
                 );
-                spawn(async move {
+                crate::util::safe_spawn_local(async move {
                     fetch_beta_directory().await;
                     let _ = fetch_ib_board_with_migration(b_inst, true).await;
                     let _ = fetch_ib_thread_with_migration(b_inst, tid, true).await;
@@ -8022,6 +8070,11 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
     let thread_media_gallery: Vec<IbLightboxItem> = ordered_posts
         .iter()
         .filter_map(|(_, post)| {
+            if effective_ib_author_delete(Some(&board), thread_state.as_ref(), &post.post_id)
+                .is_some()
+            {
+                return None;
+            }
             let m = post.media.as_ref()?;
             let q = (is_frozen || is_quarantined || canary_expired) && post.media_epoch == cur_epoch;
             let b = board.presidio.blocked_media_hashes.contains(&m.sha256)
@@ -8064,13 +8117,13 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         let pow_engine = prefs.pow_signal_engine;
         drop(prefs);
         drop(dir);
-        let pow_snapshot = read_pow_signal_snapshot(PowSignalScope::ImageboardsDirectory, pow_engine);
-        let dir_targets = all_ib_directory_targets();
-        let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, board_inst);
+        let (pow_snapshot, dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
+        let pow_tid = ib_pow_signal_target_id(board_inst);
+        let median_deboost = median_deboost_for_target(&pow_snapshot, &dir_targets, pow_tid);
         let pow_status = evaluate_signal(
             PowSignalScope::ImageboardsDirectory,
             &pow_snapshot,
-            board_inst,
+            pow_tid,
             0,
             median_deboost,
         )
@@ -8217,8 +8270,13 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                     if let Some(qno) = *hovered_quote.read() {
                         if let Some(preview_post) = by_no.get(&qno) {
                             {
-                                let prev_ed = effective_ib_post_edit(Some(&board), thread_state.as_ref(), &preview_post.post_id);
-                                let (_, prev_body) = effective_ib_post_text(preview_post, prev_ed);
+                                let prev_del = effective_ib_author_delete(Some(&board), thread_state.as_ref(), &preview_post.post_id);
+                                let prev_body = if prev_del.is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly)) {
+                                    t("Deleted by author")
+                                } else {
+                                    let prev_ed = effective_ib_post_edit(Some(&board), thread_state.as_ref(), &preview_post.post_id);
+                                    effective_ib_post_text(preview_post, prev_ed).1
+                                };
                                 rsx! {
                                     div { class: "sticky top-2 z-30 rounded-xl border border-accent bg-panel/95 backdrop-blur p-3 shadow-xl text-xs space-y-1",
                                         div { class: "font-mono text-accent font-semibold",
@@ -8237,13 +8295,18 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                         }
                     }
 
-                    if is_thread_removed {
+                    if is_thread_removed || (board.is_thread_hidden_by_author_delete(&tid) && ordered_posts.len() <= 1) {
                         {
                             let back_board_removed = cur_board_id.clone();
+                            let removed_msg = if is_thread_removed {
+                                t("This thread was removed by board moderation.")
+                            } else {
+                                t("This thread was deleted by its author.")
+                            };
                             rsx! {
                                 div { class: "rounded-xl border border-red-500/30 bg-red-500/10 p-6 text-center space-y-3",
                                     p { class: "text-sm font-medium text-red-400",
-                                        {t("This thread was removed by board moderation.")}
+                                        "{removed_msg}"
                                     }
                                     button {
                                         r#type: "button",
@@ -8319,12 +8382,20 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 let post_endorsed = !post_eval.endorsements.is_empty();
                                 let primary_writable = writable_overlays.first().cloned();
                                 let post_rep_count = if can_presidio { reported_posts_t.get(&pid).copied().unwrap_or(0) } else { 0 };
+                                let post_del = effective_ib_author_delete(Some(&board), thread_state.as_ref(), &pid).cloned();
+                                let post_body_deleted = post_del
+                                    .as_ref()
+                                    .is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly));
+                                let post_file_deleted = post_del.is_some();
                                 let post_edit = effective_ib_post_edit(Some(&board), thread_state.as_ref(), &pid).cloned();
                                 let (eff_subject, eff_body) = effective_ib_post_text(&post, post_edit.as_ref());
                                 let has_later_reply = post_idx + 1 < total_posts_len || (is_op_post && board_has_replies);
+                                let is_my_post = is_local_author_of_ib_post(&tid, &post);
+                                let can_self_delete = !is_thread_removed && is_my_post && !post_body_deleted;
                                 let can_quick_edit = !is_thread_removed
+                                    && !post_body_deleted
                                     && can_author_quick_edit_ib_post(&tid, &post, has_later_reply, now);
-                                let can_owner_edit_pinned = !is_thread_removed && is_op_post && is_owner && is_pinned;
+                                let can_owner_edit_pinned = !is_thread_removed && !post_body_deleted && is_op_post && is_owner && is_pinned;
                                 let editing_state = *editing_post.read();
                                 let is_editing_this = editing_state.is_some_and(|(ep, _)| ep == pid);
                                 let editing_owner_mode = editing_state.is_some_and(|(ep, om)| ep == pid && om);
@@ -8505,6 +8576,101 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                         }
                                                     }
                                                 }
+                                                if can_self_delete && !is_editing_this {
+                                                    {
+                                                        let is_self_deleting = *self_deleting_post.read() == Some(pid);
+                                                        let is_confirming_sd = *confirm_self_delete.read() == Some(pid);
+                                                        let has_live_file = post.media.is_some() && !post_file_deleted;
+                                                        let will_hide_thread = is_op_post && !has_later_reply && !is_pinned;
+                                                        let board_id_after_sd = cur_board_id.clone();
+                                                        let primary_del_label = if will_hide_thread {
+                                                            t("Delete thread")
+                                                        } else {
+                                                            t("Delete post")
+                                                        };
+                                                        if is_self_deleting {
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    disabled: true,
+                                                                    class: "inline-flex items-center gap-1 text-[11px] text-text-muted/70 cursor-wait",
+                                                                    Ld { icon: LdTrash2, size: 11 }
+                                                                    span { {t("Deleting…")} }
+                                                                }
+                                                            }
+                                                        } else if is_confirming_sd {
+                                                            rsx! {
+                                                                div { class: "inline-flex items-center gap-1.5 flex-wrap",
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold transition-colors",
+                                                                        aria_label: primary_del_label.clone(),
+                                                                        title: primary_del_label.clone(),
+                                                                        onclick: move |_| {
+                                                                            let nav_board = board_id_after_sd.clone();
+                                                                            confirm_self_delete.set(None);
+                                                                            self_deleting_post.set(Some(pid));
+                                                                            spawn(async move {
+                                                                                match self_delete_ib_post(board_inst, tid, pid, false).await {
+                                                                                    Ok(true) => {
+                                                                                        crate::components::app::toasts::show(t("Thread deleted."));
+                                                                                        navigate_hash(&format!("/ib/{nav_board}"));
+                                                                                    }
+                                                                                    Ok(false) => {
+                                                                                        crate::components::app::toasts::show(t("Post deleted."));
+                                                                                    }
+                                                                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                                                                }
+                                                                                self_deleting_post.set(None);
+                                                                            });
+                                                                        },
+                                                                        "{primary_del_label}"
+                                                                    }
+                                                                    if has_live_file {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold transition-colors",
+                                                                            aria_label: t("Delete file only"),
+                                                                            title: t("Remove only the attached file and keep text"),
+                                                                            onclick: move |_| {
+                                                                                confirm_self_delete.set(None);
+                                                                                self_deleting_post.set(Some(pid));
+                                                                                spawn(async move {
+                                                                                    match self_delete_ib_post(board_inst, tid, pid, true).await {
+                                                                                        Ok(_) => crate::components::app::toasts::show(t("File deleted.")),
+                                                                                        Err(e) => crate::components::app::toasts::show_error(e),
+                                                                                    }
+                                                                                    self_deleting_post.set(None);
+                                                                                });
+                                                                            },
+                                                                            {t("Delete file only")}
+                                                                        }
+                                                                    }
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "px-1.5 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors",
+                                                                        aria_label: t("Cancel"),
+                                                                        title: t("Cancel"),
+                                                                        onclick: move |_| confirm_self_delete.set(None),
+                                                                        {t("Cancel")}
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-red-400",
+                                                                    title: t("Delete your post or attached file"),
+                                                                    aria_label: t("Delete"),
+                                                                    onclick: move |_| confirm_self_delete.set(Some(pid)),
+                                                                    Ld { icon: LdTrash2, size: 11 }
+                                                                    span { class: "hidden sm:inline", {t("Delete")} }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 {
                                                     let rep_preview = short_report_preview(&eff_subject, &eff_body);
                                                     rsx! {
@@ -8603,22 +8769,35 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                             }
                                         }
                                         div { class: "flow-root",
-                                            if let Some(m) = post.media.clone() {
-                                                IbMediaCard {
-                                                    media: m,
-                                                    quarantined: q_media,
-                                                    board_blocked: b_media,
-                                                    compact: false,
-                                                    hide_preview: thread_hide_contested_previews,
-                                                    float_desktop: true,
-                                                    gallery: thread_media_gallery.clone(),
-                                                    link_path: Some(thread_link_path.clone()),
-                                                    is_unlisted: !thread_is_listed_in_dir,
-                                                    source_label: Some(thread_source_label.clone()),
-                                                    default_title: thread_default_title.clone(),
+                                            if post_body_deleted {
+                                                p { class: "text-xs italic text-text-muted",
+                                                    {if is_op_post {
+                                                        t("OP deleted by author")
+                                                    } else {
+                                                        t("Deleted by author")
+                                                    }}
                                                 }
-                                            }
-                                            if is_editing_this {
+                                            } else {
+                                                if post_file_deleted && post.media.is_some() {
+                                                    div { class: "mb-2 inline-flex items-center px-2 py-0.5 rounded bg-surface border border-border text-[11px] italic text-text-muted",
+                                                        {t("File deleted by author")}
+                                                    }
+                                                } else if let Some(m) = post.media.clone() {
+                                                    IbMediaCard {
+                                                        media: m,
+                                                        quarantined: q_media,
+                                                        board_blocked: b_media,
+                                                        compact: false,
+                                                        hide_preview: thread_hide_contested_previews,
+                                                        float_desktop: true,
+                                                        gallery: thread_media_gallery.clone(),
+                                                        link_path: Some(thread_link_path.clone()),
+                                                        is_unlisted: !thread_is_listed_in_dir,
+                                                        source_label: Some(thread_source_label.clone()),
+                                                        default_title: thread_default_title.clone(),
+                                                    }
+                                                }
+                                                if is_editing_this {
                                                 div { class: "space-y-2 text-xs",
                                                     if is_op_post {
                                                         input {
@@ -8696,7 +8875,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                             cur.push_str(&format!(">>{q}\n"));
                                                         });
                                                     })),
-                                                    quote_ctx: Some(quote_ctx.clone()),
+                                                        quote_ctx: Some(quote_ctx.clone()),
+                                                    }
                                                 }
                                             }
                                         }

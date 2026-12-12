@@ -675,6 +675,61 @@ pub async fn retire_media_v2_physical(
     Ok(())
 }
 
+/// Physically retire a Media v2 attachment (all chunks + manifest/direct blob)
+/// using the original anonymous uploader's ephemeral signing key (`DirectRetirementRole::Uploader`).
+pub async fn retire_media_v2_as_uploader(
+    media_ref: &MediaRefV2,
+    owner_founding: [u8; 32],
+    uploader_sk: &SigningKeySet,
+) -> Result<(), String> {
+    let raw = get_media_state_bytes(media_ref.instance).await?;
+    let st: MediaStateV2 =
+        fora_core::cbor_de::decode_slice(&raw).map_err(|e| format!("Decode media-v2: {e}"))?;
+    if st.retired {
+        MEDIA_V2_DOWNLOADS.with_mut(|m| {
+            m.insert(media_ref.instance, MediaV2DownloadStatus::Retired);
+        });
+        return Ok(());
+    }
+    let uploader_vk = uploader_sk.verifying_keys();
+    if identity_key_set_id(&uploader_vk) != st.uploader {
+        return Err("Signer is not the original uploader of this media.".to_string());
+    }
+    for chunk in &st.chunks {
+        let c_params = MediaParametersV2::new(
+            chunk.sha256,
+            st.uploader,
+            owner_founding,
+            owner_founding,
+        );
+        let c_ret = MediaStateV2::sign_direct_retired(
+            &c_params,
+            DirectRetirementRole::Uploader,
+            uploader_vk.clone(),
+            uploader_sk,
+        )?;
+        let _ = update_media_state(&c_params, &c_ret).await;
+    }
+    let root_sha = if st.chunks.is_empty() {
+        media_ref.sha256
+    } else {
+        manifest_sha256(&st.chunks)
+    };
+    let params = MediaParametersV2::new(root_sha, st.uploader, owner_founding, owner_founding);
+    let ret_state = MediaStateV2::sign_direct_retired(
+        &params,
+        DirectRetirementRole::Uploader,
+        uploader_vk,
+        uploader_sk,
+    )?;
+    update_media_state(&params, &ret_state).await?;
+
+    MEDIA_V2_DOWNLOADS.with_mut(|m| {
+        m.insert(media_ref.instance, MediaV2DownloadStatus::Retired);
+    });
+    Ok(())
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn media_v2_object_url(bytes: &[u8], mime: &str) -> Option<String> {
     if !is_allowed_media_v2_mime(mime) || mime == "application/octet-stream" {

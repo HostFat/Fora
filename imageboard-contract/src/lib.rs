@@ -376,11 +376,48 @@ mod tests {
         assert_eq!(m12, m21, "v3 edit + epoch_media merge must be commutative");
         assert_eq!(m12, merge_bytes(&m12, &m12), "v3 merge must be idempotent");
         let val_v3 = ImageboardContract::validate_state(
-            Parameters::from(p_bytes),
+            Parameters::from(p_bytes.clone()),
             State::from(m12),
             RelatedContracts::default(),
         )
         .unwrap();
         assert_eq!(val_v3, ValidateResult::Valid);
+
+        // v4: author self-delete commutativity + idempotence (FileOnly vs ThreadIfEmpty)
+        let mut d1 = state_b.clone();
+        let del_file = fora_imageboard_core::IbAuthorDeleteV1::sign(
+            scope,
+            &op,
+            fora_imageboard_core::IbAuthorDeleteKindV1::FileOnly,
+            2_000,
+            &anon_sk,
+        )
+        .unwrap();
+        d1.author_deletes.insert(op.post_id, del_file);
+
+        let mut d2 = state_b.clone();
+        let del_post = fora_imageboard_core::IbAuthorDeleteV1::sign(
+            scope,
+            &op,
+            fora_imageboard_core::IbAuthorDeleteKindV1::Post,
+            2_500,
+            &anon_sk,
+        )
+        .unwrap();
+        d2.author_deletes.insert(op.post_id, del_post);
+
+        let bd1 = enc(&d1);
+        let bd2 = enc(&d2);
+        let dm12 = merge_bytes(&bd1, &bd2);
+        let dm21 = merge_bytes(&bd2, &bd1);
+        assert_eq!(dm12, dm21, "v4 author_deletes merge must be commutative");
+        assert_eq!(dm12, merge_bytes(&dm12, &dm12), "v4 author_deletes merge must be idempotent");
+        let val_v4 = ImageboardContract::validate_state(
+            Parameters::from(p_bytes),
+            State::from(dm12),
+            RelatedContracts::default(),
+        )
+        .unwrap();
+        assert_eq!(val_v4, ValidateResult::Valid);
     }
 }

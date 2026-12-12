@@ -267,3 +267,10 @@ version = "V3"
 description = "Imageboard v3: epoch_media_ids accounting, 5-min author edit before reply, owner pinned OP edit"
 date = "2026-12-12"
 code_hash = "bb7a2b2173f70c781566d65de92760cc7c220427cbf6fbc2b56a216db799a1f1"
+
+[[entry]]
+kind = "imageboard"
+version = "V4"
+description = "Imageboard v4: author self-delete (post, file-only, empty thread)"
+date = "2026-12-12"
+code_hash = "783add060e86532dbd63de95f3937b86bf8e472cdeafb9e016415b288f5855a3"
