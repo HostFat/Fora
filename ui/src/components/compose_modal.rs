@@ -502,6 +502,7 @@ pub fn ComposeTopicModal(
         let _paste_guard = use_hook(move || {
             crate::components::conversation::image_composer::install_paste_listener(
                 open,
+                None,
                 *owner.peek(),
                 section_signal,
                 image_mode,

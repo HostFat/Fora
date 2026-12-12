@@ -961,25 +961,19 @@ fn ib_owner_founding_for_board(board_inst: [u8; 32]) -> Option<[u8; 32]> {
         .or_else(|| IB_DIRECTORY.peek().entries.get(&board_inst).map(|e| e.owner_founding))
 }
 
-/// Prepare a picked Dioxus `FileData` for Media v2 upload:
-/// validates image/video bytes, extracts a compact WebP thumbnail + dimensions,
-/// and scans locally known Forums & Imageboards by SHA-256 for duplicates / reuse.
-async fn prepare_media_v2_upload(
-    file: dioxus::html::FileData,
+/// Validate image/video bytes, extract a compact WebP thumbnail + dimensions,
+/// and scan locally known Forums & Imageboards by SHA-256 for duplicates / reuse.
+async fn prepare_media_v2_bytes(
+    fname: String,
+    raw_mime: String,
+    bytes: Vec<u8>,
     nsfw: bool,
     target_ib_owner: Option<[u8; 32]>,
 ) -> Result<PreparedIbMedia, String> {
-    let fname = file.name();
-    let raw_mime = file.content_type().unwrap_or_default();
     let lower = fname.to_ascii_lowercase();
     if raw_mime.eq_ignore_ascii_case("image/svg+xml") || lower.ends_with(".svg") {
         return Err(t("SVG files are excluded for security. Export as PNG or WebP first."));
     }
-    let bytes = file
-        .read_bytes()
-        .await
-        .map_err(|e| format!("Could not read file: {e}"))?
-        .to_vec();
     if bytes.is_empty() {
         return Err(t("Cannot upload an empty media file."));
     }
@@ -1068,6 +1062,24 @@ async fn prepare_media_v2_upload(
         duplicates,
         reuse_existing: has_reusable,
     })
+}
+
+/// Prepare a picked Dioxus `FileData` for Media v2 upload:
+/// validates image/video bytes, extracts a compact WebP thumbnail + dimensions,
+/// and scans locally known Forums & Imageboards by SHA-256 for duplicates / reuse.
+async fn prepare_media_v2_upload(
+    file: dioxus::html::FileData,
+    nsfw: bool,
+    target_ib_owner: Option<[u8; 32]>,
+) -> Result<PreparedIbMedia, String> {
+    let fname = file.name();
+    let raw_mime = file.content_type().unwrap_or_default();
+    let bytes = file
+        .read_bytes()
+        .await
+        .map_err(|e| format!("Could not read file: {e}"))?
+        .to_vec();
+    prepare_media_v2_bytes(fname, raw_mime, bytes, nsfw, target_ib_owner).await
 }
 
 /// Live preview + duplicate notice + instant Freenet reuse toggle for staged Imageboard media.
@@ -4991,6 +5003,101 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         }
     }));
 
+    // Ctrl+V clipboard image paste inside an Imageboard:
+    // - If an inline Quick Reply is open, attaches to that reply.
+    // - Otherwise automatically opens the New Thread composer with the pasted image ready.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _paste_guard = use_hook(move || {
+            crate::components::conversation::image_composer::install_window_image_paste_listener(
+                move |files| {
+                    let Some(file) = files.into_iter().next() else {
+                        return false;
+                    };
+                    if *show_settings.peek()
+                        || *show_presidio.peek()
+                        || *show_fork_modal.peek()
+                        || *show_rules.peek()
+                        || pending_report.peek().is_some()
+                        || IB_LIGHTBOX.peek().is_some()
+                    {
+                        return false;
+                    }
+                    let Some(b_inst) = *tracked_ib_board.peek() else {
+                        return false;
+                    };
+                    let Some(b_state) = IB_BOARDS.peek().get(&b_inst).cloned() else {
+                        return false;
+                    };
+                    let now_val = now_ms();
+                    if b_state.is_media_frozen()
+                        || is_canary_expired(
+                            b_state.presidio.last_heartbeat_ms,
+                            b_state.config.canary_window_days,
+                            now_val,
+                        )
+                    {
+                        crate::components::app::toasts::show_error(t(
+                            "Media uploads are currently frozen on this board.",
+                        ));
+                        return true;
+                    }
+                    let into_inline = inline_reply_thread.peek().is_some();
+                    if !into_inline {
+                        show_new_thread.set(true);
+                    }
+                    let is_nsfw = if into_inline {
+                        *inline_reply_nsfw.peek()
+                    } else {
+                        *media_nsfw.peek()
+                    };
+                    let target_owner = ib_owner_founding_for_board(b_inst);
+                    spawn(async move {
+                        match crate::components::conversation::image_composer::read_web_file_bytes(
+                            file,
+                        )
+                        .await
+                        {
+                            Ok((fname, mime, bytes)) => {
+                                match prepare_media_v2_bytes(
+                                    fname,
+                                    mime,
+                                    bytes,
+                                    is_nsfw,
+                                    target_owner,
+                                )
+                                .await
+                                {
+                                    Ok(prep) => {
+                                        if into_inline {
+                                            inline_reply_media.set(Some(prep));
+                                        } else {
+                                            pending_media.set(Some(prep));
+                                            if let Some(el) = web_sys::window()
+                                                .and_then(|w| w.document())
+                                                .and_then(|d| {
+                                                    d.get_element_by_id("ib-new-thread-composer")
+                                                })
+                                            {
+                                                el.scroll_into_view();
+                                            }
+                                        }
+                                        crate::components::app::toasts::show(t(
+                                            "Image pasted from clipboard.",
+                                        ));
+                                    }
+                                    Err(err) => crate::components::app::toasts::show_error(err),
+                                }
+                            }
+                            Err(err) => crate::components::app::toasts::show_error(err),
+                        }
+                    });
+                    true
+                },
+            )
+        });
+    }
+
     let mut last_fetched_board = use_signal(|| None::<[u8; 32]>);
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")
@@ -6398,7 +6505,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
 
                     // New Thread Composer
                     if *show_new_thread.read() {
-                        div { class: "rounded-xl border border-accent/40 bg-panel p-4 space-y-3 text-xs",
+                        div {
+                            id: "ib-new-thread-composer",
+                            class: "rounded-xl border border-accent/40 bg-panel p-4 space-y-3 text-xs",
                             div { class: "flex items-center justify-between gap-2 flex-wrap",
                                 span { class: "font-bold text-sm text-text", {t("Start Anonymous Thread")} }
                                 div { class: "flex items-center gap-2.5",
@@ -6516,6 +6625,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                             }
                             p { class: "text-[11px] text-text-muted",
                                 {t("You can edit your post for 5 minutes if no one replies after it.")}
+                                " · "
+                                {t("Tip: Ctrl+V pastes a screenshot.")}
                             }
                             IbStagedMediaPreview { media: pending_media }
                         }
@@ -7071,6 +7182,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         }
                                                         p { class: "text-[11px] text-text-muted",
                                                             {t("You can edit your post for 5 minutes if no one replies after it.")}
+                                                            " · "
+                                                            {t("Tip: Ctrl+V pastes a screenshot.")}
                                                         }
                                                         IbStagedMediaPreview { media: inline_reply_media }
                                                     }
@@ -7685,6 +7798,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                         }
                                                         p { class: "text-[11px] text-text-muted",
                                                             {t("You can edit your post for 5 minutes if no one replies after it.")}
+                                                            " · "
+                                                            {t("Tip: Ctrl+V pastes a screenshot.")}
                                                         }
                                                         IbStagedMediaPreview { media: inline_reply_media }
                                                     }
@@ -7883,6 +7998,90 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
 
     let board_bytes = parse_32_b58(&board_id).map(resolve_current_board_instance);
     let thread_bytes = parse_32_b58(&thread_id);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut tracked_thread_ctx = use_signal(|| (board_bytes, thread_bytes));
+        use_effect(use_reactive!(|board_bytes, thread_bytes| {
+            if *tracked_thread_ctx.peek() != (board_bytes, thread_bytes) {
+                tracked_thread_ctx.set((board_bytes, thread_bytes));
+            }
+        }));
+        let _paste_guard = use_hook(move || {
+            crate::components::conversation::image_composer::install_window_image_paste_listener(
+                move |files| {
+                    let Some(file) = files.into_iter().next() else {
+                        return false;
+                    };
+                    if *show_rules.peek()
+                        || pending_report.peek().is_some()
+                        || editing_post.peek().is_some()
+                        || IB_LIGHTBOX.peek().is_some()
+                    {
+                        return false;
+                    }
+                    let (Some(b_inst), Some(tid_val)) = *tracked_thread_ctx.peek() else {
+                        return false;
+                    };
+                    let Some(b_state) = IB_BOARDS.peek().get(&b_inst).cloned() else {
+                        return false;
+                    };
+                    if b_state.presidio.removed_threads.contains(&tid_val) {
+                        return false;
+                    }
+                    let now_val = now_ms();
+                    if b_state.is_media_frozen()
+                        || is_canary_expired(
+                            b_state.presidio.last_heartbeat_ms,
+                            b_state.config.canary_window_days,
+                            now_val,
+                        )
+                    {
+                        crate::components::app::toasts::show_error(t(
+                            "Media uploads are currently frozen on this board.",
+                        ));
+                        return true;
+                    }
+                    let is_nsfw = *media_nsfw.peek();
+                    let target_owner = ib_owner_founding_for_board(b_inst);
+                    spawn(async move {
+                        match crate::components::conversation::image_composer::read_web_file_bytes(
+                            file,
+                        )
+                        .await
+                        {
+                            Ok((fname, mime, bytes)) => {
+                                match prepare_media_v2_bytes(
+                                    fname,
+                                    mime,
+                                    bytes,
+                                    is_nsfw,
+                                    target_owner,
+                                )
+                                .await
+                                {
+                                    Ok(prep) => {
+                                        pending_media.set(Some(prep));
+                                        if let Some(el) = web_sys::window()
+                                            .and_then(|w| w.document())
+                                            .and_then(|d| d.get_element_by_id("ib-thread-reply-box"))
+                                        {
+                                            el.scroll_into_view();
+                                        }
+                                        crate::components::app::toasts::show(t(
+                                            "Image pasted from clipboard.",
+                                        ));
+                                    }
+                                    Err(err) => crate::components::app::toasts::show_error(err),
+                                }
+                            }
+                            Err(err) => crate::components::app::toasts::show_error(err),
+                        }
+                    });
+                    true
+                },
+            )
+        });
+    }
     let route_thread_hash = format!("/ib/{board_id}/thread/{thread_id}");
     use_effect(use_reactive!(|route_thread_hash| {
         sync_current_hash(&route_thread_hash);
@@ -9009,6 +9208,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                         }
                         p { class: "text-[11px] text-text-muted",
                             {t("You can edit your post for 5 minutes if no one replies after it.")}
+                            " · "
+                            {t("Tip: Ctrl+V pastes a screenshot.")}
                         }
                         IbStagedMediaPreview { media: pending_media }
                     }

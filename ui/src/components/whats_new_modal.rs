@@ -315,6 +315,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Lighter, unobtrusive '· Edited' indicator for 5-minute author quick edits on Imageboards and updated in-app changelog history.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 953,
+        items: &[
+            "Clipboard image paste (Ctrl+V): paste screenshots anywhere inside an Imageboard (automatically opens New thread or attaches to the open reply box), inside any Imageboard thread, on #/media, and directly from Forum Quick Reply.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

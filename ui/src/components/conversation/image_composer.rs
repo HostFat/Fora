@@ -926,70 +926,140 @@ impl Drop for PasteListenerGuard {
     }
 }
 
-/// Install a `paste` listener on the window while a composer modal is open so
-/// `Ctrl+V` with an image on the clipboard attaches it automatically.
+/// Extract image files from a browser `ClipboardEvent` (`items` first, with
+/// `files` fallback for Safari/Firefox or file-manager copies).
 #[cfg(target_arch = "wasm32")]
-pub fn install_paste_listener(
-    active: Signal<bool>,
-    fallback_owner: KeySetId,
-    section_id: Signal<Option<MessageId>>,
-    image_mode: Signal<ImageMode>,
-    attachments: Signal<Vec<ComposerAttachment>>,
-    next_id: Signal<u64>,
+pub fn extract_clipboard_images(evt: &web_sys::ClipboardEvent) -> Vec<web_sys::File> {
+    let Some(data) = evt.clipboard_data() else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    let items = data.items();
+    for i in 0..items.length() {
+        if let Some(item) = items.get(i) {
+            if item.kind() == "file" && item.type_().starts_with("image/") {
+                if let Ok(Some(file)) = item.get_as_file() {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        if let Some(file_list) = data.files() {
+            for i in 0..file_list.length() {
+                if let Some(file) = file_list.get(i) {
+                    if file.type_().starts_with("image/") {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+/// Read raw bytes, normalized filename, and MIME type from a browser `web_sys::File`.
+#[cfg(target_arch = "wasm32")]
+pub async fn read_web_file_bytes(
+    file: web_sys::File,
+) -> Result<(String, String, Vec<u8>), String> {
+    let mime = file.type_();
+    let mut name = file.name();
+    if name.trim().is_empty() {
+        let ext = match mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/avif" => "avif",
+            _ => "png",
+        };
+        name = format!("clipboard-image.{ext}");
+    }
+    let promise = file.array_buffer();
+    let val = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(|_| "Could not read pasted image from clipboard.".to_string())?;
+    let bytes = js_sys::Uint8Array::new(&val).to_vec();
+    Ok((name, mime, bytes))
+}
+
+/// Install a `window` `paste` listener that invokes `on_files` inside the current
+/// Dioxus scope whenever one or more image files are pasted. Calls `prevent_default()`
+/// only when `on_files` returns `true` (consumed). Automatically removed on drop.
+#[cfg(target_arch = "wasm32")]
+pub fn install_window_image_paste_listener(
+    mut on_files: impl FnMut(Vec<web_sys::File>) -> bool + 'static,
 ) -> Option<std::rc::Rc<PasteListenerGuard>> {
     use wasm_bindgen::closure::Closure;
     let window = web_sys::window()?;
     let runtime = dioxus::core::Runtime::current();
     let scope_id = dioxus::core::current_scope_id();
     let closure = Closure::wrap(Box::new(move |evt: web_sys::ClipboardEvent| {
+        let files = extract_clipboard_images(&evt);
+        if files.is_empty() {
+            return;
+        }
+        let mut handled = false;
         runtime.in_scope(scope_id, || {
-            let is_active = active.try_peek().map(|v| *v).unwrap_or(false);
-            if !is_active {
-                return;
-            }
-            let owner = crate::components::app::CURRENT_BOARD
-                .peek()
-                .owner_key
-                .unwrap_or(fallback_owner);
-            let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
-            let images_allowed = BOARDS.peek().map.get(&owner).is_some_and(|b| {
-                !b.spectator
-                    && b.may_write_content()
-                    && b.board_state.configuration.configuration.images_per_message() > 0
-                    && sec
-                        .and_then(|id| b.board_state.sections.section(&id))
-                        .map(|s| s.images_allowed)
-                        .unwrap_or(true)
-            });
-            if !images_allowed {
-                return;
-            }
-            let Some(data) = evt.clipboard_data() else {
-                return;
-            };
-            let items = data.items();
-            let mut files = Vec::new();
-            for i in 0..items.length() {
-                if let Some(item) = items.get(i) {
-                    if item.kind() == "file" && item.type_().starts_with("image/") {
-                        if let Ok(Some(file)) = item.get_as_file() {
-                            files.push(file);
-                        }
-                    }
-                }
-            }
-            if !files.is_empty() {
-                evt.prevent_default();
-                let mode = image_mode
-                    .try_peek()
-                    .map(|v| *v)
-                    .unwrap_or(ImageMode::StripMetadata);
-                upload_files(files, owner, sec, mode, attachments, next_id);
-            }
+            handled = on_files(files);
         });
+        if handled {
+            evt.prevent_default();
+        }
     }) as Box<dyn FnMut(web_sys::ClipboardEvent)>);
     let _ = window.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
     Some(std::rc::Rc::new(PasteListenerGuard { closure }))
+}
+
+/// Install a `paste` listener on the window while a composer modal is open (or
+/// when `auto_open_ready` allows auto-opening the reply composer) so `Ctrl+V`
+/// with an image on the clipboard attaches it automatically.
+#[cfg(target_arch = "wasm32")]
+pub fn install_paste_listener(
+    mut active: Signal<bool>,
+    auto_open_ready: Option<Signal<bool>>,
+    fallback_owner: KeySetId,
+    section_id: Signal<Option<MessageId>>,
+    image_mode: Signal<ImageMode>,
+    attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+) -> Option<std::rc::Rc<PasteListenerGuard>> {
+    install_window_image_paste_listener(move |files| {
+        let is_active = active.try_peek().map(|v| *v).unwrap_or(false);
+        let can_auto_open = !is_active
+            && auto_open_ready
+                .and_then(|sig| sig.try_peek().ok().map(|v| *v))
+                .unwrap_or(false);
+        if !is_active && !can_auto_open {
+            return false;
+        }
+        let owner = crate::components::app::CURRENT_BOARD
+            .peek()
+            .owner_key
+            .unwrap_or(fallback_owner);
+        let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
+        let images_allowed = BOARDS.peek().map.get(&owner).is_some_and(|b| {
+            !b.spectator
+                && b.may_write_content()
+                && b.board_state.configuration.configuration.images_per_message() > 0
+                && sec
+                    .and_then(|id| b.board_state.sections.section(&id))
+                    .map(|s| s.images_allowed)
+                    .unwrap_or(true)
+        });
+        if !images_allowed {
+            return false;
+        }
+        if can_auto_open {
+            active.set(true);
+        }
+        let mode = image_mode
+            .try_peek()
+            .map(|v| *v)
+            .unwrap_or(ImageMode::StripMetadata);
+        upload_files(files, owner, sec, mode, attachments, next_id);
+        true
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]

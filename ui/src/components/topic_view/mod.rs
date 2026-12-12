@@ -295,6 +295,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut autoscrolled = use_signal(|| false);
     let mut reply_page = use_signal(|| 0usize);
     let mut compose_open = use_signal(|| false);
+    let mut paste_auto_open_ready = use_signal(|| false);
     let mut auto_send = use_signal(|| false);
     let mut reply_preview = use_signal(|| false);
     let mut reply_emoji = use_signal(|| false);
@@ -512,6 +513,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 paste_guard.set(
                     crate::components::conversation::image_composer::install_paste_listener(
                         compose_open,
+                        Some(paste_auto_open_ready),
                         owner,
                         section_signal,
                         image_mode,
@@ -1161,6 +1163,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let head_reactions = topic_contract::reactions_for(&board_data, &head_part_state, header.header.id());
     let head_reactor_names = reactor_names_map(&board_data, &head_reactions);
     let can_reply_here = can_participate && !closed && !banned && !suspended && merged_into.is_none();
+    let allow_paste_auto_open = can_reply_here && !*editing_topic.read() && editing_post.read().is_none();
+    if *paste_auto_open_ready.peek() != allow_paste_auto_open {
+        paste_auto_open_ready.set(allow_paste_auto_open);
+    }
     let can_report = can_participate && !banned;
     let is_public_board = !board_data.is_private();
     let (board_min_pow, topic_override_pow, effective_post_pow) =

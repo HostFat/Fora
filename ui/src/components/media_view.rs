@@ -1472,6 +1472,53 @@ pub fn MediaView() -> Element {
         sync_current_hash("/media");
     });
 
+    // Ctrl+V clipboard image paste anywhere on `#/media` stages the image immediately
+    // for standalone Freenet page publishing (auto-cleaned on unmount).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _paste_guard = use_hook(move || {
+            crate::components::conversation::image_composer::install_window_image_paste_listener(
+                move |files| {
+                    let Some(file) = files.into_iter().next() else {
+                        return false;
+                    };
+                    if *upload_preparing.peek()
+                        || *upload_publishing.peek()
+                        || PENDING_STANDALONE_SHARE.peek().is_some()
+                        || crate::components::imageboard_view::IB_LIGHTBOX.peek().is_some()
+                    {
+                        return false;
+                    }
+                    upload_preparing.set(true);
+                    upload_error.set(None);
+                    last_published.set(None);
+                    spawn(async move {
+                        match crate::components::conversation::image_composer::read_web_file_bytes(
+                            file,
+                        )
+                        .await
+                        {
+                            Ok((fname, mime, raw)) => {
+                                match prepare_direct_upload_bytes(fname, mime, raw).await {
+                                    Ok(prep) => {
+                                        staged.set(Some(prep));
+                                        crate::components::app::toasts::show(t(
+                                            "Image pasted from clipboard.",
+                                        ));
+                                    }
+                                    Err(err) => upload_error.set(Some(err)),
+                                }
+                            }
+                            Err(err) => upload_error.set(Some(err)),
+                        }
+                        upload_preparing.set(false);
+                    });
+                    true
+                },
+            )
+        });
+    }
+
     // Hydrate Imageboards directory + PoW signals from the local Freenet node
     // when opening `#/media` directly (or after a full page reload).
     use_effect(move || {
@@ -2070,7 +2117,7 @@ pub fn MediaView() -> Element {
                                 {if *upload_preparing.read() {
                                     t("Preparing file…")
                                 } else {
-                                    t("Choose an image, GIF, or video to publish as a standalone Freenet page")
+                                    t("Choose or paste (Ctrl+V) an image, GIF, or video to publish as a standalone Freenet page")
                                 }}
                             }
                             p { class: "text-[11px] text-text-muted",
