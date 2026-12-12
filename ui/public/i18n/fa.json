@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ گزارش‌شده ({n})",
   "New DM from {user}": "پیام خصوصی جدید از {user}",
   "You cannot send a DM to yourself.": "نمی‌توانید به خودتان پیام خصوصی بفرستید.",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "این کاربر را مسدود کرده‌اید. ابتدا از بخش پیام‌ها ← فهرست مسدودشده‌ها او را رفع مسدودیت کنید."
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "این کاربر را مسدود کرده‌اید. ابتدا از بخش پیام‌ها ← فهرست مسدودشده‌ها او را رفع مسدودیت کنید.",
+  "Create your own imageboard": "ایمج‌بورد خودت را بساز",
+  "/your-slug/": "/نام-بورد/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "یک /slug/ انتخاب کن، قوانین را بگذار و روی Freenet منتشر کن — بدون سرور و بدون حساب کاربری.",
+  "Art & Illustration": "هنر و تصویرسازی",
+  "Photography": "عکاسی",
+  "Music": "موسیقی",
+  "Video Games": "بازی‌های ویدیویی",
+  "News & World": "اخبار و جهان",
+  "Start a missing board:": "راه‌اندازی یک بورد جدید:",
+  "Click a topic to create it and become its owner.": "روی یک موضوع کلیک کن تا بسازی و مالکش شوی.",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "هنوز بورد /{slug}/ وجود ندارد — داری بورد تازه‌ای می‌سازی و مالک آن خواهی شد.",
+  "Your role as board owner": "مسئولیت تو به عنوان مالک بورد",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "مدیریت و رده‌بندی: هرزنامه یا محتوای غیرقانونی را حذف کن، رده‌بندی را دقیق نگه دار (General / Spicy / NSFW) و در صورت نیاز ناظران مورد اعتماد تعیین کن.",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "حضور و واگذاری: با سرکشی دوره‌ای بورد را فعال نگه دار؛ هر زمان می‌توانی مالکیت را منتقل کنی یا کناره‌گیری کنی.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "کلیدها روی همین دستگاه است: از عبارت بازیابی ۲۴ کلمه‌ای پشتیبان بگیر — هیچ‌کس نمی‌تواند کلید بوردت را برایت بازیابی یا مدیریت کند."
 }

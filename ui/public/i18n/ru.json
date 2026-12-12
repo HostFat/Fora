@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ Жалоба ({n})",
   "New DM from {user}": "Новое личное сообщение от {user}",
   "You cannot send a DM to yourself.": "Нельзя отправить личное сообщение самому себе.",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "Вы заблокировали этого пользователя. Сначала разблокируйте его в разделе Сообщения → Заблокированные."
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "Вы заблокировали этого пользователя. Сначала разблокируйте его в разделе Сообщения → Заблокированные.",
+  "Create your own imageboard": "Создайте свой имиджборд",
+  "/your-slug/": "/ваш-slug/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "Выберите /slug/, задайте правила и запуститесь во Freenet — без сервера и аккаунта.",
+  "Art & Illustration": "Арт и иллюстрации",
+  "Photography": "Фотография",
+  "Music": "Музыка",
+  "Video Games": "Видеоигры",
+  "News & World": "Новости и мир",
+  "Start a missing board:": "Запустите недостающую доску:",
+  "Click a topic to create it and become its owner.": "Нажмите на тему, чтобы создать доску и стать её владельцем.",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "Доски /{slug}/ ещё нет — вы создаёте новую и станете её владельцем.",
+  "Your role as board owner": "Ваша роль как владельца доски",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Модерация и рейтинг: удаляйте спам и незаконный контент, поддерживайте точный рейтинг (General / Spicy / NSFW) и при необходимости назначайте доверенных модераторов.",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Присутствие и передача: поддерживайте активность доски периодическими отметками; вы можете передать права или сложить полномочия в любой момент.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Ключи на этом устройстве: сохраните фразу восстановления из 24 слов — никто не сможет восстановить ключ или управлять доской за вас."
 }

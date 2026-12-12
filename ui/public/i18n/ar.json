@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})",
   "New DM from {user}": "رسالة خاصة جديدة من {user}",
   "You cannot send a DM to yourself.": "لا يمكنك إرسال رسالة خاصة إلى نفسك.",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "لقد حظرت هذا المستخدم. ألغِ حظره من قائمة المحظورين في الرسائل أولاً."
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "لقد حظرت هذا المستخدم. ألغِ حظره من قائمة المحظورين في الرسائل أولاً.",
+  "Create your own imageboard": "أنشئ لوحة صور خاصة بك",
+  "/your-slug/": "/اسم-لوحتك/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "اختر /slug/، حدّد القواعد، وانطلق على Freenet — بلا خادم ولا حساب.",
+  "Art & Illustration": "الفن والرسوم",
+  "Photography": "التصوير الفوتوغرافي",
+  "Music": "الموسيقى",
+  "Video Games": "ألعاب الفيديو",
+  "News & World": "الأخبار والعالم",
+  "Start a missing board:": "ابدأ لوحة غير موجودة:",
+  "Click a topic to create it and become its owner.": "انقر على موضوع لإنشاء لوحته وتصبح مالكها.",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "لا توجد لوحة /{slug}/ بعد — أنت تنشئ لوحة جديدة وستصبح مالكها.",
+  "Your role as board owner": "دورك بصفتك مالك اللوحة",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "الإشراف والتصنيف: أزل الرسائل المزعجة والمحتوى غير القانوني، حافظ على دقة التصنيف (General / Spicy / NSFW)، وعيّن مشرفين موثوقين عند الحاجة.",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "الحضور ونقل الملكية: أبقِ اللوحة نشطة بتفقد دوري؛ يمكنك نقل الملكية أو التنحي في أي وقت.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "المفاتيح على هذا الجهاز: احتفظ بنسخة احتياطية من عبارة الاسترداد المكوّنة من 24 كلمة — لا أحد يستطيع استعادة مفتاح لوحتك أو إدارتها نيابةً عنك."
 }

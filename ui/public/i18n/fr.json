@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ Signalé ({n})",
   "New DM from {user}": "Nouveau message privé de {user}",
   "You cannot send a DM to yourself.": "Vous ne pouvez pas vous envoyer de message privé à vous-même.",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "Vous avez bloqué cet utilisateur. Débloquez-le d’abord depuis Messages → Utilisateurs bloqués."
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "Vous avez bloqué cet utilisateur. Débloquez-le d’abord depuis Messages → Utilisateurs bloqués.",
+  "Create your own imageboard": "Créez votre propre imageboard",
+  "/your-slug/": "/votre-slug/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "Choisissez un /slug/, fixez les règles et publiez sur Freenet — sans serveur ni compte.",
+  "Art & Illustration": "Art & Illustration",
+  "Photography": "Photographie",
+  "Music": "Musique",
+  "Video Games": "Jeux vidéo",
+  "News & World": "Actualités & Monde",
+  "Start a missing board:": "Lancer un board manquant :",
+  "Click a topic to create it and become its owner.": "Cliquez sur un thème pour le créer et en devenir le propriétaire.",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "Aucun board /{slug}/ n’existe encore — vous en créez un nouveau et vous en deviendrez le propriétaire.",
+  "Your role as board owner": "Votre rôle en tant que propriétaire",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Modération et classification : supprimez le spam ou les contenus illégaux, gardez la classification exacte (General / Spicy / NSFW) et nommez des modérateurs de confiance si besoin.",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Présence et passation : gardez le board actif par des visites ponctuelles ; vous pouvez transférer la propriété ou vous retirer à tout moment.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Clés sur cet appareil : sauvegardez votre phrase de récupération de 24 mots — personne ne peut récupérer ou gérer la clé de votre board à votre place."
 }

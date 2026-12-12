@@ -2465,6 +2465,7 @@ pub fn ImageboardsBetaView() -> Element {
     let mut search_q = use_signal(String::new);
     let mut open_id_input = use_signal(String::new);
     let mut show_create = use_signal(|| false);
+    let mut suggested_origin_slug = use_signal(|| None::<String>);
     let mut creating = use_signal(|| false);
     let mut publish_to_dir = use_signal(|| true);
 
@@ -2631,6 +2632,12 @@ pub fn ImageboardsBetaView() -> Element {
             deduped.insert(logical_key, (live_inst, entry.clone()));
         }
     }
+    let existing_dir_slugs: HashSet<String> = deduped
+        .values()
+        .map(|(_, entry)| entry.slug.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let total_dir_boards = deduped.len();
     let dir_logical_keys: HashSet<([u8; 32], [u8; 16], Option<[u8; 32]>)> =
         deduped.keys().copied().collect();
     let mut entries: Vec<([u8; 32], fora_imageboard_core::IbDirectoryEntryV1)> =
@@ -2868,25 +2875,32 @@ pub fn ImageboardsBetaView() -> Element {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
             div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
                 div { class: "{width_class} py-4 space-y-4 flex-1",
-                    // Compact 2-row mobile toolbar (Row 1: Search + New Imageboard; Row 2: Open by ID + Show NSFW + Hidden)
+                    // Compact 2-row mobile toolbar (Row 1: New Imageboard + Search; Row 2: Open by ID + Show Spicy/NSFW + Layout + Hidden)
                     div { class: "flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2",
                         div { class: "flex items-center gap-2 flex-1 min-w-0",
+                            button {
+                                r#type: "button",
+                                class: "h-9 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors flex-shrink-0",
+                                title: t("New Imageboard"),
+                                aria_label: t("New Imageboard"),
+                                onclick: move |_| {
+                                    if suggested_origin_slug.peek().is_some() {
+                                        slug.set(String::new());
+                                        title.set(String::new());
+                                    }
+                                    suggested_origin_slug.set(None);
+                                    show_create.set(true);
+                                },
+                                Ld { icon: LdPlus, size: 14 }
+                                Ld { icon: LdImage, size: 14, class: "sm:hidden" }
+                                span { class: "hidden sm:inline", {t("New Imageboard")} }
+                            }
                             input {
                                 r#type: "text",
                                 class: "flex-1 min-w-0 h-9 px-3 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
                                 placeholder: t("Search imageboards by /slug/, title, or description…"),
                                 value: "{search_q}",
                                 oninput: move |e| search_q.set(e.value()),
-                            }
-                            button {
-                                r#type: "button",
-                                class: "h-9 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors flex-shrink-0",
-                                title: t("New Imageboard"),
-                                aria_label: t("New Imageboard"),
-                                onclick: move |_| show_create.set(true),
-                                Ld { icon: LdPlus, size: 14 }
-                                Ld { icon: LdImage, size: 14, class: "sm:hidden" }
-                                span { class: "hidden sm:inline", {t("New Imageboard")} }
                             }
                         }
                         div { class: "flex items-center gap-2 flex-wrap sm:flex-nowrap",
@@ -3169,12 +3183,24 @@ pub fn ImageboardsBetaView() -> Element {
 
                     // Board list
                     if visible_entries.is_empty() && deboosted_entries.is_empty() {
-                        div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
+                        div { class: "rounded-xl border border-dashed border-border bg-panel p-8 text-center space-y-3",
                             p { class: "text-sm font-medium text-text",
                                 {t("No imageboards discovered yet.")}
                             }
                             p { class: "text-xs text-text-muted",
                                 {t("Create the first one above or paste a Board ID to open it directly.")}
+                            }
+                            div { class: "pt-1",
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer",
+                                    onclick: move |_| {
+                                        suggested_origin_slug.set(None);
+                                        show_create.set(true);
+                                    },
+                                    Ld { icon: LdPlus, size: 14 }
+                                    span { {t("New Imageboard")} }
+                                }
                             }
                         }
                     } else if !visible_entries.is_empty() && is_compact_dir {
@@ -3353,6 +3379,20 @@ pub fn ImageboardsBetaView() -> Element {
                                             }
                                         }
                                     }
+                                }
+                            }
+                            if q.is_empty() {
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-dashed border-accent/50 bg-accent/5 hover:bg-accent/15 hover:border-accent text-xs sm:text-sm font-mono font-semibold text-accent transition-colors cursor-pointer",
+                                    title: t("Create your own imageboard"),
+                                    aria_label: t("Create your own imageboard"),
+                                    onclick: move |_| {
+                                        suggested_origin_slug.set(None);
+                                        show_create.set(true);
+                                    },
+                                    Ld { icon: LdPlus, size: 13 }
+                                    span { {t("/your-slug/")} }
                                 }
                             }
                         }
@@ -3626,6 +3666,91 @@ pub fn ImageboardsBetaView() -> Element {
                                     }
                                 }
                             }
+                            if q.is_empty() {
+                                button {
+                                    r#type: "button",
+                                    class: "w-full text-left rounded-xl border border-dashed border-accent/45 bg-panel/40 hover:bg-accent/5 hover:border-accent p-4 transition-colors cursor-pointer flex items-center justify-between gap-3",
+                                    onclick: move |_| {
+                                        suggested_origin_slug.set(None);
+                                        show_create.set(true);
+                                    },
+                                    div { class: "flex items-center gap-3 min-w-0",
+                                        span { class: "w-9 h-9 rounded-lg bg-accent/15 border border-accent/30 text-accent inline-flex items-center justify-center flex-shrink-0",
+                                            Ld { icon: LdPlus, size: 18 }
+                                        }
+                                        div { class: "min-w-0",
+                                            p { class: "text-sm font-semibold text-text truncate",
+                                                {t("Create your own imageboard")}
+                                            }
+                                            p { class: "text-xs text-text-muted line-clamp-2 break-words",
+                                                {t("Pick a /slug/, set the rules, and go live on Freenet — no server or account.")}
+                                            }
+                                        }
+                                    }
+                                    span { class: "px-2.5 py-1 rounded-lg bg-accent/15 text-accent text-xs font-semibold flex-shrink-0",
+                                        {t("Create")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Suggested missing topic chips (shown while directory has < 10 boards and no active search)
+                    if total_dir_boards < 10 && q.is_empty() {
+                        {
+                            let curated: [(&str, String); 6] = [
+                                ("tech", t("Technology & P2P")),
+                                ("art", t("Art & Illustration")),
+                                ("photo", t("Photography")),
+                                ("music", t("Music")),
+                                ("games", t("Video Games")),
+                                ("news", t("News & World")),
+                            ];
+                            let missing: Vec<(&str, String)> = curated
+                                .into_iter()
+                                .filter(|(s, _)| !existing_dir_slugs.contains(*s))
+                                .collect();
+                            if !missing.is_empty() {
+                                rsx! {
+                                    div { class: "rounded-xl border border-border/80 bg-panel/50 p-3.5 space-y-2.5",
+                                        div { class: "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5",
+                                            span { class: "text-xs font-semibold text-text",
+                                                {t("Start a missing board:")}
+                                            }
+                                            span { class: "text-[11px] text-text-muted",
+                                                {t("Click a topic to create it and become its owner.")}
+                                            }
+                                        }
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            for (s, suggested_title) in missing {
+                                                {
+                                                    let slug_val = s.to_string();
+                                                    let title_val = suggested_title.clone();
+                                                    rsx! {
+                                                        button {
+                                                            key: "suggest-ib-{s}",
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-border hover:border-accent bg-surface/70 hover:bg-accent/10 text-xs text-text hover:text-accent transition-colors cursor-pointer",
+                                                            title: "{title_val}",
+                                                            onclick: move |_| {
+                                                                slug.set(slug_val.clone());
+                                                                title.set(title_val.clone());
+                                                                suggested_origin_slug.set(Some(slug_val.clone()));
+                                                                show_create.set(true);
+                                                            },
+                                                            Ld { icon: LdPlus, size: 12, class: "text-accent flex-shrink-0" }
+                                                            span { class: "font-mono font-semibold", "/{s}/" }
+                                                            span { class: "text-[11px] text-text-muted hidden sm:inline", "· {suggested_title}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
                         }
                     }
 
@@ -3803,8 +3928,35 @@ pub fn ImageboardsBetaView() -> Element {
                             button {
                                 r#type: "button",
                                 class: "p-1 rounded-lg hover:bg-surface text-text-muted",
-                                onclick: move |_| show_create.set(false),
+                                onclick: move |_| {
+                                    suggested_origin_slug.set(None);
+                                    show_create.set(false);
+                                },
                                 Ld { icon: LdX, size: 16 }
+                            }
+                        }
+                        div { class: "rounded-xl border border-accent/35 bg-accent/10 p-3 space-y-1.5 text-xs",
+                            if let Some(ref origin_slug) = *suggested_origin_slug.read() {
+                                p { class: "font-semibold text-text",
+                                    {tf(
+                                        "No /{slug}/ board exists yet — you are creating a new one and will become its owner.",
+                                        &[("slug", origin_slug)],
+                                    )}
+                                }
+                            }
+                            p { class: "font-semibold text-accent",
+                                {t("Your role as board owner")}
+                            }
+                            ul { class: "list-disc pl-4 space-y-1 text-[11px] text-text-muted leading-relaxed",
+                                li {
+                                    {t("Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.")}
+                                }
+                                li {
+                                    {t("Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.")}
+                                }
+                                li {
+                                    {t("Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.")}
+                                }
                             }
                         }
                         div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs",
@@ -4019,7 +4171,14 @@ pub fn ImageboardsBetaView() -> Element {
                             button {
                                 r#type: "button",
                                 class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text",
-                                onclick: move |_| show_create.set(false),
+                                onclick: move |_| {
+                                    if suggested_origin_slug.peek().is_some() {
+                                        slug.set(String::new());
+                                        title.set(String::new());
+                                    }
+                                    suggested_origin_slug.set(None);
+                                    show_create.set(false);
+                                },
                                 {t("Cancel")}
                             }
                             button {
@@ -4070,6 +4229,7 @@ pub fn ImageboardsBetaView() -> Element {
                                     spawn(async move {
                                         match create_imageboard(cfg, None, BTreeMap::new(), list_public).await {
                                             Ok(new_id) => {
+                                                suggested_origin_slug.set(None);
                                                 show_create.set(false);
                                                 crate::components::app::toasts::show(t("Imageboard created."));
                                                 navigate_hash(&format!("/ib/{new_id}"));

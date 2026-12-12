@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ 已举报 ({n})",
   "New DM from {user}": "来自 {user} 的新私信",
   "You cannot send a DM to yourself.": "不能给自己发送私信。",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "你已屏蔽此用户。请先在消息 → 已屏蔽用户中取消屏蔽。"
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "你已屏蔽此用户。请先在消息 → 已屏蔽用户中取消屏蔽。",
+  "Create your own imageboard": "创建你自己的贴图版",
+  "/your-slug/": "/你的版块/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "选一个 /slug/，设好规则，立刻在 Freenet 上线 — 无需服务器或账号。",
+  "Art & Illustration": "艺术与插画",
+  "Photography": "摄影",
+  "Music": "音乐",
+  "Video Games": "电子游戏",
+  "News & World": "新闻与世界",
+  "Start a missing board:": "开启尚缺的版块：",
+  "Click a topic to create it and become its owner.": "点击任意主题即可创建版块并成为其所有者。",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "目前还没有 /{slug}/ 版块 — 你正在创建新版块并将成为其所有者。",
+  "Your role as board owner": "作为版块所有者的职责",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "审核与分级：移除垃圾信息或违法内容，保持准确分级（General / Spicy / NSFW），必要时可任命可信版主。",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "活跃与交接：通过定期签到保持版块活跃；你随时可以转让所有权或卸任。",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "密钥仅保存在本设备：请备份你的 24 词恢复短语 — 没有人能替你找回或管理版块密钥。"
 }

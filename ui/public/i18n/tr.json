@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
   "New DM from {user}": "{user} kullanıcısından yeni özel mesaj",
   "You cannot send a DM to yourself.": "Kendinize özel mesaj gönderemezsiniz.",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "Bu kullanıcıyı engellediniz. Önce Mesajlar → Engellenenler listesinden engelini kaldırın."
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "Bu kullanıcıyı engellediniz. Önce Mesajlar → Engellenenler listesinden engelini kaldırın.",
+  "Create your own imageboard": "Kendi imageboard’ını oluştur",
+  "/your-slug/": "/senin-slug/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "Bir /slug/ seç, kuralları belirle ve Freenet’te yayına al — sunucu veya hesap gerekmez.",
+  "Art & Illustration": "Sanat ve İllüstrasyon",
+  "Photography": "Fotoğrafçılık",
+  "Music": "Müzik",
+  "Video Games": "Video Oyunları",
+  "News & World": "Haberler ve Dünya",
+  "Start a missing board:": "Eksik bir pano başlat:",
+  "Click a topic to create it and become its owner.": "Oluşturup sahibi olmak için bir konuya tıkla.",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "Henüz /{slug}/ panosu yok — yeni bir pano oluşturuyorsun ve sahibi olacaksın.",
+  "Your role as board owner": "Pano sahibi olarak sorumluluğun",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Moderasyon ve derecelendirme: spam veya yasa dışı içerikleri kaldır, derecelendirmeyi doğru tut (General / Spicy / NSFW) ve gerekirse güvendiğin moderatörler ata.",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Aktiflik ve devir: ara sıra kontrol ederek panoyu canlı tut; istediğin zaman sahipliği devredebilir veya görevden ayrılabilirsin.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Anahtarlar bu cihazda: 24 kelimelik kurtarma ifadeni yedekle — kimse pano anahtarını senin yerine kurtaramaz veya yönetemez."
 }

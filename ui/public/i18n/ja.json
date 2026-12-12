@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ 通報あり ({n})",
   "New DM from {user}": "{user} からの新しいDM",
   "You cannot send a DM to yourself.": "自分自身にDMを送ることはできません。",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "このユーザーをブロックしています。先にメッセージ → ブロックリストから解除してください。"
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "このユーザーをブロックしています。先にメッセージ → ブロックリストから解除してください。",
+  "Create your own imageboard": "自分の画像掲示板を作成",
+  "/your-slug/": "/あなたのslug/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "/slug/ を選び、ルールを設定して Freenet に公開 — サーバーもアカウントも不要です。",
+  "Art & Illustration": "アート・イラスト",
+  "Photography": "写真",
+  "Music": "音楽",
+  "Video Games": "ゲーム",
+  "News & World": "ニュース・国際",
+  "Start a missing board:": "まだない板を始める:",
+  "Click a topic to create it and become its owner.": "トピックをクリックすると新しい板を作成し、あなたがオーナーになります。",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "/{slug}/ の板はまだ存在しません — 新しく作成し、あなたがオーナーになります。",
+  "Your role as board owner": "板オーナーとしての役割",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "モデレーションとレーティング: スパムや違法コンテンツを削除し、レーティング（General / Spicy / NSFW）を適切に保ち、必要に応じて信頼できるモデレーターを任命します。",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "維持と引き継ぎ: 定期的なチェックインで板をアクティブに保ちます。オーナー権限の譲渡や退任はいつでも可能です。",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "鍵はこの端末に保存されます: 24語のリカバリーフレーズをバックアップしてください — 誰もあなたの代わりに板の鍵を復旧・管理できません。"
 }

@@ -2900,5 +2900,20 @@
   "⚑ Reported ({n})": "⚑ Reported ({n})",
   "New DM from {user}": "New DM from {user}",
   "You cannot send a DM to yourself.": "You cannot send a DM to yourself.",
-  "You blocked this user. Unblock them from Messages → Blocked list first.": "You blocked this user. Unblock them from Messages → Blocked list first."
+  "You blocked this user. Unblock them from Messages → Blocked list first.": "You blocked this user. Unblock them from Messages → Blocked list first.",
+  "Create your own imageboard": "Create your own imageboard",
+  "/your-slug/": "/your-slug/",
+  "Pick a /slug/, set the rules, and go live on Freenet — no server or account.": "Pick a /slug/, set the rules, and go live on Freenet — no server or account.",
+  "Art & Illustration": "Art & Illustration",
+  "Photography": "Photography",
+  "Music": "Music",
+  "Video Games": "Video Games",
+  "News & World": "News & World",
+  "Start a missing board:": "Start a missing board:",
+  "Click a topic to create it and become its owner.": "Click a topic to create it and become its owner.",
+  "No /{slug}/ board exists yet — you are creating a new one and will become its owner.": "No /{slug}/ board exists yet — you are creating a new one and will become its owner.",
+  "Your role as board owner": "Your role as board owner",
+  "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.": "Moderation & rating: remove spam or illegal content, keep the rating accurate (General / Spicy / NSFW), and appoint trusted moderators if needed.",
+  "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.": "Presence & handover: keep the board active with occasional check-ins; you can transfer ownership or step down at any time.",
+  "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you.": "Keys on this device: back up your 24-word recovery phrase — nobody can recover or manage your board key for you."
 }
