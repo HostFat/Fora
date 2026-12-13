@@ -585,6 +585,65 @@ mod tests {
     }
 
     #[test]
+    fn non_latin_locale_catalogs_have_no_untranslated_english_fallbacks() {
+        const TECHNICAL_ALLOWLIST: &[&str] = &[
+            "GK ${usd}",
+            "GhostKey: ${usd}",
+            "Hive (Freenet)",
+            "NSFW",
+            "PoW {bits}b",
+            "PoW {r}/{t}b",
+            "PoW: Argon2id",
+            "PoW: {label}",
+            "Re: {title}",
+            "rev {rev}",
+            "{bits}b PoW",
+            "≥ $1",
+            "≥ $5",
+            "≥ $10",
+            "≥ $25",
+            "≥ $50",
+        ];
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let i18n_dir = manifest_dir.join("public").join("i18n");
+        let en_path = manifest_dir.join("i18n").join("en.json");
+        let en_raw = std::fs::read_to_string(&en_path).expect("read en.json");
+        let en_map: HashMap<String, String> =
+            freenet_stdlib::prelude::serde_json::from_str(&en_raw).expect("parse en.json");
+
+        let non_latin = [
+            Locale::Ar,
+            Locale::Fa,
+            Locale::Ja,
+            Locale::Ru,
+            Locale::Uk,
+            Locale::ZhCn,
+            Locale::ZhTw,
+        ];
+        let mut violations: Vec<String> = Vec::new();
+        for loc in non_latin {
+            let path = i18n_dir.join(format!("{}.json", loc.code()));
+            let raw = std::fs::read_to_string(&path).expect("read locale json");
+            let map: HashMap<String, String> =
+                freenet_stdlib::prelude::serde_json::from_str(&raw).expect("parse locale json");
+            for (key, en_val) in &en_map {
+                if en_val.len() <= 3 || TECHNICAL_ALLOWLIST.contains(&key.as_str()) {
+                    continue;
+                }
+                if map.get(key).is_some_and(|v| v == en_val) {
+                    violations.push(format!("{}: {:?}", loc.code(), key));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "Found untranslated English fallbacks in non-Latin catalogs ({}):\n{}",
+            violations.len(),
+            violations.join("\n")
+        );
+    }
+
+    #[test]
     fn tf_substitutes_in_single_pass_without_reexpanding_user_values() {
         let rendered = format_template(
             "{actor} invited {target}",

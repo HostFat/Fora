@@ -328,6 +328,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Time Machine scalability: local Forum and Imageboard snapshots now use compressed binary CBOR+LZ4 storage with a 512 KiB persistence cap, coalesced background saves, and tighter reply caps while keeping alerted snapshots protected.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 955,
+        items: &[
+            "Completed missing translations across all 13 non-English languages (including Official Chat, Forum links, migration notices, and recovery hints) and added an automated test to prevent English fallbacks in future releases.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
