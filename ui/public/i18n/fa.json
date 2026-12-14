@@ -450,6 +450,7 @@
   "Claimed in fork: {claimed} · Snapshot total: {total}": "تأییدشده در انشعاب: {claimed} · کل تصویر لحظه‌ای: {total}",
   "Claiming…": "در حال تأیید…",
   "Classic Board": "نمای کلاسیک",
+  "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "گالری رسانه تمیزتر (#/media): نمایش تنها یک پیوند منبع اصلی در هر کارت همراه با دکمه جمع‌وجور «+N» فقط زمانی که همان فایل در تخته یا انجمن‌های متفاوتی باشد، و حذف تکرار تخته‌های حذف‌شده، منتقل‌شده و رشته‌های یک تخته.",
   "Clear": "پاک کردن",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "همه انجمن‌ها، هویت‌ها و تصاویر کش‌شده روی این دستگاه را پاک می‌کند. انجمن‌ها روی Freenet آنلاین می‌مانند.",
   "Clear file": "پاک کردن فایل",

@@ -450,6 +450,7 @@
   "Claimed in fork: {claimed} · Snapshot total: {total}": "フォークで引継済み: {claimed} · スナップショット合計: {total}",
   "Claiming…": "引継ぎ中…",
   "Classic Board": "クラシック表示",
+  "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "メディアギャラリー (#/media) を整理：カードごとに主要な出典リンクを1つだけ表示し、同じファイルが別のボードやフォーラムにもある場合のみ「+N」をインライン表示。削除・移行済みボードや同一ボード内の重複も統合しました。",
   "Clear": "クリア",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "このデバイスに保存されたすべてのフォーラム、アイデンティティ、キャッシュ画像を消去します。フォーラム自体はFreenet上に残ります。",
   "Clear file": "ファイルをクリア",

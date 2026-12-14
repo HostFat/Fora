@@ -450,6 +450,7 @@
   "Claimed in fork: {claimed} · Snapshot total: {total}": "Confermati nel fork: {claimed} · Totale snapshot: {total}",
   "Claiming…": "Conferma in corso…",
   "Classic Board": "Board classica",
+  "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "Galleria Media più pulita (#/media): mostra un solo link sorgente principale per card con un pulsante discreto «+N» solo quando lo stesso file compare in board o forum distinti, eliminando duplicati da board rimosse, migrate o più thread della stessa board.",
   "Clear": "Cancella",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "Elimina ogni forum, identità e immagine in cache salvati su questo dispositivo. I forum restano online su Freenet.",
   "Clear file": "Rimuovi file",

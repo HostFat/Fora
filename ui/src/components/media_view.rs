@@ -134,6 +134,12 @@ impl UnifiedMediaItem {
         self.sources.iter().find(|s| !s.is_private_or_unlisted)
     }
 
+    /// Primary link displayed on the collapsed media card: prefer a public source,
+    /// falling back to the first known private/unlisted source.
+    fn primary_source(&self) -> Option<&MediaSourceRef> {
+        self.first_public_source().or_else(|| self.sources.first())
+    }
+
     fn privacy_badge_label(&self) -> Option<String> {
         if !self.all_sources_private_or_unlisted() {
             return None;
@@ -146,12 +152,88 @@ impl UnifiedMediaItem {
     }
 }
 
-fn push_unique_source(sources: &mut Vec<MediaSourceRef>, incoming: MediaSourceRef) {
-    if let Some(existing) = sources.iter_mut().find(|s| s.route == incoming.route) {
-        existing.is_private_or_unlisted |= incoming.is_private_or_unlisted;
-        existing.is_forum |= incoming.is_forum;
-        if existing.label.trim().is_empty() && !incoming.label.trim().is_empty() {
-            existing.label = incoming.label;
+/// Extract the board/forum container key from a `#/media` source route so multiple
+/// posts/threads inside the same imageboard or forum collapse to a single source link.
+fn source_container_key(route: &str) -> Option<String> {
+    if let Some(rest) = route.strip_prefix("/ib/") {
+        let board_id = rest.split('/').next().unwrap_or("").trim();
+        if !board_id.is_empty() {
+            return Some(format!("ib:{board_id}"));
+        }
+    } else if let Some(rest) = route.strip_prefix("/forum/") {
+        let forum_id = rest.split('/').next().unwrap_or("").trim();
+        if !forum_id.is_empty() {
+            return Some(format!("forum:{forum_id}"));
+        }
+    }
+    None
+}
+
+/// Rewrite legacy v1 `/ib/<board_id>/...` routes to the current migrated v2 board ID
+/// when known locally, so `My Shares` records merge cleanly with live `IB_BOARDS` entries.
+fn normalize_ib_source_route(route: &str) -> String {
+    if let Some(rest) = route.strip_prefix("/ib/") {
+        let mut parts = rest.splitn(2, '/');
+        if let Some(bid) = parts.next() {
+            if let Ok(raw) = bs58::decode(bid).into_vec() {
+                if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
+                    let live = resolve_current_board_instance(arr);
+                    if live != arr {
+                        let live_b58 = bs58::encode(live).into_string();
+                        return match parts.next() {
+                            Some(tail) => format!("/ib/{live_b58}/{tail}"),
+                            None => format!("/ib/{live_b58}"),
+                        };
+                    }
+                }
+            }
+        }
+    }
+    route.to_string()
+}
+
+fn push_unique_source(
+    sources: &mut Vec<MediaSourceRef>,
+    incoming: MediaSourceRef,
+    prefer_incoming: bool,
+) {
+    let incoming_container = source_container_key(&incoming.route);
+    let incoming_label_norm = incoming.label.trim().to_ascii_lowercase();
+    if let Some(existing) = sources.iter_mut().find(|s| {
+        if s.route == incoming.route {
+            return true;
+        }
+        if incoming_container.is_some()
+            && source_container_key(&s.route) == incoming_container
+        {
+            return true;
+        }
+        !incoming_label_norm.is_empty()
+            && s.is_forum == incoming.is_forum
+            && s.label.trim().to_ascii_lowercase() == incoming_label_norm
+    }) {
+        if existing.route == incoming.route {
+            existing.is_private_or_unlisted |= incoming.is_private_or_unlisted;
+            existing.is_forum |= incoming.is_forum;
+            if existing.label.trim().is_empty() && !incoming.label.trim().is_empty() {
+                existing.label = incoming.label;
+            }
+        } else {
+            // Same board/forum (e.g. another thread or a pre-migration My Shares record):
+            // keep a single entry, preferring a public route or the newer occurrence.
+            let replace_route = (existing.is_private_or_unlisted && !incoming.is_private_or_unlisted)
+                || (existing.is_private_or_unlisted == incoming.is_private_or_unlisted
+                    && prefer_incoming);
+            if replace_route {
+                existing.route = incoming.route;
+                existing.is_private_or_unlisted = incoming.is_private_or_unlisted;
+                if !incoming.label.trim().is_empty() {
+                    existing.label = incoming.label;
+                }
+            } else if existing.label.trim().is_empty() && !incoming.label.trim().is_empty() {
+                existing.label = incoming.label;
+            }
+            existing.is_forum |= incoming.is_forum;
         }
     } else {
         sources.push(incoming);
@@ -229,7 +311,7 @@ fn merge_unified_media_items(raw: Vec<UnifiedMediaItem>) -> Vec<UnifiedMediaItem
                 }
             }
             for src in item.sources {
-                push_unique_source(&mut dst.sources, src);
+                push_unique_source(&mut dst.sources, src, incoming_is_newer);
             }
         } else {
             item.key = format!("sha:{sha_key}");
@@ -447,9 +529,10 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
         let mut sources = Vec::new();
         if let (Some(route), Some(label)) = (rec.source_route.clone(), rec.source_label.clone()) {
             if !route.trim().is_empty() && !label.trim().is_empty() {
-                let is_forum = route.starts_with("/forum/");
+                let norm_route = normalize_ib_source_route(&route);
+                let is_forum = norm_route.starts_with("/forum/");
                 sources.push(MediaSourceRef {
-                    route,
+                    route: norm_route,
                     label,
                     is_private_or_unlisted: false,
                     is_forum,
@@ -491,13 +574,68 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
         let (pow_snapshot, dir_targets) = read_ib_pow_signal_snapshot(ib_prefs.pow_signal_engine);
         let mut seen_ib_media: HashSet<([u8; 32], [u8; 32])> = HashSet::new();
 
-        for (board_inst, board) in ib_boards.iter() {
-            let bid_b58 = bs58::encode(board_inst).into_string();
-            if is_ib_board_burned(&ib_prefs, *board_inst)
-                || ib_prefs.hidden_boards.contains(&bid_b58)
+        // Deduplicate `IB_BOARDS` by logical board identity `(owner_founding, salt, fork_of)`
+        // and exclude delisted / superseded v1 instances so migrated or delisted boards never
+        // emit duplicate source links in `#/media`.
+        let mut active_board_insts: Vec<[u8; 32]> = Vec::new();
+        let mut logical_chosen: std::collections::BTreeMap<
+            ([u8; 32], [u8; 16], Option<[u8; 32]>),
+            [u8; 32],
+        > = std::collections::BTreeMap::new();
+        let mut unkeyed_boards: Vec<[u8; 32]> = Vec::new();
+        for board_inst in ib_boards.keys() {
+            let live_inst = resolve_current_board_instance(*board_inst);
+            if ib_dir.delisted.contains_key(board_inst)
+                || ib_dir.delisted.contains_key(&live_inst)
             {
                 continue;
             }
+            if live_inst != *board_inst && ib_boards.contains_key(&live_inst) {
+                continue;
+            }
+            let bid_b58 = bs58::encode(board_inst).into_string();
+            let live_b58 = bs58::encode(live_inst).into_string();
+            if is_ib_board_burned(&ib_prefs, *board_inst)
+                || is_ib_board_burned(&ib_prefs, live_inst)
+                || ib_prefs.hidden_boards.contains(&bid_b58)
+                || ib_prefs.hidden_boards.contains(&live_b58)
+            {
+                continue;
+            }
+            let logical_key = ib_prefs
+                .known_boards
+                .get(&bid_b58)
+                .or_else(|| ib_prefs.known_boards.get(&live_b58))
+                .map(|r| (r.owner_founding, r.salt, r.fork_of))
+                .or_else(|| {
+                    ib_dir
+                        .entries
+                        .get(board_inst)
+                        .or_else(|| ib_dir.entries.get(&live_inst))
+                        .map(|e| (e.owner_founding, e.salt, e.fork_of))
+                });
+            if let Some(lk) = logical_key {
+                let target_v2 = ib_board_instance_from_parts(lk.0, lk.1, lk.2);
+                let replace = match logical_chosen.get(&lk) {
+                    None => true,
+                    Some(prev) => *board_inst == target_v2 && *prev != target_v2,
+                };
+                if replace {
+                    logical_chosen.insert(lk, *board_inst);
+                }
+            } else {
+                unkeyed_boards.push(*board_inst);
+            }
+        }
+        active_board_insts.extend(logical_chosen.into_values());
+        active_board_insts.extend(unkeyed_boards);
+
+        for board_inst_val in active_board_insts {
+            let board_inst = &board_inst_val;
+            let Some(board) = ib_boards.get(board_inst) else {
+                continue;
+            };
+            let bid_b58 = bs58::encode(board_inst).into_string();
             if board.config.owner_stepped_down && !ib_prefs.show_abandoned {
                 continue;
             }
@@ -2384,14 +2522,19 @@ pub fn MediaView() -> Element {
                                 item.filename.clone()
                             };
                             let privacy_badge = item.privacy_badge_label();
-                            let source_route_copy = item.sources.first().map(|s| s.route.clone());
-                            let is_sources_expanded = expanded_sources.read().contains(&item_key);
-                            let visible_sources: Vec<MediaSourceRef> = if is_sources_expanded {
-                                item.sources.clone()
-                            } else {
-                                item.sources.iter().take(2).cloned().collect()
+                            let primary_source = item.primary_source().cloned();
+                            let other_sources: Vec<MediaSourceRef> = match primary_source.as_ref() {
+                                Some(prim) => item
+                                    .sources
+                                    .iter()
+                                    .filter(|s| s.route != prim.route)
+                                    .cloned()
+                                    .collect(),
+                                None => Vec::new(),
                             };
-                            let hidden_source_count = item.sources.len().saturating_sub(2);
+                            let source_route_copy = primary_source.as_ref().map(|s| s.route.clone());
+                            let is_sources_expanded = expanded_sources.read().contains(&item_key);
+                            let hidden_source_count = other_sources.len();
                             let item_key_expand = item_key.clone();
                             let standalone_cid_open = item.standalone_contract_id.clone();
                             let standalone_cid_copy = item.standalone_contract_id.clone();
@@ -2470,18 +2613,18 @@ pub fn MediaView() -> Element {
                                                 title: "{display_heading}",
                                                 "{display_heading}"
                                             }
-                                            if !visible_sources.is_empty() {
-                                                div { class: "flex flex-col items-start gap-0.5 min-w-0",
-                                                    for src in visible_sources {
-                                                        {
-                                                            let nav_route = src.route.clone();
-                                                            let nav_label = src.label.clone();
-                                                            let is_priv_src = src.is_private_or_unlisted;
-                                                            rsx! {
+                                            if let Some(prim) = primary_source {
+                                                {
+                                                    let nav_route = prim.route.clone();
+                                                    let nav_label = prim.label.clone();
+                                                    let is_priv_src = prim.is_private_or_unlisted;
+                                                    rsx! {
+                                                        div { class: "flex flex-col items-start gap-0.5 min-w-0",
+                                                            div { class: "flex items-center gap-1.5 w-full min-w-0",
                                                                 button {
                                                                     key: "{nav_route}",
                                                                     r#type: "button",
-                                                                    class: "inline-flex items-center gap-1 max-w-full text-[11px] text-accent hover:underline text-left",
+                                                                    class: "inline-flex items-center gap-1 min-w-0 max-w-full text-[11px] text-accent hover:underline text-left",
                                                                     title: "{nav_label}",
                                                                     onclick: move |_| navigate_hash(&nav_route),
                                                                     if is_priv_src {
@@ -2489,28 +2632,55 @@ pub fn MediaView() -> Element {
                                                                     }
                                                                     span { class: "truncate", "{nav_label}" }
                                                                 }
-                                                            }
-                                                        }
-                                                    }
-                                                    if hidden_source_count > 0 {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "text-[10px] text-text-muted hover:text-text font-medium mt-0.5",
-                                                            onclick: move |_| {
-                                                                let k = item_key_expand.clone();
-                                                                expanded_sources.with_mut(|s| {
-                                                                    if s.contains(&k) {
-                                                                        s.remove(&k);
-                                                                    } else {
-                                                                        s.insert(k);
+                                                                if hidden_source_count > 0 {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "px-1.5 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[10px] leading-none font-medium text-text-muted hover:text-text flex-shrink-0 transition-colors",
+                                                                        title: if is_sources_expanded {
+                                                                            t("Show less")
+                                                                        } else {
+                                                                            tf("+{count} more", &[("count", &hidden_source_count.to_string())])
+                                                                        },
+                                                                        onclick: move |_| {
+                                                                            let k = item_key_expand.clone();
+                                                                            expanded_sources.with_mut(|s| {
+                                                                                if s.contains(&k) {
+                                                                                    s.remove(&k);
+                                                                                } else {
+                                                                                    s.insert(k);
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                        if is_sources_expanded {
+                                                                            {t("Show less")}
+                                                                        } else {
+                                                                            "+{hidden_source_count}"
+                                                                        }
                                                                     }
-                                                                });
-                                                            },
-                                                            {if is_sources_expanded {
-                                                                t("Show less")
-                                                            } else {
-                                                                tf("+{count} more", &[("count", &hidden_source_count.to_string())])
-                                                            }}
+                                                                }
+                                                            }
+                                                            if is_sources_expanded {
+                                                                for src in other_sources {
+                                                                    {
+                                                                        let extra_route = src.route.clone();
+                                                                        let extra_label = src.label.clone();
+                                                                        let extra_priv = src.is_private_or_unlisted;
+                                                                        rsx! {
+                                                                            button {
+                                                                                key: "{extra_route}",
+                                                                                r#type: "button",
+                                                                                class: "inline-flex items-center gap-1 max-w-full text-[11px] text-accent hover:underline text-left",
+                                                                                title: "{extra_label}",
+                                                                                onclick: move |_| navigate_hash(&extra_route),
+                                                                                if extra_priv {
+                                                                                    Ld { icon: LdLock, size: 10, class: "flex-shrink-0 text-amber-400" }
+                                                                                }
+                                                                                span { class: "truncate", "{extra_label}" }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2865,5 +3035,44 @@ mod tests {
         let pub_src = item.first_public_source().expect("has public source");
         assert!(!pub_src.is_private_or_unlisted);
         assert_eq!(pub_src.route, "/ib/b1/thread/t2");
+        assert_eq!(item.primary_source().unwrap().route, "/ib/b1/thread/t2");
+    }
+
+    #[test]
+    fn merge_collapses_same_board_threads_and_duplicate_labels_to_single_link() {
+        let mut thread_old = mk_item("cafebabe", 100);
+        thread_old.in_imageboards = true;
+        thread_old.sources.push(MediaSourceRef {
+            route: "/ib/boardA/thread/t1".to_string(),
+            label: "/test/ · Testing out a Fora imageboard".to_string(),
+            is_private_or_unlisted: false,
+            is_forum: false,
+        });
+
+        let mut thread_new = mk_item("cafebabe", 250);
+        thread_new.in_imageboards = true;
+        thread_new.sources.push(MediaSourceRef {
+            route: "/ib/boardA/thread/t2".to_string(),
+            label: "/test/ · Testing out a Fora imageboard".to_string(),
+            is_private_or_unlisted: false,
+            is_forum: false,
+        });
+
+        // Legacy My Shares record with different v1 board ID but identical label
+        let mut legacy_share = mk_item("cafebabe", 150);
+        legacy_share.in_my_shares = true;
+        legacy_share.sources.push(MediaSourceRef {
+            route: "/ib/legacyBoardV1/thread/t0".to_string(),
+            label: "/test/ · Testing out a Fora imageboard".to_string(),
+            is_private_or_unlisted: false,
+            is_forum: false,
+        });
+
+        let merged = merge_unified_media_items(vec![thread_old, thread_new, legacy_share]);
+        assert_eq!(merged.len(), 1);
+        let item = &merged[0];
+        assert_eq!(item.sources.len(), 1);
+        // Newer thread route wins within the same board
+        assert_eq!(item.sources[0].route, "/ib/boardA/thread/t2");
     }
 }

@@ -450,6 +450,7 @@
   "Claimed in fork: {claimed} · Snapshot total: {total}": "分叉中已認領：{claimed} · 快照總數：{total}",
   "Claiming…": "認領中…",
   "Classic Board": "經典看板",
+  "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "更清爽的媒體庫（#/media）：每張卡片僅顯示一個主要來源連結，僅當同一檔案出現在不同看板或論壇時才於同列顯示「+N」按鈕，並去除已下架、已遷移看板及同一看板內的重複討論串。",
   "Clear": "清除",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "清除此裝置上儲存的所有論壇、身分識別與快取圖片。論壇本身仍會繼續在 Freenet 上運作。",
   "Clear file": "清除檔案",

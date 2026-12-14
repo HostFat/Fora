@@ -450,6 +450,7 @@
   "Claimed in fork: {claimed} · Snapshot total: {total}": "تمت استعادتها في الفرع: {claimed} · إجمالي اللقطة: {total}",
   "Claiming…": "جارٍ الاستعادة…",
   "Classic Board": "العرض الكلاسيكي",
+  "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "معرض وسائط أنظف (#/media): عرض رابط مصدر أساسي واحد فقط لكل بطاقة مع زر '+N' مدمج فقط عندما يظهر الملف نفسه في لوحات أو منتديات مختلفة، وإزالة التكرار من اللوحات المحذوفة أو المنقولة والمواضيع داخل اللوحة نفسها.",
   "Clear": "مسح",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "امسح كل منتدى وهوية وصورة مخزّنة مؤقتاً على هذا الجهاز. تبقى المنتديات متاحة على Freenet.",
   "Clear file": "مسح الملف",

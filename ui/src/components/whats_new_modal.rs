@@ -377,6 +377,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "1-click local Hide Thread on Imageboard cards, with a collapsible 'Hidden threads' bar to unhide individually or all at once.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 962,
+        items: &[
+            "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

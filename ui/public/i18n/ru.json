@@ -450,6 +450,7 @@
   "Claimed in fork: {claimed} · Snapshot total: {total}": "Подтверждено в форке: {claimed} · Всего в снимке: {total}",
   "Claiming…": "Подтверждение…",
   "Classic Board": "Классическая доска",
+  "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "Более аккуратная галерея медиа (#/media): одна основная ссылка-источник на карточке с компактной кнопкой «+N», только если файл встречается на разных досках или форумах; убраны дубли из удалённых, мигрировавших досок и нескольких тредов одной доски.",
   "Clear": "Очистить",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "Удалить все форумы, идентичности и кэшированные изображения с этого устройства. Сами форумы останутся в сети Freenet.",
   "Clear file": "Очистить файл",
