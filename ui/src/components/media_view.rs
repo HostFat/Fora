@@ -609,7 +609,11 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                     in_forums: false,
                     has_custom_share_title: false,
                     sha256_hex: sha_hex,
-                    filename: m.filename.clone(),
+                    filename: m
+                        .filename
+                        .strip_prefix("SPOILER_")
+                        .unwrap_or(&m.filename)
+                        .to_string(),
                     mime: m.mime.clone(),
                     total_bytes: m.total_bytes,
                     width: m.width,
@@ -1472,8 +1476,9 @@ pub fn MediaView() -> Element {
         sync_current_hash("/media");
     });
 
-    // Ctrl+V clipboard image paste anywhere on `#/media` stages the image immediately
-    // for standalone Freenet page publishing (auto-cleaned on unmount).
+    // Ctrl+V clipboard image paste + OS file drag-and-drop anywhere on `#/media`
+    // stages the file immediately for standalone Freenet page publishing.
+    let dragging_files = use_signal(|| false);
     #[cfg(target_arch = "wasm32")]
     {
         let _paste_guard = use_hook(move || {
@@ -1505,6 +1510,56 @@ pub fn MediaView() -> Element {
                                         crate::components::app::toasts::show(t(
                                             "Image pasted from clipboard.",
                                         ));
+                                    }
+                                    Err(err) => upload_error.set(Some(err)),
+                                }
+                            }
+                            Err(err) => upload_error.set(Some(err)),
+                        }
+                        upload_preparing.set(false);
+                    });
+                    true
+                },
+            )
+        });
+        let _drop_guard = use_hook(move || {
+            crate::components::conversation::image_composer::install_window_file_drop_listener(
+                dragging_files,
+                move || {
+                    !*upload_preparing.peek()
+                        && !*upload_publishing.peek()
+                        && PENDING_STANDALONE_SHARE.peek().is_none()
+                        && crate::components::imageboard_view::IB_LIGHTBOX.peek().is_none()
+                },
+                move |files| {
+                    let total = files.len();
+                    let Some(file) = files.into_iter().next() else {
+                        return false;
+                    };
+                    if total > 1 {
+                        crate::components::app::toasts::show(t(
+                            "One file at a time; staged the first file.",
+                        ));
+                    }
+                    upload_preparing.set(true);
+                    upload_error.set(None);
+                    last_published.set(None);
+                    spawn(async move {
+                        match crate::components::conversation::image_composer::read_web_file_bytes(
+                            file,
+                        )
+                        .await
+                        {
+                            Ok((fname, mime, raw)) => {
+                                match prepare_direct_upload_bytes(fname, mime, raw).await {
+                                    Ok(prep) => {
+                                        staged.set(Some(prep));
+                                        if let Some(el) = web_sys::window()
+                                            .and_then(|w| w.document())
+                                            .and_then(|d| d.get_element_by_id("fora-media-upload-card"))
+                                        {
+                                            el.scroll_into_view();
+                                        }
                                     }
                                     Err(err) => upload_error.set(Some(err)),
                                 }
@@ -1913,6 +1968,11 @@ pub fn MediaView() -> Element {
 
     rsx! {
         div { class: "flex-1 min-h-0 overflow-y-auto",
+            crate::components::conversation::image_composer::FileDropOverlay {
+                active: *dragging_files.read(),
+                title: t("Drop image, GIF, or video to publish"),
+                subtitle: t("PNG, JPEG, WebP, GIF, AVIF, WebM, MP4, MOV up to 20 MiB."),
+            }
             div { class: "w-full max-w-6xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-5",
                 // Top page heading (concise, private scope clear)
                 div { class: "flex flex-wrap items-center justify-between gap-3",
@@ -2110,6 +2170,7 @@ pub fn MediaView() -> Element {
                     }
                 } else {
                     label {
+                        id: "fora-media-upload-card",
                         class: "flex flex-col sm:flex-row items-center justify-center gap-2.5 p-5 rounded-xl border border-dashed border-border hover:border-accent/60 bg-surface/60 hover:bg-surface transition-colors cursor-pointer text-center sm:text-left",
                         Ld { icon: LdUpload, size: 20, class: "text-accent flex-shrink-0" }
                         div { class: "space-y-0.5",
@@ -2117,7 +2178,7 @@ pub fn MediaView() -> Element {
                                 {if *upload_preparing.read() {
                                     t("Preparing file…")
                                 } else {
-                                    t("Choose or paste (Ctrl+V) an image, GIF, or video to publish as a standalone Freenet page")
+                                    t("Drop, choose, or paste (Ctrl+V) an image, GIF, or video to publish as a standalone Freenet page")
                                 }}
                             }
                             p { class: "text-[11px] text-text-muted",

@@ -104,10 +104,13 @@ pub fn text_to_html(text: &str) -> String {
     make_links_open_in_new_tab(&html)
 }
 
-/// Replace `||spoiler||` spans in text nodes (skipping `<pre>`, `<code>`, and
-/// HTML tag attributes) with pure-CSS click/keyboard-toggleable spoiler chips.
+/// Replace `||spoiler||` and `[spoiler]...[/spoiler]` spans in text nodes
+/// (skipping `<pre>`, `<code>`, and HTML tag attributes) with pure-CSS
+/// click/keyboard-toggleable spoiler chips.
 fn render_spoilers(html: &str) -> String {
-    if !html.contains("||") {
+    let has_pipes = html.contains("||");
+    let has_bbcode = html.to_ascii_lowercase().contains("[spoiler]");
+    if !has_pipes && !has_bbcode {
         return html.to_string();
     }
     let mut out = String::with_capacity(html.len() + 64);
@@ -131,35 +134,80 @@ fn render_spoilers(html: &str) -> String {
         }
         let next_tag = rest.find('<').unwrap_or(rest.len());
         let text_chunk = &rest[..next_tag];
-        if code_depth > 0 || !text_chunk.contains("||") {
+        if code_depth > 0 {
             out.push_str(text_chunk);
         } else {
-            let mut cursor = text_chunk;
-            while let Some(open) = cursor.find("||") {
-                out.push_str(&cursor[..open]);
-                let after_open = &cursor[open + 2..];
-                if let Some(close) = after_open.find("||") {
-                    let inner = &after_open[..close];
-                    if !inner.trim().is_empty() {
-                        out.push_str(
-                            "<label class=\"fora-spoiler\"><input type=\"checkbox\" class=\"fora-spoiler-toggle\" /><span class=\"fora-spoiler-body\">",
-                        );
-                        out.push_str(inner);
-                        out.push_str("</span></label>");
-                    } else {
-                        out.push_str("||||");
-                    }
-                    cursor = &after_open[close + 2..];
-                } else {
-                    out.push_str("||");
-                    cursor = after_open;
-                }
-            }
-            out.push_str(cursor);
+            render_spoilers_in_text_chunk(text_chunk, &mut out);
         }
         rest = &rest[next_tag..];
     }
     out
+}
+
+fn render_spoilers_in_text_chunk(text_chunk: &str, out: &mut String) {
+    let mut cursor = text_chunk;
+    while !cursor.is_empty() {
+        let lower = cursor.to_ascii_lowercase();
+        let next_pipe = cursor.find("||");
+        let next_bb = lower.find("[spoiler]");
+        let chosen = match (next_pipe, next_bb) {
+            (Some(p), Some(b)) => {
+                if p <= b {
+                    Some((p, false))
+                } else {
+                    Some((b, true))
+                }
+            }
+            (Some(p), None) => Some((p, false)),
+            (None, Some(b)) => Some((b, true)),
+            (None, None) => None,
+        };
+        let Some((open, is_bb)) = chosen else {
+            out.push_str(cursor);
+            return;
+        };
+        out.push_str(&cursor[..open]);
+        if is_bb {
+            let open_len = "[spoiler]".len();
+            let close_len = "[/spoiler]".len();
+            let after_open = &cursor[open + open_len..];
+            let after_lower = &lower[open + open_len..];
+            if let Some(close) = after_lower.find("[/spoiler]") {
+                let inner = &after_open[..close];
+                if !inner.trim().is_empty() {
+                    out.push_str(
+                        "<label class=\"fora-spoiler\"><input type=\"checkbox\" class=\"fora-spoiler-toggle\" /><span class=\"fora-spoiler-body\">",
+                    );
+                    out.push_str(inner);
+                    out.push_str("</span></label>");
+                } else {
+                    out.push_str(&cursor[open..open + open_len + close + close_len]);
+                }
+                cursor = &after_open[close + close_len..];
+            } else {
+                out.push_str(&cursor[open..open + open_len]);
+                cursor = after_open;
+            }
+        } else {
+            let after_open = &cursor[open + 2..];
+            if let Some(close) = after_open.find("||") {
+                let inner = &after_open[..close];
+                if !inner.trim().is_empty() {
+                    out.push_str(
+                        "<label class=\"fora-spoiler\"><input type=\"checkbox\" class=\"fora-spoiler-toggle\" /><span class=\"fora-spoiler-body\">",
+                    );
+                    out.push_str(inner);
+                    out.push_str("</span></label>");
+                } else {
+                    out.push_str("||||");
+                }
+                cursor = &after_open[close + 2..];
+            } else {
+                out.push_str("||");
+                cursor = after_open;
+            }
+        }
+    }
 }
 
 fn unescape_html(text: &str) -> String {
@@ -614,5 +662,15 @@ mod tests {
             html.contains("<p>First paragraph</p>\n<p>Second paragraph<br />\nSame paragraph line 2</p>"),
             "double newline must create distinct <p> elements without stray <br /> before blank line: {html}"
         );
+    }
+
+    #[test]
+    fn renders_both_pipe_and_bbcode_spoilers_outside_code() {
+        let html = text_to_html("Look ||secret 1|| and [spoiler]secret 2[/spoiler] and [SPOILER]èù[/SPOILER] but `[spoiler]code[/spoiler]`");
+        assert_eq!(html.matches("class=\"fora-spoiler\"").count(), 3, "got: {html}");
+        assert!(html.contains(">secret 1</span>"), "got: {html}");
+        assert!(html.contains(">secret 2</span>"), "got: {html}");
+        assert!(html.contains(">èù</span>"), "got: {html}");
+        assert!(html.contains("<code>[spoiler]code[/spoiler]</code>"), "code span untouched: {html}");
     }
 }

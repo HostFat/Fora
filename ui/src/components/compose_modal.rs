@@ -497,6 +497,7 @@ pub fn ComposeTopicModal(
     });
 
     // Install Ctrl+V image paste handler while mounted (cleaned up automatically on drop).
+    let dragging_files = use_signal(|| false);
     #[cfg(target_arch = "wasm32")]
     {
         let _paste_guard = use_hook(move || {
@@ -508,6 +509,43 @@ pub fn ComposeTopicModal(
                 image_mode,
                 attachments,
                 next_att_id,
+            )
+        });
+        let _drop_guard = use_hook(move || {
+            crate::components::conversation::image_composer::install_window_file_drop_listener(
+                dragging_files,
+                move || {
+                    if !*open.peek() {
+                        return false;
+                    }
+                    let cur_owner = *owner.peek();
+                    let sec = *section_signal.peek();
+                    BOARDS.peek().map.get(&cur_owner).is_some_and(|b| {
+                        !b.spectator
+                            && b.may_write_content()
+                            && b.board_state.configuration.configuration.images_per_message() > 0
+                            && sec
+                                .and_then(|id| b.board_state.sections.section(&id))
+                                .map(|s| s.images_allowed)
+                                .unwrap_or(true)
+                    })
+                },
+                move |files| {
+                    let cur_owner = *owner.peek();
+                    let sec = *section_signal.peek();
+                    let mode = *image_mode.peek();
+                    crate::components::conversation::image_composer::upload_dropped_forum_files(
+                        files,
+                        cur_owner,
+                        sec,
+                        mode,
+                        attachments,
+                        next_att_id,
+                        body,
+                        additional_open,
+                    );
+                    true
+                },
             )
         });
     }
@@ -700,6 +738,11 @@ pub fn ComposeTopicModal(
             }
 
             // Main full-width composer container
+            crate::components::conversation::image_composer::FileDropOverlay {
+                active: *dragging_files.read(),
+                title: t("Drop files to attach to this topic"),
+                subtitle: t("Images, videos (WebM/MP4), or generic files up to 20 MiB."),
+            }
             div { class: "border border-border rounded-none sm:rounded-lg overflow-hidden bg-panel flex flex-col",
                 div { class: "px-3 sm:px-4 py-2 bg-surface/70 border-b border-border flex items-center justify-between gap-2",
                     span { class: "text-sm font-semibold text-text", {t("Start new topic")} }
@@ -1181,6 +1224,12 @@ pub fn ComposeTopicModal(
                         }
                     }
 
+                    if images_allowed {
+                        p { class: "text-[11px] text-text-muted",
+                            {t("Tip: drag & drop files here or press Ctrl+V to paste images.")}
+                        }
+                    }
+
                     // Collapsible "+ Additional Options..." (B1: Images, Poll, Drafts, Moderate replies)
                     div { class: "pt-1",
                         button {
@@ -1223,6 +1272,7 @@ pub fn ComposeTopicModal(
                                     next_id: next_att_id,
                                     image_mode,
                                     body_text: body,
+                                    handle_local_drop: false,
                                 }
                             }
                         }

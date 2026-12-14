@@ -359,6 +359,15 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 960,
+        items: &[
+            "Global drag & drop file uploads across Imageboards (opens New Thread or attaches to reply), #/media, and Forum composers (New Topic & Full Reply — images, videos, and generic files with auto-expanded options).",
+            "Imageboard media UX upgrades: moved media format/size captions cleanly below thumbnails, added click-to-shrink on expanded images and a Shrink button for expanded images & videos.",
+            "Spoiler text ([spoiler]...[/spoiler] and ||...||) and click-to-reveal Spoiler images across both Imageboards and Forums (zero contract changes).",
+            "Imageboard thread upgrades: (You) badges, >>post (You) citations and 'Quotes you' reply highlights, 4chan-style >greentext quote-on-selection, and clickable Poster ID highlighting.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

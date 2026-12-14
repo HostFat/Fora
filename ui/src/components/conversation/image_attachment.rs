@@ -39,15 +39,17 @@ pub fn ImageAttachment(
     let mime = image.mime.clone();
     let mime_for_url = mime.clone();
     let nsfw = image.nsfw;
+    let spoiler = crate::components::conversation::image_composer::is_spoiler_alt(&image.alt);
     let animated = image.animated;
     let display = if image.display == 0 { 100 } else { image.display };
     let width = image.width;
     let height = image.height;
     let bytes = image.bytes;
-    let alt = if image.alt.trim().is_empty() {
+    let clean_alt = crate::components::conversation::image_composer::strip_spoiler_alt(&image.alt).trim();
+    let alt = if clean_alt.is_empty() {
         t("Attached image")
     } else {
-        image.alt.clone()
+        clean_alt.to_string()
     };
 
     // Match by reference so multi-megabyte `Ready(Vec<u8>)` buffers are never
@@ -179,7 +181,7 @@ pub fn ImageAttachment(
             .read()
             .owner_key
             .is_some_and(crate::components::app::auto_load_nsfw_enabled_for_board);
-        if auto && (!nsfw || allow_nsfw_auto) && !retired() && !blocked() && !opened() {
+        if auto && !spoiler && (!nsfw || allow_nsfw_auto) && !retired() && !blocked() && !opened() {
             opened.set(true);
             request_image(instance, expected);
         }
@@ -265,6 +267,14 @@ pub fn ImageAttachment(
                             }
                         }
                         div { class: "flex items-center justify-end gap-1.5 flex-wrap",
+                            if spoiler {
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-surface-hover border border-border rounded-lg",
+                                    onclick: move |_| opened.set(false),
+                                    {t("Hide spoiler")}
+                                }
+                            }
                             if can_retire() {
                                 button {
                                     r#type: "button",
@@ -316,6 +326,9 @@ pub fn ImageAttachment(
                             if nsfw {
                                 span { class: "ml-2 px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger uppercase text-[10px]", "NSFW" }
                             }
+                            if spoiler {
+                                span { class: "ml-2 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-500 uppercase text-[10px] font-semibold", {t("Spoiler")} }
+                            }
                         }
                         button {
                             r#type: "button",
@@ -326,7 +339,13 @@ pub fn ImageAttachment(
                                     request_image(instance, expected);
                                 }
                             },
-                            if nsfw { {t("Show NSFW image")} } else { {t("Open image")} }
+                            if nsfw {
+                                {t("Show NSFW image")}
+                            } else if spoiler {
+                                {t("Reveal spoiler")}
+                            } else {
+                                {t("Open image")}
+                            }
                         }
                         if can_retire() {
                             button {

@@ -67,10 +67,11 @@ pub fn TopicThumb(image: ImageRef) -> Element {
     let instance = image.instance;
     let image_sha256 = image.sha256;
     let nsfw = image.nsfw;
+    let spoiler = is_spoiler_alt(&image.alt);
     let suppressed = use_memo({
         let thumb = thumb.clone();
         move || {
-            if nsfw {
+            if nsfw || spoiler {
                 return true;
             }
             let Some(thumb) = thumb.as_ref() else {
@@ -1071,6 +1072,545 @@ struct CropSource {
     height: u32,
 }
 
+/// Prefix stored inside `ImageRef::alt` to mark a forum image as a click-to-reveal
+/// spoiler without changing `ImageRef` wire bytes or re-keying contracts.
+pub const FORUM_IMAGE_SPOILER_PREFIX: &str = "[SPOILER] ";
+
+/// Returns `true` when an `ImageRef::alt` string carries the `[SPOILER]` marker.
+pub fn is_spoiler_alt(alt: &str) -> bool {
+    let trimmed = alt.trim_start();
+    trimmed
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("[spoiler]"))
+}
+
+/// Strip the `[SPOILER]` prefix (and any immediately following spaces) from an
+/// `ImageRef::alt` string for clean display and editing.
+pub fn strip_spoiler_alt(alt: &str) -> &str {
+    let trimmed = alt.trim_start();
+    if trimmed
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("[spoiler]"))
+    {
+        trimmed[9..].trim_start()
+    } else {
+        alt
+    }
+}
+
+/// Apply or remove the `[SPOILER]` marker on an `ImageRef::alt` string.
+pub fn set_spoiler_alt(alt: &str, spoiler: bool) -> String {
+    let clean = strip_spoiler_alt(alt).trim();
+    if spoiler {
+        if clean.is_empty() {
+            "[SPOILER]".to_string()
+        } else {
+            format!("{FORUM_IMAGE_SPOILER_PREFIX}{clean}")
+        }
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Returns `true` if a file's declared MIME type or filename extension matches
+/// one of Fora's supported raster image formats (excluding SVG, which is routed
+/// as a generic downloadable file attachment for safety).
+pub fn is_raster_image_declared(filename: &str, mime: &str) -> bool {
+    let m = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if m.starts_with("image/") && m != "image/svg+xml" {
+        return true;
+    }
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png"
+            | "apng"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "avif"
+            | "heic"
+            | "heif"
+            | "jxl"
+            | "bmp"
+            | "ico"
+    )
+}
+
+/// Guard returned by [`install_window_file_drop_listener`]; removes all drag/drop
+/// listeners from `window` automatically when the owning component unmounts.
+#[cfg(target_arch = "wasm32")]
+pub struct FileDropListenerGuard {
+    on_enter: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    on_over: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    on_leave: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    on_drop: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for FileDropListenerGuard {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback(
+                "dragenter",
+                self.on_enter.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "dragover",
+                self.on_over.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "dragleave",
+                self.on_leave.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "drop",
+                self.on_drop.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn data_transfer_has_files(dt: &web_sys::DataTransfer) -> bool {
+    let types = dt.types();
+    for i in 0..types.length() {
+        if let Some(s) = types.get(i).as_string() {
+            if s.eq_ignore_ascii_case("files") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn extract_drag_files(evt: &web_sys::DragEvent) -> Vec<web_sys::File> {
+    let Some(data) = evt.data_transfer() else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    if let Some(file_list) = data.files() {
+        for i in 0..file_list.length() {
+            if let Some(file) = file_list.get(i) {
+                files.push(file);
+            }
+        }
+    }
+    if files.is_empty() {
+        let items = data.items();
+        for i in 0..items.length() {
+            if let Some(item) = items.get(i) {
+                if item.kind() == "file" {
+                    if let Ok(Some(file)) = item.get_as_file() {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+/// Install window-level `dragenter`/`dragover`/`dragleave`/`drop` listeners for
+/// OS file drops (ignoring internal text/link/image drags). Sets `dragging_files`
+/// while a file is dragged over the viewport and invokes `on_files` inside the
+/// owning Dioxus scope on drop. Automatically cleaned up when dropped.
+#[cfg(target_arch = "wasm32")]
+pub fn install_window_file_drop_listener(
+    mut dragging_files: Signal<bool>,
+    can_accept: impl Fn() -> bool + 'static,
+    on_files: impl FnMut(Vec<web_sys::File>) -> bool + 'static,
+) -> Option<std::rc::Rc<FileDropListenerGuard>> {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use wasm_bindgen::closure::Closure;
+
+    let window = web_sys::window()?;
+    let runtime = dioxus::core::Runtime::current();
+    let scope_id = dioxus::core::current_scope_id();
+    let depth = Rc::new(Cell::new(0u32));
+    let can_accept = Rc::new(can_accept);
+    let on_files = Rc::new(RefCell::new(on_files));
+
+    let on_enter = {
+        let depth = depth.clone();
+        let can_accept = can_accept.clone();
+        let runtime = runtime.clone();
+        Closure::wrap(Box::new(move |evt: web_sys::DragEvent| {
+            let Some(dt) = evt.data_transfer() else {
+                return;
+            };
+            if !data_transfer_has_files(&dt) {
+                return;
+            }
+            let mut ok = false;
+            runtime.in_scope(scope_id, || {
+                ok = can_accept();
+                if ok {
+                    depth.set(depth.get().saturating_add(1));
+                    if !*dragging_files.peek() {
+                        dragging_files.set(true);
+                    }
+                }
+            });
+            if ok {
+                evt.prevent_default();
+            }
+        }) as Box<dyn FnMut(web_sys::DragEvent)>)
+    };
+
+    let on_over = {
+        let can_accept = can_accept.clone();
+        let runtime = runtime.clone();
+        Closure::wrap(Box::new(move |evt: web_sys::DragEvent| {
+            let Some(dt) = evt.data_transfer() else {
+                return;
+            };
+            if !data_transfer_has_files(&dt) {
+                return;
+            }
+            let mut ok = false;
+            runtime.in_scope(scope_id, || {
+                ok = can_accept();
+                if ok && !*dragging_files.peek() {
+                    dragging_files.set(true);
+                }
+            });
+            if ok {
+                evt.prevent_default();
+                dt.set_drop_effect("copy");
+            }
+        }) as Box<dyn FnMut(web_sys::DragEvent)>)
+    };
+
+    let on_leave = {
+        let depth = depth.clone();
+        let runtime = runtime.clone();
+        Closure::wrap(Box::new(move |evt: web_sys::DragEvent| {
+            let left_window = evt.related_target().is_none();
+            let next = if left_window {
+                0
+            } else {
+                depth.get().saturating_sub(1)
+            };
+            depth.set(next);
+            if next == 0 {
+                runtime.in_scope(scope_id, || {
+                    if *dragging_files.peek() {
+                        dragging_files.set(false);
+                    }
+                });
+            }
+        }) as Box<dyn FnMut(web_sys::DragEvent)>)
+    };
+
+    let on_drop = {
+        let depth = depth.clone();
+        let can_accept = can_accept.clone();
+        let on_files = on_files.clone();
+        let runtime = runtime.clone();
+        Closure::wrap(Box::new(move |evt: web_sys::DragEvent| {
+            depth.set(0);
+            runtime.in_scope(scope_id, || {
+                if *dragging_files.peek() {
+                    dragging_files.set(false);
+                }
+            });
+            let Some(dt) = evt.data_transfer() else {
+                return;
+            };
+            if !data_transfer_has_files(&dt) {
+                return;
+            }
+            let files = extract_drag_files(&evt);
+            let mut ok = false;
+            runtime.in_scope(scope_id, || {
+                if can_accept() {
+                    ok = true;
+                    if !files.is_empty() {
+                        let _ = (on_files.borrow_mut())(files);
+                    }
+                }
+            });
+            if ok {
+                evt.prevent_default();
+            }
+        }) as Box<dyn FnMut(web_sys::DragEvent)>)
+    };
+
+    let _ = window.add_event_listener_with_callback("dragenter", on_enter.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("dragover", on_over.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("dragleave", on_leave.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("drop", on_drop.as_ref().unchecked_ref());
+
+    Some(Rc::new(FileDropListenerGuard {
+        on_enter,
+        on_over,
+        on_leave,
+        on_drop,
+    }))
+}
+
+/// Non-interactive full-viewport visual overlay shown while dragging OS files
+/// over an active drop target (`pointer-events-none` prevents `dragleave` flicker).
+#[component]
+pub fn FileDropOverlay(active: bool, title: String, subtitle: String) -> Element {
+    if !active {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: "fixed inset-0 z-50 pointer-events-none flex items-center justify-center bg-bg/80 backdrop-blur-xs p-6",
+            div {
+                class: "max-w-md w-full rounded-2xl border-2 border-dashed border-accent bg-panel/95 shadow-2xl px-6 py-8 flex flex-col items-center text-center gap-2",
+                crate::components::icons::Ld {
+                    icon: dioxus_free_icons::icons::ld_icons::LdUpload,
+                    size: 32,
+                    class: "text-accent",
+                }
+                p { class: "text-base font-semibold text-text", "{title}" }
+                p { class: "text-xs text-text-muted", "{subtitle}" }
+            }
+        }
+    }
+}
+
+/// Route a list of dropped files in a forum composer (`ComposeTopicModal` or
+/// `ReplyComposer`): raster images go to `fora-blob`, videos go to
+/// `fora-file-contract` with thumbnail generation, and generic files (PDF,
+/// audio, zip, txt, patch, etc.) upload via `fora-file-contract` and append a
+/// `[fora-file:...]` token directly into `body_text`.
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+pub fn upload_dropped_forum_files(
+    files: Vec<web_sys::File>,
+    owner: KeySetId,
+    section_id: Option<MessageId>,
+    mode: ImageMode,
+    attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+    mut body_text: Signal<String>,
+    mut additional_open: Signal<bool>,
+) {
+    let mut image_files = Vec::new();
+    let mut video_files = Vec::new();
+    let mut generic_files = Vec::new();
+    for file in files {
+        let fname = file.name();
+        let fmime = file.type_();
+        if crate::components::app::file_contract::is_video_declared(&fname, &fmime) {
+            video_files.push(file);
+        } else if is_raster_image_declared(&fname, &fmime) {
+            image_files.push(file);
+        } else {
+            generic_files.push(file);
+        }
+    }
+    if !image_files.is_empty() || !video_files.is_empty() {
+        additional_open.set(true);
+    }
+    if !image_files.is_empty() {
+        upload_files_with_dedup(
+            image_files,
+            owner,
+            section_id,
+            mode,
+            attachments,
+            next_id,
+            None,
+        );
+    }
+    let is_private = BOARDS.peek().map.get(&owner).is_some_and(|b| {
+        b.board_state.configuration.configuration.privacy_mode
+            == fora_core::board_state::privacy::PrivacyMode::Private
+    });
+    for file in video_files {
+        let fname = file.name();
+        let fmime = file.type_();
+        crate::components::app::toasts::show(t("Uploading video…"));
+        spawn(async move {
+            match crate::util::image_processing::read_file_bytes(&file).await {
+                Ok(bytes) => {
+                    let Some(verified_vid_mime) =
+                        crate::components::app::file_contract::detect_video_mime_from_bytes(
+                            &fname, &bytes,
+                        )
+                    else {
+                        crate::components::app::toasts::show_error(t(
+                            "Unrecognized or corrupted video file. Supported inline videos: WebM, MP4, M4V, OGV, MOV.",
+                        ));
+                        return;
+                    };
+                    let sha = crate::util::media_dedup::sha256_bytes(&bytes);
+                    let dup_hits = crate::util::media_dedup::find_media_duplicates(
+                        sha,
+                        Some((owner, is_private)),
+                        None,
+                    );
+                    let reusable = dup_hits.iter().find_map(|h| h.reusable_file.clone());
+                    let thumb_webp =
+                        crate::components::app::file_contract::generate_video_thumbnail_webp(
+                            &bytes,
+                            verified_vid_mime,
+                        )
+                        .await
+                        .map(|(tbytes, _, _)| tbytes);
+                    if let Some((existing_att, existing_thumb)) = reusable {
+                        let final_thumb = if existing_thumb.is_some() {
+                            existing_thumb
+                        } else if let Some(tbytes) = thumb_webp {
+                            crate::components::app::file_contract::upload_file_attachment(
+                                owner,
+                                "thumb.webp".to_string(),
+                                "application/octet-stream".to_string(),
+                                tbytes,
+                                |_, _| {},
+                            )
+                            .await
+                            .ok()
+                        } else {
+                            None
+                        };
+                        let tok = if final_thumb.is_some() {
+                            crate::components::app::file_contract::encode_file_token_full(
+                                &existing_att,
+                                final_thumb.as_ref(),
+                                false,
+                            )
+                        } else {
+                            crate::components::app::file_contract::encode_file_token(&existing_att)
+                        };
+                        body_text.with_mut(|cur| {
+                            if !cur.is_empty() && !cur.ends_with('\n') {
+                                cur.push('\n');
+                            }
+                            cur.push_str(&tok);
+                            cur.push('\n');
+                        });
+                        crate::components::app::toasts::show(t(
+                            "Reused existing file on Freenet (instant, no re-upload).",
+                        ));
+                        return;
+                    }
+                    match crate::components::app::file_contract::upload_file_attachment(
+                        owner,
+                        fname,
+                        fmime,
+                        bytes,
+                        |_, _| {},
+                    )
+                    .await
+                    {
+                        Ok(att) => {
+                            let thumb_ref = if let Some(tbytes) = thumb_webp {
+                                crate::components::app::file_contract::upload_file_attachment(
+                                    owner,
+                                    "thumb.webp".to_string(),
+                                    "application/octet-stream".to_string(),
+                                    tbytes,
+                                    |_, _| {},
+                                )
+                                .await
+                                .ok()
+                            } else {
+                                None
+                            };
+                            let tok = if thumb_ref.is_some() {
+                                crate::components::app::file_contract::encode_file_token_full(
+                                    &att,
+                                    thumb_ref.as_ref(),
+                                    false,
+                                )
+                            } else {
+                                crate::components::app::file_contract::encode_file_token(&att)
+                            };
+                            body_text.with_mut(|cur| {
+                                if !cur.is_empty() && !cur.ends_with('\n') {
+                                    cur.push('\n');
+                                }
+                                cur.push_str(&tok);
+                                cur.push('\n');
+                            });
+                            crate::components::app::toasts::show(t(
+                                "Video attached. Note: videos recorded on phones may retain container metadata.",
+                            ));
+                        }
+                        Err(err) => crate::components::app::toasts::show_error(err),
+                    }
+                }
+                Err(err) => crate::components::app::toasts::show_error(err),
+            }
+        });
+    }
+    for file in generic_files {
+        crate::components::app::toasts::show(t("Uploading…"));
+        spawn(async move {
+            match read_web_file_bytes(file).await {
+                Ok((fname, fmime, bytes)) => {
+                    let sha = crate::util::media_dedup::sha256_bytes(&bytes);
+                    let dup_hits = crate::util::media_dedup::find_media_duplicates(
+                        sha,
+                        Some((owner, is_private)),
+                        None,
+                    );
+                    if let Some((existing_att, _)) =
+                        dup_hits.iter().find_map(|h| h.reusable_file.clone())
+                    {
+                        let tok =
+                            crate::components::app::file_contract::encode_file_token(&existing_att);
+                        body_text.with_mut(|cur| {
+                            if !cur.is_empty() && !cur.ends_with('\n') {
+                                cur.push('\n');
+                            }
+                            cur.push_str(&tok);
+                            cur.push('\n');
+                        });
+                        crate::components::app::toasts::show(t(
+                            "Reused existing file on Freenet (instant, no re-upload).",
+                        ));
+                        return;
+                    }
+                    match crate::components::app::file_contract::upload_file_attachment(
+                        owner,
+                        fname,
+                        fmime,
+                        bytes,
+                        |_, _| {},
+                    )
+                    .await
+                    {
+                        Ok(att) => {
+                            let tok = crate::components::app::file_contract::encode_file_token(&att);
+                            body_text.with_mut(|cur| {
+                                if !cur.is_empty() && !cur.ends_with('\n') {
+                                    cur.push('\n');
+                                }
+                                cur.push_str(&tok);
+                                cur.push('\n');
+                            });
+                            crate::components::app::toasts::show(t("File attached."));
+                        }
+                        Err(err) => crate::components::app::toasts::show_error(err),
+                    }
+                }
+                Err(err) => crate::components::app::toasts::show_error(err),
+            }
+        });
+    }
+}
+
 /// Full image composer panel shared by `ComposeTopicModal` and `TopicView`.
 #[component]
 pub fn ImageComposerPanel(
@@ -1081,6 +1621,7 @@ pub fn ImageComposerPanel(
     next_id: Signal<u64>,
     mut image_mode: Signal<ImageMode>,
     mut body_text: Signal<String>,
+    #[props(default = true)] handle_local_drop: bool,
 ) -> Element {
     let mut show_owned = use_signal(|| false);
     let mut drag_over = use_signal(|| false);
@@ -1120,11 +1661,21 @@ pub fn ImageComposerPanel(
                 "border-t border-border pt-3 space-y-2"
             },
             ondragover: move |evt| {
+                if !handle_local_drop {
+                    return;
+                }
                 evt.prevent_default();
                 drag_over.set(true);
             },
-            ondragleave: move |_| drag_over.set(false),
+            ondragleave: move |_| {
+                if handle_local_drop {
+                    drag_over.set(false);
+                }
+            },
             ondrop: move |evt| {
+                if !handle_local_drop {
+                    return;
+                }
                 evt.prevent_default();
                 drag_over.set(false);
                 let dropped = evt.files();
@@ -1477,6 +2028,9 @@ pub fn ImageComposerPanel(
                     let att_id_retry = att_id.clone();
                     let att_id_alt = att_id.clone();
                     let att_id_nsfw = att_id.clone();
+                    let att_id_spoiler = att_id.clone();
+                    let is_att_spoiler = is_spoiler_alt(&attachment.alt);
+                    let display_att_alt = strip_spoiler_alt(&attachment.alt).to_string();
                     let att_id_width = att_id.clone();
                     let att_id_place = att_id.clone();
                     let att_id_align = att_id.clone();
@@ -1876,17 +2430,33 @@ pub fn ImageComposerPanel(
                                                 }
                                                 {t("NSFW")}
                                             }
+                                            label { class: "flex items-center gap-1 text-text-muted cursor-pointer",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: is_att_spoiler,
+                                                    onchange: move |evt| {
+                                                        let checked = evt.checked();
+                                                        attachments.with_mut(|list| {
+                                                            if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_spoiler) {
+                                                                slot.alt = set_spoiler_alt(&slot.alt, checked);
+                                                            }
+                                                        });
+                                                    },
+                                                }
+                                                {t("Spoiler")}
+                                            }
                                         }
                                         input {
                                             class: "w-full px-2 py-1 bg-panel border border-border rounded text-xs text-text placeholder-text-muted",
                                             placeholder: t("Alt text (description)"),
                                             aria_label: t("Alt text (description)"),
-                                            value: "{attachment.alt}",
+                                            value: "{display_att_alt}",
                                             oninput: move |evt| {
                                                 let v = evt.value();
                                                 attachments.with_mut(|list| {
                                                     if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_alt) {
-                                                        slot.alt = v;
+                                                        let was_spoiler = is_spoiler_alt(&slot.alt);
+                                                        slot.alt = set_spoiler_alt(&v, was_spoiler);
                                                     }
                                                 });
                                             },
@@ -2264,5 +2834,25 @@ mod tests {
             ]
         );
         assert_eq!(used, vec![true]);
+    }
+
+    #[test]
+    fn spoiler_alt_helpers_roundtrip_and_classify_raster_images() {
+        use super::{
+            is_raster_image_declared, is_spoiler_alt, set_spoiler_alt, strip_spoiler_alt,
+        };
+        assert!(!is_spoiler_alt("Sunset"));
+        assert_eq!(set_spoiler_alt("Sunset", true), "[SPOILER] Sunset");
+        assert!(is_spoiler_alt("[SPOILER] Sunset"));
+        assert!(is_spoiler_alt("[spoiler]Sunset"));
+        assert_eq!(strip_spoiler_alt("[SPOILER] Sunset"), "Sunset");
+        assert_eq!(set_spoiler_alt("[SPOILER] Sunset", false), "Sunset");
+        assert_eq!(set_spoiler_alt("", true), "[SPOILER]");
+        assert_eq!(strip_spoiler_alt("[SPOILER]"), "");
+
+        assert!(is_raster_image_declared("photo.png", "image/png"));
+        assert!(is_raster_image_declared("shot.jxl", ""));
+        assert!(!is_raster_image_declared("vector.svg", "image/svg+xml"));
+        assert!(!is_raster_image_declared("doc.pdf", "application/pdf"));
     }
 }
