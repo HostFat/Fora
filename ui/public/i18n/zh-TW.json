@@ -3003,5 +3003,6 @@
   "Fora Chat": "Fora 聊天",
   "Fora Chat (River)": "Fora 聊天 (River)",
   "Community chat:": "社群聊天：",
-  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "在全域頁尾（行動裝置為精簡圖示）與「關於」視窗中加入了指向 River 上官方 Fora 社群聊天的自適應連結，自動透過目前使用中的本機、區網或閘道 Freenet 節點路由。"
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "在全域頁尾（行動裝置為精簡圖示）與「關於」視窗中加入了指向 River 上官方 Fora 社群聊天的自適應連結，自動透過目前使用中的本機、區網或閘道 Freenet 節點路由。",
+  "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.": "精簡了行動裝置全域頁尾的間距（隱藏分隔短橫線並統一膠囊高度），讓所有頁尾控制項整齊排在同一行。"
 }

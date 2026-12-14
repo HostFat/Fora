@@ -3003,5 +3003,6 @@
   "Fora Chat": "Fora Sohbeti",
   "Fora Chat (River)": "Fora Sohbeti (River)",
   "Community chat:": "Topluluk sohbeti:",
-  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Genel alt bilgiye (mobilde kompakt simge) ve Hakkında penceresine River üzerindeki resmi Fora topluluk sohbeti için uyarlanabilir bağlantı eklendi; etkin yerel, LAN veya ağ geçidi Freenet düğümünüz üzerinden otomatik yönlendirilir."
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Genel alt bilgiye (mobilde kompakt simge) ve Hakkında penceresine River üzerindeki resmi Fora topluluk sohbeti için uyarlanabilir bağlantı eklendi; etkin yerel, LAN veya ağ geçidi Freenet düğümünüz üzerinden otomatik yönlendirilir.",
+  "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.": "Tüm alt bilgi denetimlerinin tek satıra sığması için mobilde genel alt bilgi aralığı sıkıştırıldı (ayırıcı tireler gizlendi ve düğme yükseklikleri hizalandı)."
 }

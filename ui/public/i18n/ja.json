@@ -3003,5 +3003,6 @@
   "Fora Chat": "Fora チャット",
   "Fora Chat (River)": "Fora チャット (River)",
   "Community chat:": "コミュニティチャット:",
-  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "グローバルフッター（モバイルではコンパクトなアイコン）と「このアプリについて」ダイアログに、River の公式 Fora コミュニティチャットへの適応型リンクを追加しました。使用中のローカル、LAN、またはゲートウェイの Freenet ノード経由で自動的に開きます。"
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "グローバルフッター（モバイルではコンパクトなアイコン）と「このアプリについて」ダイアログに、River の公式 Fora コミュニティチャットへの適応型リンクを追加しました。使用中のローカル、LAN、またはゲートウェイの Freenet ノード経由で自動的に開きます。",
+  "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.": "モバイル表示でグローバルフッターの余白を圧縮（区切りダッシュを非表示にし、ピルの高さを統一）し、すべてのコントロールが1行に収まるようにしました。"
 }

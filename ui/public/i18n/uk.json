@@ -3003,5 +3003,6 @@
   "Fora Chat": "Чат Fora",
   "Fora Chat (River)": "Чат Fora (River)",
   "Community chat:": "Чат спільноти:",
-  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Додано адаптивне посилання на офіційний чат спільноти Fora в River у глобальному підвалі (компактна іконка на мобільних) та у вікні «Про програму» з автоматичною маршрутизацією через ваш активний локальний, LAN- або шлюзовий вузол Freenet."
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Додано адаптивне посилання на офіційний чат спільноти Fora в River у глобальному підвалі (компактна іконка на мобільних) та у вікні «Про програму» з автоматичною маршрутизацією через ваш активний локальний, LAN- або шлюзовий вузол Freenet.",
+  "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.": "Ущільнено відступи глобального підвалу на мобільних (приховано розділові тире та вирівняно висоту кнопок), щоб усі елементи вміщувалися в один рядок."
 }

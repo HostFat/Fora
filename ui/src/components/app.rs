@@ -3213,11 +3213,11 @@ pub fn AppFooter() -> Element {
     };
 
     rsx! {
-        footer { class: "mt-auto flex-shrink-0 w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
-            div { class: "flex flex-wrap items-center justify-center gap-2",
+        footer { class: "mt-auto flex-shrink-0 w-full border-t border-border/60 bg-bg/60 px-2 sm:px-4 py-3 text-xs text-text-muted",
+            div { class: "flex flex-wrap items-center justify-center gap-1.5 sm:gap-2",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface hover:border-accent/50 text-text font-medium transition-colors cursor-pointer",
+                    class: "inline-flex items-center gap-1 sm:gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-border bg-panel hover:bg-surface hover:border-accent/50 text-text font-medium transition-colors cursor-pointer",
                     title: t("About"),
                     aria_label: t("About"),
                     onclick: move |_| *ABOUT_MODAL.write() = true,
@@ -3231,12 +3231,12 @@ pub fn AppFooter() -> Element {
                         span { class: "text-text-muted tabular-nums text-[11px]", "· {footer_version}" }
                     }
                 }
-                span { class: "text-border", "–" }
+                span { class: "hidden sm:inline text-border", "–" }
                 a {
                     href: "{crate::util::links::fora_project_chat_href()}",
                     target: "_blank",
                     rel: "noopener noreferrer",
-                    class: "inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 sm:py-0.5 rounded-full border border-border bg-panel hover:bg-surface hover:border-accent/50 text-text font-medium transition-colors",
+                    class: "inline-flex items-center gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-border bg-panel hover:bg-surface hover:border-accent/50 text-text font-medium transition-colors",
                     title: t("Fora Chat (River)"),
                     aria_label: t("Fora Chat"),
                     crate::components::icons::Ld {
@@ -3246,11 +3246,11 @@ pub fn AppFooter() -> Element {
                     }
                     span { class: "hidden sm:inline", {t("Fora Chat")} }
                 }
-                span { class: "text-border", "–" }
+                span { class: "hidden sm:inline text-border", "–" }
                 match sync_status {
                     SynchronizerStatus::Connected => rsx! {
                         span {
-                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-success/35 bg-icon-success/10 text-icon-success font-medium",
+                            class: "inline-flex items-center gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-icon-success/35 bg-icon-success/10 text-icon-success font-medium",
                             role: "status",
                             aria_live: "polite",
                             title: t("Connected to Freenet node"),
@@ -3274,7 +3274,7 @@ pub fn AppFooter() -> Element {
                     },
                     SynchronizerStatus::Connecting => rsx! {
                         span {
-                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-warn/35 bg-icon-warn/10 text-icon-warn font-medium",
+                            class: "inline-flex items-center gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-icon-warn/35 bg-icon-warn/10 text-icon-warn font-medium",
                             role: "status",
                             aria_live: "polite",
                             title: t("Connecting to Freenet node…"),
@@ -3299,7 +3299,7 @@ pub fn AppFooter() -> Element {
                     SynchronizerStatus::Disconnected => rsx! {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-danger/35 bg-icon-danger/10 hover:bg-icon-danger/20 text-icon-danger font-medium transition-colors cursor-pointer",
+                            class: "inline-flex items-center gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-icon-danger/35 bg-icon-danger/10 hover:bg-icon-danger/20 text-icon-danger font-medium transition-colors cursor-pointer",
                             role: "status",
                             aria_live: "polite",
                             title: t("Disconnected from Freenet node. Click to reconnect."),
@@ -3323,7 +3323,7 @@ pub fn AppFooter() -> Element {
                     SynchronizerStatus::Error(err) => rsx! {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-danger/35 bg-icon-danger/10 hover:bg-icon-danger/20 text-icon-danger font-medium transition-colors cursor-pointer",
+                            class: "inline-flex items-center gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-icon-danger/35 bg-icon-danger/10 hover:bg-icon-danger/20 text-icon-danger font-medium transition-colors cursor-pointer",
                             role: "status",
                             aria_live: "polite",
                             title: tf(
@@ -3348,7 +3348,7 @@ pub fn AppFooter() -> Element {
                         }
                     },
                 }
-                span { class: "text-border", "–" }
+                span { class: "hidden sm:inline text-border", "–" }
                 div { class: "relative inline-block",
                     if *open.read() {
                         div {
@@ -3440,7 +3440,7 @@ pub fn AppFooter() -> Element {
                         rsx! {
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 sm:py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                                class: "inline-flex items-center gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
                                 title: "{theme_label}",
                                 aria_label: "{theme_label}",
                                 onclick: move |_| {
@@ -3483,7 +3483,7 @@ pub fn AppFooter() -> Element {
                         }
                     }
                 }
-                span { class: "text-border", "–" }
+                span { class: "hidden sm:inline text-border", "–" }
                 div { class: "relative inline-block",
                     if *lang_open.read() {
                         div {
@@ -3539,7 +3539,7 @@ pub fn AppFooter() -> Element {
                     }
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                        class: "inline-flex items-center gap-1 sm:gap-1.5 h-6 px-2 sm:px-2.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
                         title: format!("{} ({})", t("Choose language"), resolved_locale.native_name()),
                         aria_label: t("Choose language"),
                         onclick: move |_| {
@@ -3652,7 +3652,7 @@ pub fn AppFooter() -> Element {
                         rsx! {
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                                class: "inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
                                 title: "{width_title}",
                                 aria_label: "{width_title}",
                                 onclick: move |_| {

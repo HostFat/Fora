@@ -3003,5 +3003,6 @@
   "Fora Chat": "گفت‌وگوی Fora",
   "Fora Chat (River)": "گفت‌وگوی Fora (River)",
   "Community chat:": "گفت‌وگوی جامعه:",
-  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "پیوند تطبیقی به گفت‌وگوی رسمی جامعه Fora در River به پاورقی سراسری (آیکون فشرده در موبایل) و پنجره درباره اضافه شد که به‌طور خودکار از طریق گره محلی، LAN یا درگاه فعال Freenet هدایت می‌شود."
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "پیوند تطبیقی به گفت‌وگوی رسمی جامعه Fora در River به پاورقی سراسری (آیکون فشرده در موبایل) و پنجره درباره اضافه شد که به‌طور خودکار از طریق گره محلی، LAN یا درگاه فعال Freenet هدایت می‌شود.",
+  "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.": "فاصله‌گذاری پاورقی سراسری در موبایل فشرده‌تر شد (حذف خط‌تیره‌های جداکننده و هم‌ارتفاع کردن دکمه‌ها) تا همه کنترل‌ها تمیز در یک ردیف جا شوند."
 }

@@ -3003,5 +3003,6 @@
   "Fora Chat": "Chat Fora",
   "Fora Chat (River)": "Chat Fora (River)",
   "Community chat:": "Chat della community:",
-  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Aggiunto un link adattivo alla chat ufficiale della community di Fora su River nel footer globale (icona compatta su mobile) e nella finestra Informazioni, con instradamento automatico tramite il nodo Freenet locale, LAN o gateway attivo."
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Aggiunto un link adattivo alla chat ufficiale della community di Fora su River nel footer globale (icona compatta su mobile) e nella finestra Informazioni, con instradamento automatico tramite il nodo Freenet locale, LAN o gateway attivo.",
+  "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.": "Compattata la spaziatura del footer globale su mobile (nascosti i trattini separatori e uniformata l'altezza delle pillole) così tutti i controlli restano su una sola riga."
 }

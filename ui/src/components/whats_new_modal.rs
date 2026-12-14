@@ -353,6 +353,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 959,
+        items: &[
+            "Compacted the global footer spacing on mobile (hiding dash separators and aligning pill heights) so all footer controls fit cleanly on a single row.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
