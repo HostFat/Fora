@@ -111,6 +111,22 @@ pub struct LocalMediaUploadRecord {
     pub created_at_ms: u64,
 }
 
+/// Device-local metadata for an Imageboard thread followed in the Thread Watcher.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedIbThread {
+    pub board_id: String,
+    pub slug: String,
+    pub title: String,
+    pub last_seen_replies: u32,
+    pub watched_at_ms: u64,
+    #[serde(default)]
+    pub is_nsfw: bool,
+}
+
+const MAX_SEEN_IB_THREADS: usize = 200;
+const MAX_WATCHED_IB_THREADS: usize = 50;
+const MAX_HIDDEN_IB_THREADS: usize = 200;
+
 fn default_pow_signal_filter() -> bool {
     true
 }
@@ -197,6 +213,21 @@ pub struct LocalIbPrefs {
     /// that the user permanently forgot from their view (never contains `owner_seed`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub burned_owner_hashes: BTreeSet<[u8; 32]>,
+    /// Device-local unread tracking: `bs58(thread_id) -> (last_seen_reply_count, seen_at_ms)`.
+    /// Capped at `MAX_SEEN_IB_THREADS` and NEVER synced to Vault.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thread_last_seen: BTreeMap<String, (u32, u64)>,
+    /// Device-local Thread Watcher entries keyed by `bs58(thread_id)`.
+    /// Capped at `MAX_WATCHED_IB_THREADS` and NEVER synced to Vault.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub watched_threads: BTreeMap<String, WatchedIbThread>,
+    /// Automatically watch a thread when creating or replying to it (4chan X style).
+    #[serde(default = "default_pow_signal_filter")]
+    pub auto_watch_on_post: bool,
+    /// Device-local 1-click hidden thread IDs (`bs58(thread_id)`), separate from reports.
+    /// Capped at `MAX_HIDDEN_IB_THREADS` and NEVER synced to Vault.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_threads: BTreeSet<String>,
 }
 
 impl Default for LocalIbPrefs {
@@ -226,6 +257,10 @@ impl Default for LocalIbPrefs {
             device_thread_id_salt: None,
             burn_salts: BTreeSet::new(),
             burned_owner_hashes: BTreeSet::new(),
+            thread_last_seen: BTreeMap::new(),
+            watched_threads: BTreeMap::new(),
+            auto_watch_on_post: true,
+            hidden_threads: BTreeSet::new(),
         }
     }
 }
@@ -778,6 +813,39 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         }
         for h in loaded.burned_owner_hashes {
             cur.burned_owner_hashes.insert(h);
+        }
+        for (tid, (cnt, ts)) in loaded.thread_last_seen {
+            let entry = cur.thread_last_seen.entry(tid).or_insert((cnt, ts));
+            if cnt > entry.0 || ts > entry.1 {
+                entry.0 = entry.0.max(cnt);
+                entry.1 = entry.1.max(ts);
+            }
+        }
+        cap_thread_last_seen(&mut cur.thread_last_seen);
+        for (tid, w) in loaded.watched_threads {
+            cur.watched_threads
+                .entry(tid)
+                .and_modify(|existing| {
+                    existing.last_seen_replies =
+                        existing.last_seen_replies.max(w.last_seen_replies);
+                    if existing.title.is_empty() && !w.title.is_empty() {
+                        existing.title = w.title.clone();
+                    }
+                    existing.is_nsfw = existing.is_nsfw || w.is_nsfw;
+                })
+                .or_insert(w);
+        }
+        cap_watched_threads(&mut cur.watched_threads);
+        cur.auto_watch_on_post = loaded.auto_watch_on_post;
+        for tid in loaded.hidden_threads {
+            cur.hidden_threads.insert(tid);
+        }
+        while cur.hidden_threads.len() > MAX_HIDDEN_IB_THREADS {
+            if let Some(first) = cur.hidden_threads.iter().next().cloned() {
+                cur.hidden_threads.remove(&first);
+            } else {
+                break;
+            }
         }
         let scrubbed = scrub_burned_boards_from_prefs(cur);
         if migrate_ib_prefs_records_to_current_wasm(cur) || scrubbed || needs_persist {
@@ -1845,6 +1913,229 @@ pub fn dismiss_ib_report_locally(report_id: &[u8; 32]) {
     IB_PREFS.with_mut(|p| {
         p.dismissed_reports.insert(rid_b58);
         save_ib_prefs(p);
+    });
+}
+
+fn cap_thread_last_seen(map: &mut BTreeMap<String, (u32, u64)>) {
+    while map.len() > MAX_SEEN_IB_THREADS {
+        if let Some(oldest_k) = map
+            .iter()
+            .min_by_key(|(_, (_, ts))| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_k);
+        } else {
+            break;
+        }
+    }
+}
+
+fn cap_watched_threads(map: &mut BTreeMap<String, WatchedIbThread>) {
+    while map.len() > MAX_WATCHED_IB_THREADS {
+        if let Some(oldest_k) = map
+            .iter()
+            .min_by_key(|(_, w)| w.watched_at_ms)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_k);
+        } else {
+            break;
+        }
+    }
+}
+
+/// Record that the user has viewed `reply_count` replies in `thread_id`.
+/// Updates both `thread_last_seen` and any matching `watched_threads` entry.
+/// Persists only when the stored count increases (or is newly created).
+pub fn mark_ib_thread_seen(thread_id: &[u8; 32], reply_count: u32) {
+    let tid_b58 = bs58::encode(thread_id).into_string();
+    let ts = now_ms();
+    let needs_update = {
+        let p = IB_PREFS.peek();
+        let seen_stale = p
+            .thread_last_seen
+            .get(&tid_b58)
+            .is_none_or(|(cnt, _)| reply_count > *cnt);
+        let watched_stale = p
+            .watched_threads
+            .get(&tid_b58)
+            .is_some_and(|w| reply_count > w.last_seen_replies);
+        seen_stale || watched_stale
+    };
+    if !needs_update {
+        return;
+    }
+    IB_PREFS.with_mut(|p| {
+        let entry = p.thread_last_seen.entry(tid_b58.clone()).or_insert((0, ts));
+        entry.0 = entry.0.max(reply_count);
+        entry.1 = ts;
+        cap_thread_last_seen(&mut p.thread_last_seen);
+        if let Some(w) = p.watched_threads.get_mut(&tid_b58) {
+            w.last_seen_replies = w.last_seen_replies.max(reply_count);
+        }
+        save_ib_prefs(p);
+    });
+}
+
+/// Toggle watching a thread in the device-local Thread Watcher. Returns `true` if now watched.
+pub fn toggle_ib_watch_thread(
+    board_inst: [u8; 32],
+    thread_id: [u8; 32],
+    slug: &str,
+    title: &str,
+    reply_count: u32,
+    is_nsfw: bool,
+) -> bool {
+    let tid_b58 = bs58::encode(thread_id).into_string();
+    let board_b58 = bs58::encode(board_inst).into_string();
+    let ts = now_ms();
+    let clean_title: String = title.trim().chars().take(80).collect();
+    let mut now_watched = false;
+    IB_PREFS.with_mut(|p| {
+        if p.watched_threads.remove(&tid_b58).is_some() {
+            now_watched = false;
+        } else {
+            let seen = p
+                .thread_last_seen
+                .get(&tid_b58)
+                .map(|(c, _)| (*c).max(reply_count))
+                .unwrap_or(reply_count);
+            p.watched_threads.insert(
+                tid_b58.clone(),
+                WatchedIbThread {
+                    board_id: board_b58,
+                    slug: slug.trim().to_string(),
+                    title: clean_title,
+                    last_seen_replies: seen,
+                    watched_at_ms: ts,
+                    is_nsfw,
+                },
+            );
+            cap_watched_threads(&mut p.watched_threads);
+            now_watched = true;
+        }
+        save_ib_prefs(p);
+    });
+    now_watched
+}
+
+/// Auto-watch a thread when the user posts or replies, if `auto_watch_on_post` is enabled.
+pub fn auto_watch_ib_thread_if_enabled(
+    board_inst: [u8; 32],
+    thread_id: [u8; 32],
+    slug: &str,
+    title: &str,
+    reply_count: u32,
+    is_nsfw: bool,
+) {
+    if !IB_PREFS.peek().auto_watch_on_post {
+        return;
+    }
+    let tid_b58 = bs58::encode(thread_id).into_string();
+    let board_b58 = bs58::encode(board_inst).into_string();
+    let ts = now_ms();
+    let clean_title: String = title.trim().chars().take(80).collect();
+    IB_PREFS.with_mut(|p| {
+        let seen = p
+            .thread_last_seen
+            .entry(tid_b58.clone())
+            .or_insert((reply_count, ts));
+        seen.0 = seen.0.max(reply_count);
+        seen.1 = ts;
+        let seen_cnt = seen.0;
+        cap_thread_last_seen(&mut p.thread_last_seen);
+        p.watched_threads
+            .entry(tid_b58)
+            .and_modify(|w| {
+                w.last_seen_replies = w.last_seen_replies.max(seen_cnt);
+                if w.title.is_empty() && !clean_title.is_empty() {
+                    w.title = clean_title.clone();
+                }
+                w.is_nsfw = w.is_nsfw || is_nsfw;
+            })
+            .or_insert(WatchedIbThread {
+                board_id: board_b58,
+                slug: slug.trim().to_string(),
+                title: clean_title,
+                last_seen_replies: seen_cnt,
+                watched_at_ms: ts,
+                is_nsfw,
+            });
+        cap_watched_threads(&mut p.watched_threads);
+        save_ib_prefs(p);
+    });
+}
+
+pub fn unwatch_ib_thread(tid_b58: &str) {
+    IB_PREFS.with_mut(|p| {
+        if p.watched_threads.remove(tid_b58).is_some() {
+            save_ib_prefs(p);
+        }
+    });
+}
+
+pub fn prune_ib_watched_threads(tids_b58: &[String]) {
+    if tids_b58.is_empty() {
+        return;
+    }
+    IB_PREFS.with_mut(|p| {
+        let mut changed = false;
+        for tid in tids_b58 {
+            if p.watched_threads.remove(tid).is_some() {
+                changed = true;
+            }
+        }
+        if changed {
+            save_ib_prefs(p);
+        }
+    });
+}
+
+pub fn set_ib_auto_watch(enabled: bool) {
+    IB_PREFS.with_mut(|p| {
+        if p.auto_watch_on_post != enabled {
+            p.auto_watch_on_post = enabled;
+            save_ib_prefs(p);
+        }
+    });
+}
+
+pub fn toggle_ib_hidden_thread(thread_id: &[u8; 32]) -> bool {
+    let tid_b58 = bs58::encode(thread_id).into_string();
+    let mut hidden_now = false;
+    IB_PREFS.with_mut(|p| {
+        if p.hidden_threads.remove(&tid_b58) {
+            hidden_now = false;
+        } else {
+            p.hidden_threads.insert(tid_b58);
+            while p.hidden_threads.len() > MAX_HIDDEN_IB_THREADS {
+                if let Some(first) = p.hidden_threads.iter().next().cloned() {
+                    p.hidden_threads.remove(&first);
+                } else {
+                    break;
+                }
+            }
+            hidden_now = true;
+        }
+        save_ib_prefs(p);
+    });
+    hidden_now
+}
+
+pub fn unhide_ib_threads_batch(tids_b58: &[String]) {
+    if tids_b58.is_empty() {
+        return;
+    }
+    IB_PREFS.with_mut(|p| {
+        let mut changed = false;
+        for tid in tids_b58 {
+            if p.hidden_threads.remove(tid) {
+                changed = true;
+            }
+        }
+        if changed {
+            save_ib_prefs(p);
+        }
     });
 }
 
@@ -5769,5 +6060,45 @@ mod tests {
         burn_and_forget_board_in_prefs(&mut prefs, cur_inst);
         assert!(!prefs.saved_boards.contains(&cur_b58));
         assert!(!prefs.saved_boards_lww.contains_key(&cur_b58));
+    }
+
+    #[test]
+    fn watched_seen_and_hidden_threads_roundtrip_and_respect_caps() {
+        // Legacy JSON without new fields decodes with sensible defaults
+        let legacy: LocalIbPrefs = freenet_stdlib::prelude::serde_json::from_str("{}").unwrap();
+        assert!(legacy.auto_watch_on_post);
+        assert!(legacy.thread_last_seen.is_empty());
+        assert!(legacy.watched_threads.is_empty());
+        assert!(legacy.hidden_threads.is_empty());
+
+        // Cap enforcement on thread_last_seen evicts oldest timestamp first
+        let mut seen = BTreeMap::new();
+        for i in 0..(MAX_SEEN_IB_THREADS + 5) {
+            seen.insert(format!("tid-{i:04}"), (i as u32, 1_000 + i as u64));
+        }
+        cap_thread_last_seen(&mut seen);
+        assert_eq!(seen.len(), MAX_SEEN_IB_THREADS);
+        assert!(!seen.contains_key("tid-0000"));
+        assert!(seen.contains_key(&format!("tid-{:04}", MAX_SEEN_IB_THREADS + 4)));
+
+        // Cap enforcement on watched_threads evicts oldest watched_at_ms first
+        let mut watched = BTreeMap::new();
+        for i in 0..(MAX_WATCHED_IB_THREADS + 3) {
+            watched.insert(
+                format!("wt-{i:03}"),
+                WatchedIbThread {
+                    board_id: "b1".to_string(),
+                    slug: "tech".to_string(),
+                    title: format!("Thread {i}"),
+                    last_seen_replies: i as u32,
+                    watched_at_ms: 5_000 + i as u64,
+                    is_nsfw: false,
+                },
+            );
+        }
+        cap_watched_threads(&mut watched);
+        assert_eq!(watched.len(), MAX_WATCHED_IB_THREADS);
+        assert!(!watched.contains_key("wt-000"));
+        assert!(watched.contains_key(&format!("wt-{:03}", MAX_WATCHED_IB_THREADS + 2)));
     }
 }

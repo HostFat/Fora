@@ -368,6 +368,15 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Imageboard thread upgrades: (You) badges, >>post (You) citations and 'Quotes you' reply highlights, 4chan-style >greentext quote-on-selection, and clickable Poster ID highlighting.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 961,
+        items: &[
+            "Faster Imageboard typing: isolated New Thread, Quick Reply, Thread Reply, and Edit forms so keystrokes no longer re-render the full board or thread.",
+            "Imageboard Thread Watcher: track threads with unread counts, (You) reply alerts, auto-watch on post/reply, and 1-click Prune dead (strictly local, zero background NSFW fetches).",
+            "Imageboard Unread Indicators: '+N new' badges on board thread cards and a 'New replies' divider inside threads.",
+            "1-click local Hide Thread on Imageboard cards, with a collapsible 'Hidden threads' bar to unhide individually or all at once.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
