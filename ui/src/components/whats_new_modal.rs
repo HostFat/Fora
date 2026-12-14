@@ -391,6 +391,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Mobile polish on Imageboards: centered Watched Threads & Privacy popovers so they never clip off-screen, compact icon+count Hidden button on mobile, and a distinct Bell icon for Watched threads.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 964,
+        items: &[
+            "Imageboard NSFW & Spoiler checkboxes now cover text-only posts too (click-to-reveal for everyone including the author, safe previews in Catalog/Feed/hover quotes, persistent badges when expanded, and auto-reset after posting).",
+            "Optional 'NSFW previews' toggle inside NSFW-rated imageboards to browse NSFW thumbnails unblurred while keeping Spoilers hidden until clicked.",
+            "Cleaner Imageboard headers: unified the duplicate thread Watch/Watched bells into one single Bell popover with a 1-click Watch-this-thread toggle, and moved the Privacy button to the upper row on mobile inside boards.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

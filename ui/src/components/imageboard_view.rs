@@ -36,7 +36,7 @@ use crate::components::app::imageboard_contract::{
     resolve_presidio_role, self_delete_ib_post, set_ib_alias, set_ib_author_identity_mode,
     set_ib_auto_watch, set_ib_dir_layout, set_ib_media_open_mode, set_ib_pow_signal_engine,
     set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_show_nsfw, set_ib_show_spicy,
-    set_ib_view_mode, short_id_b58, stable_post_no,
+    set_ib_unblur_nsfw_in_nsfw_boards, set_ib_view_mode, short_id_b58, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_ib_hidden_thread, toggle_ib_saved_board,
     toggle_ib_watch_thread, toggle_pin_ib_thread, unhide_ib_threads_batch,
@@ -191,6 +191,87 @@ fn apply_ib_spoiler_filename(filename: &str, spoiler: bool) -> String {
         format!("{IB_SPOILER_FILENAME_PREFIX}{clean}")
     } else {
         clean.to_string()
+    }
+}
+
+/// Strip a single matching outer `[tag]...[/tag]` wrapper (case-insensitive) only when
+/// the entire trimmed body is enclosed by that single wrapper (never merging two separate
+/// inline tags like `[spoiler]a[/spoiler] mid [spoiler]b[/spoiler]`).
+fn strip_outer_ib_tag<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
+    let trimmed = s.trim();
+    let open = format!("[{tag}]");
+    let close = format!("[/{tag}]");
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with(&open) || !lower.ends_with(&close) {
+        return None;
+    }
+    if trimmed.len() <= open.len() + close.len() {
+        return None;
+    }
+    let inner = &trimmed[open.len()..trimmed.len() - close.len()];
+    if inner.to_ascii_lowercase().contains(&close) {
+        return None;
+    }
+    Some(inner)
+}
+
+/// Extract post-level `(is_nsfw, is_spoiler, inner_text)` from outer `[nsfw]` / `[spoiler]`
+/// wrappers (supports either nesting order, zero contract changes).
+fn unwrap_ib_post_body_flags(text: &str) -> (bool, bool, &str) {
+    let mut is_nsfw = false;
+    let mut is_spoiler = false;
+    let mut cur = text;
+    for _ in 0..2 {
+        if !is_nsfw {
+            if let Some(inner) = strip_outer_ib_tag(cur, "nsfw") {
+                is_nsfw = true;
+                cur = inner;
+                continue;
+            }
+        }
+        if !is_spoiler {
+            if let Some(inner) = strip_outer_ib_tag(cur, "spoiler") {
+                is_spoiler = true;
+                cur = inner;
+                continue;
+            }
+        }
+        break;
+    }
+    (is_nsfw, is_spoiler, cur)
+}
+
+/// Wrap non-empty Imageboard post text with post-level `[nsfw]` and/or `[spoiler]` tags
+/// so text-only posts (and posts with media) respect both checkboxes for all readers,
+/// including the author. Never wraps empty bodies or double-wraps existing tags.
+fn wrap_ib_post_body_flags(body: &str, nsfw: bool, spoiler: bool) -> String {
+    if (!nsfw && !spoiler) || body.trim().is_empty() {
+        return body.to_string();
+    }
+    let (had_nsfw, had_spoiler, inner) = unwrap_ib_post_body_flags(body);
+    if inner.trim().is_empty() {
+        return body.to_string();
+    }
+    let eff_nsfw = nsfw || had_nsfw;
+    let eff_spoiler = spoiler || had_spoiler;
+    let mut out = inner.to_string();
+    if eff_spoiler {
+        out = format!("[spoiler]{out}[/spoiler]");
+    }
+    if eff_nsfw {
+        out = format!("[nsfw]{out}[/nsfw]");
+    }
+    out
+}
+
+/// Safe preview text for Catalog/Feed/Hover previews: never leaks hidden `[nsfw]` or
+/// `[spoiler]` post bodies or raw wrapper tags.
+fn ib_post_preview_summary(text: &str) -> (bool, bool, String) {
+    let (is_nsfw, is_spoiler, inner) = unwrap_ib_post_body_flags(text);
+    if is_nsfw || is_spoiler {
+        (is_nsfw, is_spoiler, String::new())
+    } else {
+        (false, false, inner.to_string())
     }
 }
 
@@ -1177,7 +1258,11 @@ async fn prepare_media_v2_upload(
 
 /// Live preview + duplicate notice + instant Freenet reuse toggle for staged Imageboard media.
 #[component]
-fn IbStagedMediaPreview(mut media: Signal<Option<PreparedIbMedia>>) -> Element {
+fn IbStagedMediaPreview(
+    mut media: Signal<Option<PreparedIbMedia>>,
+    #[props(default = false)] nsfw: bool,
+    #[props(default = false)] spoiler: bool,
+) -> Element {
     let Some(staged) = media.read().clone() else {
         return rsx! {};
     };
@@ -1214,7 +1299,19 @@ fn IbStagedMediaPreview(mut media: Signal<Option<PreparedIbMedia>>) -> Element {
                             "✕"
                         }
                     }
-                    div { class: "text-text-muted", "{size_label}{dims}" }
+                    div { class: "flex items-center gap-1.5 flex-wrap text-text-muted",
+                        span { "{size_label}{dims}" }
+                        if nsfw {
+                            span { class: "px-1.5 py-0.5 rounded-full bg-red-600/90 text-white text-[9px] font-semibold leading-none",
+                                "NSFW"
+                            }
+                        }
+                        if spoiler {
+                            span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[9px] font-bold uppercase leading-none",
+                                {t("Spoiler")}
+                            }
+                        }
+                    }
                     if staged.is_video && staged.thumb_data_url.is_none() {
                         p { class: "text-amber-500 leading-snug",
                             {t("Your browser could not decode a preview frame for this video codec (it can still be uploaded).")}
@@ -1295,6 +1392,7 @@ fn IbMediaCard(
     #[props(default = false)] is_unlisted: bool,
     #[props(default)] source_label: Option<String>,
     #[props(default)] default_title: Option<String>,
+    #[props(default = false)] unblur_nsfw: bool,
 ) -> Element {
     let mut revealed = use_signal(|| false);
     let mut autoplay_requested = use_signal(|| false);
@@ -1436,7 +1534,7 @@ fn IbMediaCard(
         Some(MediaV2DownloadStatus::Failed { .. } | MediaV2DownloadStatus::Retired)
     );
     let is_ready_shown = is_revealed && current_url.is_some();
-    let hide_thumb_visually = media.nsfw || is_spoiler;
+    let hide_thumb_visually = is_spoiler || (media.nsfw && !unblur_nsfw);
 
     let outer_class = if !is_ready_shown && !is_failed && float_desktop {
         "sm:float-left sm:mr-3.5 sm:mb-1.5 mb-2 max-w-full"
@@ -1470,16 +1568,17 @@ fn IbMediaCard(
                                 "w-full h-full object-cover group-hover:opacity-90 transition-opacity block"
                             },
                         }
-                        if media.nsfw {
-                            div { class: "absolute inset-0 flex items-center justify-center bg-black/35",
-                                span { class: "px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold shadow",
-                                    "NSFW"
+                        if hide_thumb_visually {
+                            div { class: "absolute inset-0 flex flex-wrap items-center justify-center gap-1 bg-black/40 px-2",
+                                if media.nsfw {
+                                    span { class: "px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold shadow",
+                                        "NSFW"
+                                    }
                                 }
-                            }
-                        } else if is_spoiler {
-                            div { class: "absolute inset-0 flex items-center justify-center bg-black/45",
-                                span { class: "px-2 py-0.5 rounded-full bg-amber-500/90 text-black text-[10px] font-bold uppercase tracking-wide shadow",
-                                    {t("Spoiler")}
+                                if is_spoiler {
+                                    span { class: "px-2 py-0.5 rounded-full bg-amber-500/90 text-black text-[10px] font-bold uppercase tracking-wide shadow",
+                                        {t("Spoiler")}
+                                    }
                                 }
                             }
                         } else if is_vid {
@@ -1491,7 +1590,14 @@ fn IbMediaCard(
                         }
                     }
                     div { class: "flex items-center justify-between gap-1 text-[10px] font-mono text-text-muted px-0.5",
-                        span { class: "truncate", title: "{display_filename}", "{badge} · {size_label}" }
+                        div { class: "flex items-center gap-1 min-w-0",
+                            span { class: "truncate", title: "{display_filename}", "{badge} · {size_label}" }
+                            if media.nsfw && unblur_nsfw && !is_spoiler {
+                                span { class: "px-1 py-0.2 rounded bg-red-500/20 text-red-400 font-sans text-[9px] font-semibold leading-none flex-shrink-0",
+                                    "NSFW"
+                                }
+                            }
+                        }
                         if media.width > 0 && media.height > 0 {
                             span { class: "flex-shrink-0 opacity-80", "{media.width}×{media.height}" }
                         }
@@ -1603,16 +1709,17 @@ fn IbMediaCard(
                                         span { "{done}/{total}" }
                                     }
                                 }
-                            } else if media.nsfw {
-                                div { class: "absolute inset-0 flex items-center justify-center bg-black/35",
-                                    span { class: "px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold shadow",
-                                        "NSFW"
+                            } else if hide_thumb_visually {
+                                div { class: "absolute inset-0 flex flex-wrap items-center justify-center gap-1 bg-black/40 px-2 text-center",
+                                    if media.nsfw {
+                                        span { class: "px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold shadow",
+                                            "NSFW"
+                                        }
                                     }
-                                }
-                            } else if is_spoiler {
-                                div { class: "absolute inset-0 flex items-center justify-center bg-black/45 px-2 text-center",
-                                    span { class: "px-2 py-0.5 rounded-full bg-amber-500/90 text-black text-[10px] font-bold uppercase tracking-wide shadow",
-                                        {t("Spoiler")}
+                                    if is_spoiler {
+                                        span { class: "px-2 py-0.5 rounded-full bg-amber-500/90 text-black text-[10px] font-bold uppercase tracking-wide shadow",
+                                            {t("Spoiler")}
+                                        }
                                     }
                                 }
                             } else if is_vid {
@@ -1634,14 +1741,21 @@ fn IbMediaCard(
                                 class: if layout == IbMediaLayout::FeedSquare {
                                     "w-[76px] sm:w-[96px] text-center font-mono text-[9px] text-text-muted truncate leading-tight"
                                 } else {
-                                    "font-mono text-[10px] text-text-muted leading-tight max-w-[240px] truncate"
+                                    "flex items-center gap-1 font-mono text-[10px] text-text-muted leading-tight max-w-[240px]"
                                 },
                                 title: "{tooltip}",
-                                {if layout == IbMediaLayout::FeedSquare {
-                                    format!("{badge} · {size_label}")
-                                } else {
-                                    format!("{badge} · {size_label}{dims_suffix}")
-                                }}
+                                span { class: "truncate",
+                                    {if layout == IbMediaLayout::FeedSquare {
+                                        format!("{badge} · {size_label}")
+                                    } else {
+                                        format!("{badge} · {size_label}{dims_suffix}")
+                                    }}
+                                }
+                                if layout != IbMediaLayout::FeedSquare && media.nsfw && unblur_nsfw && !is_spoiler {
+                                    span { class: "px-1 py-0.2 rounded bg-red-500/20 text-red-400 font-sans text-[9px] font-semibold leading-none flex-shrink-0",
+                                        "NSFW"
+                                    }
+                                }
                             }
                         }
                     }
@@ -1698,6 +1812,20 @@ fn IbMediaCard(
                         }
                         if hide_preview && !is_loading {
                             span { class: "text-[10px] font-semibold truncate max-w-[140px]", {t("Preview hidden")} }
+                        }
+                        if !is_loading && (media.nsfw || is_spoiler) {
+                            div { class: "inline-flex items-center gap-1 flex-wrap justify-center",
+                                if media.nsfw {
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-red-600/90 text-white text-[9px] font-semibold leading-none",
+                                        "NSFW"
+                                    }
+                                }
+                                if is_spoiler {
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[9px] font-bold uppercase leading-none",
+                                        {t("Spoiler")}
+                                    }
+                                }
+                            }
                         }
                         span { class: "font-mono text-[10px] truncate max-w-[140px]", "{badge} · {size_label}" }
                     }
@@ -1838,6 +1966,16 @@ fn IbMediaCard(
                                 }
                                 span { class: "truncate max-w-[160px] text-text", title: "{display_filename}", "{display_filename}" }
                                 span { class: "flex-shrink-0", "{size_label}" }
+                                if media.nsfw {
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-red-600/85 text-white text-[9px] font-semibold leading-none flex-shrink-0",
+                                        "NSFW"
+                                    }
+                                }
+                                if is_spoiler {
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[9px] font-bold uppercase leading-none flex-shrink-0",
+                                        {t("Spoiler")}
+                                    }
+                                }
                             }
                             div { class: "flex items-center gap-1 flex-shrink-0",
                                 button {
@@ -2144,9 +2282,66 @@ fn IbPostBody(
     on_click_quote: Option<EventHandler<u64>>,
     #[props(default)] quote_ctx: Option<IbQuoteContext>,
 ) -> Element {
-    let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut revealed_flagged = use_signal(|| false);
+    let (post_nsfw, post_spoiler, inner_text) = unwrap_ib_post_body_flags(&text);
+    let has_post_cover = post_nsfw || post_spoiler;
+    let is_revealed = *revealed_flagged.read();
+
+    if has_post_cover && !is_revealed {
+        return rsx! {
+            button {
+                r#type: "button",
+                class: if post_nsfw {
+                    "inline-flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-red-500/35 bg-red-500/[0.07] hover:bg-red-500/[0.12] text-left transition-colors cursor-pointer"
+                } else {
+                    "inline-flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.07] hover:bg-amber-500/[0.12] text-left transition-colors cursor-pointer"
+                },
+                onclick: move |evt| {
+                    evt.stop_propagation();
+                    revealed_flagged.set(true);
+                },
+                if post_nsfw {
+                    span { class: "px-1.5 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-semibold leading-none",
+                        "NSFW"
+                    }
+                }
+                if post_spoiler {
+                    span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[10px] font-bold uppercase tracking-wide leading-none",
+                        {t("Spoiler")}
+                    }
+                }
+                span { class: "text-xs text-text-muted font-medium",
+                    {t("Click to reveal")}
+                }
+            }
+        };
+    }
+
+    let lines: Vec<String> = inner_text.lines().map(|l| l.to_string()).collect();
     rsx! {
         div { class: "text-xs sm:text-sm text-text leading-relaxed space-y-0.5 break-words whitespace-pre-wrap",
+            if has_post_cover {
+                div {
+                    class: "flex items-center gap-1.5 pb-1 text-[10px]",
+                    onclick: move |evt| evt.stop_propagation(),
+                    if post_nsfw {
+                        span { class: "px-1.5 py-0.5 rounded-full bg-red-600/85 text-white font-semibold leading-none",
+                            "NSFW"
+                        }
+                    }
+                    if post_spoiler {
+                        span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black font-bold uppercase tracking-wide leading-none",
+                            {t("Spoiler")}
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-1.5 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text font-medium cursor-pointer",
+                        onclick: move |_| revealed_flagged.set(false),
+                        {t("Hide")}
+                    }
+                }
+            }
             for (idx, line) in lines.into_iter().enumerate() {
                 {
                     if line.trim().is_empty() {
@@ -5868,6 +6063,7 @@ fn IbNewThreadComposer(
                         );
                         let is_nsfw = *media_nsfw.peek();
                         let is_spoiler = *media_spoiler.peek();
+                        let txt_to_post = wrap_ib_post_body_flags(&txt, is_nsfw, is_spoiler);
                         let med = pending_media
                             .peek()
                             .clone()
@@ -5876,7 +6072,7 @@ fn IbNewThreadComposer(
                         let slug_watch = board_slug.clone();
                         posting.set(true);
                         spawn(async move {
-                            match publish_ib_thread(board_inst, sub, txt, tc, med).await {
+                            match publish_ib_thread(board_inst, sub, txt_to_post, tc, med).await {
                                 Ok(tid_b58) => {
                                     if let Some(tid_bytes) = parse_32_b58(&tid_b58) {
                                         auto_watch_ib_thread_if_enabled(
@@ -5891,6 +6087,7 @@ fn IbNewThreadComposer(
                                     subject.set(String::new());
                                     body.set(String::new());
                                     pending_media.set(None);
+                                    media_nsfw.set(false);
                                     media_spoiler.set(false);
                                     show_new_thread.set(false);
                                     crate::components::app::toasts::show(t("Thread published."));
@@ -5913,7 +6110,11 @@ fn IbNewThreadComposer(
                 " · "
                 {t("Tip: drag & drop a file or press Ctrl+V to paste a screenshot.")}
             }
-            IbStagedMediaPreview { media: pending_media }
+            IbStagedMediaPreview {
+                media: pending_media,
+                nsfw: *media_nsfw.read(),
+                spoiler: *media_spoiler.read(),
+            }
         }
     }
 }
@@ -6066,6 +6267,7 @@ fn IbInlineReplyComposer(
                             );
                             let is_nsfw = *inline_reply_nsfw.peek();
                             let is_spoiler = *spoiler.peek();
+                            let txt_to_post = wrap_ib_post_body_flags(&txt, is_nsfw, is_spoiler);
                             let med = inline_reply_media
                                 .peek()
                                 .clone()
@@ -6074,7 +6276,7 @@ fn IbInlineReplyComposer(
                             let title_watch = thread_title.clone();
                             posting.set(true);
                             spawn(async move {
-                                match publish_ib_reply(board_inst, tid, txt, tc, is_sage, med).await {
+                                match publish_ib_reply(board_inst, tid, txt_to_post, tc, is_sage, med).await {
                                     Ok(()) => {
                                         auto_watch_ib_thread_if_enabled(
                                             board_inst,
@@ -6086,6 +6288,7 @@ fn IbInlineReplyComposer(
                                         );
                                         body.set(String::new());
                                         inline_reply_media.set(None);
+                                        inline_reply_nsfw.set(false);
                                         spoiler.set(false);
                                         inline_reply_thread.set(None);
                                         crate::components::app::toasts::show(t("Reply published."));
@@ -6108,7 +6311,11 @@ fn IbInlineReplyComposer(
                 " · "
                 {t("Tip: drag & drop a file or press Ctrl+V to paste a screenshot.")}
             }
-            IbStagedMediaPreview { media: inline_reply_media }
+            IbStagedMediaPreview {
+                media: inline_reply_media,
+                nsfw: *inline_reply_nsfw.read(),
+                spoiler: *spoiler.read(),
+            }
         }
     }
 }
@@ -6247,6 +6454,7 @@ fn IbThreadReplyComposer(
                         );
                         let is_nsfw = *media_nsfw.peek();
                         let is_spoiler = *media_spoiler.peek();
+                        let txt_to_post = wrap_ib_post_body_flags(&txt, is_nsfw, is_spoiler);
                         let med = pending_media
                             .peek()
                             .clone()
@@ -6255,7 +6463,7 @@ fn IbThreadReplyComposer(
                         let title_watch = thread_title.clone();
                         posting.set(true);
                         spawn(async move {
-                            match publish_ib_reply(board_inst, tid, txt, tc, is_sage, med).await {
+                            match publish_ib_reply(board_inst, tid, txt_to_post, tc, is_sage, med).await {
                                 Ok(()) => {
                                     auto_watch_ib_thread_if_enabled(
                                         board_inst,
@@ -6267,6 +6475,7 @@ fn IbThreadReplyComposer(
                                     );
                                     reply_body.set(String::new());
                                     pending_media.set(None);
+                                    media_nsfw.set(false);
                                     media_spoiler.set(false);
                                     crate::components::app::toasts::show(t("Reply published."));
                                 }
@@ -6287,7 +6496,11 @@ fn IbThreadReplyComposer(
                 " · "
                 {t("Tip: drag & drop a file or press Ctrl+V to paste a screenshot.")}
             }
-            IbStagedMediaPreview { media: pending_media }
+            IbStagedMediaPreview {
+                media: pending_media,
+                nsfw: *media_nsfw.read(),
+                spoiler: *media_spoiler.read(),
+            }
         }
     }
 }
@@ -6377,15 +6590,33 @@ fn IbPostEditComposer(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IbCurrentThreadWatchTarget {
+    board_inst: [u8; 32],
+    tid: [u8; 32],
+    tid_b58: String,
+    slug: String,
+    title: String,
+    reply_count: u32,
+    is_nsfw: bool,
+}
+
 /// Compact 4chan X-style Thread Watcher popover button.
 /// Strictly read-only against already-loaded `IB_BOARDS` / `IB_THREADS` — never
 /// issues background network fetches toward NSFW or unlisted boards.
+/// When `current_thread` is provided (inside `ImageboardThreadView`), also includes a
+/// 1-click "Watch this thread / Watching" control at the top of the popover so only a
+/// single Bell button is needed in the thread header.
 #[component]
 fn IbThreadWatcherButton(
     allow_nsfw: bool,
     #[props(default = false)] tall: bool,
+    #[props(default)] current_thread: Option<IbCurrentThreadWatchTarget>,
 ) -> Element {
     let mut open = use_signal(|| false);
+    let is_watching_current = current_thread.as_ref().is_some_and(|cur| {
+        IB_PREFS.read().watched_threads.contains_key(&cur.tid_b58)
+    });
 
     let (rows, total_unread, any_quotes_you, dead_tids, auto_watch) = {
         let prefs = IB_PREFS.read();
@@ -6509,7 +6740,7 @@ fn IbThreadWatcherButton(
                 r#type: "button",
                 class: if any_quotes_you {
                     format!("{h_cls} inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 text-xs font-semibold transition-colors cursor-pointer")
-                } else if total_unread > 0 {
+                } else if total_unread > 0 || is_watching_current {
                     format!("{h_cls} inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/40 text-accent text-xs font-semibold transition-colors cursor-pointer")
                 } else {
                     format!("{h_cls} inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors cursor-pointer")
@@ -6523,7 +6754,9 @@ fn IbThreadWatcherButton(
                     open.set(next);
                 },
                 Ld { icon: LdBell, size: 13, class: "flex-shrink-0" }
-                span { class: "hidden sm:inline", {t("Watched")} }
+                span { class: "hidden sm:inline",
+                    {if is_watching_current { t("Watching") } else { t("Watched") }}
+                }
                 if count > 0 {
                     span { class: "text-[10px] font-mono opacity-85", "{count}" }
                 }
@@ -6559,6 +6792,41 @@ fn IbThreadWatcherButton(
                                         {t("Prune dead")}
                                     }
                                 }
+                            }
+                        }
+                    }
+                    if let Some(cur_t) = current_thread.clone() {
+                        div { class: "px-3 py-2 border-b border-border bg-accent/[0.06] flex items-center justify-between gap-2",
+                            span { class: "text-[11px] font-medium text-text",
+                                {if is_watching_current {
+                                    t("Watching this thread")
+                                } else {
+                                    t("This thread is not watched")
+                                }}
+                            }
+                            button {
+                                r#type: "button",
+                                class: if is_watching_current {
+                                    "px-2 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text-muted hover:text-text flex-shrink-0 cursor-pointer"
+                                } else {
+                                    "px-2 py-1 rounded-md bg-accent hover:bg-accent-hover text-white text-[11px] font-semibold flex-shrink-0 cursor-pointer"
+                                },
+                                onclick: move |_| {
+                                    let now_w = toggle_ib_watch_thread(
+                                        cur_t.board_inst,
+                                        cur_t.tid,
+                                        &cur_t.slug,
+                                        &cur_t.title,
+                                        cur_t.reply_count,
+                                        cur_t.is_nsfw,
+                                    );
+                                    crate::components::app::toasts::show(if now_w {
+                                        t("Thread added to watcher.")
+                                    } else {
+                                        t("Thread removed from watcher.")
+                                    });
+                                },
+                                {if is_watching_current { t("Unwatch") } else { t("Watch this thread") }}
                             }
                         }
                     }
@@ -7222,6 +7490,8 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let allow_tripcodes = board.config.effective_allow_tripcodes();
     let show_per_thread_ids = board.config.effective_per_thread_ids();
     let board_rating = board.config.effective_content_rating();
+    let is_nsfw_board = board_rating == ContentRatingV2::Nsfw;
+    let unblur_nsfw_thumbs = is_nsfw_board && IB_PREFS.read().unblur_nsfw_in_nsfw_boards;
     let board_id_for_fav = cur_board_id.clone();
     let board_id_for_fav_mob = cur_board_id.clone();
     let board_id_for_save = cur_board_id.clone();
@@ -7383,6 +7653,26 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             onclick: move |_| show_rules.set(true),
                                             Ld { icon: LdBookOpen, size: 12, class: "text-accent flex-shrink-0" }
                                             span { {t("Rules")} }
+                                        }
+                                    }
+                                    if is_nsfw_board {
+                                        button {
+                                            r#type: "button",
+                                            class: if unblur_nsfw_thumbs {
+                                                "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-red-500/15 border border-red-500/45 text-[11px] font-semibold text-red-400 flex-shrink-0 transition-colors cursor-pointer"
+                                            } else {
+                                                "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer"
+                                            },
+                                            title: t("Show NSFW thumbnails unblurred on NSFW boards (spoilers stay hidden)"),
+                                            aria_label: t("NSFW previews"),
+                                            aria_pressed: unblur_nsfw_thumbs,
+                                            onclick: move |_| set_ib_unblur_nsfw_in_nsfw_boards(!unblur_nsfw_thumbs),
+                                            if unblur_nsfw_thumbs {
+                                                Ld { icon: LdEye, size: 12, class: "flex-shrink-0" }
+                                            } else {
+                                                Ld { icon: LdEyeOff, size: 12, class: "flex-shrink-0" }
+                                            }
+                                            span { {t("NSFW previews")} }
                                         }
                                     }
                                     if !is_listed_in_dir {
@@ -7639,6 +7929,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         Ld { icon: LdShield, size: 13 }
                                     }
                                 }
+                                IbPrivacyButton {}
                                 div { class: "relative",
                                     button {
                                         r#type: "button",
@@ -7873,16 +8164,16 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                     }
                                 }
                             }
-                            div { class: "flex items-center gap-1.5 flex-1 md:flex-initial justify-end",
+                            div { class: "flex items-center gap-1.5 flex-1 min-w-0 md:flex-initial justify-end",
                                 input {
                                     r#type: "text",
-                                    class: "h-7 sm:h-8 px-2 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted flex-1 md:flex-initial md:w-44 min-w-[90px]",
+                                    class: "h-7 sm:h-8 px-2 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted flex-1 md:flex-initial md:w-44 min-w-0",
                                     placeholder: t("Filter threads…"),
                                     value: "{filter_q}",
                                     oninput: move |e| filter_q.set(e.value()),
                                 }
                                 select {
-                                    class: "h-7 sm:h-8 px-1.5 rounded-lg bg-surface border border-border text-xs text-text",
+                                    class: "h-7 sm:h-8 px-1.5 rounded-lg bg-surface border border-border text-xs text-text min-w-0 max-w-[138px] sm:max-w-none flex-shrink",
                                     value: "{sort_mode}",
                                     onchange: move |e| sort_mode.set(e.value()),
                                     option { value: "bump", {t("Sort: Latest bump")} }
@@ -7893,7 +8184,9 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 IbThreadWatcherButton {
                                     allow_nsfw: board_rating != ContentRatingV2::General,
                                 }
-                                IbPrivacyButton {}
+                                div { class: "hidden md:inline-flex flex-shrink-0",
+                                    IbPrivacyButton {}
+                                }
                             }
                         }
 
@@ -8721,6 +9014,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                             hide_preview: hide_contested_previews,
                                                             layout: IbMediaLayout::CatalogTile,
                                                             link_path: Some(format!("/ib/{cur_board_id}/thread/{tid_b58}")),
+                                                            unblur_nsfw: unblur_nsfw_thumbs,
                                                         }
                                                     }
                                                 }
@@ -8834,6 +9128,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                     let cat_op_deleted = cat_op_del.is_some_and(|d| !matches!(d.kind, IbAuthorDeleteKindV1::FileOnly));
                                                     let cat_op_edit = effective_ib_post_edit(Some(&board), None, &thr.op.post_id);
                                                     let (cat_op_subject, cat_op_body) = effective_ib_post_text(&thr.op, cat_op_edit);
+                                                    let (cat_body_nsfw, cat_body_spoiler, cat_body_clean) = ib_post_preview_summary(&cat_op_body);
                                                     rsx! {
                                                         div { class: "text-left space-y-1 min-w-0 flex-1",
                                                             if cat_op_deleted {
@@ -8842,7 +9137,22 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 if !cat_op_subject.is_empty() {
                                                                     div { class: "text-xs font-bold text-text group-hover:text-accent transition-colors line-clamp-2 break-words", "{cat_op_subject}" }
                                                                 }
-                                                                p { class: "text-xs text-text-muted line-clamp-3 break-words", "{cat_op_body}" }
+                                                                if cat_body_nsfw || cat_body_spoiler {
+                                                                    div { class: "flex items-center gap-1 flex-wrap pt-0.5",
+                                                                        if cat_body_nsfw {
+                                                                            span { class: "px-1.5 py-0.5 rounded-full bg-red-600/85 text-white text-[9px] font-semibold leading-none",
+                                                                                "NSFW"
+                                                                            }
+                                                                        }
+                                                                        if cat_body_spoiler {
+                                                                            span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[9px] font-bold uppercase leading-none",
+                                                                                {t("Spoiler")}
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    p { class: "text-xs text-text-muted line-clamp-3 break-words", "{cat_body_clean}" }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -8952,6 +9262,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 is_unlisted: !is_listed_in_dir,
                                                                 source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
                                                                 default_title: if feed_op_subject.trim().is_empty() { None } else { Some(feed_op_subject.clone()) },
+                                                                unblur_nsfw: unblur_nsfw_thumbs,
                                                             }
                                                         }
                                                     }
@@ -8991,7 +9302,27 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     }
                                                                 }
                                                                 if !feed_op_body_del {
-                                                                    p { class: "text-xs text-text-muted line-clamp-2 break-words", "{feed_op_body}" }
+                                                                    {
+                                                                        let (fb_nsfw, fb_spoiler, fb_clean) = ib_post_preview_summary(&feed_op_body);
+                                                                        rsx! {
+                                                                            if fb_nsfw || fb_spoiler {
+                                                                                div { class: "flex items-center gap-1 flex-wrap pt-0.5",
+                                                                                    if fb_nsfw {
+                                                                                        span { class: "px-1.5 py-0.5 rounded-full bg-red-600/85 text-white text-[9px] font-semibold leading-none",
+                                                                                            "NSFW"
+                                                                                        }
+                                                                                    }
+                                                                                    if fb_spoiler {
+                                                                                        span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[9px] font-bold uppercase leading-none",
+                                                                                            {t("Spoiler")}
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            } else {
+                                                                                p { class: "text-xs text-text-muted line-clamp-2 break-words", "{fb_clean}" }
+                                                                            }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                             div {
@@ -9529,6 +9860,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                 is_unlisted: !is_listed_in_dir,
                                                                 source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
                                                                 default_title: if classic_op_subject.trim().is_empty() { None } else { Some(classic_op_subject.clone()) },
+                                                                unblur_nsfw: unblur_nsfw_thumbs,
                                                             }
                                                         }
                                                         IbPostBody {
@@ -9746,6 +10078,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                                             is_unlisted: !is_listed_in_dir,
                                                                                             source_label: Some(format!("/{}/ · {}", board.config.slug, board.config.title)),
                                                                                             default_title: if classic_op_subject.trim().is_empty() { None } else { Some(classic_op_subject.clone()) },
+                                                                                            unblur_nsfw: unblur_nsfw_thumbs,
                                                                                         }
                                                                                     }
                                                                                     IbPostBody {
@@ -10491,14 +10824,35 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                     span { class: "hidden sm:inline", {t("Rules")} }
                                 }
                             }
+                            if board.config.effective_content_rating() == ContentRatingV2::Nsfw {
+                                {
+                                    let unblur_t = IB_PREFS.read().unblur_nsfw_in_nsfw_boards;
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if unblur_t {
+                                                "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-red-500/15 border border-red-500/45 text-[11px] font-semibold text-red-400 flex-shrink-0 transition-colors cursor-pointer"
+                                            } else {
+                                                "h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-[11px] font-medium text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer"
+                                            },
+                                            title: t("Show NSFW thumbnails unblurred on NSFW boards (spoilers stay hidden)"),
+                                            aria_label: t("NSFW previews"),
+                                            aria_pressed: unblur_t,
+                                            onclick: move |_| set_ib_unblur_nsfw_in_nsfw_boards(!unblur_t),
+                                            if unblur_t {
+                                                Ld { icon: LdEye, size: 12, class: "flex-shrink-0" }
+                                            } else {
+                                                Ld { icon: LdEyeOff, size: 12, class: "flex-shrink-0" }
+                                            }
+                                            span { class: "hidden sm:inline", {t("NSFW previews")} }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         div { class: "flex items-center gap-2 flex-shrink-0",
                             {
                                 let tid_b58_hdr = bs58::encode(tid).into_string();
-                                let is_thread_watched = IB_PREFS
-                                    .read()
-                                    .watched_threads
-                                    .contains_key(&tid_b58_hdr);
                                 let watch_slug = board.config.slug.clone();
                                 let watch_title = thread_default_title
                                     .clone()
@@ -10512,36 +10866,18 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                 let watch_is_nsfw =
                                     board.config.effective_content_rating() != ContentRatingV2::General;
                                 rsx! {
-                                    button {
-                                        r#type: "button",
-                                        class: if is_thread_watched {
-                                            "h-8 inline-flex items-center gap-1 px-2 sm:px-2.5 rounded-lg bg-accent/15 border border-accent/40 text-xs text-accent font-semibold transition-colors"
-                                        } else {
-                                            "h-8 inline-flex items-center gap-1 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors"
-                                        },
-                                        title: if is_thread_watched { t("Unwatch thread") } else { t("Watch thread") },
-                                        aria_label: if is_thread_watched { t("Unwatch thread") } else { t("Watch thread") },
-                                        onclick: move |_| {
-                                            let now_w = toggle_ib_watch_thread(
-                                                board_inst,
-                                                tid,
-                                                &watch_slug,
-                                                &watch_title,
-                                                watch_reply_cnt,
-                                                watch_is_nsfw,
-                                            );
-                                            crate::components::app::toasts::show(if now_w {
-                                                t("Thread added to watcher.")
-                                            } else {
-                                                t("Thread removed from watcher.")
-                                            });
-                                        },
-                                        Ld { icon: LdBell, size: 13, class: "flex-shrink-0" }
-                                        span { class: "hidden sm:inline",
-                                            {if is_thread_watched { t("Watching") } else { t("Watch") }}
-                                        }
+                                    IbThreadWatcherButton {
+                                        allow_nsfw: watch_is_nsfw,
+                                        current_thread: Some(IbCurrentThreadWatchTarget {
+                                            board_inst,
+                                            tid,
+                                            tid_b58: tid_b58_hdr,
+                                            slug: watch_slug,
+                                            title: watch_title,
+                                            reply_count: watch_reply_cnt,
+                                            is_nsfw: watch_is_nsfw,
+                                        }),
                                     }
-                                    IbThreadWatcherButton { allow_nsfw: watch_is_nsfw }
                                 }
                             }
                             if is_owner {
@@ -10674,6 +11010,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                     let prev_ed = effective_ib_post_edit(Some(&board), thread_state.as_ref(), &preview_post.post_id);
                                     effective_ib_post_text(preview_post, prev_ed).1
                                 };
+                                let (prev_nsfw, prev_spoiler, prev_clean) = ib_post_preview_summary(&prev_body);
                                 rsx! {
                                     div { class: "sticky top-2 z-30 rounded-xl border border-accent bg-panel/95 backdrop-blur p-3 shadow-xl text-xs space-y-1",
                                         div { class: "font-mono text-accent font-semibold",
@@ -10683,8 +11020,24 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                 format!("Preview >>{qno} · Anonymous")
                                             }}
                                         }
-                                        p { class: "text-text line-clamp-3 whitespace-pre-wrap break-words",
-                                            "{prev_body}"
+                                        if prev_nsfw || prev_spoiler {
+                                            div { class: "flex items-center gap-1.5 flex-wrap",
+                                                if prev_nsfw {
+                                                    span { class: "px-1.5 py-0.5 rounded-full bg-red-600/85 text-white text-[10px] font-semibold leading-none",
+                                                        "NSFW"
+                                                    }
+                                                }
+                                                if prev_spoiler {
+                                                    span { class: "px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black text-[10px] font-bold uppercase leading-none",
+                                                        {t("Spoiler")}
+                                                    }
+                                                }
+                                                span { class: "text-text-muted", {t("Hidden content — jump to post to reveal")} }
+                                            }
+                                        } else {
+                                            p { class: "text-text line-clamp-3 whitespace-pre-wrap break-words",
+                                                "{prev_clean}"
+                                            }
                                         }
                                     }
                                 }
@@ -11255,6 +11608,8 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                         is_unlisted: !thread_is_listed_in_dir,
                                                         source_label: Some(thread_source_label.clone()),
                                                         default_title: thread_default_title.clone(),
+                                                        unblur_nsfw: board.config.effective_content_rating() == ContentRatingV2::Nsfw
+                                                            && IB_PREFS.read().unblur_nsfw_in_nsfw_boards,
                                                     }
                                                 }
                                                 if is_editing_this {
@@ -11444,6 +11799,22 @@ mod tests {
             format_ib_quote_insertion(12345, Some("line one\n>already green\n")),
             ">>12345\n> line one\n>already green\n"
         );
+
+        // Post-level NSFW & Spoiler text wrappers roundtrip cleanly and never leak in previews
+        assert_eq!(wrap_ib_post_body_flags("   ", true, true), "   ");
+        let only_nsfw = wrap_ib_post_body_flags("hello world", true, false);
+        assert_eq!(only_nsfw, "[nsfw]hello world[/nsfw]");
+        assert_eq!(unwrap_ib_post_body_flags(&only_nsfw), (true, false, "hello world"));
+        assert_eq!(ib_post_preview_summary(&only_nsfw), (true, false, String::new()));
+
+        let both = wrap_ib_post_body_flags("secret", true, true);
+        assert_eq!(both, "[nsfw][spoiler]secret[/spoiler][/nsfw]");
+        assert_eq!(unwrap_ib_post_body_flags(&both), (true, true, "secret"));
+        assert_eq!(wrap_ib_post_body_flags(&both, true, true), both);
+
+        // Two separate inline spoilers on one line must NOT be collapsed into a full-post wrapper
+        let two_inline = "[spoiler]a[/spoiler] mid [spoiler]b[/spoiler]";
+        assert_eq!(unwrap_ib_post_body_flags(two_inline), (false, false, two_inline));
     }
 
     #[test]

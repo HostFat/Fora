@@ -241,6 +241,10 @@ pub struct LocalIbPrefs {
     /// Persist the user's explicit "Show NSFW" toggle in `#/media` across reloads (default false).
     #[serde(default)]
     pub media_show_nsfw: bool,
+    /// When inside an NSFW-rated imageboard, unblur NSFW-tagged thumbnails automatically
+    /// (spoilers always remain click-to-reveal). Default false, device-local only.
+    #[serde(default)]
+    pub unblur_nsfw_in_nsfw_boards: bool,
 }
 
 /// How anonymous per-thread posting identity (`device_thread_id_salt`) is retained locally.
@@ -293,6 +297,7 @@ impl Default for LocalIbPrefs {
             show_spicy: false,
             show_nsfw: false,
             media_show_nsfw: false,
+            unblur_nsfw_in_nsfw_boards: false,
         }
     }
 }
@@ -349,6 +354,7 @@ static IB_AUTHOR_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_SPICY_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_UNBLUR_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SALT_RESET_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
@@ -815,6 +821,12 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             && loaded.media_show_nsfw
         {
             cur.media_show_nsfw = true;
+        }
+        if !IB_UNBLUR_NSFW_TOUCHED.load(Ordering::SeqCst)
+            && !cur.unblur_nsfw_in_nsfw_boards
+            && loaded.unblur_nsfw_in_nsfw_boards
+        {
+            cur.unblur_nsfw_in_nsfw_boards = true;
         }
         merge_lww_set(
             &mut cur.favorites,
@@ -1497,6 +1509,14 @@ pub fn set_media_show_nsfw(show: bool) {
     IB_MEDIA_SHOW_NSFW_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
         p.media_show_nsfw = show;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_unblur_nsfw_in_nsfw_boards(unblur: bool) {
+    IB_UNBLUR_NSFW_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.unblur_nsfw_in_nsfw_boards = unblur;
         save_ib_prefs(p);
     });
 }
@@ -6278,12 +6298,14 @@ mod tests {
         assert!(!legacy.show_spicy);
         assert!(!legacy.show_nsfw);
         assert!(!legacy.media_show_nsfw);
+        assert!(!legacy.unblur_nsfw_in_nsfw_boards);
 
         let custom = LocalIbPrefs {
             author_identity_mode: IbAuthorIdentityMode::SessionOnly,
             show_spicy: true,
             show_nsfw: true,
             media_show_nsfw: true,
+            unblur_nsfw_in_nsfw_boards: true,
             ..Default::default()
         };
         let encoded = freenet_stdlib::prelude::serde_json::to_vec(&custom).unwrap();
@@ -6293,5 +6315,6 @@ mod tests {
         assert!(decoded.show_spicy);
         assert!(decoded.show_nsfw);
         assert!(decoded.media_show_nsfw);
+        assert!(decoded.unblur_nsfw_in_nsfw_boards);
     }
 }
