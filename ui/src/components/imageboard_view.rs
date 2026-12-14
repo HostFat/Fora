@@ -2302,7 +2302,7 @@ pub fn PowSignalInfoModal() -> Element {
                                 },
                             }
                         }
-                        div { class: "flex items-center gap-2.5 flex-wrap",
+                        div { class: "flex items-center gap-1.5 flex-wrap",
                             if total_ballots > 0 {
                                 span { class: "text-text-muted",
                                     {tf(
@@ -2313,13 +2313,14 @@ pub fn PowSignalInfoModal() -> Element {
                                         ],
                                     )}
                                 }
+                                span { class: "text-text-muted/60", "·" }
                             }
                             a {
-                                href: "https://github.com/freenet/freenet-bitcoin",
+                                href: "{crate::components::app::freenet_bitcoin::freenet_bitcoin_app_href()}",
                                 target: "_blank",
                                 rel: "noopener noreferrer",
                                 class: "text-accent hover:underline font-medium",
-                                "freenet/freenet-bitcoin ↗"
+                                "freenet-bitcoin ↗"
                             }
                         }
                     }

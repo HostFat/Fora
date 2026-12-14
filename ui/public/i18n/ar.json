@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "يجب ألا يحتوي الرابط على مسافات أو أحرف تحكم.",
   "Link two identities": "ربط هويتين",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "الرابط {code}: يخزّن المنتدى هذا الرمز فقط، وليس الرابط الكامل بمفتاح التوقيع الخاص به.",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "ربط تطبيق الويب الحي freenet-bitcoin على Freenet مباشرة من نافذة معلومات PoW ونافذة حول (مع التكيّف تلقائياً بين عقدة Freenet المحلية/الشبكة المحلية والبوابات العامة)، وتحسين توجيه الروابط التكيّفي بين التطبيقات على بوابات Freenet المحلية والمستضافة ذاتياً.",
   "List": "قائمة",
   "List publicly in the Imageboards Beta directory": "إدراج علني في دليل Imageboards التجريبي",
   "List publicly in the Imageboards directory": "الإدراج علنًا في دليل لوحات الصور",

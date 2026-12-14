@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "Bağlantı boşluk veya denetim karakteri içermemelidir.",
   "Link two identities": "İki kimliği bağla",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "Bağlantı {code}: forum, imza anahtarını içeren URL'yi değil yalnızca bu belirteci saklar.",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "freenet-bitcoin canlı Freenet web uygulaması doğrudan PoW bilgi penceresinden ve Hakkında bölümünden bağlandı (yerel/LAN Freenet düğümünüz ile herkese açık ağ geçitleri arasında otomatik uyarlanır) ve LAN ile kendi barındırdığınız Freenet ağ geçitlerinde uyarlanabilir uygulamalar arası bağlantı yönlendirmesi iyileştirildi.",
   "List": "Listele",
   "List publicly in the Imageboards Beta directory": "Imageboards Beta dizininde herkese açık listele",
   "List publicly in the Imageboards directory": "Imageboards dizininde herkese açık listele",

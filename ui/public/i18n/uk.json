@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "Посилання не повинно містити пробілів або керівних символів.",
   "Link two identities": "Пов'язати дві ідентичності",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "Посилання {code}: форум зберігає лише цей токен, а не URL із ключем підпису.",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "Додано пряме посилання на живий вебзастосунок freenet-bitcoin у Freenet із вікна довідки PoW та розділу «Про застосунок» (з автоматичною адаптацією між локальним/LAN-вузлом Freenet і публічними шлюзами), а також покращено адаптивну маршрутизацію посилань між застосунками на LAN та самостійних шлюзах Freenet.",
   "List": "Додати до каталогу",
   "List publicly in the Imageboards Beta directory": "Опублікувати в каталозі Imageboards Beta",
   "List publicly in the Imageboards directory": "Опублікувати в каталозі іміджбордів",

@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "پیوند نباید شامل فاصله یا نویسه‌های کنترلی باشد.",
   "Link two identities": "پیوند دو هویت",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "لینک {code}: انجمن فقط این توکن را ذخیره می‌کند، نه نشانی کامل به همراه کلید امضای آن را.",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "پیوند مستقیم به وب‌اپ زنده freenet-bitcoin در Freenet از پنجره راهنمای PoW و بخش درباره اضافه شد (با تطبیق خودکار بین گره محلی/LAN Freenet و دروازه‌های عمومی) و مسیریابی تطبیقی پیوندهای بین‌اپلیکیشنی در دروازه‌های محلی و خودمیزبان Freenet بهبود یافت.",
   "List": "فهرست",
   "List publicly in the Imageboards Beta directory": "نمایش عمومی در فهرست Imageboards بتا",
   "List publicly in the Imageboards directory": "فهرست شدن عمومی در دایرکتوری بردهای تصویر",

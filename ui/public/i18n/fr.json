@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "Le lien ne doit pas contenir d'espaces ni de caractères de contrôle.",
   "Link two identities": "Lier deux identités",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "Lien {code} : le forum stocke uniquement ce jeton, pas l'URL avec sa clé de signature.",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "Lien direct vers l'application web freenet-bitcoin sur Freenet depuis la fenêtre d'information PoW et À propos (s'adaptant automatiquement entre votre nœud Freenet local/LAN et les passerelles publiques), et amélioration du routage adaptatif des liens inter-apps sur les passerelles Freenet LAN et auto-hébergées.",
   "List": "Liste",
   "List publicly in the Imageboards Beta directory": "Lister publiquement dans l'annuaire Imageboards Beta",
   "List publicly in the Imageboards directory": "Lister publiquement dans l'annuaire des Imageboards",

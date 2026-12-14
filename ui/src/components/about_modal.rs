@@ -289,11 +289,19 @@ pub fn AboutModal() -> Element {
                                 p { class: "text-text-muted",
                                     {t("Anti-pre-mining PoW beacon:")} " "
                                     a {
+                                        href: "{crate::components::app::freenet_bitcoin::freenet_bitcoin_app_href()}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline",
+                                        "freenet-bitcoin"
+                                    }
+                                    " · "
+                                    a {
                                         href: "https://github.com/freenet/freenet-bitcoin",
                                         target: "_blank",
                                         rel: "noopener noreferrer",
                                         class: "text-accent hover:underline",
-                                        "freenet/freenet-bitcoin"
+                                        "GitHub"
                                     }
                                     " (" {t("Bitcoin mainnet block anchor on Freenet")} ")"
                                 }

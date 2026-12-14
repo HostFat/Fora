@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "連結不可包含空格或控制字元。",
   "Link two identities": "連結兩個身分",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "連結 {code}：論壇僅儲存此權杖，不儲存包含簽章金鑰的網址。",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "現已從 PoW 說明彈窗與「關於」對話框直接連結至 Freenet 上的 freenet-bitcoin 即時網頁應用（在本機/區域網路 Freenet 節點與公開閘道之間自動適配），並改進了區域網路與自託管 Freenet 閘道上的跨應用連結路由。",
   "List": "登錄",
   "List publicly in the Imageboards Beta directory": "在 Imageboards 測試目錄中公開列出",
   "List publicly in the Imageboards directory": "在貼圖板目錄中公開列出",

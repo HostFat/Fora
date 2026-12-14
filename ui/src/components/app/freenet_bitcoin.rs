@@ -33,6 +33,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+/// Fixed Freenet web-container ID of the official `freenet-bitcoin` webapp
+/// (updated in place via `fdev website update --key freenet-bitcoin`).
+pub const FREENET_BITCOIN_WEBAPP_ID: &str = "6s9q7nSCmPrHY85RfPjQpdHo7WTFabDCTtsJAzHXfuLN";
+
+/// Adaptive URL for the `freenet-bitcoin` Freenet webapp: opens directly on the
+/// user's active Freenet node (local/LAN/gateway) or falls back to `freenet.org/open`.
+pub fn freenet_bitcoin_app_href() -> String {
+    crate::util::links::resolve_board_link_href(&format!("freenet:{FREENET_BITCOIN_WEBAPP_ID}/"))
+        .unwrap_or_else(|| format!("https://freenet.org/open/#{FREENET_BITCOIN_WEBAPP_ID}/"))
+}
+
 /// Official `freenet/freenet-bitcoin` mainnet bridge verifying key (Ed25519, base58).
 pub const FREENET_BITCOIN_BRIDGE_ID_B58: &str = "4MZnDAQWccEWXBUb1wt4iTEkDi6Z2MCcZ9WQN1umRsVL";
 

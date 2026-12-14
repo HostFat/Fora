@@ -188,6 +188,23 @@ pub fn resolve_board_link_href(stored: &str) -> Option<String> {
     resolve_board_link_href_with_origin(stored, &origin)
 }
 
+/// Choose the Freenet node origin for cross-app links (`freenet:...`) from the
+/// active browser location.
+///
+/// Whenever the current origin is serving `/v1/contract/web/...` (or `/v2/...`),
+/// stay on that exact node or gateway — preserving local nodes, LAN/Tailscale
+/// nodes (e.g. `192.168.x.x:7509`), `web.freenet.org`, and self-hosted gateways.
+/// Single-app custom domains fall back to `external_app_origin_for_host`.
+pub fn freenet_origin_for_location(protocol: &str, host: &str, pathname: &str) -> String {
+    if !host.is_empty()
+        && (pathname.starts_with("/v1/contract/web/")
+            || pathname.starts_with("/v2/contract/web/"))
+    {
+        return format!("{protocol}//{host}");
+    }
+    crate::util::external_app_origin_for_host(protocol, host)
+}
+
 fn current_freenet_origin() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -200,7 +217,8 @@ fn current_freenet_origin() -> String {
                 .location()
                 .host()
                 .unwrap_or_else(|_| "127.0.0.1:7509".to_string());
-            return crate::util::external_app_origin_for_host(&scheme, &host);
+            let pathname = window.location().pathname().unwrap_or_default();
+            return freenet_origin_for_location(&scheme, &host, &pathname);
         }
     }
     "http://127.0.0.1:7509".to_string()
@@ -312,6 +330,30 @@ mod tests {
         assert_eq!(
             format_website_label(&format!("freenet:{RIVER_ID}/?room={RIVER_ROOM}")),
             "freenet:raAqMh…7RLv"
+        );
+    }
+
+    #[test]
+    fn freenet_origin_stays_on_lan_and_self_hosted_gateways() {
+        assert_eq!(
+            freenet_origin_for_location("http:", "127.0.0.1:7509", "/v1/contract/web/BvbQ/"),
+            "http://127.0.0.1:7509"
+        );
+        assert_eq!(
+            freenet_origin_for_location("http:", "192.168.1.42:7509", "/v1/contract/web/BvbQ/"),
+            "http://192.168.1.42:7509"
+        );
+        assert_eq!(
+            freenet_origin_for_location("https:", "gw.example.org", "/v1/contract/web/BvbQ/"),
+            "https://gw.example.org"
+        );
+        assert_eq!(
+            freenet_origin_for_location("https:", "web.freenet.org", "/v1/contract/web/BvbQ/"),
+            "https://web.freenet.org"
+        );
+        assert_eq!(
+            freenet_origin_for_location("https:", "fora.example.org", "/"),
+            "https://web.freenet.org"
         );
     }
 }

@@ -341,6 +341,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Added a live Bitcoin block status indicator in the PoW filter bar and info modal, an optional session-only 'BTC-anchored only' vote filter against pre-mining attacks, and ecosystem credit in About.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 957,
+        items: &[
+            "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

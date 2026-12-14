@@ -1297,6 +1297,7 @@
   "Link must not contain spaces or control characters.": "リンクに空白文字や制御文字を含めることはできません。",
   "Link two identities": "2つのアイデンティティを連携",
   "Link {code}: the forum stores only this token, not the URL with its signing key.": "リンク {code}: フォーラムにはこのトークンのみが保存され、署名キー付きのURL自体は保存されません。",
+  "Linked the freenet-bitcoin live Freenet webapp directly from the PoW info modal and About dialog (adapting automatically between your local/LAN Freenet node and public gateways), and improved adaptive cross-app link routing on LAN and self-hosted Freenet gateways.": "PoW情報モーダルおよび「このアプリについて」からfreenet-bitcoinのFreenetライブWebアプリへ直接リンク（ローカル/LANのFreenetノードと公開ゲートウェイ間で自動適応）し、LANおよびセルフホストのFreenetゲートウェイにおけるアプリ間リンク解決を改善しました。",
   "List": "掲載する",
   "List publicly in the Imageboards Beta directory": "Imageboardsベータディレクトリに公開掲載する",
   "List publicly in the Imageboards directory": "Imageboards ディレクトリに公開掲載する",
