@@ -2999,5 +2999,9 @@
   "≥ 5 matching pings": "≥ 5 passende Pings",
   "★ Recommended": "★ Empfohlen",
   "⚑ Reported": "⚑ Gemeldet",
-  "⚑ Reported ({n})": "⚑ Gemeldet ({n})"
+  "⚑ Reported ({n})": "⚑ Gemeldet ({n})",
+  "Fora Chat": "Fora-Chat",
+  "Fora Chat (River)": "Fora-Chat (River)",
+  "Community chat:": "Community-Chat:",
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Adaptiver Link zum offiziellen Fora-Community-Chat auf River in der globalen Fußzeile (kompaktes Symbol auf Mobilgeräten) und im Über-Dialog hinzugefügt; leitet automatisch über deinen aktiven lokalen, LAN- oder Gateway-Freenet-Knoten weiter."
 }

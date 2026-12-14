@@ -15,6 +15,19 @@ use fora_core::board_state::configuration::Configuration;
 /// Maximum length for normalized board link URLs (matches contract validation).
 const MAX_URL_LEN: usize = Configuration::MAX_CHAT_URL_LEN;
 
+/// Canonical Freenet link to the official Fora community chat room on River.
+pub const FORA_PROJECT_CHAT_URL: &str =
+    "freenet:raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE";
+
+/// Resolve the official Fora community chat link adaptively against the active
+/// Freenet node or gateway (local node, LAN/self-hosted gateway, or `web.freenet.org`).
+pub fn fora_project_chat_href() -> String {
+    resolve_board_link_href(FORA_PROJECT_CHAT_URL).unwrap_or_else(|| {
+        "https://freenet.org/open#raAqMhMG7KUpXBU2SxgCQ3Vh4PYjttxdSWd9ftV7RLv/?room=D7CBEs6oDj44ZYbiR1SW7XEoVsNkuz1CNpoVyu4Dn1SE"
+            .to_string()
+    })
+}
+
 fn has_forbidden_chars(s: &str) -> bool {
     s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
@@ -354,6 +367,25 @@ mod tests {
         assert_eq!(
             freenet_origin_for_location("https:", "fora.example.org", "/"),
             "https://web.freenet.org"
+        );
+    }
+
+    #[test]
+    fn fora_project_chat_resolves_adaptively() {
+        assert_eq!(
+            resolve_board_link_href_with_origin(FORA_PROJECT_CHAT_URL, "http://127.0.0.1:7509")
+                .unwrap(),
+            format!("http://127.0.0.1:7509/v1/contract/web/{RIVER_ID}/?room={RIVER_ROOM}")
+        );
+        assert_eq!(
+            resolve_board_link_href_with_origin(FORA_PROJECT_CHAT_URL, "http://192.168.1.42:7509")
+                .unwrap(),
+            format!("http://192.168.1.42:7509/v1/contract/web/{RIVER_ID}/?room={RIVER_ROOM}")
+        );
+        assert_eq!(
+            resolve_board_link_href_with_origin(FORA_PROJECT_CHAT_URL, "https://web.freenet.org")
+                .unwrap(),
+            format!("https://web.freenet.org/v1/contract/web/{RIVER_ID}/?room={RIVER_ROOM}")
         );
     }
 }

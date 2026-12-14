@@ -3232,6 +3232,21 @@ pub fn AppFooter() -> Element {
                     }
                 }
                 span { class: "text-border", "–" }
+                a {
+                    href: "{crate::util::links::fora_project_chat_href()}",
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    class: "inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 sm:py-0.5 rounded-full border border-border bg-panel hover:bg-surface hover:border-accent/50 text-text font-medium transition-colors",
+                    title: t("Fora Chat (River)"),
+                    aria_label: t("Fora Chat"),
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdMessagesSquare,
+                        size: 13,
+                        class: "text-accent flex-shrink-0",
+                    }
+                    span { class: "hidden sm:inline", {t("Fora Chat")} }
+                }
+                span { class: "text-border", "–" }
                 match sync_status {
                     SynchronizerStatus::Connected => rsx! {
                         span {

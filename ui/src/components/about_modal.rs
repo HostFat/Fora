@@ -305,6 +305,16 @@ pub fn AboutModal() -> Element {
                                     }
                                     " (" {t("Bitcoin mainnet block anchor on Freenet")} ")"
                                 }
+                                p { class: "text-text-muted",
+                                    {t("Community chat:")} " "
+                                    a {
+                                        href: "{crate::util::links::fora_project_chat_href()}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline",
+                                        {t("Fora Chat (River)")}
+                                    }
+                                }
                                 p {
                                     {t("Maintainer & contact:")} " "
                                     a {

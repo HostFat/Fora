@@ -2999,5 +2999,9 @@
   "≥ 5 matching pings": "≥ 5 条符合条件的活动信号",
   "★ Recommended": "★ 推荐",
   "⚑ Reported": "⚑ 已举报",
-  "⚑ Reported ({n})": "⚑ 已举报 ({n})"
+  "⚑ Reported ({n})": "⚑ 已举报 ({n})",
+  "Fora Chat": "Fora 聊天",
+  "Fora Chat (River)": "Fora 聊天 (River)",
+  "Community chat:": "社区聊天：",
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "在全局页脚（移动端为紧凑图标）和「关于」窗口中添加了指向 River 上官方 Fora 社区聊天的自适应链接，自动通过当前活跃的本地、局域网或网关 Freenet 节点路由。"
 }

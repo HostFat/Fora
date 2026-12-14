@@ -2999,5 +2999,9 @@
   "≥ 5 matching pings": "≥ 5 件の一致 Ping",
   "★ Recommended": "★ おすすめ",
   "⚑ Reported": "⚑ 通報あり",
-  "⚑ Reported ({n})": "⚑ 通報あり ({n})"
+  "⚑ Reported ({n})": "⚑ 通報あり ({n})",
+  "Fora Chat": "Fora チャット",
+  "Fora Chat (River)": "Fora チャット (River)",
+  "Community chat:": "コミュニティチャット:",
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "グローバルフッター（モバイルではコンパクトなアイコン）と「このアプリについて」ダイアログに、River の公式 Fora コミュニティチャットへの適応型リンクを追加しました。使用中のローカル、LAN、またはゲートウェイの Freenet ノード経由で自動的に開きます。"
 }

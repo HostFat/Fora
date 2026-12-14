@@ -2999,5 +2999,9 @@
   "≥ 5 matching pings": "≥ 5 إشارات مطابقة",
   "★ Recommended": "★ موصى به",
   "⚑ Reported": "⚑ مُبلّغ عنه",
-  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})"
+  "⚑ Reported ({n})": "⚑ مُبلّغ عنه ({n})",
+  "Fora Chat": "دردشة Fora",
+  "Fora Chat (River)": "دردشة Fora (River)",
+  "Community chat:": "دردشة المجتمع:",
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "أُضيف رابط تكيّفي لدردشة مجتمع Fora الرسمية على River في الشريط السفلي العام (أيقونة مدمجة على الجوال) وفي نافذة «حول»، مع التوجيه التلقائي عبر عقدة Freenet المحلية أو الشبكة المحلية أو البوابة النشطة."
 }

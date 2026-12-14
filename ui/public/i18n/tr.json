@@ -2999,5 +2999,9 @@
   "≥ 5 matching pings": "≥ 5 eşleşen ping",
   "★ Recommended": "★ Önerilen",
   "⚑ Reported": "⚑ Bildirildi",
-  "⚑ Reported ({n})": "⚑ Bildirildi ({n})"
+  "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
+  "Fora Chat": "Fora Sohbeti",
+  "Fora Chat (River)": "Fora Sohbeti (River)",
+  "Community chat:": "Topluluk sohbeti:",
+  "Added an adaptive link to the official Fora community chat on River in the global footer (compact icon on mobile) and in the About dialog, routing automatically through your active local, LAN, or gateway Freenet node.": "Genel alt bilgiye (mobilde kompakt simge) ve Hakkında penceresine River üzerindeki resmi Fora topluluk sohbeti için uyarlanabilir bağlantı eklendi; etkin yerel, LAN veya ağ geçidi Freenet düğümünüz üzerinden otomatik yönlendirilir."
 }
