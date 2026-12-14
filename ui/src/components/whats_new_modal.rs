@@ -383,6 +383,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 963,
+        items: &[
+            "Imageboard Anonymous Posting Privacy (in #/ib and every board bar): switch between Device-local, Session-only (RAM), and Burner-per-post keys, or reset your local anonymous salt (and optionally watched/unread history) in 1 click.",
+            "Remember Show Spicy and Show NSFW toggles across reloads in #/ib and #/media (still default OFF on fresh devices).",
+            "Mobile polish on Imageboards: centered Watched Threads & Privacy popovers so they never clip off-screen, compact icon+count Hidden button on mobile, and a distinct Bell icon for Watched threads.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

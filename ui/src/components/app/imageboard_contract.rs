@@ -228,6 +228,34 @@ pub struct LocalIbPrefs {
     /// Capped at `MAX_HIDDEN_IB_THREADS` and NEVER synced to Vault.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden_threads: BTreeSet<String>,
+    /// Controls how anonymous per-thread posting keys (`(You)`, `ID:xxxxxx`, quick-edit,
+    /// self-delete) are stored on this device. NEVER synced to Vault.
+    #[serde(default)]
+    pub author_identity_mode: IbAuthorIdentityMode,
+    /// Persist the user's explicit "Show Spicy" toggle in `#/ib` across reloads (default false).
+    #[serde(default)]
+    pub show_spicy: bool,
+    /// Persist the user's explicit "Show NSFW" toggle in `#/ib` across reloads (default false).
+    #[serde(default)]
+    pub show_nsfw: bool,
+    /// Persist the user's explicit "Show NSFW" toggle in `#/media` across reloads (default false).
+    #[serde(default)]
+    pub media_show_nsfw: bool,
+}
+
+/// How anonymous per-thread posting identity (`device_thread_id_salt`) is retained locally.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IbAuthorIdentityMode {
+    /// Persist a single 32-byte local salt in the device delegate (default).
+    /// Keeps `(You)`, consistent per-thread `ID:xxxxxx`, 5-minute quick-edit, and self-delete across reloads.
+    #[default]
+    Persistent,
+    /// Keep an ephemeral 32-byte salt strictly in RAM; never saved to disk/delegate.
+    /// Vanishes completely on page reload or tab close.
+    SessionOnly,
+    /// Generate a fresh throwaway key per post/thread and discard it immediately after signing.
+    /// Zero local traces, no `(You)`, no quick-edit/self-delete, fresh `ID:xxxxxx` every post.
+    BurnerPerPost,
 }
 
 impl Default for LocalIbPrefs {
@@ -261,6 +289,10 @@ impl Default for LocalIbPrefs {
             watched_threads: BTreeMap::new(),
             auto_watch_on_post: true,
             hidden_threads: BTreeSet::new(),
+            author_identity_mode: IbAuthorIdentityMode::Persistent,
+            show_spicy: false,
+            show_nsfw: false,
+            media_show_nsfw: false,
         }
     }
 }
@@ -313,6 +345,11 @@ static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_DIR_LAYOUT_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_POW_SIGNAL_ENGINE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_ABANDONED_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_AUTHOR_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_SHOW_SPICY_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_MEDIA_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_SALT_RESET_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
 /// Transient in-memory cache of verified `(owner_founding, salt, fork_of)` board
@@ -714,9 +751,13 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         if cur.device_mod_seed.is_none() {
             cur.device_mod_seed = loaded.device_mod_seed;
         }
-        if cur.device_thread_id_salt.is_none() {
-            cur.device_thread_id_salt = loaded.device_thread_id_salt;
-        } else if loaded.device_thread_id_salt.is_none() {
+        if !IB_SALT_RESET_TOUCHED.load(Ordering::SeqCst) {
+            if cur.device_thread_id_salt.is_none() {
+                cur.device_thread_id_salt = loaded.device_thread_id_salt;
+            } else if loaded.device_thread_id_salt.is_none() {
+                needs_persist = true;
+            }
+        } else if loaded.device_thread_id_salt.is_some() {
             needs_persist = true;
         }
         if !IB_VIEW_MODE_TOUCHED.load(Ordering::SeqCst)
@@ -756,6 +797,24 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             && loaded.show_abandoned
         {
             cur.show_abandoned = true;
+        }
+        if !IB_AUTHOR_MODE_TOUCHED.load(Ordering::SeqCst)
+            && cur.author_identity_mode == IbAuthorIdentityMode::default()
+            && loaded.author_identity_mode != IbAuthorIdentityMode::default()
+        {
+            cur.author_identity_mode = loaded.author_identity_mode;
+        }
+        if !IB_SHOW_SPICY_TOUCHED.load(Ordering::SeqCst) && !cur.show_spicy && loaded.show_spicy {
+            cur.show_spicy = true;
+        }
+        if !IB_SHOW_NSFW_TOUCHED.load(Ordering::SeqCst) && !cur.show_nsfw && loaded.show_nsfw {
+            cur.show_nsfw = true;
+        }
+        if !IB_MEDIA_SHOW_NSFW_TOUCHED.load(Ordering::SeqCst)
+            && !cur.media_show_nsfw
+            && loaded.media_show_nsfw
+        {
+            cur.media_show_nsfw = true;
         }
         merge_lww_set(
             &mut cur.favorites,
@@ -1416,6 +1475,71 @@ pub fn set_ib_show_abandoned(show: bool) {
         p.show_abandoned = show;
         save_ib_prefs(p);
     });
+}
+
+pub fn set_ib_show_spicy(show: bool) {
+    IB_SHOW_SPICY_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.show_spicy = show;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_show_nsfw(show: bool) {
+    IB_SHOW_NSFW_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.show_nsfw = show;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_media_show_nsfw(show: bool) {
+    IB_MEDIA_SHOW_NSFW_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.media_show_nsfw = show;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_author_identity_mode(mode: IbAuthorIdentityMode) {
+    IB_AUTHOR_MODE_TOUCHED.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = LOCAL_THREAD_AUTHOR_IDS.lock() {
+        guard.clear();
+    }
+    IB_PREFS.with_mut(|p| {
+        p.author_identity_mode = mode;
+        save_ib_prefs(p);
+    });
+}
+
+/// Immediately clear the device-local and RAM-only anonymous posting salt so no
+/// previous Imageboard posts or threads can be linked back as `(You)` on this device.
+/// Optionally also clears local watched threads and unread history.
+pub fn reset_ib_anonymous_identity(clear_history: bool) {
+    IB_SALT_RESET_TOUCHED.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = SESSION_THREAD_ID_SALT.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = LOCAL_THREAD_AUTHOR_IDS.lock() {
+        guard.clear();
+    }
+    IB_PREFS.with_mut(|p| {
+        p.device_thread_id_salt = None;
+        if clear_history {
+            p.watched_threads.clear();
+            p.thread_last_seen.clear();
+        }
+        save_ib_prefs(p);
+    });
+}
+
+/// True if this device currently holds either a persisted or RAM-only anonymous posting salt.
+pub fn has_active_ib_author_salt() -> bool {
+    IB_PREFS.read().device_thread_id_salt.is_some()
+        || SESSION_THREAD_ID_SALT
+            .lock()
+            .ok()
+            .is_some_and(|g| g.is_some())
 }
 
 pub fn toggle_ib_favorite(board_id_b58: &str) {
@@ -3967,7 +4091,7 @@ pub async fn publish_ib_thread(
     // salt + thread_id (same colored ID for OP & all replies in this thread, completely
     // unlinkable across different threads!).
     let thread_id = random_32();
-    let eph_seed = load_or_create_session_thread_seed(&thread_id);
+    let eph_seed = new_post_ephemeral_seed(&thread_id);
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
 
@@ -4114,23 +4238,66 @@ fn ensure_device_thread_id_salt() -> [u8; 32] {
     IB_PREFS.peek().device_thread_id_salt.unwrap_or(fresh)
 }
 
-/// Derive the device-local, thread-scoped ephemeral signing seed for `thread_id`.
-/// Works reliably inside Freenet's opaque-origin sandboxed iframe (where browser
-/// `localStorage` and `sessionStorage` are blocked) because `device_thread_id_salt`
-/// lives in `IB_PREFS` (RAM + local Freenet chat delegate, never synced to Vault).
-fn load_or_create_session_thread_seed(thread_id: &[u8; 32]) -> [u8; 32] {
-    let salt = ensure_device_thread_id_salt();
-    derive_thread_ephemeral_seed(&salt, thread_id)
+/// Strictly in-memory salt used when `author_identity_mode == SessionOnly`.
+/// Never serialized to `IB_PREFS`, delegate, or Vault; cleared on reload/close or Reset.
+static SESSION_THREAD_ID_SALT: LazyLock<Mutex<Option<[u8; 32]>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn ensure_session_thread_id_salt() -> [u8; 32] {
+    if let Ok(mut guard) = SESSION_THREAD_ID_SALT.lock() {
+        if let Some(existing) = *guard {
+            return existing;
+        }
+        let fresh = random_32();
+        *guard = Some(fresh);
+        return fresh;
+    }
+    random_32()
+}
+
+/// Active salt for ownership checks (`(You)`, quick-edit, self-delete) according to
+/// the user's selected `IbAuthorIdentityMode`.
+fn active_thread_id_salt() -> Option<[u8; 32]> {
+    let prefs = IB_PREFS.peek();
+    match prefs.author_identity_mode {
+        IbAuthorIdentityMode::Persistent => prefs.device_thread_id_salt,
+        IbAuthorIdentityMode::SessionOnly => SESSION_THREAD_ID_SALT.lock().ok().and_then(|g| *g),
+        IbAuthorIdentityMode::BurnerPerPost => None,
+    }
+}
+
+/// Derive or mint the signing seed for a brand-new thread or reply according to the
+/// active `IbAuthorIdentityMode`.
+fn new_post_ephemeral_seed(thread_id: &[u8; 32]) -> [u8; 32] {
+    let mode = IB_PREFS.peek().author_identity_mode;
+    match mode {
+        IbAuthorIdentityMode::Persistent => {
+            let salt = ensure_device_thread_id_salt();
+            derive_thread_ephemeral_seed(&salt, thread_id)
+        }
+        IbAuthorIdentityMode::SessionOnly => {
+            let salt = ensure_session_thread_id_salt();
+            derive_thread_ephemeral_seed(&salt, thread_id)
+        }
+        IbAuthorIdentityMode::BurnerPerPost => random_32(),
+    }
+}
+
+/// Derive the signing seed for modifying/deleting an already-published post, without
+/// creating a fresh salt or burner key.
+fn existing_post_ephemeral_seed(thread_id: &[u8; 32]) -> Option<[u8; 32]> {
+    let salt = active_thread_id_salt()?;
+    Some(derive_thread_ephemeral_seed(&salt, thread_id))
 }
 
 static LOCAL_THREAD_AUTHOR_IDS: LazyLock<Mutex<HashMap<([u8; 32], [u8; 32]), [u8; 32]>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Return this device's deterministic ephemeral `author_ephemeral_id` for `thread_id`
-/// if a local `device_thread_id_salt` has already been initialized. Cached in RAM so
+/// if an active salt exists for the current `IbAuthorIdentityMode`. Cached in RAM so
 /// render-time ownership checks never repeat PQ keygen.
 pub fn local_ephemeral_author_id_for_thread(thread_id: &[u8; 32]) -> Option<[u8; 32]> {
-    let salt = IB_PREFS.peek().device_thread_id_salt?;
+    let salt = active_thread_id_salt()?;
     let cache_key = (salt, *thread_id);
     if let Ok(guard) = LOCAL_THREAD_AUTHOR_IDS.lock() {
         if let Some(id) = guard.get(&cache_key) {
@@ -4248,7 +4415,8 @@ pub async fn edit_ib_post_as_author(
         return Err("The 5-minute edit window has expired.".to_string());
     }
 
-    let eph_seed = load_or_create_session_thread_seed(&thread_id);
+    let eph_seed = existing_post_ephemeral_seed(&thread_id)
+        .ok_or_else(|| "Only the original author can edit this post.".to_string())?;
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
     if identity_key_set_id(&eph_sk.verifying_keys()) != target_post.author_ephemeral_id {
@@ -4495,7 +4663,8 @@ pub async fn self_delete_ib_post(
         return Err("This post has no attached file to delete.".to_string());
     }
 
-    let eph_seed = load_or_create_session_thread_seed(&thread_id);
+    let eph_seed = existing_post_ephemeral_seed(&thread_id)
+        .ok_or_else(|| "Only the original author can delete this post.".to_string())?;
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
     if identity_key_set_id(&eph_sk.verifying_keys()) != target_post.author_ephemeral_id {
@@ -4607,7 +4776,7 @@ pub async fn publish_ib_reply(
         );
     }
 
-    let eph_seed = load_or_create_session_thread_seed(&thread_id);
+    let eph_seed = new_post_ephemeral_seed(&thread_id);
     let eph_sk = SigningKeySet::from_seed(&eph_seed, HYBRID_DEFAULT)
         .map_err(|e| format!("Ephemeral keygen failed: {e:?}"))?;
 
@@ -6100,5 +6269,29 @@ mod tests {
         assert_eq!(watched.len(), MAX_WATCHED_IB_THREADS);
         assert!(!watched.contains_key("wt-000"));
         assert!(watched.contains_key(&format!("wt-{:03}", MAX_WATCHED_IB_THREADS + 2)));
+    }
+
+    #[test]
+    fn author_identity_mode_and_content_toggles_roundtrip_safely() {
+        let legacy: LocalIbPrefs = freenet_stdlib::prelude::serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.author_identity_mode, IbAuthorIdentityMode::Persistent);
+        assert!(!legacy.show_spicy);
+        assert!(!legacy.show_nsfw);
+        assert!(!legacy.media_show_nsfw);
+
+        let custom = LocalIbPrefs {
+            author_identity_mode: IbAuthorIdentityMode::SessionOnly,
+            show_spicy: true,
+            show_nsfw: true,
+            media_show_nsfw: true,
+            ..Default::default()
+        };
+        let encoded = freenet_stdlib::prelude::serde_json::to_vec(&custom).unwrap();
+        let decoded: LocalIbPrefs =
+            freenet_stdlib::prelude::serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.author_identity_mode, IbAuthorIdentityMode::SessionOnly);
+        assert!(decoded.show_spicy);
+        assert!(decoded.show_nsfw);
+        assert!(decoded.media_show_nsfw);
     }
 }

@@ -18,8 +18,8 @@ use crate::components::app::imageboard_contract::{
     effective_ib_author_delete, effective_ib_post_edit, effective_ib_post_text,
     fetch_beta_directory, fetch_ib_board_with_migration, ib_board_instance_from_parts,
     ib_pow_signal_target_id, is_ib_board_burned, is_media_hash_locally_blocked,
-    read_ib_pow_signal_snapshot, resolve_current_board_instance, IB_BOARDS, IB_DIRECTORY,
-    IB_DIRECTORY_SYNCED, IB_PREFS, IB_THREADS,
+    read_ib_pow_signal_snapshot, resolve_current_board_instance, set_media_show_nsfw, IB_BOARDS,
+    IB_DIRECTORY, IB_DIRECTORY_SYNCED, IB_PREFS, IB_THREADS,
 };
 use crate::components::app::pow_signal_contract::{
     ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
@@ -1590,8 +1590,6 @@ pub fn StandaloneShareModal() -> Element {
 pub fn MediaView() -> Element {
     let mut active_tab = use_signal(|| MediaTab::All);
     let mut search_query = use_signal(String::new);
-    // Session-only NSFW toggle: ALWAYS starts OFF on reload.
-    let mut show_nsfw = use_signal(|| false);
 
     // Direct upload composer signals
     let mut staged = use_signal(|| Option::<StagedDirectUpload>::None);
@@ -1741,9 +1739,9 @@ pub fn MediaView() -> Element {
         if !ready {
             return;
         }
-        let allow_nsfw = *show_nsfw.read();
-        let dir_snap = IB_DIRECTORY.read().clone();
         let prefs_snap = IB_PREFS.read().clone();
+        let allow_nsfw = prefs_snap.media_show_nsfw;
+        let dir_snap = IB_DIRECTORY.read().clone();
         let live_snap = IB_BOARDS.read().clone();
         let already = prefetched_ib_boards.peek().clone();
 
@@ -1953,7 +1951,7 @@ pub fn MediaView() -> Element {
         if !ready {
             return;
         }
-        let allow_nsfw = *show_nsfw.read();
+        let allow_nsfw = IB_PREFS.read().media_show_nsfw;
         let boards_snap = BOARDS.read().clone();
         let hidden_forums = DIRECTORY_HIDDEN_BOARDS.read().clone();
         let cache_snap = TOPIC_CACHE.read().clone();
@@ -2068,7 +2066,7 @@ pub fn MediaView() -> Element {
         }
     });
 
-    let nsfw_on = *show_nsfw.read();
+    let nsfw_on = IB_PREFS.read().media_show_nsfw;
     let all_items = collect_unified_media(nsfw_on);
     let total_all = all_items.len();
     let count_my_shares = all_items.iter().filter(|i| i.in_my_shares).count();
@@ -2133,7 +2131,7 @@ pub fn MediaView() -> Element {
                         {t("Upload files directly as standalone Freenet pages, or browse media from your synced imageboards and forums.")}
                     }
                 }
-                // Session-only NSFW toggle
+                // Persisted local NSFW toggle (defaults OFF on fresh devices)
                 button {
                     r#type: "button",
                     class: if nsfw_on {
@@ -2141,10 +2139,10 @@ pub fn MediaView() -> Element {
                     } else {
                         "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors"
                     },
-                    title: t("NSFW and Spicy media are hidden by default. Enabling this applies to this session only."),
+                    title: t("NSFW and Spicy media are hidden by default. Your choice is saved on this device."),
                     aria_label: t("Show NSFW"),
                     aria_pressed: if nsfw_on { "true" } else { "false" },
-                    onclick: move |_| show_nsfw.set(!nsfw_on),
+                    onclick: move |_| set_media_show_nsfw(!nsfw_on),
                     if nsfw_on {
                         Ld { icon: LdEye, size: 14 }
                     } else {

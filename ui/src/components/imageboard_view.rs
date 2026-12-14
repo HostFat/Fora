@@ -26,21 +26,23 @@ use crate::components::app::imageboard_contract::{
     edit_ib_pinned_op_as_owner, edit_ib_post_as_author, effective_ib_author_delete,
     effective_ib_post_edit, effective_ib_post_text, fetch_beta_directory,
     fetch_ib_board_with_migration, fetch_ib_thread_with_migration, forget_ib_board_permanently,
-    get_local_media_upload_record, has_cancelable_report_for_post,
+    get_local_media_upload_record, has_active_ib_author_salt, has_cancelable_report_for_post,
     heal_ib_thread_from_board_preview, ib_board_instance_from_parts, ib_instance_bytes,
     ib_pow_signal_target_id, is_ib_board_burned, is_ib_report_active, is_local_author_of_ib_post,
     is_media_hash_locally_blocked, is_post_locally_hidden, mark_ib_thread_seen, now_ms,
     presidio_advance_and_cleanup, prune_ib_watched_threads, publish_ib_board_to_directory,
     publish_ib_reply, publish_ib_thread, read_ib_pow_signal_snapshot, repair_ib_media_from_file,
-    resolve_board_record_reactive, resolve_current_board_instance, resolve_presidio_role,
-    self_delete_ib_post, set_ib_alias, set_ib_auto_watch, set_ib_dir_layout,
-    set_ib_media_open_mode, set_ib_pow_signal_engine, set_ib_pow_signal_filter,
-    set_ib_show_abandoned, set_ib_view_mode, short_id_b58, stable_post_no,
+    reset_ib_anonymous_identity, resolve_board_record_reactive, resolve_current_board_instance,
+    resolve_presidio_role, self_delete_ib_post, set_ib_alias, set_ib_author_identity_mode,
+    set_ib_auto_watch, set_ib_dir_layout, set_ib_media_open_mode, set_ib_pow_signal_engine,
+    set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_show_nsfw, set_ib_show_spicy,
+    set_ib_view_mode, short_id_b58, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_ib_hidden_thread, toggle_ib_saved_board,
     toggle_ib_watch_thread, toggle_pin_ib_thread, unhide_ib_threads_batch,
-    unhide_reported_post_locally, unwatch_ib_thread, update_ib_board_settings, IbDirLayout,
-    IbMediaOpenMode, IbMediaUploadInput, IbViewMode, WatchedIbThread, IB_BOARDS, IB_DIRECTORY,
+    unhide_reported_post_locally, unwatch_ib_thread, update_ib_board_settings,
+    IbAuthorIdentityMode, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
+    WatchedIbThread, IB_BOARDS, IB_DIRECTORY,
     IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS, IB_VIEW_MODE,
     STABLE_POST_NO_MIN,
 };
@@ -69,14 +71,14 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowDown, LdArrowLeft, LdArrowRight, LdBookOpen, LdBookmark, LdChevronDown, LdChevronUp,
-    LdCopy,
+    LdArrowDown, LdArrowLeft, LdArrowRight, LdBell, LdBookOpen, LdBookmark, LdChevronDown,
+    LdChevronUp, LdCopy,
     LdCrown, LdDownload, LdEllipsisVertical, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdFlag,
     LdFlame, LdGitFork, LdGlobe, LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock,
     LdMaximize2, LdMessageSquare, LdMessagesSquare, LdMinimize2, LdPencil, LdPin, LdPlay, LdPlus,
     LdRefreshCw,
     LdShield, LdShieldAlert, LdShieldCheck, LdSlidersHorizontal, LdSparkles, LdStar, LdTrash2,
-    LdTriangleAlert, LdX,
+    LdTriangleAlert, LdUserX, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_imageboard_core::{
@@ -2781,8 +2783,6 @@ fn IbPowSignalActions(
 /// Beta Directory View (`/ib`) — homonym-friendly directory + Favorites ⭐ + Create modal.
 #[component]
 pub fn ImageboardsBetaView() -> Element {
-    let mut show_spicy = use_signal(|| false);
-    let mut show_nsfw = use_signal(|| false);
     let mut show_hidden = use_signal(|| false);
     let mut show_deboosted = use_signal(|| false);
     let mut search_q = use_signal(String::new);
@@ -2853,11 +2853,11 @@ pub fn ImageboardsBetaView() -> Element {
         if !ready {
             return;
         }
-        let allow_sp = *show_spicy.read();
-        let allow_ns = *show_nsfw.read();
+        let prefs_snap = IB_PREFS.read().clone();
+        let allow_sp = prefs_snap.show_spicy;
+        let allow_ns = prefs_snap.show_nsfw;
         let inc_hid = *show_hidden.read();
         let dir_snap = IB_DIRECTORY.read().clone();
-        let prefs_snap = IB_PREFS.read().clone();
         let live_snap = IB_BOARDS.read().clone();
         let show_ab = prefs_snap.show_abandoned;
 
@@ -2921,8 +2921,8 @@ pub fn ImageboardsBetaView() -> Element {
     let live_boards = IB_BOARDS.read().clone();
     let now = now_ms();
     let q = search_q.read().trim().to_ascii_lowercase();
-    let allow_spicy = *show_spicy.read();
-    let allow_nsfw = *show_nsfw.read();
+    let allow_spicy = prefs.show_spicy;
+    let allow_nsfw = prefs.show_nsfw;
     let include_hidden = *show_hidden.read();
     let show_abandoned = prefs.show_abandoned;
     let is_compact_dir = prefs.dir_layout == IbDirLayout::Compact;
@@ -3435,8 +3435,7 @@ pub fn ImageboardsBetaView() -> Element {
                                 aria_label: t("Show Spicy"),
                                 aria_pressed: allow_spicy,
                                 onclick: move |_| {
-                                    let cur = *show_spicy.peek();
-                                    show_spicy.set(!cur);
+                                    set_ib_show_spicy(!allow_spicy);
                                 },
                                 Ld { icon: LdFlame, size: 14 }
                                 span { class: "hidden sm:inline", {t("Show Spicy")} }
@@ -3452,8 +3451,7 @@ pub fn ImageboardsBetaView() -> Element {
                                 aria_label: t("Show NSFW"),
                                 aria_pressed: allow_nsfw,
                                 onclick: move |_| {
-                                    let cur = *show_nsfw.peek();
-                                    show_nsfw.set(!cur);
+                                    set_ib_show_nsfw(!allow_nsfw);
                                 },
                                 Ld { icon: LdShieldAlert, size: 14 }
                                 span { class: "hidden sm:inline", {t("Show NSFW")} }
@@ -3491,20 +3489,31 @@ pub fn ImageboardsBetaView() -> Element {
                                     span { class: "hidden sm:inline", {t("Detailed")} }
                                 }
                             }
-                            IbThreadWatcherButton { allow_nsfw }
+                            IbThreadWatcherButton { allow_nsfw, tall: true }
+                            IbPrivacyButton { tall: true }
                             if hidden_local_count > 0 {
-                                button {
-                                    r#type: "button",
-                                    class: if include_hidden {
-                                        "h-9 px-3 rounded-lg bg-accent/15 border border-accent text-xs font-medium text-accent flex-shrink-0"
-                                    } else {
-                                        "h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text flex-shrink-0"
-                                    },
-                                    onclick: move |_| {
-                                        let cur = *show_hidden.peek();
-                                        show_hidden.set(!cur);
-                                    },
-                                    {tf("Hidden ({n})", &[("n", &hidden_local_count.to_string())])}
+                                {
+                                    let hidden_label = tf("Hidden ({n})", &[("n", &hidden_local_count.to_string())]);
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if include_hidden {
+                                                "h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-accent/15 border border-accent text-xs font-medium text-accent flex-shrink-0 transition-colors cursor-pointer"
+                                            } else {
+                                                "h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text flex-shrink-0 transition-colors cursor-pointer"
+                                            },
+                                            title: "{hidden_label}",
+                                            aria_label: "{hidden_label}",
+                                            aria_pressed: include_hidden,
+                                            onclick: move |_| {
+                                                let cur = *show_hidden.peek();
+                                                show_hidden.set(!cur);
+                                            },
+                                            Ld { icon: LdEyeOff, size: 14, class: "flex-shrink-0" }
+                                            span { class: "sm:hidden font-mono text-[11px]", "{hidden_local_count}" }
+                                            span { class: "hidden sm:inline", "{hidden_label}" }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -6372,7 +6381,10 @@ fn IbPostEditComposer(
 /// Strictly read-only against already-loaded `IB_BOARDS` / `IB_THREADS` — never
 /// issues background network fetches toward NSFW or unlisted boards.
 #[component]
-fn IbThreadWatcherButton(allow_nsfw: bool) -> Element {
+fn IbThreadWatcherButton(
+    allow_nsfw: bool,
+    #[props(default = false)] tall: bool,
+) -> Element {
     let mut open = use_signal(|| false);
 
     let (rows, total_unread, any_quotes_you, dead_tids, auto_watch) = {
@@ -6489,17 +6501,18 @@ fn IbThreadWatcherButton(allow_nsfw: bool) -> Element {
 
     let count = rows.len();
     let is_open = *open.read();
+    let h_cls = if tall { "h-9" } else { "h-7 sm:h-8" };
 
     rsx! {
         div { class: "relative inline-flex flex-shrink-0",
             button {
                 r#type: "button",
                 class: if any_quotes_you {
-                    "h-8 inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 text-xs font-semibold transition-colors cursor-pointer"
+                    format!("{h_cls} inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 text-xs font-semibold transition-colors cursor-pointer")
                 } else if total_unread > 0 {
-                    "h-8 inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/40 text-accent text-xs font-semibold transition-colors cursor-pointer"
+                    format!("{h_cls} inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/40 text-accent text-xs font-semibold transition-colors cursor-pointer")
                 } else {
-                    "h-8 inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors cursor-pointer"
+                    format!("{h_cls} inline-flex items-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors cursor-pointer")
                 },
                 title: t("Watched threads"),
                 aria_label: t("Watched threads"),
@@ -6509,7 +6522,7 @@ fn IbThreadWatcherButton(allow_nsfw: bool) -> Element {
                     let next = !*open.peek();
                     open.set(next);
                 },
-                Ld { icon: LdEye, size: 13, class: "flex-shrink-0" }
+                Ld { icon: LdBell, size: 13, class: "flex-shrink-0" }
                 span { class: "hidden sm:inline", {t("Watched")} }
                 if count > 0 {
                     span { class: "text-[10px] font-mono opacity-85", "{count}" }
@@ -6525,11 +6538,11 @@ fn IbThreadWatcherButton(allow_nsfw: bool) -> Element {
             }
             if is_open {
                 div {
-                    class: "fixed inset-0 z-40",
+                    class: "fixed inset-0 z-40 bg-black/25 sm:bg-transparent",
                     onclick: move |_| open.set(false),
                 }
                 div {
-                    class: "absolute right-0 top-full mt-1.5 z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-panel shadow-2xl overflow-hidden text-xs",
+                    class: "fixed inset-x-3 top-24 mx-auto max-w-sm sm:mx-0 sm:inset-x-auto sm:absolute sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-80 rounded-xl border border-border bg-panel shadow-2xl overflow-hidden text-xs",
                     onclick: move |evt| evt.stop_propagation(),
                     div { class: "px-3 py-2 border-b border-border bg-surface/50 flex items-center justify-between gap-2",
                         span { class: "font-semibold text-text",
@@ -6619,6 +6632,152 @@ fn IbThreadWatcherButton(allow_nsfw: bool) -> Element {
                                 onchange: move |e| set_ib_auto_watch(e.checked()),
                             }
                             span { {t("Auto-watch threads when I post or reply")} }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compact Imageboard anonymous posting privacy popover (`#/ib` & Board toolbar).
+/// Lets users switch between Persistent, Session-only (RAM), and Burner-per-post
+/// anonymous keys, or immediately wipe/rotate the local author salt & thread history.
+#[component]
+fn IbPrivacyButton(#[props(default = false)] tall: bool) -> Element {
+    let mut open = use_signal(|| false);
+    let mut clear_history = use_signal(|| false);
+
+    let mode = IB_PREFS.read().author_identity_mode;
+    let has_salt = has_active_ib_author_salt();
+    let is_open = *open.read();
+    let is_ephemeral_mode = mode != IbAuthorIdentityMode::Persistent;
+    let h_cls = if tall { "h-9" } else { "h-7 sm:h-8" };
+
+    let mode_badge = match mode {
+        IbAuthorIdentityMode::Persistent => t("Device-local"),
+        IbAuthorIdentityMode::SessionOnly => t("RAM only"),
+        IbAuthorIdentityMode::BurnerPerPost => t("Burner"),
+    };
+
+    rsx! {
+        div { class: "relative inline-flex flex-shrink-0",
+            button {
+                r#type: "button",
+                class: if is_ephemeral_mode {
+                    format!("{h_cls} inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 text-xs font-semibold transition-colors cursor-pointer")
+                } else {
+                    format!("{h_cls} inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors cursor-pointer")
+                },
+                title: t("Anonymous posting privacy"),
+                aria_label: t("Anonymous posting privacy"),
+                aria_expanded: if is_open { "true" } else { "false" },
+                onclick: move |evt| {
+                    evt.stop_propagation();
+                    let next = !*open.peek();
+                    open.set(next);
+                },
+                Ld { icon: LdUserX, size: 13, class: "flex-shrink-0" }
+                span { class: "hidden sm:inline", {t("Privacy")} }
+            }
+            if is_open {
+                div {
+                    class: "fixed inset-0 z-40 bg-black/25 sm:bg-transparent",
+                    onclick: move |_| open.set(false),
+                }
+                div {
+                    class: "fixed inset-x-3 top-24 mx-auto max-w-sm sm:mx-0 sm:inset-x-auto sm:absolute sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-80 rounded-xl border border-border bg-panel shadow-2xl overflow-hidden text-xs",
+                    onclick: move |evt| evt.stop_propagation(),
+                    div { class: "px-3 py-2 border-b border-border bg-surface/50 flex items-center justify-between gap-2",
+                        span { class: "font-semibold text-text", {t("Anonymous posting privacy")} }
+                        span {
+                            class: if is_ephemeral_mode {
+                                "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-400 text-[10px] font-semibold"
+                            } else {
+                                "px-1.5 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[10px] font-medium"
+                            },
+                            "{mode_badge}"
+                        }
+                    }
+                    div { class: "p-3 space-y-2",
+                        p { class: "text-[11px] text-text-muted leading-snug",
+                            {t("Choose how this device stores the anonymous salt used for (You) tags, per-thread IDs, quick-edit, and self-delete.")}
+                        }
+                        div { class: "space-y-1.5",
+                            button {
+                                r#type: "button",
+                                class: if mode == IbAuthorIdentityMode::Persistent {
+                                    "w-full text-left p-2 rounded-lg border border-accent bg-accent/10 transition-colors"
+                                } else {
+                                    "w-full text-left p-2 rounded-lg border border-border bg-surface/50 hover:bg-surface-hover transition-colors"
+                                },
+                                onclick: move |_| set_ib_author_identity_mode(IbAuthorIdentityMode::Persistent),
+                                div { class: "font-semibold text-text", {t("Device-local (default)")} }
+                                div { class: "text-[11px] text-text-muted",
+                                    {t("Keeps (You) tags, thread IDs, quick-edit, and self-delete across reloads.")}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if mode == IbAuthorIdentityMode::SessionOnly {
+                                    "w-full text-left p-2 rounded-lg border border-amber-500/60 bg-amber-500/10 transition-colors"
+                                } else {
+                                    "w-full text-left p-2 rounded-lg border border-border bg-surface/50 hover:bg-surface-hover transition-colors"
+                                },
+                                onclick: move |_| set_ib_author_identity_mode(IbAuthorIdentityMode::SessionOnly),
+                                div { class: "font-semibold text-text", {t("Session only (RAM)")} }
+                                div { class: "text-[11px] text-text-muted",
+                                    {t("Never saved to disk. Clears (You) and author keys when you reload or close this tab.")}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if mode == IbAuthorIdentityMode::BurnerPerPost {
+                                    "w-full text-left p-2 rounded-lg border border-amber-500/60 bg-amber-500/10 transition-colors"
+                                } else {
+                                    "w-full text-left p-2 rounded-lg border border-border bg-surface/50 hover:bg-surface-hover transition-colors"
+                                },
+                                onclick: move |_| set_ib_author_identity_mode(IbAuthorIdentityMode::BurnerPerPost),
+                                div { class: "font-semibold text-text", {t("Never save (burner per post)")} }
+                                div { class: "text-[11px] text-text-muted",
+                                    {t("Throwaway key for every post. No (You) tags, no self-delete, new ID on every reply.")}
+                                }
+                            }
+                        }
+                    }
+                    div { class: "px-3 py-2.5 border-t border-border bg-surface/35 space-y-2",
+                        label { class: "inline-flex items-center gap-2 cursor-pointer select-none text-[11px] text-text-muted",
+                            input {
+                                r#type: "checkbox",
+                                class: "accent-accent",
+                                checked: *clear_history.read(),
+                                onchange: move |e| clear_history.set(e.checked()),
+                            }
+                            span { {t("Also clear watched threads & unread history")} }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-400 font-semibold transition-colors cursor-pointer",
+                            onclick: move |_| {
+                                let also_hist = *clear_history.peek();
+                                reset_ib_anonymous_identity(also_hist);
+                                clear_history.set(false);
+                                open.set(false);
+                                crate::components::app::toasts::show(if also_hist {
+                                    t("Anonymous identity and local thread history cleared.")
+                                } else {
+                                    t("Anonymous posting identity cleared.")
+                                });
+                            },
+                            Ld { icon: LdRefreshCw, size: 12 }
+                            span { {t("Reset anonymous identity")} }
+                        }
+                        p { class: "text-[10px] text-text-muted leading-snug",
+                            {if has_salt {
+                                t("Wipes your local author salt immediately. Previous posts will stop showing (You) and cannot be self-deleted.")
+                            } else {
+                                t("No local author salt is currently stored on this device.")
+                            }}
                         }
                     }
                 }
@@ -7734,6 +7893,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                 IbThreadWatcherButton {
                                     allow_nsfw: board_rating != ContentRatingV2::General,
                                 }
+                                IbPrivacyButton {}
                             }
                         }
 
@@ -8616,7 +8776,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     t("Thread removed from watcher.")
                                                                 });
                                                             },
-                                                            Ld { icon: LdEye, size: 11 }
+                                                            Ld { icon: LdBell, size: 11 }
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -8925,7 +9085,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                             t("Thread removed from watcher.")
                                                                         });
                                                                     },
-                                                                    Ld { icon: LdEye, size: 12 }
+                                                                    Ld { icon: LdBell, size: 12 }
                                                                 }
                                                                 button {
                                                                     r#type: "button",
@@ -9291,7 +9451,7 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                                                     t("Thread removed from watcher.")
                                                                 });
                                                             },
-                                                            Ld { icon: LdEye, size: 12 }
+                                                            Ld { icon: LdBell, size: 12 }
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -10376,7 +10536,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                                                 t("Thread removed from watcher.")
                                             });
                                         },
-                                        Ld { icon: LdEye, size: 13, class: "flex-shrink-0" }
+                                        Ld { icon: LdBell, size: 13, class: "flex-shrink-0" }
                                         span { class: "hidden sm:inline",
                                             {if is_thread_watched { t("Watching") } else { t("Watch") }}
                                         }
