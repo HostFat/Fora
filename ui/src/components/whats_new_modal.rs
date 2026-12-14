@@ -334,6 +334,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Completed missing translations across all 13 non-English languages (including Official Chat, Forum links, migration notices, and recovery hints) and added an automated test to prevent English fallbacks in future releases.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 956,
+        items: &[
+            "Anti-pre-mining Bitcoin beacon (freenet/freenet-bitcoin): PoW Signal votes and Imageboard Raid Mode now anchor automatically to verified Bitcoin mainnet blocks read directly on Freenet, with strict fail-open fallback if the bridge is offline.",
+            "Added a live Bitcoin block status indicator in the PoW filter bar and info modal, an optional session-only 'BTC-anchored only' vote filter against pre-mining attacks, and ecosystem credit in About.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

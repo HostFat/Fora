@@ -1500,14 +1500,27 @@ pub fn ExploreView() -> Element {
                                         p { class: "text-[11px] text-text-muted",
                                             {t("De-emphasized via community Proof-of-Work signals. Still accessible — open or defend anytime.")}
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors flex-shrink-0",
-                                            title: t("How the Community PoW filter works"),
-                                            aria_label: t("How the Community PoW filter works"),
-                                            onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
-                                            Ld { icon: LdInfo, size: 12 }
-                                            span { {t("How it works")} }
+                                        div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                            if let crate::components::app::freenet_bitcoin::BtcBeaconStatus::Fresh { tip_height, .. } = crate::components::app::freenet_bitcoin::btc_beacon_status() {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[10px] font-mono text-text-muted hover:text-text transition-colors flex-shrink-0 cursor-pointer",
+                                                    title: t("PoW votes are anchored to recent Bitcoin blocks via freenet-bitcoin (click for details)"),
+                                                    aria_label: t("PoW votes are anchored to recent Bitcoin blocks via freenet-bitcoin (click for details)"),
+                                                    onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
+                                                    span { class: "text-amber-500 font-sans font-semibold", "₿" }
+                                                    span { "#{tip_height}" }
+                                                }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors flex-shrink-0",
+                                                title: t("How the Community PoW filter works"),
+                                                aria_label: t("How the Community PoW filter works"),
+                                                onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
+                                                Ld { icon: LdInfo, size: 12 }
+                                                span { {t("How it works")} }
+                                            }
                                         }
                                     }
                                     div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
@@ -1641,13 +1654,49 @@ pub fn ExploreView() -> Element {
                                             }
                                         }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        class: "p-1 rounded-full text-text-muted hover:text-text hover:bg-surface-hover transition-colors flex-shrink-0",
-                                        title: t("How the Community PoW filter works"),
-                                        aria_label: t("How the Community PoW filter works"),
-                                        onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
-                                        Ld { icon: LdInfo, size: 15 }
+                                    div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                        if let crate::components::app::freenet_bitcoin::BtcBeaconStatus::Fresh { tip_height, .. } = crate::components::app::freenet_bitcoin::btc_beacon_status() {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-panel hover:bg-surface-hover border border-border text-[10px] font-mono text-text-muted hover:text-text transition-colors flex-shrink-0 cursor-pointer",
+                                                title: t("PoW votes are anchored to recent Bitcoin blocks via freenet-bitcoin (click for details)"),
+                                                aria_label: t("PoW votes are anchored to recent Bitcoin blocks via freenet-bitcoin (click for details)"),
+                                                onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
+                                                span { class: "text-amber-500 font-sans font-semibold", "₿" }
+                                                span { "#{tip_height}" }
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "p-1 rounded-full text-text-muted hover:text-text hover:bg-surface-hover transition-colors flex-shrink-0",
+                                            title: t("How the Community PoW filter works"),
+                                            aria_label: t("How the Community PoW filter works"),
+                                            onclick: move |_| *crate::components::imageboard_view::POW_SIGNAL_INFO_MODAL.write() = true,
+                                            Ld { icon: LdInfo, size: 15 }
+                                        }
+                                    }
+                                }
+
+                                if !crate::components::app::freenet_bitcoin::BTC_TIP_STATE.read().blocks.is_empty() {
+                                    label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
+                                        input {
+                                            id: "explore-pow-btc-only",
+                                            name: "pow_btc_only",
+                                            r#type: "checkbox",
+                                            class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                            checked: *crate::components::app::freenet_bitcoin::POW_SIGNAL_BTC_ONLY.read(),
+                                            onchange: move |evt| {
+                                                crate::components::app::freenet_bitcoin::set_pow_signal_btc_only(evt.checked());
+                                            },
+                                        }
+                                        div { class: "min-w-0",
+                                            p { class: "text-xs sm:text-sm font-medium text-text",
+                                                {t("Count only Bitcoin-anchored PoW votes")}
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                {t("Off by default (session-only). Ignores unanchored votes during a suspected pre-mining attack; falls back automatically if no Bitcoin blocks are cached.")}
+                                            }
+                                        }
                                     }
                                 }
 

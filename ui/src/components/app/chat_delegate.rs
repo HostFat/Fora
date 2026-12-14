@@ -66,6 +66,11 @@ pub const IB_TIME_MACHINE_STORAGE_KEY: &[u8] = b"ib_time_machine_v1";
 /// Personal standalone media share history persisted in the delegate (and synced to Vault).
 pub const MEDIA_SHARES_STORAGE_KEY: &[u8] = b"media_shares_v1";
 
+/// Verified Bitcoin mainnet block-hash cache observed via `freenet/freenet-bitcoin`
+/// (compact CBOR+LZ4, <= 512 blocks, ~12 KiB) so PoW Signal anti-pre-mining checks
+/// survive page reloads across a full 72-hour epoch.
+pub const BTC_TIP_CACHE_STORAGE_KEY: &[u8] = b"btc_tip_cache_v1";
+
 /// Set by the test reset page. The deployed shell runs the app in a sandboxed
 /// frame with no same-origin storage, so a delegate key is the only place the
 /// test can persist this choice across the reload.
@@ -1106,7 +1111,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         *guard = None;
     }
     clear_pending_scrubbed_boards();
-    let keys_to_clear: [&[u8]; 16] = [
+    let keys_to_clear: [&[u8]; 17] = [
         BOARDS_STORAGE_KEY,
         SIGNING_KEYS_VAULT_STORAGE_KEY,
         crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
@@ -1122,6 +1127,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         TIME_MACHINE_STORAGE_KEY,
         IB_TIME_MACHINE_STORAGE_KEY,
         MEDIA_SHARES_STORAGE_KEY,
+        BTC_TIP_CACHE_STORAGE_KEY,
         crate::util::viso::VISO_PENDING_STORAGE_KEY,
     ];
     for key in keys_to_clear {
@@ -2123,6 +2129,7 @@ const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
     TIME_MACHINE_STORAGE_KEY,
     IB_TIME_MACHINE_STORAGE_KEY,
     MEDIA_SHARES_STORAGE_KEY,
+    BTC_TIP_CACHE_STORAGE_KEY,
 ];
 
 /// Check if legacy migration has already been done for this delegate generation.
@@ -2985,6 +2992,12 @@ async fn fire_legacy_migration_request() {
                             } else if key_bytes == MEDIA_SHARES_STORAGE_KEY {
                                 crate::util::defer(move || {
                                     crate::util::media_share::apply_persisted_media_shares(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == BTC_TIP_CACHE_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::app::freenet_bitcoin::apply_persisted_btc_tip_cache(Some(
                                         value_for_ui,
                                     ));
                                 });

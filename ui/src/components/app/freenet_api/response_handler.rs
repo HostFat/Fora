@@ -238,6 +238,15 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::freenet_bitcoin::is_freenet_bitcoin_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::freenet_bitcoin::handle_contract_response(
+                        contract_response,
+                    )
+                    .await;
+                    return Ok(flags);
+                }
                 if crate::components::app::vault_contract::is_vault_contract_response(
                     &contract_response,
                 ) {
@@ -880,6 +889,14 @@ impl ResponseHandler {
                                                 crate::util::sleep(std::time::Duration::from_millis(10))
                                                     .await;
                                                 crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(value);
+                                            });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::BTC_TIP_CACHE_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::app::freenet_bitcoin::apply_persisted_btc_tip_cache(value);
                                             });
                                         } else {
                                             warn!(

@@ -313,6 +313,7 @@ impl FreenetSynchronizer {
                         crate::components::app::ephemeral_contract::reset_sync_state_on_disconnect();
                         crate::components::app::canary_contract::reset_sync_state_on_disconnect();
                         crate::components::app::pow_signal_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::freenet_bitcoin::reset_sync_state_on_disconnect();
                         crate::components::app::mod_overlay_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();

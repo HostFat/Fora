@@ -74,8 +74,18 @@ pub static POW_SIGNAL_IB_SUMMARIES: GlobalSignal<
     BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
 > = Global::new(BTreeMap::new);
 
+/// Precomputed BLAKE3 bucket summaries filtered to Bitcoin-anchored ballots only.
+pub static POW_SIGNAL_IB_BTC_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
 /// Precomputed BLAKE3 bucket summaries for O(1) UI evaluation without rehashing on render.
 pub static POW_SIGNAL_FORUM_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
+/// Precomputed BLAKE3 bucket summaries filtered to Bitcoin-anchored ballots only.
+pub static POW_SIGNAL_FORUM_BTC_SUMMARIES: GlobalSignal<
     BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
 > = Global::new(BTreeMap::new);
 
@@ -93,8 +103,18 @@ pub static POW_SIGNAL_ARGON2_IB_SUMMARIES: GlobalSignal<
     BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
 > = Global::new(BTreeMap::new);
 
+/// Precomputed Argon2id bucket summaries filtered to Bitcoin-anchored ballots only.
+pub static POW_SIGNAL_ARGON2_IB_BTC_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
 /// Precomputed Argon2id bucket summaries for O(1) UI evaluation without rehashing.
 pub static POW_SIGNAL_ARGON2_FORUM_SUMMARIES: GlobalSignal<
+    BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+> = Global::new(BTreeMap::new);
+
+/// Precomputed Argon2id bucket summaries filtered to Bitcoin-anchored ballots only.
+pub static POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES: GlobalSignal<
     BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
 > = Global::new(BTreeMap::new);
 
@@ -169,6 +189,151 @@ fn summarize_blake3_shard(
             )
         })
         .collect()
+}
+
+fn summarize_blake3_shard_btc(
+    params: &PowSignalParamsV1,
+    state: &PowSignalStateV1,
+    valid_tags: &HashSet<u64>,
+) -> BTreeMap<[u8; 32], a2::PrecomputedBucketSummary> {
+    if valid_tags.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for (&target_id, bucket) in &state.targets {
+        let mut deboost_work = 0u64;
+        let mut deboost_ballots = 0usize;
+        for b in &bucket.deboost {
+            let tag = crate::components::app::freenet_bitcoin::extract_salt_tag48(b.salt);
+            if valid_tags.contains(&tag) {
+                deboost_work = deboost_work.saturating_add(b.work_units(params));
+                deboost_ballots = deboost_ballots.saturating_add(1);
+            }
+        }
+        let mut defend_work = 0u64;
+        let mut defend_ballots = 0usize;
+        for b in &bucket.defend {
+            let tag = crate::components::app::freenet_bitcoin::extract_salt_tag48(b.salt);
+            if valid_tags.contains(&tag) {
+                defend_work = defend_work.saturating_add(b.work_units(params));
+                defend_ballots = defend_ballots.saturating_add(1);
+            }
+        }
+        if deboost_ballots > 0 || defend_ballots > 0 {
+            out.insert(
+                target_id,
+                a2::PrecomputedBucketSummary {
+                    deboost_work,
+                    defend_work,
+                    deboost_ballots,
+                    defend_ballots,
+                },
+            );
+        }
+    }
+    out
+}
+
+fn summarize_argon2_shard_btc(
+    params: &a2::PowSignalArgon2ParamsV1,
+    state: &a2::PowSignalArgon2StateV1,
+    valid_tags: &HashSet<u64>,
+) -> BTreeMap<[u8; 32], a2::PrecomputedBucketSummary> {
+    if valid_tags.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for (&target_id, bucket) in &state.targets {
+        let mut deboost_work = 0u64;
+        let mut deboost_ballots = 0usize;
+        for b in &bucket.deboost {
+            let tag = crate::components::app::freenet_bitcoin::extract_salt_tag48(b.salt);
+            if valid_tags.contains(&tag) {
+                deboost_work =
+                    deboost_work.saturating_add(a2::work_units_for_bits(b.pow_bits(params)));
+                deboost_ballots = deboost_ballots.saturating_add(1);
+            }
+        }
+        let mut defend_work = 0u64;
+        let mut defend_ballots = 0usize;
+        for b in &bucket.defend {
+            let tag = crate::components::app::freenet_bitcoin::extract_salt_tag48(b.salt);
+            if valid_tags.contains(&tag) {
+                defend_work =
+                    defend_work.saturating_add(a2::work_units_for_bits(b.pow_bits(params)));
+                defend_ballots = defend_ballots.saturating_add(1);
+            }
+        }
+        if deboost_ballots > 0 || defend_ballots > 0 {
+            out.insert(
+                target_id,
+                a2::PrecomputedBucketSummary {
+                    deboost_work,
+                    defend_work,
+                    deboost_ballots,
+                    defend_ballots,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// Recompute all BTC-anchored PoW signal summary maps after `freenet-bitcoin`
+/// learns new verified mainnet blocks (either from live sync or delegate cache).
+pub fn recompute_all_summaries_for_btc_cache() {
+    {
+        let shards = POW_SIGNAL_IB_SHARDS.peek();
+        let mut next = BTreeMap::new();
+        for (&ep, st) in shards.iter() {
+            let params = pow_signal_params(PowSignalScope::ImageboardsDirectory, ep);
+            let tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+                PowSignalScope::ImageboardsDirectory as u8,
+                ep,
+            );
+            next.insert(ep, summarize_blake3_shard_btc(&params, st, &tags));
+        }
+        *POW_SIGNAL_IB_BTC_SUMMARIES.write() = next;
+    }
+    {
+        let shards = POW_SIGNAL_FORUM_SHARDS.peek();
+        let mut next = BTreeMap::new();
+        for (&ep, st) in shards.iter() {
+            let params = pow_signal_params(PowSignalScope::ForumsDirectory, ep);
+            let tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+                PowSignalScope::ForumsDirectory as u8,
+                ep,
+            );
+            next.insert(ep, summarize_blake3_shard_btc(&params, st, &tags));
+        }
+        *POW_SIGNAL_FORUM_BTC_SUMMARIES.write() = next;
+    }
+    if !POW_SIGNAL_ARGON2_IB_SHARDS.peek().is_empty() {
+        let shards = POW_SIGNAL_ARGON2_IB_SHARDS.peek();
+        let mut next = BTreeMap::new();
+        for (&ep, st) in shards.iter() {
+            let params = pow_signal_argon2_params(PowSignalScope::ImageboardsDirectory, ep);
+            let tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+                PowSignalScope::ImageboardsDirectory as u8,
+                ep,
+            );
+            next.insert(ep, summarize_argon2_shard_btc(&params, st, &tags));
+        }
+        *POW_SIGNAL_ARGON2_IB_BTC_SUMMARIES.write() = next;
+    }
+    if !POW_SIGNAL_ARGON2_FORUM_SHARDS.peek().is_empty() {
+        let shards = POW_SIGNAL_ARGON2_FORUM_SHARDS.peek();
+        let mut next = BTreeMap::new();
+        for (&ep, st) in shards.iter() {
+            let params = pow_signal_argon2_params(PowSignalScope::ForumsDirectory, ep);
+            let tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+                PowSignalScope::ForumsDirectory as u8,
+                ep,
+            );
+            next.insert(ep, summarize_argon2_shard_btc(&params, st, &tags));
+        }
+        *POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES.write() = next;
+    }
 }
 
 static INSTANCE_TO_SHARD: LazyLock<
@@ -284,6 +449,7 @@ pub fn is_pow_signal_contract_response(response: &ContractResponse) -> bool {
 /// Lazily fetch and subscribe to the 4 most recent 72h epoch shards (`E`, `E-1`, `E-2`, `E-3`)
 /// for `(scope, engine)`. When `engine == Blake3`, Argon2id shards are never touched.
 pub fn ensure_recent_pow_signal_shards_loaded(scope: PowSignalScope, engine: PowSignalEngine) {
+    crate::components::app::freenet_bitcoin::ensure_bitcoin_tip_synced();
     let cur = current_pow_signal_epoch();
     for age in 0..RECENT_EPOCH_WINDOW {
         let Some(ep) = cur.checked_sub(age) else {
@@ -356,21 +522,31 @@ fn merge_incoming_bytes(cid: ContractInstanceId, raw: &[u8]) {
             if let Ok(mut pubd) = PUBLISHED_INSTANCES.lock() {
                 pubd.insert(cid);
             }
+            let btc_tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+                scope as u8,
+                epoch_id,
+            );
             match scope {
                 PowSignalScope::ImageboardsDirectory => {
                     let summary_opt = {
                         let mut shards = POW_SIGNAL_IB_SHARDS.write();
                         let entry = shards.entry(epoch_id).or_default();
                         if entry.merge(&params, &incoming).is_ok() {
-                            Some(summarize_blake3_shard(&params, entry))
+                            Some((
+                                summarize_blake3_shard(&params, entry),
+                                summarize_blake3_shard_btc(&params, entry, &btc_tags),
+                            ))
                         } else {
                             None
                         }
                     };
-                    if let Some(summary_map) = summary_opt {
+                    if let Some((summary_map, btc_map)) = summary_opt {
                         POW_SIGNAL_IB_SUMMARIES
                             .write()
                             .insert(epoch_id, summary_map);
+                        POW_SIGNAL_IB_BTC_SUMMARIES
+                            .write()
+                            .insert(epoch_id, btc_map);
                     }
                 }
                 PowSignalScope::ForumsDirectory => {
@@ -378,15 +554,21 @@ fn merge_incoming_bytes(cid: ContractInstanceId, raw: &[u8]) {
                         let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
                         let entry = shards.entry(epoch_id).or_default();
                         if entry.merge(&params, &incoming).is_ok() {
-                            Some(summarize_blake3_shard(&params, entry))
+                            Some((
+                                summarize_blake3_shard(&params, entry),
+                                summarize_blake3_shard_btc(&params, entry, &btc_tags),
+                            ))
                         } else {
                             None
                         }
                     };
-                    if let Some(summary_map) = summary_opt {
+                    if let Some((summary_map, btc_map)) = summary_opt {
                         POW_SIGNAL_FORUM_SUMMARIES
                             .write()
                             .insert(epoch_id, summary_map);
+                        POW_SIGNAL_FORUM_BTC_SUMMARIES
+                            .write()
+                            .insert(epoch_id, btc_map);
                     }
                 }
             }
@@ -407,23 +589,35 @@ fn merge_incoming_bytes(cid: ContractInstanceId, raw: &[u8]) {
             if let Ok(mut pubd) = PUBLISHED_INSTANCES.lock() {
                 pubd.insert(cid);
             }
+            let btc_tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+                scope as u8,
+                epoch_id,
+            );
             match scope {
                 PowSignalScope::ImageboardsDirectory => {
                     let mut shards = POW_SIGNAL_ARGON2_IB_SHARDS.write();
                     let entry = shards.entry(epoch_id).or_default();
                     if let Ok(summary_map) = entry.merge(&params, &incoming) {
+                        let btc_map = summarize_argon2_shard_btc(&params, entry, &btc_tags);
                         POW_SIGNAL_ARGON2_IB_SUMMARIES
                             .write()
                             .insert(epoch_id, summary_map);
+                        POW_SIGNAL_ARGON2_IB_BTC_SUMMARIES
+                            .write()
+                            .insert(epoch_id, btc_map);
                     }
                 }
                 PowSignalScope::ForumsDirectory => {
                     let mut shards = POW_SIGNAL_ARGON2_FORUM_SHARDS.write();
                     let entry = shards.entry(epoch_id).or_default();
                     if let Ok(summary_map) = entry.merge(&params, &incoming) {
+                        let btc_map = summarize_argon2_shard_btc(&params, entry, &btc_tags);
                         POW_SIGNAL_ARGON2_FORUM_SUMMARIES
                             .write()
                             .insert(epoch_id, summary_map);
+                        POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES
+                            .write()
+                            .insert(epoch_id, btc_map);
                     }
                 }
             }
@@ -459,25 +653,80 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 }
 
 /// Reactively read the active engine's precomputed summaries for `scope` (O(1), zero rehashing).
+/// Strictly fail-open: when `POW_SIGNAL_BTC_ONLY` is enabled, uses BTC-anchored summaries ONLY
+/// if at least one verified Bitcoin mainnet block is cached; otherwise counts all valid ballots.
 pub fn read_pow_signal_snapshot(
     scope: PowSignalScope,
     engine: PowSignalEngine,
 ) -> PowSignalReadSnapshot {
-    let summaries = match (engine, scope) {
-        (PowSignalEngine::Blake3, PowSignalScope::ImageboardsDirectory) => {
+    let btc_only_requested = *crate::components::app::freenet_bitcoin::POW_SIGNAL_BTC_ONLY.read();
+    let has_verified_btc_blocks = !crate::components::app::freenet_bitcoin::BTC_TIP_STATE
+        .read()
+        .blocks
+        .is_empty();
+    let use_btc_only = btc_only_requested && has_verified_btc_blocks;
+    let summaries = match (use_btc_only, engine, scope) {
+        (false, PowSignalEngine::Blake3, PowSignalScope::ImageboardsDirectory) => {
             POW_SIGNAL_IB_SUMMARIES.read().clone()
         }
-        (PowSignalEngine::Blake3, PowSignalScope::ForumsDirectory) => {
+        (false, PowSignalEngine::Blake3, PowSignalScope::ForumsDirectory) => {
             POW_SIGNAL_FORUM_SUMMARIES.read().clone()
         }
-        (PowSignalEngine::Argon2id, PowSignalScope::ImageboardsDirectory) => {
+        (false, PowSignalEngine::Argon2id, PowSignalScope::ImageboardsDirectory) => {
             POW_SIGNAL_ARGON2_IB_SUMMARIES.read().clone()
         }
-        (PowSignalEngine::Argon2id, PowSignalScope::ForumsDirectory) => {
+        (false, PowSignalEngine::Argon2id, PowSignalScope::ForumsDirectory) => {
             POW_SIGNAL_ARGON2_FORUM_SUMMARIES.read().clone()
+        }
+        (true, PowSignalEngine::Blake3, PowSignalScope::ImageboardsDirectory) => {
+            POW_SIGNAL_IB_BTC_SUMMARIES.read().clone()
+        }
+        (true, PowSignalEngine::Blake3, PowSignalScope::ForumsDirectory) => {
+            POW_SIGNAL_FORUM_BTC_SUMMARIES.read().clone()
+        }
+        (true, PowSignalEngine::Argon2id, PowSignalScope::ImageboardsDirectory) => {
+            POW_SIGNAL_ARGON2_IB_BTC_SUMMARIES.read().clone()
+        }
+        (true, PowSignalEngine::Argon2id, PowSignalScope::ForumsDirectory) => {
+            POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES.read().clone()
         }
     };
     PowSignalReadSnapshot { summaries }
+}
+
+/// Reactively count `(btc_anchored_ballots, total_ballots)` across the recent 4-epoch window
+/// for `(scope, engine)` so the PoW Info modal can display live anchoring coverage.
+pub fn btc_anchored_ballot_counts(
+    scope: PowSignalScope,
+    engine: PowSignalEngine,
+) -> (usize, usize) {
+    let cur = current_pow_signal_epoch();
+    let min_ep = cur.saturating_sub(RECENT_EPOCH_WINDOW.saturating_sub(1));
+    let count_map =
+        |map: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>| -> usize {
+            map.range(min_ep..=cur)
+                .flat_map(|(_, targets)| targets.values())
+                .map(|b| b.deboost_ballots.saturating_add(b.defend_ballots))
+                .sum()
+        };
+    match (engine, scope) {
+        (PowSignalEngine::Blake3, PowSignalScope::ImageboardsDirectory) => (
+            count_map(&POW_SIGNAL_IB_BTC_SUMMARIES.read()),
+            count_map(&POW_SIGNAL_IB_SUMMARIES.read()),
+        ),
+        (PowSignalEngine::Blake3, PowSignalScope::ForumsDirectory) => (
+            count_map(&POW_SIGNAL_FORUM_BTC_SUMMARIES.read()),
+            count_map(&POW_SIGNAL_FORUM_SUMMARIES.read()),
+        ),
+        (PowSignalEngine::Argon2id, PowSignalScope::ImageboardsDirectory) => (
+            count_map(&POW_SIGNAL_ARGON2_IB_BTC_SUMMARIES.read()),
+            count_map(&POW_SIGNAL_ARGON2_IB_SUMMARIES.read()),
+        ),
+        (PowSignalEngine::Argon2id, PowSignalScope::ForumsDirectory) => (
+            count_map(&POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES.read()),
+            count_map(&POW_SIGNAL_ARGON2_FORUM_SUMMARIES.read()),
+        ),
+    }
 }
 
 /// Minimum number of *other* listed directory targets required before the adaptive
@@ -633,7 +882,10 @@ async fn mine_blake3_ballot_non_blocking(
     target_bits: u8,
 ) -> Result<PowSignalBallotV1, String> {
     let required = target_bits.max(MIN_POW_BITS);
-    let salt: u64 = rand::random();
+    let (salt, _) = crate::components::app::freenet_bitcoin::next_pow_signal_ballot_salt(
+        params.scope as u8,
+        params.epoch_id,
+    );
     let mut nonce: u64 = rand::random();
     let max_chunks = 2000u64; // up to 40M hashes safety bound (comfortably covers 22-bit ramp)
     for _ in 0..max_chunks {
@@ -661,7 +913,10 @@ async fn mine_argon2_ballot_non_blocking(
     target_bits: u8,
 ) -> Result<(a2::PowSignalArgon2BallotV1, u8), String> {
     let required = target_bits.max(a2::MIN_POW_BITS);
-    let salt: u64 = rand::random();
+    let (salt, _) = crate::components::app::freenet_bitcoin::next_pow_signal_ballot_salt(
+        params.scope as u8,
+        params.epoch_id,
+    );
     let mut nonce: u64 = rand::random();
     // Yield after every single 16 MiB Argon2id hash so mobile and desktop browsers stay silky smooth.
     for _ in 0..ARGON2_MAX_ATTEMPTS {
@@ -738,29 +993,47 @@ async fn submit_blake3_vote_inner(
     let mut delta = PowSignalStateV1::default();
     delta.insert_ballot(&params, ballot)?;
 
+    let btc_tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+        scope as u8,
+        epoch_id,
+    );
     let merged = match scope {
         PowSignalScope::ImageboardsDirectory => {
-            let (summary_map, cloned) = {
+            let (summary_map, btc_map, cloned) = {
                 let mut shards = POW_SIGNAL_IB_SHARDS.write();
                 let entry = shards.entry(epoch_id).or_default();
                 entry.merge(&params, &delta)?;
-                (summarize_blake3_shard(&params, entry), entry.clone())
+                (
+                    summarize_blake3_shard(&params, entry),
+                    summarize_blake3_shard_btc(&params, entry, &btc_tags),
+                    entry.clone(),
+                )
             };
             POW_SIGNAL_IB_SUMMARIES
                 .write()
                 .insert(epoch_id, summary_map);
+            POW_SIGNAL_IB_BTC_SUMMARIES
+                .write()
+                .insert(epoch_id, btc_map);
             cloned
         }
         PowSignalScope::ForumsDirectory => {
-            let (summary_map, cloned) = {
+            let (summary_map, btc_map, cloned) = {
                 let mut shards = POW_SIGNAL_FORUM_SHARDS.write();
                 let entry = shards.entry(epoch_id).or_default();
                 entry.merge(&params, &delta)?;
-                (summarize_blake3_shard(&params, entry), entry.clone())
+                (
+                    summarize_blake3_shard(&params, entry),
+                    summarize_blake3_shard_btc(&params, entry, &btc_tags),
+                    entry.clone(),
+                )
             };
             POW_SIGNAL_FORUM_SUMMARIES
                 .write()
                 .insert(epoch_id, summary_map);
+            POW_SIGNAL_FORUM_BTC_SUMMARIES
+                .write()
+                .insert(epoch_id, btc_map);
             cloned
         }
     };
@@ -799,23 +1072,35 @@ async fn submit_argon2_vote_inner(
     let mut delta = a2::PowSignalArgon2StateV1::default();
     delta.insert_ballot(&params, ballot)?;
 
+    let btc_tags = crate::components::app::freenet_bitcoin::known_btc_anchor_tags_for_epoch(
+        scope as u8,
+        epoch_id,
+    );
     let merged = match scope {
         PowSignalScope::ImageboardsDirectory => {
             let mut shards = POW_SIGNAL_ARGON2_IB_SHARDS.write();
             let entry = shards.entry(epoch_id).or_default();
             let summary_map = entry.merge(&params, &delta)?;
+            let btc_map = summarize_argon2_shard_btc(&params, entry, &btc_tags);
             POW_SIGNAL_ARGON2_IB_SUMMARIES
                 .write()
                 .insert(epoch_id, summary_map);
+            POW_SIGNAL_ARGON2_IB_BTC_SUMMARIES
+                .write()
+                .insert(epoch_id, btc_map);
             entry.clone()
         }
         PowSignalScope::ForumsDirectory => {
             let mut shards = POW_SIGNAL_ARGON2_FORUM_SHARDS.write();
             let entry = shards.entry(epoch_id).or_default();
             let summary_map = entry.merge(&params, &delta)?;
+            let btc_map = summarize_argon2_shard_btc(&params, entry, &btc_tags);
             POW_SIGNAL_ARGON2_FORUM_SUMMARIES
                 .write()
                 .insert(epoch_id, summary_map);
+            POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES
+                .write()
+                .insert(epoch_id, btc_map);
             entry.clone()
         }
     };
@@ -1030,5 +1315,54 @@ mod tests {
         assert_eq!(adaptive_session_blake3_bits(6), 21);
         assert_eq!(adaptive_session_blake3_bits(10), 22);
         assert_eq!(adaptive_session_blake3_bits(50), 22);
+    }
+
+    #[test]
+    fn btc_anchored_shard_summary_filters_only_matching_ballots() {
+        use crate::components::app::freenet_bitcoin::{
+            compute_btc_anchor_tag48, pack_btc_anchored_salt,
+        };
+        let scope = PowSignalScope::ImageboardsDirectory;
+        let epoch_id = 777u32;
+        let params = pow_signal_params(scope, epoch_id);
+        let target_id = [0x42u8; 32];
+        let btc_hash = [0x99u8; 32];
+
+        let anchored_salt = pack_btc_anchored_salt(scope as u8, epoch_id, &btc_hash, 0x1234);
+        let anchored_ballot = mine_ballot(
+            &params,
+            target_id,
+            PowSignalDirection::Deboost,
+            anchored_salt,
+            MIN_POW_BITS,
+            0,
+            10_000_000,
+        )
+        .expect("anchored ballot");
+        let random_ballot = mine_ballot(
+            &params,
+            target_id,
+            PowSignalDirection::Deboost,
+            0xDEAD_BEEF_CAFE_BABEu64,
+            MIN_POW_BITS,
+            0,
+            10_000_000,
+        )
+        .expect("random ballot");
+
+        let mut state = PowSignalStateV1::default();
+        state.insert_ballot(&params, anchored_ballot).unwrap();
+        state.insert_ballot(&params, random_ballot).unwrap();
+
+        let full = summarize_blake3_shard(&params, &state);
+        assert_eq!(full.get(&target_id).unwrap().deboost_ballots, 2);
+
+        let mut tags = HashSet::new();
+        tags.insert(compute_btc_anchor_tag48(scope as u8, epoch_id, &btc_hash));
+        let btc_only = summarize_blake3_shard_btc(&params, &state, &tags);
+        let entry = btc_only.get(&target_id).unwrap();
+        assert_eq!(entry.deboost_ballots, 1);
+        assert!(entry.deboost_work >= 1);
+        assert!(entry.deboost_work < full.get(&target_id).unwrap().deboost_work);
     }
 }

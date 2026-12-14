@@ -4644,7 +4644,9 @@ pub async fn update_ib_board_settings(
 
     if pow_raised || media_req_tightened {
         next_cfg.pow_epoch = board.config.pow_epoch.saturating_add(1);
-        next_cfg.pow_epoch_nonce = Some(random_16());
+        next_cfg.pow_epoch_nonce = Some(
+            crate::components::app::freenet_bitcoin::mix_raid_epoch_nonce(random_16()),
+        );
         let mut gf = board.config.grandfathered_post_prefixes.clone();
         for p in board.collect_current_post_prefixes() {
             if gf.len() >= MAX_GRANDFATHERED_PREFIXES {

@@ -2198,6 +2198,23 @@ pub fn PowSignalInfoModal() -> Element {
     if !*POW_SIGNAL_INFO_MODAL.read() {
         return rsx! {};
     }
+    let btc_status = crate::components::app::freenet_bitcoin::btc_beacon_status();
+    let ib_engine = IB_PREFS.read().pow_signal_engine;
+    let forum_engine = crate::components::app::DIRECTORY_FILTER_PREFS
+        .read()
+        .pow_signal_engine;
+    let (ib_anc, ib_tot) =
+        crate::components::app::pow_signal_contract::btc_anchored_ballot_counts(
+            PowSignalScope::ImageboardsDirectory,
+            ib_engine,
+        );
+    let (fm_anc, fm_tot) =
+        crate::components::app::pow_signal_contract::btc_anchored_ballot_counts(
+            PowSignalScope::ForumsDirectory,
+            forum_engine,
+        );
+    let total_anchored = ib_anc.saturating_add(fm_anc);
+    let total_ballots = ib_tot.saturating_add(fm_tot);
     rsx! {
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm",
@@ -2253,6 +2270,57 @@ pub fn PowSignalInfoModal() -> Element {
                             strong { class: "text-text", {t("Public listings only:")} }
                             " "
                             {t("Unlisted boards and your Favorites keep media previews unlocked, and unlisted boards hide PoW controls. Past votes stay recorded if a board is listed again.")}
+                        }
+                        li {
+                            strong { class: "text-text", {t("Bitcoin anti-pre-mining anchor:")} }
+                            " "
+                            {t("New votes embed a recent Bitcoin mainnet block hash read from Freenet's freenet-bitcoin contract, preventing attackers from pre-mining votes ahead of time. If the bridge is offline or stale, Fora falls back to standard PoW automatically.")}
+                        }
+                    }
+                    div { class: "rounded-xl border border-border bg-surface/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]",
+                        div { class: "flex items-center gap-2 min-w-0 flex-wrap",
+                            match btc_status {
+                                crate::components::app::freenet_bitcoin::BtcBeaconStatus::Fresh { tip_height, block_count, .. } => rsx! {
+                                    span { class: "w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" }
+                                    span { class: "font-mono font-semibold text-text", "₿ #{tip_height}" }
+                                    span { class: "text-text-muted",
+                                        {tf("Live via freenet-bitcoin ({blocks} blocks cached)", &[("blocks", &block_count.to_string())])}
+                                    }
+                                },
+                                crate::components::app::freenet_bitcoin::BtcBeaconStatus::Stale { tip_height, block_count, .. } => rsx! {
+                                    span { class: "w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" }
+                                    span { class: "font-mono font-semibold text-text", "₿ #{tip_height}" }
+                                    span { class: "text-text-muted",
+                                        {tf("Stale ({blocks} blocks cached) · standard PoW fallback active", &[("blocks", &block_count.to_string())])}
+                                    }
+                                },
+                                crate::components::app::freenet_bitcoin::BtcBeaconStatus::Unavailable => rsx! {
+                                    span { class: "w-2 h-2 rounded-full bg-text-muted/50 flex-shrink-0" }
+                                    span { class: "text-text-muted",
+                                        {t("freenet-bitcoin not synced yet · standard PoW fallback active")}
+                                    }
+                                },
+                            }
+                        }
+                        div { class: "flex items-center gap-2.5 flex-wrap",
+                            if total_ballots > 0 {
+                                span { class: "text-text-muted",
+                                    {tf(
+                                        "Anchored votes: {anchored}/{total}",
+                                        &[
+                                            ("anchored", &total_anchored.to_string()),
+                                            ("total", &total_ballots.to_string()),
+                                        ],
+                                    )}
+                                }
+                            }
+                            a {
+                                href: "https://github.com/freenet/freenet-bitcoin",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                class: "text-accent hover:underline font-medium",
+                                "freenet/freenet-bitcoin ↗"
+                            }
                         }
                     }
                 }
@@ -4273,43 +4341,79 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                     }
 
-                    div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2 min-w-0",
-                        div { class: "flex items-center gap-1.5 min-w-0",
-                            span { class: "min-w-0",
-                                {if pow_filter_on {
-                                    t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
-                                } else {
-                                    t("Showing raw unfiltered directory (Community PoW filter disabled).")
-                                }}
-                            }
-                            button {
-                                r#type: "button",
-                                class: "h-6 w-6 inline-flex items-center justify-center rounded-md text-accent hover:bg-surface transition-colors flex-shrink-0 cursor-pointer",
-                                title: t("How the Community PoW filter works"),
-                                aria_label: t("How the Community PoW filter works"),
-                                onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
-                                Ld { icon: LdInfo, size: 14 }
-                            }
-                        }
-                        div { class: "w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-2",
-                            label { class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted min-w-0 max-w-full",
-                                span { class: "flex-shrink-0", {t("PoW")} }
-                                select {
-                                    aria_label: t("PoW"),
-                                    class: "h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text focus:outline-none focus:border-accent max-w-full min-w-0",
-                                    value: "{pow_engine.as_str()}",
-                                    onchange: move |evt| {
-                                        set_ib_pow_signal_engine(PowSignalEngine::from_str(&evt.value()));
-                                    },
-                                    option { value: "blake3", {t("BLAKE3 (Standard)")} }
-                                    option { value: "argon2id", {t("Argon2id (16 MiB)")} }
+                    {
+                        let btc_status = crate::components::app::freenet_bitcoin::btc_beacon_status();
+                        let btc_only = *crate::components::app::freenet_bitcoin::POW_SIGNAL_BTC_ONLY.read();
+                        let has_btc_blocks = !crate::components::app::freenet_bitcoin::BTC_TIP_STATE
+                            .read()
+                            .blocks
+                            .is_empty();
+                        rsx! {
+                            div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2 min-w-0",
+                                div { class: "flex items-center gap-1.5 min-w-0 flex-wrap",
+                                    span { class: "min-w-0",
+                                        {if pow_filter_on {
+                                            t("Community PoW filter is active (moves deboosted boards to Deboosted / Contested).")
+                                        } else {
+                                            t("Showing raw unfiltered directory (Community PoW filter disabled).")
+                                        }}
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "h-6 w-6 inline-flex items-center justify-center rounded-md text-accent hover:bg-surface transition-colors flex-shrink-0 cursor-pointer",
+                                        title: t("How the Community PoW filter works"),
+                                        aria_label: t("How the Community PoW filter works"),
+                                        onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                        Ld { icon: LdInfo, size: 14 }
+                                    }
+                                    if let crate::components::app::freenet_bitcoin::BtcBeaconStatus::Fresh { tip_height, .. } = btc_status {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-surface hover:bg-surface-hover border border-border text-[10px] font-mono text-text-muted hover:text-text transition-colors flex-shrink-0 cursor-pointer",
+                                            title: t("PoW votes are anchored to recent Bitcoin blocks via freenet-bitcoin (click for details)"),
+                                            aria_label: t("PoW votes are anchored to recent Bitcoin blocks via freenet-bitcoin (click for details)"),
+                                            onclick: move |_| *POW_SIGNAL_INFO_MODAL.write() = true,
+                                            span { class: "text-amber-500 font-sans font-semibold", "₿" }
+                                            span { "#{tip_height}" }
+                                        }
+                                    }
                                 }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "h-7 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors max-w-full cursor-pointer",
-                                onclick: move |_| set_ib_pow_signal_filter(!pow_filter_on),
-                                {if pow_filter_on { t("Show unfiltered directory") } else { t("Enable PoW filter") }}
+                                div { class: "w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-2",
+                                    if pow_filter_on && has_btc_blocks {
+                                        label {
+                                            class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted hover:text-text cursor-pointer select-none",
+                                            title: t("Count only PoW votes anchored to verified Bitcoin blocks (session-only; useful against pre-mining attacks)"),
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "w-3.5 h-3.5 rounded border-border accent-accent",
+                                                checked: btc_only,
+                                                onchange: move |evt| {
+                                                    crate::components::app::freenet_bitcoin::set_pow_signal_btc_only(evt.checked());
+                                                },
+                                            }
+                                            span { {t("BTC-anchored only")} }
+                                        }
+                                    }
+                                    label { class: "inline-flex items-center gap-1.5 text-[11px] text-text-muted min-w-0 max-w-full",
+                                        span { class: "flex-shrink-0", {t("PoW")} }
+                                        select {
+                                            aria_label: t("PoW"),
+                                            class: "h-7 px-2 rounded-lg bg-surface border border-border text-[11px] text-text focus:outline-none focus:border-accent max-w-full min-w-0",
+                                            value: "{pow_engine.as_str()}",
+                                            onchange: move |evt| {
+                                                set_ib_pow_signal_engine(PowSignalEngine::from_str(&evt.value()));
+                                            },
+                                            option { value: "blake3", {t("BLAKE3 (Standard)")} }
+                                            option { value: "argon2id", {t("Argon2id (16 MiB)")} }
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "h-7 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors max-w-full cursor-pointer",
+                                        onclick: move |_| set_ib_pow_signal_filter(!pow_filter_on),
+                                        {if pow_filter_on { t("Show unfiltered directory") } else { t("Enable PoW filter") }}
+                                    }
+                                }
                             }
                         }
                     }

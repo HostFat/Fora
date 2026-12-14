@@ -9,6 +9,7 @@
   const LOCAL_NODE_ORIGIN = "http://127.0.0.1:7509";
   const FREENET_SITE_URL = "https://freenet.org/";
   const GHOSTKEY_URL = "https://freenet.org/ghostkey/";
+  const FREENET_BITCOIN_URL = "https://github.com/freenet/freenet-bitcoin";
   const STORAGE_KEY = "freefora_site_lang_v1";
   const RTL_LOCALES = new Set(["ar", "fa"]);
 
@@ -86,7 +87,7 @@
       el.textContent = text;
       return;
     }
-    const tokenRe = /(GhostKey|(?<![A-Za-z0-9.-])freenet\.org(?!\/open))/g;
+    const tokenRe = /(GhostKey|freenet-bitcoin|(?<![A-Za-z0-9.-])freenet\.org(?!\/open))/g;
     if (!tokenRe.test(text)) {
       el.textContent = text;
       return;
@@ -101,7 +102,11 @@
       }
       const token = match[0];
       const a = document.createElement("a");
-      a.href = token === "GhostKey" ? GHOSTKEY_URL : FREENET_SITE_URL;
+      a.href = token === "GhostKey"
+        ? GHOSTKEY_URL
+        : token === "freenet-bitcoin"
+          ? FREENET_BITCOIN_URL
+          : FREENET_SITE_URL;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.className = "inline-link";

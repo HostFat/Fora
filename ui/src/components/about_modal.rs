@@ -286,6 +286,17 @@ pub fn AboutModal() -> Element {
                                         {t("Copy")}
                                     }
                                 }
+                                p { class: "text-text-muted",
+                                    {t("Anti-pre-mining PoW beacon:")} " "
+                                    a {
+                                        href: "https://github.com/freenet/freenet-bitcoin",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline",
+                                        "freenet/freenet-bitcoin"
+                                    }
+                                    " (" {t("Bitcoin mainnet block anchor on Freenet")} ")"
+                                }
                                 p {
                                     {t("Maintainer & contact:")} " "
                                     a {

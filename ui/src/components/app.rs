@@ -13,6 +13,7 @@ pub mod canary_contract;
 pub mod mod_overlay_contract;
 pub mod media_v2_contract;
 pub mod imageboard_contract;
+pub mod freenet_bitcoin;
 pub mod pow_signal_contract;
 pub mod ib_time_machine;
 pub mod time_machine;
