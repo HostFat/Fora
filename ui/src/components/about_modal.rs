@@ -33,6 +33,9 @@ pub fn AboutModal() -> Element {
         .unwrap_or_else(|| t("unknown"));
     let site = site_contract_id();
     let site_label = site.clone().unwrap_or_else(|| t("local"));
+    let _reactive_sub_count = *crate::components::app::unsubscribe::ACTIVE_SUBSCRIPTION_COUNT.read();
+    let active_subs = crate::components::app::unsubscribe::active_subscription_count();
+    let max_subs = crate::components::app::unsubscribe::MAX_NODE_SUBSCRIPTIONS;
 
     rsx! {
         div {
@@ -95,6 +98,8 @@ pub fn AboutModal() -> Element {
                             dt { class: "text-text-muted", {t("Site")} }
                             dd { class: "text-text break-all", "{site}" }
                         }
+                        dt { class: "text-text-muted", {t("Subscriptions")} }
+                        dd { class: "text-text", "{active_subs} / {max_subs}" }
                     }
                     p { class: "text-xs",
                         {t("To check whether this site is current, compare the commit above with the latest commit in the repository.")}

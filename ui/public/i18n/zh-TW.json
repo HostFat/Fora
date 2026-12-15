@@ -3089,5 +3089,9 @@
   "≥ 5 matching pings": "≥ 5 則符合條件的活動訊號",
   "★ Recommended": "★ 推薦",
   "⚑ Reported": "⚑ 已檢舉",
-  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})"
+  "⚑ Reported ({n})": "⚑ 已檢舉 ({n})",
+  "Subscriptions": "訂閱數",
+  "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.": "自動取消訂閱 Freenet 合約（freenet-core >= 0.2.178）：當論壇 LRU 快取淘汰舊主題、版塊分頁或分片，以及移除論壇或離開旁觀預覽時，自動釋放節點訂閱槽位。",
+  "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "智慧貼圖板訂閱管理：僅保留目前開啟的板塊／主題、收藏板塊、關注主題以及精簡的近期 LRU 緩衝訂閱，在取消關注、隱藏、遺忘、清理或關閉顯示 NSFW 時立即取消訂閱。",
+  "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "在「關於」中新增即時訂閱計數（X / 500），並將論壇分片快取上限收緊至（64/64/64），以便寬裕地保持在節點單用戶端訂閱限制內。"
 }

@@ -40,7 +40,7 @@ const TARGETED_NOT_FOUND_COOLDOWN_MS: i64 = 15_000;
 const FULL_SCAN_NOT_FOUND_COOLDOWN_MS: i64 = 60_000;
 /// Maximum populated profile shard buckets kept in RAM across all boards
 /// (must be >= `PROFILE_SHARD_COUNT` so a full scan never evicts its own board).
-const MAX_CACHED_PROFILE_SHARDS: usize = 128;
+const MAX_CACHED_PROFILE_SHARDS: usize = 64;
 /// Maximum pending/negative-cache fetch records tracked outside reactive signals.
 const MAX_PENDING_PROFILE_SHARD_FETCHES: usize = 512;
 

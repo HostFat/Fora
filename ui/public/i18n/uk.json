@@ -3089,5 +3089,9 @@
   "≥ 5 matching pings": "≥ 5 відповідних пінгів",
   "★ Recommended": "★ Рекомендовано",
   "⚑ Reported": "⚑ Скарга",
-  "⚑ Reported ({n})": "⚑ Скарга ({n})"
+  "⚑ Reported ({n})": "⚑ Скарга ({n})",
+  "Subscriptions": "Підписки",
+  "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.": "Автоматична відписка від контрактів Freenet (freenet-core >= 0.2.178): звільняє слоти підписок вузла, коли LRU-кеші форумів витісняють старі теми, сторінки розділів або шарди, а також при видаленні форуму чи виході з перегляду Spectator.",
+  "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "Розумне керування підписками іміджборд: зберігає живі підписки для відкритої дошки/треду, обраних дощок, відстежуваних тредів і компактного LRU-буфера недавніх, миттєво відписуючись при знятті відстеження, приховуванні, забуванні, очищенні або вимкненні показу NSFW.",
+  "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "Лічильник активних підписок (X / 500) у вікні «Про застосунок» та оптимізовані ліміти кешу шардів форумів (64/64/64) для комфортного запасу в межах ліміту вузла на клієнт."
 }

@@ -3089,5 +3089,9 @@
   "≥ 5 matching pings": "≥ 5 matching pings",
   "★ Recommended": "★ Recommended",
   "⚑ Reported": "⚑ Reported",
-  "⚑ Reported ({n})": "⚑ Reported ({n})"
+  "⚑ Reported ({n})": "⚑ Reported ({n})",
+  "Subscriptions": "Subscriptions",
+  "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.": "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.",
+  "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.",
+  "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit."
 }

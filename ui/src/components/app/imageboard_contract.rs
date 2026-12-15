@@ -1153,6 +1153,378 @@ static LAST_IB_BOARD_FETCH_MS: LazyLock<Mutex<HashMap<[u8; 32], u64>>> =
 const BETA_DIR_FETCH_COOLDOWN_MS: u64 = 20_000;
 const IB_BOARD_FETCH_COOLDOWN_MS: u64 = 15_000;
 
+/// Maximum recently visited (non-pinned, non-watched, non-active) Imageboard
+/// boards kept subscribed on the Freenet node simultaneously.
+pub const MAX_RECENT_IB_BOARD_SUBSCRIPTIONS: usize = 8;
+/// Maximum recently visited (non-watched, non-active) Imageboard threads kept
+/// subscribed on the Freenet node simultaneously.
+pub const MAX_RECENT_IB_THREAD_SUBSCRIPTIONS: usize = 12;
+
+/// Board subscriptions tracked for LRU eviction: `board_inst -> last_used_ms`.
+static IB_SUBSCRIBED_BOARDS: LazyLock<Mutex<HashMap<[u8; 32], u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Thread subscriptions tracked for LRU eviction:
+/// `thread_inst -> (board_inst, thread_id, last_used_ms)`.
+static IB_SUBSCRIBED_THREADS: LazyLock<Mutex<HashMap<[u8; 32], ([u8; 32], [u8; 32], u64)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Currently open Imageboard route `(board_inst, thread_id)` so active views are
+/// never evicted by the subscription LRU.
+static ACTIVE_IB_ROUTE: LazyLock<Mutex<(Option<[u8; 32]>, Option<[u8; 32]>)>> =
+    LazyLock::new(|| Mutex::new((None, None)));
+
+/// Reset Imageboard subscription LRU trackers and fetch cooldowns on WebSocket
+/// disconnect/reconnect so subsequent visits cleanly re-subscribe.
+pub fn clear_ib_subscription_tracking_on_disconnect() {
+    if let Ok(mut m) = IB_SUBSCRIBED_BOARDS.lock() {
+        m.clear();
+    }
+    if let Ok(mut m) = IB_SUBSCRIBED_THREADS.lock() {
+        m.clear();
+    }
+    if let Ok(mut m) = LAST_IB_BOARD_FETCH_MS.lock() {
+        m.clear();
+    }
+}
+
+fn is_ib_board_nsfw_peek(board_inst: [u8; 32]) -> bool {
+    let cur_inst = resolve_current_board_instance(board_inst);
+    if let Some(st) = IB_BOARDS.peek().get(&cur_inst) {
+        return st.config.content_rating == fora_imageboard_core::ContentRatingV2::Nsfw;
+    }
+    if let Some(entry) = IB_DIRECTORY.peek().entries.get(&cur_inst) {
+        return entry.content_rating == fora_imageboard_core::ContentRatingV2::Nsfw;
+    }
+    IB_PREFS.peek().watched_threads.values().any(|w| {
+        w.is_nsfw
+            && decode_b58_32(&w.board_id)
+                .map(resolve_current_board_instance)
+                == Some(cur_inst)
+    })
+}
+
+fn unsubscribe_ib_board_instances(board_insts: Vec<[u8; 32]>) {
+    if board_insts.is_empty() {
+        return;
+    }
+    if let Ok(mut m) = IB_SUBSCRIBED_BOARDS.lock() {
+        for inst in &board_insts {
+            m.remove(inst);
+        }
+    }
+    if let Ok(mut m) = LAST_IB_BOARD_FETCH_MS.lock() {
+        for inst in &board_insts {
+            m.remove(inst);
+        }
+    }
+    crate::components::app::unsubscribe::request_unsubscribe_many(
+        "ib_board",
+        board_insts.into_iter().map(ContractInstanceId::new),
+    );
+}
+
+fn unsubscribe_ib_thread_instances(thread_insts: Vec<[u8; 32]>) {
+    if thread_insts.is_empty() {
+        return;
+    }
+    if let Ok(mut m) = IB_SUBSCRIBED_THREADS.lock() {
+        for inst in &thread_insts {
+            m.remove(inst);
+        }
+    }
+    crate::components::app::unsubscribe::request_unsubscribe_many(
+        "ib_thread",
+        thread_insts.into_iter().map(ContractInstanceId::new),
+    );
+}
+
+fn find_ib_thread_instances_for_tids(
+    tids: &HashSet<[u8; 32]>,
+    skip_tid: Option<[u8; 32]>,
+) -> Vec<[u8; 32]> {
+    if tids.is_empty() {
+        return Vec::new();
+    }
+    let mut out: HashSet<[u8; 32]> = HashSet::new();
+    if let Ok(m) = IB_SUBSCRIBED_THREADS.lock() {
+        for (&t_inst, &(_, tid, _)) in m.iter() {
+            if tids.contains(&tid) && skip_tid != Some(tid) {
+                out.insert(t_inst);
+            }
+        }
+    }
+    for (&t_inst, ts) in IB_THREADS.peek().iter() {
+        if let Some(tid) = ts.op.as_ref().map(|p| p.post_id) {
+            if tids.contains(&tid) && skip_tid != Some(tid) {
+                out.insert(t_inst);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn find_ib_thread_instances_for_board(
+    board_inst: [u8; 32],
+    skip_watched: bool,
+) -> Vec<[u8; 32]> {
+    let cur_board = resolve_current_board_instance(board_inst);
+    let watched_tids: HashSet<[u8; 32]> = if skip_watched {
+        IB_PREFS
+            .peek()
+            .watched_threads
+            .keys()
+            .filter_map(|k| decode_b58_32(k))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let mut out: HashSet<[u8; 32]> = HashSet::new();
+    if let Ok(m) = IB_SUBSCRIBED_THREADS.lock() {
+        for (&t_inst, &(b_inst, tid, _)) in m.iter() {
+            if resolve_current_board_instance(b_inst) == cur_board
+                && (!skip_watched || !watched_tids.contains(&tid))
+            {
+                out.insert(t_inst);
+            }
+        }
+    }
+    for (&t_inst, ts) in IB_THREADS.peek().iter() {
+        let tid_opt = ts.op.as_ref().map(|p| p.post_id);
+        if resolve_current_board_instance(ts.board_scope) == cur_board
+            && (!skip_watched || tid_opt.is_none_or(|tid| !watched_tids.contains(&tid)))
+        {
+            out.insert(t_inst);
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn evict_excess_ib_board_subscriptions(protect_board: Option<[u8; 32]>) {
+    let active_board = ACTIVE_IB_ROUTE.lock().ok().and_then(|r| r.0);
+    let prefs = IB_PREFS.peek().clone();
+    let mut protected: HashSet<[u8; 32]> = HashSet::new();
+    if let Some(b) = protect_board {
+        protected.insert(resolve_current_board_instance(b));
+    }
+    if let Some(b) = active_board {
+        protected.insert(resolve_current_board_instance(b));
+    }
+    for fav in &prefs.favorites {
+        if let Some(inst) = decode_b58_32(fav) {
+            let cur = resolve_current_board_instance(inst);
+            if prefs.show_nsfw || !is_ib_board_nsfw_peek(cur) {
+                protected.insert(cur);
+            }
+        }
+    }
+    for w in prefs.watched_threads.values() {
+        if let Some(inst) = decode_b58_32(&w.board_id) {
+            let cur = resolve_current_board_instance(inst);
+            if prefs.show_nsfw || (!w.is_nsfw && !is_ib_board_nsfw_peek(cur)) {
+                protected.insert(cur);
+            }
+        }
+    }
+
+    let evicted: Vec<[u8; 32]> = {
+        let Ok(m) = IB_SUBSCRIBED_BOARDS.lock() else {
+            return;
+        };
+        let mut candidates: Vec<([u8; 32], u64)> = m
+            .iter()
+            .filter(|(inst, _)| !protected.contains(*inst))
+            .map(|(&inst, &ts)| (inst, ts))
+            .collect();
+        if candidates.len() <= MAX_RECENT_IB_BOARD_SUBSCRIPTIONS {
+            return;
+        }
+        candidates.sort_by_key(|(_, ts)| *ts);
+        let overflow = candidates.len() - MAX_RECENT_IB_BOARD_SUBSCRIPTIONS;
+        candidates.into_iter().take(overflow).map(|(inst, _)| inst).collect()
+    };
+    unsubscribe_ib_board_instances(evicted);
+}
+
+fn evict_excess_ib_thread_subscriptions(protect_tid: Option<[u8; 32]>) {
+    let active_tid = ACTIVE_IB_ROUTE.lock().ok().and_then(|r| r.1);
+    let prefs = IB_PREFS.peek().clone();
+    let mut protected_tids: HashSet<[u8; 32]> = HashSet::new();
+    if let Some(t) = protect_tid {
+        protected_tids.insert(t);
+    }
+    if let Some(t) = active_tid {
+        protected_tids.insert(t);
+    }
+    for (tid_b58, w) in &prefs.watched_threads {
+        if let Some(tid) = decode_b58_32(tid_b58) {
+            let board_nsfw = w.is_nsfw
+                || decode_b58_32(&w.board_id).is_some_and(is_ib_board_nsfw_peek);
+            if prefs.show_nsfw || !board_nsfw {
+                protected_tids.insert(tid);
+            }
+        }
+    }
+
+    let evicted: Vec<[u8; 32]> = {
+        let Ok(m) = IB_SUBSCRIBED_THREADS.lock() else {
+            return;
+        };
+        let mut candidates: Vec<([u8; 32], u64)> = m
+            .iter()
+            .filter(|(_, (_, tid, _))| !protected_tids.contains(tid))
+            .map(|(&t_inst, &(_, _, ts))| (t_inst, ts))
+            .collect();
+        if candidates.len() <= MAX_RECENT_IB_THREAD_SUBSCRIPTIONS {
+            return;
+        }
+        candidates.sort_by_key(|(_, ts)| *ts);
+        let overflow = candidates.len() - MAX_RECENT_IB_THREAD_SUBSCRIPTIONS;
+        candidates.into_iter().take(overflow).map(|(inst, _)| inst).collect()
+    };
+    unsubscribe_ib_thread_instances(evicted);
+}
+
+fn note_ib_board_subscribed(board_inst: [u8; 32]) {
+    let cur = resolve_current_board_instance(board_inst);
+    if let Ok(mut m) = IB_SUBSCRIBED_BOARDS.lock() {
+        m.insert(cur, now_ms());
+    }
+    evict_excess_ib_board_subscriptions(Some(cur));
+}
+
+fn note_ib_thread_subscribed(board_inst: [u8; 32], thread_id: [u8; 32], thread_inst: [u8; 32]) {
+    let cur_board = resolve_current_board_instance(board_inst);
+    if let Ok(mut m) = IB_SUBSCRIBED_THREADS.lock() {
+        m.insert(thread_inst, (cur_board, thread_id, now_ms()));
+    }
+    evict_excess_ib_thread_subscriptions(Some(thread_id));
+}
+
+/// Record the currently active Imageboard route (`#/ib`, `#/ib/:board`, or
+/// `#/ib/:board/thread/:tid`) and enforce Imageboard subscription LRU caps.
+pub fn set_active_ib_route(board_inst: Option<[u8; 32]>, thread_id: Option<[u8; 32]>) {
+    let norm_board = board_inst.map(resolve_current_board_instance);
+    if let Ok(mut r) = ACTIVE_IB_ROUTE.lock() {
+        *r = (norm_board, thread_id);
+    }
+    let ts = now_ms();
+    if let Some(b) = norm_board {
+        if let Ok(mut m) = IB_SUBSCRIBED_BOARDS.lock() {
+            if let Some(entry) = m.get_mut(&b) {
+                *entry = ts;
+            }
+        }
+    }
+    if let Some(tid) = thread_id {
+        if let Ok(mut m) = IB_SUBSCRIBED_THREADS.lock() {
+            for (_, (_, t, last_used)) in m.iter_mut() {
+                if *t == tid {
+                    *last_used = ts;
+                }
+            }
+        }
+    }
+    evict_excess_ib_board_subscriptions(norm_board);
+    evict_excess_ib_thread_subscriptions(thread_id);
+}
+
+/// Clear `ACTIVE_IB_ROUTE` when an Imageboard view unmounts, only if no newer
+/// Imageboard view has already replaced it.
+pub fn clear_active_ib_route_if_matches(
+    board_inst: Option<[u8; 32]>,
+    thread_id: Option<[u8; 32]>,
+) {
+    let norm_board = board_inst.map(resolve_current_board_instance);
+    let cleared = if let Ok(mut r) = ACTIVE_IB_ROUTE.lock() {
+        if *r == (norm_board, thread_id) {
+            *r = (None, None);
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if cleared {
+        evict_excess_ib_board_subscriptions(None);
+        evict_excess_ib_thread_subscriptions(None);
+    }
+}
+
+fn unsubscribe_all_nsfw_ib_subscriptions() {
+    let prefs = IB_PREFS.peek().clone();
+    let nsfw_watched_tids: HashSet<[u8; 32]> = prefs
+        .watched_threads
+        .iter()
+        .filter(|(_, w)| w.is_nsfw || decode_b58_32(&w.board_id).is_some_and(is_ib_board_nsfw_peek))
+        .filter_map(|(k, _)| decode_b58_32(k))
+        .collect();
+
+    let nsfw_boards: Vec<[u8; 32]> = IB_SUBSCRIBED_BOARDS
+        .lock()
+        .ok()
+        .map(|m| {
+            m.keys()
+                .copied()
+                .filter(|&inst| is_ib_board_nsfw_peek(inst))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut nsfw_threads: HashSet<[u8; 32]> = HashSet::new();
+    if let Ok(m) = IB_SUBSCRIBED_THREADS.lock() {
+        for (&t_inst, &(b_inst, tid, _)) in m.iter() {
+            if is_ib_board_nsfw_peek(b_inst) || nsfw_watched_tids.contains(&tid) {
+                nsfw_threads.insert(t_inst);
+            }
+        }
+    }
+    for (&t_inst, ts) in IB_THREADS.peek().iter() {
+        let tid_nsfw = ts
+            .op
+            .as_ref()
+            .is_some_and(|p| nsfw_watched_tids.contains(&p.post_id));
+        if is_ib_board_nsfw_peek(ts.board_scope) || tid_nsfw {
+            nsfw_threads.insert(t_inst);
+        }
+    }
+
+    unsubscribe_ib_board_instances(nsfw_boards);
+    unsubscribe_ib_thread_instances(nsfw_threads.into_iter().collect());
+}
+
+#[cfg(all(target_arch = "wasm32", not(feature = "no-sync")))]
+fn resubscribe_watched_nsfw_threads() {
+    let targets: Vec<([u8; 32], [u8; 32])> = IB_PREFS
+        .peek()
+        .watched_threads
+        .iter()
+        .filter(|(_, w)| w.is_nsfw || decode_b58_32(&w.board_id).is_some_and(is_ib_board_nsfw_peek))
+        .filter_map(|(tid_b58, w)| {
+            let b_inst = resolve_current_board_instance(decode_b58_32(&w.board_id)?);
+            let tid = decode_b58_32(tid_b58)?;
+            Some((b_inst, tid))
+        })
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    crate::util::safe_spawn_local(async move {
+        let mut seen_boards: HashSet<[u8; 32]> = HashSet::new();
+        for (b_inst, tid) in targets {
+            if !IB_PREFS.peek().show_nsfw {
+                break;
+            }
+            if seen_boards.insert(b_inst) {
+                let _ = fetch_ib_board_with_migration(b_inst, true).await;
+            }
+            let _ = fetch_ib_thread_with_migration(b_inst, tid, true).await;
+        }
+    });
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(feature = "no-sync"))))]
+fn resubscribe_watched_nsfw_threads() {}
+
 pub fn ib_board_instance_from_parts(
     owner_founding: [u8; 32],
     salt: [u8; 16],
@@ -1503,6 +1875,11 @@ pub fn set_ib_show_nsfw(show: bool) {
         p.show_nsfw = show;
         save_ib_prefs(p);
     });
+    if !show {
+        unsubscribe_all_nsfw_ib_subscriptions();
+    } else {
+        resubscribe_watched_nsfw_threads();
+    }
 }
 
 pub fn set_media_show_nsfw(show: bool) {
@@ -1543,6 +1920,16 @@ pub fn reset_ib_anonymous_identity(clear_history: bool) {
     if let Ok(mut guard) = LOCAL_THREAD_AUTHOR_IDS.lock() {
         guard.clear();
     }
+    let cleared_watched: HashSet<[u8; 32]> = if clear_history {
+        IB_PREFS
+            .peek()
+            .watched_threads
+            .keys()
+            .filter_map(|k| decode_b58_32(k))
+            .collect()
+    } else {
+        HashSet::new()
+    };
     IB_PREFS.with_mut(|p| {
         p.device_thread_id_salt = None;
         if clear_history {
@@ -1551,6 +1938,11 @@ pub fn reset_ib_anonymous_identity(clear_history: bool) {
         }
         save_ib_prefs(p);
     });
+    if !cleared_watched.is_empty() {
+        let active_tid = ACTIVE_IB_ROUTE.lock().ok().and_then(|r| r.1);
+        let t_insts = find_ib_thread_instances_for_tids(&cleared_watched, active_tid);
+        unsubscribe_ib_thread_instances(t_insts);
+    }
 }
 
 /// True if this device currently holds either a persisted or RAM-only anonymous posting salt.
@@ -1709,8 +2101,10 @@ pub fn toggle_ib_saved_board(board_id_b58: &str) -> bool {
 
 pub fn toggle_ib_hidden(board_id_b58: &str) {
     let ts = now_ms();
+    let mut now_hidden = false;
     IB_PREFS.with_mut(|p| {
         let next = !p.hidden_boards.contains(board_id_b58);
+        now_hidden = next;
         set_lww_flag(&mut p.hidden_boards, &mut p.hidden_lww, board_id_b58, next, ts);
         if next {
             set_lww_flag(&mut p.favorites, &mut p.favorites_lww, board_id_b58, false, ts);
@@ -1724,6 +2118,14 @@ pub fn toggle_ib_hidden(board_id_b58: &str) {
         }
         save_ib_prefs_and_sync_vault(p);
     });
+    if now_hidden {
+        if let Some(raw_inst) = decode_b58_32(board_id_b58) {
+            let cur_inst = resolve_current_board_instance(raw_inst);
+            let thread_insts = find_ib_thread_instances_for_board(cur_inst, true);
+            unsubscribe_ib_board_instances(vec![cur_inst]);
+            unsubscribe_ib_thread_instances(thread_insts);
+        }
+    }
 }
 
 /// Permanently destroy any local/Vault `owner_seed` for `board_instance` and hide
@@ -1731,13 +2133,23 @@ pub fn toggle_ib_hidden(board_id_b58: &str) {
 /// `Hidden (N)`, and `Show abandoned`) using an opaque salted hash in the Vault
 /// so no plaintext board ID or ownership key remains on disk or in Vault.
 pub fn forget_ib_board_permanently(board_instance: [u8; 32]) {
+    let cur_inst = resolve_current_board_instance(board_instance);
+    let thread_insts = find_ib_thread_instances_for_board(cur_inst, false);
     IB_PREFS.with_mut(|p| {
         burn_and_forget_board_in_prefs(p, board_instance);
         save_ib_prefs_and_sync_vault(p);
     });
     IB_BOARDS.with_mut(|m| {
         m.remove(&board_instance);
+        m.remove(&cur_inst);
     });
+    IB_THREADS.with_mut(|m| {
+        for t_inst in &thread_insts {
+            m.remove(t_inst);
+        }
+    });
+    unsubscribe_ib_board_instances(vec![cur_inst]);
+    unsubscribe_ib_thread_instances(thread_insts);
     crate::components::app::ib_time_machine::forget_board_time_machine(board_instance);
 }
 
@@ -2160,6 +2572,15 @@ pub fn toggle_ib_watch_thread(
         }
         save_ib_prefs(p);
     });
+    if !now_watched {
+        let active_tid = ACTIVE_IB_ROUTE.lock().ok().and_then(|r| r.1);
+        if active_tid != Some(thread_id) {
+            let mut tids = HashSet::new();
+            tids.insert(thread_id);
+            let t_insts = find_ib_thread_instances_for_tids(&tids, active_tid);
+            unsubscribe_ib_thread_instances(t_insts);
+        }
+    }
     now_watched
 }
 
@@ -2211,28 +2632,50 @@ pub fn auto_watch_ib_thread_if_enabled(
 }
 
 pub fn unwatch_ib_thread(tid_b58: &str) {
+    let mut removed = false;
     IB_PREFS.with_mut(|p| {
         if p.watched_threads.remove(tid_b58).is_some() {
             save_ib_prefs(p);
+            removed = true;
         }
     });
+    if removed {
+        if let Some(tid) = decode_b58_32(tid_b58) {
+            let active_tid = ACTIVE_IB_ROUTE.lock().ok().and_then(|r| r.1);
+            if active_tid != Some(tid) {
+                let mut tids = HashSet::new();
+                tids.insert(tid);
+                let t_insts = find_ib_thread_instances_for_tids(&tids, active_tid);
+                unsubscribe_ib_thread_instances(t_insts);
+            }
+        }
+    }
 }
 
 pub fn prune_ib_watched_threads(tids_b58: &[String]) {
     if tids_b58.is_empty() {
         return;
     }
+    let mut removed_tids: HashSet<[u8; 32]> = HashSet::new();
     IB_PREFS.with_mut(|p| {
         let mut changed = false;
         for tid in tids_b58 {
             if p.watched_threads.remove(tid).is_some() {
                 changed = true;
+                if let Some(decoded) = decode_b58_32(tid) {
+                    removed_tids.insert(decoded);
+                }
             }
         }
         if changed {
             save_ib_prefs(p);
         }
     });
+    if !removed_tids.is_empty() {
+        let active_tid = ACTIVE_IB_ROUTE.lock().ok().and_then(|r| r.1);
+        let t_insts = find_ib_thread_instances_for_tids(&removed_tids, active_tid);
+        unsubscribe_ib_thread_instances(t_insts);
+    }
 }
 
 pub fn set_ib_auto_watch(enabled: bool) {
@@ -2263,6 +2706,12 @@ pub fn toggle_ib_hidden_thread(thread_id: &[u8; 32]) -> bool {
         }
         save_ib_prefs(p);
     });
+    if hidden_now {
+        let mut tids = HashSet::new();
+        tids.insert(*thread_id);
+        let t_insts = find_ib_thread_instances_for_tids(&tids, None);
+        unsubscribe_ib_thread_instances(t_insts);
+    }
     hidden_now
 }
 
@@ -3106,6 +3555,17 @@ async fn put_ib_contract(
         }
         return Err(err.to_string());
     }
+    if subscribe {
+        match params {
+            ImageboardParamsV1::Board { .. } => note_ib_board_subscribed(instance),
+            ImageboardParamsV1::Thread {
+                board_instance,
+                thread_id,
+                ..
+            } => note_ib_thread_subscribed(*board_instance, *thread_id, instance),
+            _ => {}
+        }
+    }
     let timeout = crate::util::sleep(std::time::Duration::from_secs(30));
     futures::pin_mut!(rx, timeout);
     let _ = futures::future::select(rx, timeout).await;
@@ -3353,7 +3813,12 @@ pub async fn fetch_ib_board_with_migration(
         m.get(&cur_inst)
             .is_some_and(|&ts| now.saturating_sub(ts) < IB_BOARD_FETCH_COOLDOWN_MS)
     });
-    if has_cached && has_params && recent {
+    let already_subscribed = !subscribe
+        || crate::components::app::unsubscribe::is_subscribed(&ContractInstanceId::new(cur_inst));
+    if has_cached && has_params && recent && already_subscribed {
+        if subscribe {
+            note_ib_board_subscribed(cur_inst);
+        }
         return Ok(Vec::new());
     }
     let acquired = IN_FLIGHT_IB_BOARD_FETCH
@@ -3368,6 +3833,9 @@ pub async fn fetch_ib_board_with_migration(
     if res.is_ok() {
         if let Ok(mut m) = LAST_IB_BOARD_FETCH_MS.lock() {
             m.insert(cur_inst, now_ms());
+        }
+        if subscribe {
+            note_ib_board_subscribed(cur_inst);
         }
     }
     res
@@ -3467,6 +3935,9 @@ pub async fn fetch_ib_thread_with_migration(
     let cur_t_inst = ib_instance_bytes(&cur_t_params);
     if let Ok(raw) = get_ib_contract_with_timeout(cur_t_inst, subscribe, 10).await {
         if !raw.is_empty() {
+            if subscribe {
+                note_ib_thread_subscribed(cur_board, thread_id, cur_t_inst);
+            }
             return Ok(raw);
         }
     }
@@ -4844,6 +5315,9 @@ pub async fn publish_ib_reply(
         thread_cached_on_node = get_ib_contract_with_timeout(thread_inst, true, 8)
             .await
             .is_ok();
+        if thread_cached_on_node {
+            note_ib_thread_subscribed(board_instance, thread_id, thread_inst);
+        }
     }
     let existing_ts_opt = IB_THREADS.peek().get(&thread_inst).cloned();
     let board_pow_bits = board.required_pow_for_post(false, media_ref.is_some());

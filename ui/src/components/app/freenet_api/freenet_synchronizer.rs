@@ -276,6 +276,7 @@ impl FreenetSynchronizer {
                         // runs inside the Dioxus runtime) so no subsequent SynchronizerMessage
                         // observes stale Connected/Subscribed state before reconnect.
                         WEB_API.write().take();
+                        crate::components::app::unsubscribe::clear_all();
                         *SYNC_STATUS.write() = SynchronizerStatus::Disconnected;
 
                         // Mark every tracked board as Disconnected so reconnect re-subscribes cleanly.
@@ -683,11 +684,11 @@ impl FreenetSynchronizer {
 
                                 // Special handling for "not supported" errors
                                 if err_lower.contains("not supported") {
-                                    warn!("Detected 'not supported' WebSocket operation. This may indicate API version mismatch.");
+                                    warn!("Detected 'not supported' WebSocket operation. This may indicate an outdated Freenet node.");
                                     // Don't immediately reconnect for this specific error as it's likely to recur
                                     crate::util::defer(|| {
                                         *SYNC_STATUS.write() = SynchronizerStatus::Error(
-                                            "WebSocket API operation not supported. Check server compatibility.".to_string()
+                                            "WebSocket API operation not supported. Please update your Freenet node.".to_string()
                                         );
                                     });
                                     continue;

@@ -399,6 +399,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Cleaner Imageboard headers: unified the duplicate thread Watch/Watched bells into one single Bell popover with a 1-click Watch-this-thread toggle, and moved the Privacy button to the upper row on mobile inside boards.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 965,
+        items: &[
+            "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.",
+            "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.",
+            "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

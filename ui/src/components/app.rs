@@ -56,6 +56,7 @@ pub mod put_guard;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod sync_info;
 pub mod toasts;
+pub mod unsubscribe;
 #[cfg_attr(feature = "no-sync", allow(dead_code))]
 pub mod web_update;
 
@@ -90,15 +91,16 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::window;
 
 /// Central hook invoked whenever a client contract cache evicts an entry under
-/// its LRU memory budget. Once `freenet-stdlib` exposes a `ContractRequest::Unsubscribe`
-/// operation, this is the single place that will also release the node subscription.
+/// its LRU memory budget. Releases the corresponding Freenet node subscription
+/// slot via `ContractRequest::Unsubscribe`.
 pub fn notify_contract_evicted(
     kind: &'static str,
     contract_id: freenet_stdlib::prelude::ContractInstanceId,
 ) {
     dioxus::logger::tracing::debug!(
-        "evicted cached {kind} contract {contract_id} under LRU budget (unsubscribe hook)"
+        "evicted cached {kind} contract {contract_id} under LRU budget"
     );
+    unsubscribe::request_unsubscribe(kind, contract_id);
 }
 
 /// Application routes
@@ -2368,6 +2370,13 @@ pub async fn send_client_request(
         _ => None,
     };
 
+    let sub_effect = match &request {
+        ClientRequest::ContractOp(contract_req) => {
+            unsubscribe::outgoing_subscription_effect(contract_req)
+        }
+        _ => None,
+    };
+
     let Some(api) = WEB_API.read().clone() else {
         if let Some(id) = put_contract_id {
             put_guard::abort_put(&id);
@@ -2376,10 +2385,12 @@ pub async fn send_client_request(
     };
     let mut api = api.lock().await;
     let res = api.send(request).await;
-    if res.is_err() {
-        if let Some(id) = put_contract_id {
-            put_guard::abort_put(&id);
+    if res.is_ok() {
+        if let Some(effect) = sub_effect {
+            unsubscribe::apply_outgoing_subscription_effect(effect);
         }
+    } else if let Some(id) = put_contract_id {
+        put_guard::abort_put(&id);
     }
     res
 }

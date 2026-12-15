@@ -271,6 +271,7 @@ mod imp {
                         ));
                     }
                     info!("WebSocket connection established successfully");
+                    crate::components::app::unsubscribe::clear_all();
                     *WEB_API.write() =
                         Some(std::rc::Rc::new(futures::lock::Mutex::new(web_api)));
                     *SYNC_STATUS.write() = SynchronizerStatus::Connected;

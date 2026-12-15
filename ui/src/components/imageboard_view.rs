@@ -21,7 +21,8 @@ use crate::components::app::ib_time_machine::{
 };
 use crate::components::app::imageboard_contract::{
     add_safety_mod_to_board, assemble_thread_posts, auto_watch_ib_thread_if_enabled,
-    board_color_hex, can_author_quick_edit_ib_post, cancel_ib_report, create_imageboard,
+    board_color_hex, can_author_quick_edit_ib_post, cancel_ib_report,
+    clear_active_ib_route_if_matches, create_imageboard,
     create_imageboard_with_replies, delist_ib_board_keep_owner, dismiss_ib_report_locally,
     edit_ib_pinned_op_as_owner, edit_ib_post_as_author, effective_ib_author_delete,
     effective_ib_post_edit, effective_ib_post_text, fetch_beta_directory,
@@ -33,7 +34,8 @@ use crate::components::app::imageboard_contract::{
     presidio_advance_and_cleanup, prune_ib_watched_threads, publish_ib_board_to_directory,
     publish_ib_reply, publish_ib_thread, read_ib_pow_signal_snapshot, repair_ib_media_from_file,
     reset_ib_anonymous_identity, resolve_board_record_reactive, resolve_current_board_instance,
-    resolve_presidio_role, self_delete_ib_post, set_ib_alias, set_ib_author_identity_mode,
+    resolve_presidio_role, self_delete_ib_post, set_active_ib_route, set_ib_alias,
+    set_ib_author_identity_mode,
     set_ib_auto_watch, set_ib_dir_layout, set_ib_media_open_mode, set_ib_pow_signal_engine,
     set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_show_nsfw, set_ib_show_spicy,
     set_ib_unblur_nsfw_in_nsfw_boards, set_ib_view_mode, short_id_b58, stable_post_no,
@@ -3012,6 +3014,7 @@ pub fn ImageboardsBetaView() -> Element {
 
     use_effect(move || {
         sync_current_hash("/ib");
+        set_active_ib_route(None, None);
     });
 
     use_effect(move || {
@@ -7106,11 +7109,15 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     }));
     let mut tracked_ib_board = use_signal(|| board_bytes);
     use_effect(use_reactive!(|board_bytes| {
+        set_active_ib_route(board_bytes, None);
         if *tracked_ib_board.peek() != board_bytes {
             tracked_ib_board.set(board_bytes);
             *IB_BOARD_INFO_OPEN.write() = false;
         }
     }));
+    use_drop(move || {
+        clear_active_ib_route_if_matches(*tracked_ib_board.peek(), None);
+    });
 
     // Ctrl+V clipboard image paste inside an Imageboard:
     // - If an inline Quick Reply is open, attaches to that reply.
@@ -10484,9 +10491,16 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         });
     }
     let route_thread_hash = format!("/ib/{board_id}/thread/{thread_id}");
-    use_effect(use_reactive!(|route_thread_hash| {
+    let mut tracked_ib_thread_route = use_signal(|| (board_bytes, thread_bytes));
+    use_effect(use_reactive!(|route_thread_hash, board_bytes, thread_bytes| {
         sync_current_hash(&route_thread_hash);
+        tracked_ib_thread_route.set((board_bytes, thread_bytes));
+        set_active_ib_route(board_bytes, thread_bytes);
     }));
+    use_drop(move || {
+        let (b, t) = *tracked_ib_thread_route.peek();
+        clear_active_ib_route_if_matches(b, t);
+    });
 
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")

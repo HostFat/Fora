@@ -115,7 +115,7 @@ fora-dm-core.workspace = true
 
 # Freenet dependencies
 freenet-scaffold.workspace = true
-freenet-stdlib = { workspace = true, features = ["net"] }
+freenet-stdlib = { version = "0.12.4", features = ["contract", "net"] }
 
 futures = "0.3.30"
 futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }

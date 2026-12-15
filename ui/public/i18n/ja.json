@@ -3089,5 +3089,9 @@
   "≥ 5 matching pings": "≥ 5 件の一致 Ping",
   "★ Recommended": "★ おすすめ",
   "⚑ Reported": "⚑ 通報あり",
-  "⚑ Reported ({n})": "⚑ 通報あり ({n})"
+  "⚑ Reported ({n})": "⚑ 通報あり ({n})",
+  "Subscriptions": "サブスクリプション",
+  "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.": "Freenet コントラクトの自動 Unsubscribe（freenet-core >= 0.2.178）：フォーラムの LRU キャッシュが古いトピック・セクションページ・シャードを追い出したときや、フォーラム削除・Spectator プレビュー終了時にノードの購読スロットを解放します。",
+  "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "Imageboard のスマートな購読管理：開いているボード／スレッド、お気に入りボード、Watched スレッド、小規模な最新 LRU バッファのみライブ購読を維持し、Unwatch・非表示・忘却・整理・NSFW 表示オフ時に即座に購読解除します。",
+  "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "「このアプリについて」にライブ購読カウンター（X / 500）を追加し、フォーラムのシャードキャッシュ上限を（64/64/64）に最適化してノードのクライアントあたり上限内に余裕を持って収まるようにしました。"
 }

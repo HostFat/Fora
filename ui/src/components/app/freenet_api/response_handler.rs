@@ -81,6 +81,13 @@ impl ResponseHandler {
                 info!("Received OK response from API");
             }
             HostResponse::ContractResponse(contract_response) => {
+                crate::components::app::unsubscribe::note_contract_response(&contract_response);
+                if matches!(
+                    contract_response,
+                    ContractResponse::UnsubscribeResponse { .. }
+                ) {
+                    return Ok(flags);
+                }
                 if let ContractResponse::PutResponse { key } = &contract_response {
                     crate::components::app::put_guard::note_put_completed(key.id());
                 }

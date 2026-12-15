@@ -3089,5 +3089,9 @@
   "≥ 5 matching pings": "≥ 5 eşleşen ping",
   "★ Recommended": "★ Önerilen",
   "⚑ Reported": "⚑ Bildirildi",
-  "⚑ Reported ({n})": "⚑ Bildirildi ({n})"
+  "⚑ Reported ({n})": "⚑ Bildirildi ({n})",
+  "Subscriptions": "Abonelikler",
+  "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.": "Otomatik Freenet sözleşmesi Unsubscribe (freenet-core >= 0.2.178): forum LRU önbellekleri eski konuları, bölüm sayfalarını veya shard'ları çıkardığında ve bir forumu kaldırdığınızda ya da İzleyici önizlemesinden çıktığınızda düğüm abonelik yuvalarını serbest bırakır.",
+  "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "Akıllı Imageboard abonelik yönetimi: açık pano/konu, yıldızlı panolar, İzlenen konular ve kompakt bir son LRU arabelleği için canlı abonelikleri korur; İzlemeyi bırak, Gizle, Unut, Temizle veya NSFW Göster kapatıldığında anında abonelikten çıkar.",
+  "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "Hakkında penceresinde canlı Abonelikler sayacı (X / 500) ve düğümün istemci başına abonelik sınırının rahatça içinde kalmak için sıkılaştırılmış forum shard önbellek sınırları (64/64/64)."
 }

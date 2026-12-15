@@ -59,6 +59,34 @@ pub fn reset_sync_state_on_disconnect() {
     }
 }
 
+/// Collect and clear all known ephemeral board/topic contract instances for `owner`.
+pub fn collect_and_clear_board_contracts(owner: KeySetId) -> Vec<ContractInstanceId> {
+    let mut ids = vec![*board_ephemeral_key(owner).id()];
+    if let Ok(mut map) = INSTANCE_TARGETS.lock() {
+        map.retain(|id, target| {
+            let belongs = match target {
+                InstanceTarget::Board(o) | InstanceTarget::Topic(o, _, _) => *o == owner,
+            };
+            if belongs {
+                ids.push(*id);
+            }
+            !belongs
+        });
+    }
+    if let Ok(mut p) = PROBED_INSTANCES.lock() {
+        for id in &ids {
+            p.remove(id);
+        }
+    }
+    EPHEMERAL_BOARDS.with_mut(|m| {
+        m.remove(&owner);
+    });
+    EPHEMERAL_TOPICS.with_mut(|m| {
+        m.retain(|(o, _), _| *o != owner);
+    });
+    ids
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }

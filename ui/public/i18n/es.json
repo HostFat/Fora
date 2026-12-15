@@ -3089,5 +3089,9 @@
   "≥ 5 matching pings": "≥ 5 pings válidos",
   "★ Recommended": "★ Recomendado",
   "⚑ Reported": "⚑ Reportado",
-  "⚑ Reported ({n})": "⚑ Reportado ({n})"
+  "⚑ Reported ({n})": "⚑ Reportado ({n})",
+  "Subscriptions": "Suscripciones",
+  "Automatic Freenet contract Unsubscribe (freenet-core >= 0.2.178): frees node subscription slots when forum LRU caches evict old topics, section pages, or shards, and when removing a forum or leaving a Spectator preview.": "Cancelación automática de suscripciones de contratos Freenet (freenet-core >= 0.2.178): libera espacios de suscripción del nodo cuando las cachés LRU del foro desalojan temas, páginas de sección o shards antiguos, y al eliminar un foro o salir de una vista de espectador.",
+  "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "Gestión inteligente de suscripciones en Imageboards: mantiene activas las suscripciones del tablón/hilo actual, tablones destacados, hilos seguidos y un búfer LRU reciente compacto, cancelando la suscripción al instante al dejar de seguir, ocultar, olvidar, limpiar o desactivar Mostrar NSFW.",
+  "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "Contador de suscripciones en vivo (X / 500) en Acerca de y límites ajustados de caché de shards del foro (64/64/64) para mantenerse holgadamente dentro del límite por cliente del nodo."
 }

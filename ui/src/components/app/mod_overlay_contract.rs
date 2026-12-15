@@ -63,6 +63,34 @@ pub fn reset_sync_state_on_disconnect() {
     }
 }
 
+/// Collect and clear all known mod-directory and overlay contract instances for `owner`.
+pub fn collect_and_clear_board_contracts(owner: KeySetId) -> Vec<ContractInstanceId> {
+    let mut ids = vec![*directory_key(owner).id()];
+    if let Ok(mut map) = INSTANCE_TARGETS.lock() {
+        map.retain(|id, target| {
+            let belongs = match target {
+                TargetKind::Directory(o) | TargetKind::Overlay(o, _, _) => *o == owner,
+            };
+            if belongs {
+                ids.push(*id);
+            }
+            !belongs
+        });
+    }
+    if let Ok(mut p) = PROBED_INSTANCES.lock() {
+        for id in &ids {
+            p.remove(id);
+        }
+    }
+    MOD_DIRECTORIES.with_mut(|m| {
+        m.remove(&owner);
+    });
+    MOD_OVERLAYS.with_mut(|m| {
+        m.retain(|(o, _), _| *o != owner);
+    });
+    ids
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
