@@ -148,6 +148,12 @@ pub(super) fn TopicPaginationBar(
     }
 }
 
+fn bump_reaction_hold_seq(mut hold_seq: Signal<u64>) -> u64 {
+    let next = hold_seq.peek().wrapping_add(1);
+    hold_seq.set(next);
+    next
+}
+
 #[component]
 pub(super) fn ReactionBar(
     reactions: BTreeMap<String, Vec<MemberId>>,
@@ -161,7 +167,10 @@ pub(super) fn ReactionBar(
     target: MessageId,
     self_id: MemberId,
 ) -> Element {
-    let mut open_owners = use_signal(|| None::<String>);
+    let mut mobile_tooltip_emoji = use_signal(|| None::<String>);
+    let hold_seq = use_signal(|| 0u64);
+    let mut hold_start = use_signal(|| (0.0f64, 0.0f64));
+    let mut suppress_next_click = use_signal(|| false);
     let mut open_picker = use_signal(|| false);
     let mut picker_style = use_signal(String::new);
     let rx_btn_id = format!("topic-rx-btn-{part}-{target}");
@@ -190,8 +199,19 @@ pub(super) fn ReactionBar(
         return rsx! {};
     }
 
+    let open_mobile_tooltip = mobile_tooltip_emoji.read().clone();
+
     rsx! {
         div { class: "relative flex items-center gap-1.5 flex-wrap",
+            if open_mobile_tooltip.is_some() {
+                div {
+                    class: "fixed inset-0 z-50",
+                    onclick: move |evt| {
+                        evt.stop_propagation();
+                        mobile_tooltip_emoji.set(None);
+                    },
+                }
+            }
             for emoji in ordered_emojis {
                 {
                     let members = reactions.get(&emoji).cloned().unwrap_or_default();
@@ -211,40 +231,113 @@ pub(super) fn ReactionBar(
                             }
                         })
                         .collect();
-                    let tooltip = if read_only {
-                        names.join(", ")
-                    } else if count == 0 {
+                    let names_text = names.join(", ");
+                    let is_tooltip_open = open_mobile_tooltip.as_deref() == Some(emoji.as_str());
+                    let title_attr = if count == 0 {
+                        Some(tf("React with {emoji}", &[("emoji", &emoji)]))
+                    } else {
+                        None
+                    };
+                    let aria_label_attr = if count == 0 {
                         tf("React with {emoji}", &[("emoji", &emoji)])
-                    } else if mine {
-                        tf("{names} (click to remove)", &[("names", &names.join(", "))])
                     } else {
-                        tf("{names} (click to add)", &[("names", &names.join(", "))])
+                        format!("{emoji} {count}: {names_text}")
                     };
-                    let class = if !can_react {
-                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted opacity-75 cursor-default leading-none"
+                    let base_class = if !can_react {
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted opacity-75 cursor-default leading-none select-none"
                     } else if is_own_post {
-                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/40 cursor-pointer leading-none"
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted cursor-default leading-none select-none"
                     } else if mine {
-                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer leading-none"
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer leading-none select-none"
                     } else {
-                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer leading-none"
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer leading-none select-none"
                     };
-                    let emoji_for_owners = emoji.clone();
-                    let emoji_for_readonly = emoji.clone();
+                    let class = if is_tooltip_open {
+                        format!("{base_class} z-[60]")
+                    } else {
+                        base_class.to_string()
+                    };
+                    let emoji_for_hold = emoji.clone();
+                    let emoji_for_readonly_tap = emoji.clone();
                     rsx! {
                         button {
                             key: "{emoji}",
                             r#type: "button",
-                            disabled: !can_react,
+                            aria_disabled: if read_only { "true" } else { "false" },
+                            aria_label: "{aria_label_attr}",
+                            title: title_attr,
                             class: "{class}",
-                            title: "{tooltip}",
+                            oncontextmenu: move |evt| {
+                                if count > 0 {
+                                    evt.prevent_default();
+                                }
+                            },
+                            onpointerdown: move |evt| {
+                                if count == 0 || evt.data().pointer_type() == "mouse" {
+                                    return;
+                                }
+                                let seq = bump_reaction_hold_seq(hold_seq);
+                                let coords = evt.client_coordinates();
+                                hold_start.set((coords.x, coords.y));
+                                let emoji_for_hold = emoji_for_hold.clone();
+                                spawn(async move {
+                                    crate::util::sleep(std::time::Duration::from_millis(450)).await;
+                                    if *hold_seq.peek() == seq {
+                                        mobile_tooltip_emoji.set(Some(emoji_for_hold));
+                                        suppress_next_click.set(true);
+                                    }
+                                });
+                            },
+                            onpointermove: move |evt| {
+                                if count == 0 {
+                                    return;
+                                }
+                                let coords = evt.client_coordinates();
+                                let (sx, sy) = *hold_start.peek();
+                                if (coords.x - sx).abs() > 10.0 || (coords.y - sy).abs() > 10.0 {
+                                    bump_reaction_hold_seq(hold_seq);
+                                }
+                            },
+                            onpointerup: move |_| {
+                                bump_reaction_hold_seq(hold_seq);
+                                if *suppress_next_click.peek() {
+                                    spawn(async move {
+                                        crate::util::sleep(std::time::Duration::from_millis(80)).await;
+                                        suppress_next_click.set(false);
+                                    });
+                                }
+                            },
+                            onpointercancel: move |_| {
+                                bump_reaction_hold_seq(hold_seq);
+                                suppress_next_click.set(false);
+                            },
                             onclick: move |_| {
-                                if !can_react {
+                                bump_reaction_hold_seq(hold_seq);
+                                if *suppress_next_click.peek() {
+                                    suppress_next_click.set(false);
                                     return;
                                 }
                                 if is_own_post {
-                                    open_owners.set(Some(emoji_for_readonly.clone()));
+                                    if mobile_tooltip_emoji.peek().is_some() {
+                                        mobile_tooltip_emoji.set(None);
+                                    }
                                     return;
+                                }
+                                if !can_react {
+                                    if count > 0 {
+                                        let next = if mobile_tooltip_emoji.peek().as_deref()
+                                            == Some(emoji_for_readonly_tap.as_str())
+                                        {
+                                            None
+                                        } else {
+                                            Some(emoji_for_readonly_tap.clone())
+                                        };
+                                        mobile_tooltip_emoji.set(next);
+                                    }
+                                    return;
+                                }
+                                if mobile_tooltip_emoji.peek().is_some() {
+                                    mobile_tooltip_emoji.set(None);
                                 }
                                 let value = value.clone();
                                 spawn(async move {
@@ -265,16 +358,18 @@ pub(super) fn ReactionBar(
                             "{emoji}"
                             if count > 0 {
                                 span {
-                                    class: "reaction-count ml-1 px-0.5 hover:underline",
-                                    title: t("Show who reacted"),
-                                    aria_label: t("Show who reacted"),
-                                    onclick: move |event| {
-                                        event.stop_propagation();
-                                        open_owners.set(Some(emoji_for_owners.clone()));
-                                    },
+                                    class: "reaction-count ml-1 px-0.5",
                                     "{count}"
                                 }
-                                span { class: "reaction-tooltip", "{tooltip}" }
+                                span {
+                                    class: if is_tooltip_open {
+                                        "reaction-tooltip reaction-tooltip-open"
+                                    } else {
+                                        "reaction-tooltip"
+                                    },
+                                    role: "tooltip",
+                                    "{names_text}"
+                                }
                             }
                         }
                     }
@@ -343,50 +438,6 @@ pub(super) fn ReactionBar(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(emoji) = open_owners() {
-            if let Some(reactors) = reactions.get(&emoji) {
-                div {
-                    class: "fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4",
-                    role: "dialog",
-                    aria_modal: "true",
-                    tabindex: "-1",
-                    onmounted: move |evt| {
-                        spawn(async move {
-                            let _ = evt.set_focus(true).await;
-                        });
-                    },
-                    onkeydown: move |evt: KeyboardEvent| {
-                        if evt.key() == Key::Escape {
-                            evt.prevent_default();
-                            open_owners.set(None);
-                        }
-                    },
-                    onclick: move |_| open_owners.set(None),
-                    div {
-                        class: "reaction-owners-popover w-full max-w-xs rounded-xl border border-border bg-panel p-4 shadow-xl",
-                        onclick: move |event| event.stop_propagation(),
-                        div { class: "mb-2 text-lg font-semibold text-text", {tf("{emoji} reactions", &[("emoji", &emoji)])} }
-                        div { class: "space-y-1",
-                            for reactor in reactors {
-                                div { key: "{reactor}", class: "text-sm text-text",
-                                    if *reactor == self_id {
-                                        {t("You")}
-                                    } else {
-                                        {member_names.get(reactor).cloned().unwrap_or_else(|| short_id(*reactor))}
-                                    }
-                                }
-                            }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "mt-3 w-full rounded-lg bg-surface px-3 py-1.5 text-sm text-text hover:bg-surface-hover",
-                            onclick: move |_| open_owners.set(None),
-                            {t("Close")}
                         }
                     }
                 }

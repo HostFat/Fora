@@ -484,23 +484,35 @@ button, a, input, textarea, select, [role="button"] {
 [data-theme="l2"] .tok-punct,
 [data-theme="l3"] .tok-punct { color: #0369a1; }
 
-/* Reaction names tooltip (desktop pointer hover only — hidden on touch/mobile). */
-.reaction-chip { position: relative; }
+/* Reaction names tooltip (desktop pointer hover + mobile long-press). */
+.reaction-chip {
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
 .reaction-tooltip {
   display: none;
   position: absolute;
   bottom: 100%;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
   margin-bottom: 6px;
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: 6px;
   background: rgba(20, 20, 24, 0.96);
   color: #fff;
   font-size: 11px;
-  white-space: nowrap;
+  line-height: 1.35;
+  width: max-content;
+  max-width: min(260px, 80vw);
+  white-space: normal;
+  text-align: left;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   pointer-events: none;
   z-index: 60;
+}
+.reaction-chip .reaction-tooltip.reaction-tooltip-open {
+  display: block;
 }
 @media (hover: hover) and (pointer: fine) {
   .reaction-chip:hover .reaction-tooltip { display: block; }

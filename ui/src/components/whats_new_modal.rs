@@ -421,6 +421,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 968,
+        items: &[
+            "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).",
+            "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

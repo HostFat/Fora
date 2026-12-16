@@ -245,6 +245,10 @@ pub struct LocalIbPrefs {
     /// (spoilers always remain click-to-reveal). Default false, device-local only.
     #[serde(default)]
     pub unblur_nsfw_in_nsfw_boards: bool,
+    /// Base58 code hash of the active Imageboard contract WASM for which the
+    /// one-time legacy Beta Directory carry-forward probe has already finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_dir_probed_code_hash: Option<String>,
 }
 
 /// How anonymous per-thread posting identity (`device_thread_id_salt`) is retained locally.
@@ -298,6 +302,7 @@ impl Default for LocalIbPrefs {
             show_nsfw: false,
             media_show_nsfw: false,
             unblur_nsfw_in_nsfw_boards: false,
+            legacy_dir_probed_code_hash: None,
         }
     }
 }
@@ -833,6 +838,11 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             && loaded.unblur_nsfw_in_nsfw_boards
         {
             cur.unblur_nsfw_in_nsfw_boards = true;
+        }
+        if cur.legacy_dir_probed_code_hash.is_none()
+            && loaded.legacy_dir_probed_code_hash.is_some()
+        {
+            cur.legacy_dir_probed_code_hash = loaded.legacy_dir_probed_code_hash.clone();
         }
         merge_lww_set(
             &mut cur.favorites,
@@ -3765,10 +3775,14 @@ pub async fn fetch_beta_directory() {
 
     let dir_params = beta_directory_params();
     let dir_id = ib_instance_bytes(&dir_params);
-    let already_probed = LEGACY_DIR_PROBED.load(Ordering::SeqCst);
+    let active_code_hash_b58 =
+        bs58::encode(WasmAsset::ImageboardContract.code_hash_bytes()).into_string();
+    let already_probed = LEGACY_DIR_PROBED.load(Ordering::SeqCst)
+        || IB_PREFS.peek().legacy_dir_probed_code_hash.as_deref()
+            == Some(active_code_hash_b58.as_str());
     // Use a shorter initial timeout when legacy generations exist and have not
     // yet been probed, so a post-upgrade carry-forward starts within ~7s rather
-    // than waiting 20s on a brand-new contract key.
+    // than waiting 15s on a brand-new contract key.
     let initial_timeout_secs = if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed {
         7
     } else {
@@ -3785,10 +3799,16 @@ pub async fn fetch_beta_directory() {
     }
 
     // Lazy backward probe across legacy Imageboard WASM generations (e.g. v1..v5)
-    // once per session so existing Beta Directory boards carry forward automatically.
+    // once per active contract code hash so existing Beta Directory boards carry
+    // forward automatically without re-showing the migration banner on every reload.
     if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed {
-        *IB_DIRECTORY_MIGRATING.write() = true;
-        let _migrating_guard = IbDirMigratingGuard;
+        let show_migrating_banner = !live_ok || IB_DIRECTORY.peek().entries.is_empty();
+        let _migrating_guard = if show_migrating_banner {
+            *IB_DIRECTORY_MIGRATING.write() = true;
+            Some(IbDirMigratingGuard)
+        } else {
+            None
+        };
         let mut carried_any = false;
         for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
             let legacy_dir_id = ib_instance_bytes_for_code_hash(gen.code_hash, &dir_params);
@@ -3831,6 +3851,16 @@ pub async fn fetch_beta_directory() {
             }
         }
         LEGACY_DIR_PROBED.store(true, Ordering::SeqCst);
+        if live_ok || carried_any || !IB_DIRECTORY.peek().entries.is_empty() {
+            let mut updated_prefs = IB_PREFS.peek().clone();
+            if updated_prefs.legacy_dir_probed_code_hash.as_deref()
+                != Some(active_code_hash_b58.as_str())
+            {
+                updated_prefs.legacy_dir_probed_code_hash = Some(active_code_hash_b58);
+                *IB_PREFS.write() = updated_prefs.clone();
+                save_ib_prefs(&updated_prefs);
+            }
+        }
         if carried_any {
             let merged = IB_DIRECTORY.peek().clone();
             let _ = put_ib_contract(&dir_params, &ImageboardStateV1::BetaDirectory(merged), true).await;
@@ -3940,7 +3970,7 @@ async fn fetch_ib_board_with_migration_inner(
         salt: rec.salt,
         fork_of: rec.fork_of,
     };
-    let _ib_mig_guard = IbActiveMigrationGuard::enter();
+    let _ib_mig_guard = subscribe.then(IbActiveMigrationGuard::enter);
     for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
         let legacy_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
         if legacy_inst == cur_inst {
@@ -4025,7 +4055,7 @@ pub async fn fetch_ib_thread_with_migration(
         salt: rec.salt,
         fork_of: rec.fork_of,
     };
-    let _ib_mig_guard = IbActiveMigrationGuard::enter();
+    let _ib_mig_guard = subscribe.then(IbActiveMigrationGuard::enter);
     for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
         let legacy_board_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
         if legacy_board_inst == cur_board {

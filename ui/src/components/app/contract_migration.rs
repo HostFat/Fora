@@ -245,11 +245,21 @@ pub struct ContractMigrationProgress {
 pub static CONTRACT_MIGRATION_PROGRESS: dioxus::prelude::GlobalSignal<ContractMigrationProgress> =
     dioxus::prelude::Global::new(ContractMigrationProgress::default);
 
+fn is_user_visible_migration_kind(kind: ContractKind) -> bool {
+    matches!(
+        kind,
+        ContractKind::Directory | ContractKind::Board | ContractKind::Section | ContractKind::Topic
+    )
+}
+
 fn compute_migration_progress() -> ContractMigrationProgress {
     let Ok(active) = ACTIVE_TARGETS.lock() else {
         return ContractMigrationProgress::default();
     };
-    let total_active = active.len();
+    let total_active = active
+        .iter()
+        .filter(|(kind, _)| is_user_visible_migration_kind(*kind))
+        .count();
     let directory_active = active
         .iter()
         .any(|(kind, _)| *kind == ContractKind::Directory);
@@ -1116,6 +1126,14 @@ async fn start_probe_inner(
             ))
             .await;
             crate::components::app::profile_contract::notify_profile_fetch_state_changed();
+        });
+    } else if is_user_visible_migration_kind(kind) {
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(
+                (PROBE_TIMEOUT_MS as u64).saturating_add(250),
+            ))
+            .await;
+            sweep_expired_probes(now_ms());
         });
     }
 

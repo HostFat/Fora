@@ -3105,5 +3105,7 @@
   "No need to refresh — it will open automatically.": "無需重新整理頁面，它會自動開啟。",
   "Upgrading contracts — automatically importing existing forums and imageboards ({count} in progress). No need to refresh.": "正在升級合約 — 自動匯入現有論壇與貼圖板（進行中：{count}）。無需重新整理頁面。",
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "清晰的升級後遷移提示：探索（#/explore）、貼圖板（#/ib）以及頂部精簡橫幅現在會明確提示正在從舊版合約自動匯入現有論壇與貼圖板，不再誤顯示空狀態。",
-  "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "更快的合約自動承接，無需手動重新整理：探索頁在逾時時也會觸發舊版目錄復原，貼圖板則在 7 秒（原 20 秒）後即啟動舊版目錄匯入。"
+  "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "更快的合約自動承接，無需手動重新整理：探索頁在逾時時也會觸發舊版目錄復原，貼圖板則在 7 秒（原 20 秒）後即啟動舊版目錄匯入。",
+  "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "論壇表情回應：現在點擊或輕觸回應的任意位置即可直接新增或取消，桌面端懸停可查看回應成員，行動端長按顯示相同的名稱提示（自己的貼文仍維持唯讀）。",
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "修復了重新整理後或因選用背景合約導致合約升級橫幅反覆出現的問題：現在僅在活躍論壇、主題或貼圖版確實正在從舊版本合約匯入時顯示。"
 }

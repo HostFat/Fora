@@ -58,7 +58,7 @@ The test files:
 - `mentions.spec.ts` — `@` autocomplete inserts a chip and clicking it opens the member info.
 - `notifications.spec.ts` — a board can be muted and restored from the notifications page.
 - `poll.spec.ts` — poll creation and voting flows.
-- `reaction-owners.spec.ts` — tapping the reaction count opens the owner list.
+- `reaction-owners.spec.ts` — long-pressing a reaction on touch shows the reactor tooltip without opening a modal.
 - `reactions.spec.ts` — hovering a reaction shows reactor names.
 - `section-policy.spec.ts` — the “Moderate replies” checkbox appears in `General` and is absent in `NoAuto`.
 - `system-notifications.spec.ts` — browser notification mode controls.
