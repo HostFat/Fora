@@ -34,7 +34,7 @@ fn decode_cbor_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, 
 #[allow(dead_code)]
 struct ImageboardContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for ImageboardContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -67,49 +67,56 @@ impl ContractInterface for ImageboardContract {
             .verify()
             .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?;
 
-        let mut current: Option<ImageboardStateV1> = if state.as_ref().is_empty() {
+        let has_existing = !state.as_ref().is_empty();
+        let mut current: Option<ImageboardStateV1> = if !has_existing {
             None
         } else {
             check_size(state.as_ref(), MAX_IB_STATE_BYTES, "state")?;
             let st: ImageboardStateV1 = decode_cbor_exact(state.as_ref())?;
-            st.validate(&params)
-                .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?;
             Some(st)
         };
 
+        let mut applied = false;
+        let mut apply_incoming = |bytes: &[u8]| -> Result<(), ContractError> {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            check_size(bytes, MAX_IB_STATE_BYTES, "incoming state")?;
+            let next: ImageboardStateV1 = decode_cbor_exact(bytes)?;
+            match &mut current {
+                None => {
+                    next.validate(&params)
+                        .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?;
+                    current = Some(next);
+                }
+                Some(cur) => cur
+                    .merge_incremental(&params, &next)
+                    .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?,
+            }
+            applied = true;
+            Ok(())
+        };
+
         for item in data {
-            let incoming_bytes: Option<&[u8]> = match &item {
-                UpdateData::State(s) => Some(s.as_ref()),
-                UpdateData::Delta(d) => Some(d.as_ref()),
+            match &item {
+                UpdateData::State(s) => apply_incoming(s.as_ref())?,
+                UpdateData::Delta(d) => apply_incoming(d.as_ref())?,
                 UpdateData::StateAndDelta { state: s, delta: d } => {
-                    if !d.as_ref().is_empty() {
-                        Some(d.as_ref())
-                    } else {
-                        Some(s.as_ref())
-                    }
+                    apply_incoming(s.as_ref())?;
+                    apply_incoming(d.as_ref())?;
                 }
-                _ => None,
-            };
-            if let Some(bytes) = incoming_bytes {
-                if bytes.is_empty() {
-                    continue;
-                }
-                check_size(bytes, MAX_IB_STATE_BYTES, "incoming state")?;
-                let next: ImageboardStateV1 = decode_cbor_exact(bytes)?;
-                next.validate(&params)
-                    .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?;
-                match &mut current {
-                    None => current = Some(next),
-                    Some(cur) => cur
-                        .merge(&params, &next)
-                        .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?,
-                }
+                _ => {}
             }
         }
 
         let Some(final_state) = current else {
             return Ok(UpdateModification::valid(Vec::<u8>::new().into()));
         };
+        if !applied && has_existing {
+            final_state
+                .validate(&params)
+                .map_err(|reason| ContractError::InvalidUpdateWithInfo { reason })?;
+        }
         let mut out = Vec::new();
         into_writer(&final_state, &mut out).map_err(|e| ContractError::Deser(e.to_string()))?;
         check_size(&out, MAX_IB_STATE_BYTES, "encoded state")?;

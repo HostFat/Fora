@@ -4620,7 +4620,10 @@ pub async fn publish_ib_thread(
     let scope = board_scope_id(&rec.owner_founding, &rec.salt, rec.fork_of);
     let pow_bits = board.required_pow_for_post(true, media_ref.is_some());
     let created = now_ms();
-    let op = IbPostV1::sign_and_mine_with_epoch(
+    let btc_anchor = crate::components::app::freenet_bitcoin::fresh_anchor_block();
+    let btc_block_hash = btc_anchor.as_ref().map(|b| b.hash);
+    let btc_block_height = btc_anchor.as_ref().map(|b| u64::from(b.height));
+    let op = IbPostV1::sign_and_mine_with_anchor(
         scope,
         thread_id,
         true,
@@ -4633,6 +4636,8 @@ pub async fn publish_ib_thread(
         created,
         pow_bits,
         board.config.pow_epoch_nonce,
+        btc_block_hash,
+        btc_block_height,
         &eph_sk,
     )?;
 
@@ -5337,7 +5342,10 @@ pub async fn publish_ib_reply(
         .pow_epoch_nonce
         .or_else(|| existing_ts_opt.as_ref().and_then(|ts| ts.effective_pow_epoch_nonce()));
     let created = now_ms();
-    let reply = IbPostV1::sign_and_mine_with_epoch(
+    let btc_anchor = crate::components::app::freenet_bitcoin::fresh_anchor_block();
+    let btc_block_hash = btc_anchor.as_ref().map(|b| b.hash);
+    let btc_block_height = btc_anchor.as_ref().map(|b| u64::from(b.height));
+    let reply = IbPostV1::sign_and_mine_with_anchor(
         scope,
         thread_id,
         false,
@@ -5350,6 +5358,8 @@ pub async fn publish_ib_reply(
         created,
         pow_bits,
         epoch_nonce,
+        btc_block_hash,
+        btc_block_height,
         &eph_sk,
     )?;
 

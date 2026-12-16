@@ -49,7 +49,7 @@ fn state_into_delta(next: SecretShardStateV1) -> SecretShardDeltaV1 {
 #[allow(dead_code)]
 struct SecretContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for SecretContract {
     fn validate_state(
         parameters: Parameters<'static>,

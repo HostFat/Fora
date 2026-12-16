@@ -41,7 +41,7 @@ fn decode_cbor_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, 
 #[allow(dead_code)]
 struct VaultContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for VaultContract {
     fn validate_state(
         parameters: Parameters<'static>,

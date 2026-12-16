@@ -37,7 +37,7 @@ macro_rules! decode_exact {
 #[allow(dead_code)]
 struct ModerationContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for ModerationContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -289,6 +289,7 @@ mod tests {
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     board_config: None,
+                    grandfathered_proof: None,
                 })),
             }))
         };

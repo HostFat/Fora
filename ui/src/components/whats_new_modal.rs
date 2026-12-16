@@ -407,6 +407,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 966,
+        items: &[
+            "Major host-node CPU speedup across all 13 migratable Forum, DM, Vault, Directory, and Imageboard contracts: opted into #[contract(update_validates)] with automatic legacy carry-forward so Freenet nodes skip redundant full-state re-validation on every update.",
+            "Imageboard contract v5: incremental update_state verifies only newly added posts/edits/deletes (cutting per-reply hybrid PQ signature checks from O(N) to O(1)) and adds optional Bitcoin block hash/height anchoring on new threads and replies when freenet-bitcoin is live.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

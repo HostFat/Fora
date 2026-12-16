@@ -36,7 +36,7 @@ macro_rules! decode_exact {
 #[allow(dead_code)]
 struct Contract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for Contract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -247,6 +247,11 @@ impl ContractInterface for Contract {
                     reason: format!("Merged state does not verify: {}", e),
                 })?;
         }
+        chat_state
+            .normalize(&parameters)
+            .map_err(|e| ContractError::InvalidUpdateWithInfo {
+                reason: format!("Merged state cleanup failed: {}", e),
+            })?;
 
         let mut updated_state = vec![];
         into_writer(&chat_state, &mut updated_state)

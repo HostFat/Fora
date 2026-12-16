@@ -20,6 +20,17 @@ pub use fora_media_v2_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SIG_VERIFY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn record_sig_verify() {
+    #[cfg(test)]
+    TEST_SIG_VERIFY_COUNT.with(|c| c.set(c.get() + 1));
+}
+
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const IB_CONFIG_SIG_DOMAIN: &[u8] = b"fora-ib-v1-config";
 pub const IB_PRESIDIO_SIG_DOMAIN: &[u8] = b"fora-ib-v1-presidio";
@@ -549,6 +560,13 @@ pub struct IbPostV1 {
     /// Optional 128-bit PoW epoch nonce bound when authored under a raised PoW epoch (v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pow_epoch_nonce: Option<[u8; 16]>,
+    /// Optional Bitcoin block hash anchoring this post's `post_id`, PoW, and signature
+    /// against pre-mining (v5, backward-compatible when `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btc_block_hash: Option<[u8; 32]>,
+    /// Optional Bitcoin block height corresponding to `btc_block_hash` (v5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btc_block_height: Option<u64>,
 }
 
 fn post_pow_challenge(post_id: &[u8; 32], epoch_nonce: Option<[u8; 16]>) -> Vec<u8> {
@@ -576,6 +594,10 @@ struct PostToSign<'a> {
     media_epoch: u64,
     sage: bool,
     created_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    btc_block_hash: &'a Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    btc_block_height: Option<u64>,
 }
 
 impl IbPostV1 {
@@ -627,6 +649,43 @@ impl IbPostV1 {
         pow_epoch_nonce: Option<[u8; 16]>,
         author_sk: &SigningKeySet,
     ) -> Result<Self, String> {
+        Self::sign_and_mine_with_anchor(
+            board_scope,
+            thread_id,
+            is_op,
+            tripcode,
+            subject,
+            body,
+            media,
+            media_epoch,
+            sage,
+            created_at_ms,
+            required_pow_bits,
+            pow_epoch_nonce,
+            None,
+            None,
+            author_sk,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_and_mine_with_anchor(
+        board_scope: [u8; 32],
+        thread_id: [u8; 32],
+        is_op: bool,
+        tripcode: Option<String>,
+        subject: String,
+        body: String,
+        media: Option<MediaRefV2>,
+        media_epoch: u64,
+        sage: bool,
+        created_at_ms: u64,
+        required_pow_bits: u8,
+        pow_epoch_nonce: Option<[u8; 16]>,
+        btc_block_hash: Option<[u8; 32]>,
+        btc_block_height: Option<u64>,
+        author_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
         let author_keys = author_sk.verifying_keys();
         let author_ephemeral_id = identity_key_set_id(&author_keys);
         let to_sign = PostToSign {
@@ -641,6 +700,8 @@ impl IbPostV1 {
             media_epoch,
             sage,
             created_at_ms,
+            btc_block_hash: &btc_block_hash,
+            btc_block_height,
         };
         let msg = encode_cbor(&to_sign)?;
         let post_id: [u8; 32] = *blake3::hash(&msg).as_bytes();
@@ -665,6 +726,8 @@ impl IbPostV1 {
             pow_nonce,
             signature,
             pow_epoch_nonce,
+            btc_block_hash,
+            btc_block_height,
         };
         post.validate_with_epoch(board_scope, required_pow_bits, pow_epoch_nonce, false)?;
         Ok(post)
@@ -701,6 +764,12 @@ impl IbPostV1 {
         if identity_key_set_id(&self.author_keys) != self.author_ephemeral_id {
             return Err("post author_keys mismatch".to_string());
         }
+        if self.btc_block_height.is_some() && self.btc_block_hash.is_none() {
+            return Err("btc_block_height requires btc_block_hash".to_string());
+        }
+        if self.btc_block_hash == Some([0u8; 32]) {
+            return Err("btc_block_hash cannot be all zeroes".to_string());
+        }
         let to_sign = PostToSign {
             board_scope,
             thread_id: self.thread_id,
@@ -713,6 +782,8 @@ impl IbPostV1 {
             media_epoch: self.media_epoch,
             sage: self.sage,
             created_at_ms: self.created_at_ms,
+            btc_block_hash: &self.btc_block_hash,
+            btc_block_height: self.btc_block_height,
         };
         let msg = encode_cbor(&to_sign)?;
         let expected_id: [u8; 32] = *blake3::hash(&msg).as_bytes();
@@ -735,9 +806,41 @@ impl IbPostV1 {
                 return Err(format!("post PoW below required {required_pow_bits} bits"));
             }
         }
+        record_sig_verify();
         self.author_keys
             .verify_exact(HYBRID_DEFAULT, IB_POST_SIG_DOMAIN, &msg, &self.signature)
             .map_err(|e| format!("invalid post signature: {e}"))
+    }
+
+    /// Cheap, zero-signature check to determine whether an already-validated post
+    /// was inherited from `fork_origin_scope` rather than authored natively on `board_scope`.
+    fn is_inherited_from_fork(
+        &self,
+        board_scope: [u8; 32],
+        fork_origin_scope: Option<[u8; 32]>,
+    ) -> bool {
+        if fork_origin_scope.is_none() {
+            return false;
+        }
+        let to_sign = PostToSign {
+            board_scope,
+            thread_id: self.thread_id,
+            is_op: self.is_op,
+            author_ephemeral_id: self.author_ephemeral_id,
+            tripcode: &self.tripcode,
+            subject: &self.subject,
+            body: &self.body,
+            media: &self.media,
+            media_epoch: self.media_epoch,
+            sage: self.sage,
+            created_at_ms: self.created_at_ms,
+            btc_block_hash: &self.btc_block_hash,
+            btc_block_height: self.btc_block_height,
+        };
+        let Ok(msg) = encode_cbor(&to_sign) else {
+            return false;
+        };
+        *blake3::hash(&msg).as_bytes() != self.post_id
     }
 
     /// Validate against `board_scope` (with `required_pow_bits`), or — on a Fork —
@@ -1812,14 +1915,18 @@ impl IbBoardStateV1 {
     }
 
     pub fn enforce_caps(&mut self) {
-        self.enforce_caps_inner(None);
+        self.enforce_caps_inner(None, false);
     }
 
     pub fn enforce_caps_with_scope(&mut self, scope: [u8; 32], fork_origin: Option<[u8; 32]>) {
-        self.enforce_caps_inner(Some((scope, fork_origin)));
+        self.enforce_caps_inner(Some((scope, fork_origin)), true);
     }
 
-    fn enforce_caps_inner(&mut self, scope_opt: Option<([u8; 32], Option<[u8; 32]>)>) {
+    fn enforce_caps_inner(
+        &mut self,
+        scope_opt: Option<([u8; 32], Option<[u8; 32]>)>,
+        revalidate_crypto: bool,
+    ) {
         // Strip any removed threads / posts / blocked media hashes, and (when scope
         // is known during merge/config update) deterministically prune posts that fail
         // the winning PoW epoch policy so CRDT merges always converge to valid bytes.
@@ -1845,28 +1952,39 @@ impl IbBoardStateV1 {
                 }
             }
             if let Some((scope, fork_origin)) = scope_opt {
-                let req = if t.op.media.is_some() {
-                    op_pow_media
-                } else {
-                    op_pow_no_media
-                };
-                let is_gf = gf_prefixes.contains(&post_id_prefix(&t.op.post_id));
-                match t.op.validate_with_epoch_and_fork(
-                    scope,
-                    fork_origin,
-                    req,
-                    pow_nonce,
-                    &gf_prefixes,
-                ) {
-                    Ok(inherited) => {
-                        if inherited {
-                            inherited_posts.insert(t.op.post_id);
+                if revalidate_crypto {
+                    let req = if t.op.media.is_some() {
+                        op_pow_media
+                    } else {
+                        op_pow_no_media
+                    };
+                    let is_gf = gf_prefixes.contains(&post_id_prefix(&t.op.post_id));
+                    match t.op.validate_with_epoch_and_fork(
+                        scope,
+                        fork_origin,
+                        req,
+                        pow_nonce,
+                        &gf_prefixes,
+                    ) {
+                        Ok(inherited) => {
+                            if inherited {
+                                inherited_posts.insert(t.op.post_id);
+                            }
+                            if !inherited && !is_gf && req_media_for_thread && t.op.media.is_none() {
+                                return false;
+                            }
                         }
-                        if !inherited && !is_gf && req_media_for_thread && t.op.media.is_none() {
-                            return false;
-                        }
+                        Err(_) => return false,
                     }
-                    Err(_) => return false,
+                } else {
+                    let inherited = t.op.is_inherited_from_fork(scope, fork_origin);
+                    if inherited {
+                        inherited_posts.insert(t.op.post_id);
+                    }
+                    let is_gf = gf_prefixes.contains(&post_id_prefix(&t.op.post_id));
+                    if !inherited && !is_gf && req_media_for_thread && t.op.media.is_none() {
+                        return false;
+                    }
                 }
             }
             t.last_replies.retain(|r| {
@@ -1880,24 +1998,28 @@ impl IbBoardStateV1 {
                     return false;
                 }
                 if let Some((scope, fork_origin)) = scope_opt {
-                    let req = if r.media.is_some() {
-                        rep_pow_media
-                    } else {
-                        rep_pow_no_media
-                    };
-                    match r.validate_with_epoch_and_fork(
-                        scope,
-                        fork_origin,
-                        req,
-                        pow_nonce,
-                        &gf_prefixes,
-                    ) {
-                        Ok(inherited) => {
-                            if inherited {
-                                inherited_posts.insert(r.post_id);
+                    if revalidate_crypto {
+                        let req = if r.media.is_some() {
+                            rep_pow_media
+                        } else {
+                            rep_pow_no_media
+                        };
+                        match r.validate_with_epoch_and_fork(
+                            scope,
+                            fork_origin,
+                            req,
+                            pow_nonce,
+                            &gf_prefixes,
+                        ) {
+                            Ok(inherited) => {
+                                if inherited {
+                                    inherited_posts.insert(r.post_id);
+                                }
                             }
+                            Err(_) => return false,
                         }
-                        Err(_) => return false,
+                    } else if r.is_inherited_from_fork(scope, fork_origin) {
+                        inherited_posts.insert(r.post_id);
                     }
                 }
                 true
@@ -2014,8 +2136,14 @@ impl IbBoardStateV1 {
                 return false;
             };
             if let Some((scope, fork_origin)) = scope_opt {
-                edit.validate_against_post(scope, fork_origin, owner_id, target_post, first_later_ts)
-                    .is_ok()
+                if revalidate_crypto {
+                    edit.validate_against_post(scope, fork_origin, owner_id, target_post, first_later_ts)
+                        .is_ok()
+                } else if edit.kind == IbPostEditKindV1::AuthorQuickEdit {
+                    first_later_ts.is_none_or(|next_ts| edit.edited_at_ms < next_ts)
+                } else {
+                    true
+                }
             } else if edit.kind == IbPostEditKindV1::AuthorQuickEdit {
                 first_later_ts.is_none_or(|next_ts| edit.edited_at_ms < next_ts)
             } else {
@@ -2053,8 +2181,12 @@ impl IbBoardStateV1 {
                 return false;
             };
             if let Some((scope, fork_origin)) = scope_opt {
-                del.validate_against_post(scope, fork_origin, target_post)
-                    .is_ok()
+                if revalidate_crypto {
+                    del.validate_against_post(scope, fork_origin, target_post)
+                        .is_ok()
+                } else {
+                    true
+                }
             } else {
                 true
             }
@@ -2181,6 +2313,314 @@ impl IbBoardStateV1 {
         let scope = board_scope_id(&owner_founding, &salt, fork_of);
         let fork_origin = self.config.fork_origin_scope;
         self.enforce_caps_with_scope(scope, fork_origin);
+        Ok(())
+    }
+
+    /// Incremental merge assuming `self` was already validated by the Freenet node.
+    /// Verifies every newly added or changed record in `other` (keyed by exact
+    /// whole-struct equality, never by record ID alone) while skipping redundant
+    /// hybrid PQ signature re-checks on unchanged records.
+    pub fn merge_incremental(
+        &mut self,
+        owner_founding: [u8; 32],
+        salt: [u8; 16],
+        fork_of: Option<[u8; 32]>,
+        other: &Self,
+    ) -> Result<(), String> {
+        let same_config = other.config_version == self.config_version
+            && other.config == self.config
+            && other.config_owner_keys == self.config_owner_keys
+            && other.config_signature == self.config_signature;
+        if !same_config {
+            other.config.validate(&owner_founding)?;
+            if fork_of.is_none() && other.config.fork_origin_scope.is_some() {
+                return Err("fork_origin_scope is only allowed on forked boards".to_string());
+            }
+            if identity_key_set_id(&other.config_owner_keys) != owner_founding {
+                return Err("board config_owner_keys do not match owner_founding".to_string());
+            }
+            let to_sign = ConfigToSign {
+                owner_founding,
+                salt,
+                fork_of,
+                config_version: other.config_version,
+                config: &other.config,
+            };
+            let msg = encode_cbor(&to_sign)?;
+            record_sig_verify();
+            other
+                .config_owner_keys
+                .verify_exact(HYBRID_DEFAULT, IB_CONFIG_SIG_DOMAIN, &msg, &other.config_signature)
+                .map_err(|e| format!("invalid board config signature: {e}"))?;
+        }
+        if !same_config || other.presidio != self.presidio {
+            other.presidio.validate(&owner_founding, salt, &other.config)?;
+        }
+
+        let scope = board_scope_id(&owner_founding, &salt, fork_of);
+        let fork_origin = other.config.fork_origin_scope;
+        let same_policy = other.config.pow_bits_reply == self.config.pow_bits_reply
+            && other.config.pow_bits_thread == self.config.pow_bits_thread
+            && other.config.pow_bits_media == self.config.pow_bits_media
+            && other.config.pow_epoch_nonce == self.config.pow_epoch_nonce
+            && other.config.grandfathered_post_prefixes == self.config.grandfathered_post_prefixes
+            && other.config.require_media_for_thread == self.config.require_media_for_thread
+            && other.config.fork_origin_scope == self.config.fork_origin_scope;
+
+        if other.threads.len() > other.config.max_threads as usize {
+            return Err("thread count exceeds config.max_threads".to_string());
+        }
+        let mut active_epoch_media: BTreeSet<[u8; 32]> = BTreeSet::new();
+        for pid in &other.epoch_media_ids {
+            if other.presidio.removed_posts.contains(pid)
+                || other.presidio.removed_threads.contains(pid)
+            {
+                return Err("removed post must not remain in epoch_media_ids".to_string());
+            }
+            active_epoch_media.insert(*pid);
+        }
+        for (tid, summary) in &other.threads {
+            if tid != &summary.thread_id || summary.op.thread_id != *tid || !summary.op.is_op {
+                return Err("thread summary key/op mismatch".to_string());
+            }
+            if other.presidio.removed_threads.contains(tid) {
+                return Err("removed thread must not remain in board state".to_string());
+            }
+            let existing_t = self.threads.get(tid);
+            let op_unchanged = same_policy && existing_t.is_some_and(|cur| cur.op == summary.op);
+            let op_inherited = if op_unchanged {
+                summary.op.is_inherited_from_fork(scope, fork_origin)
+            } else {
+                let op_gf = other
+                    .config
+                    .grandfathered_post_prefixes
+                    .contains(&post_id_prefix(&summary.op.post_id));
+                let inherited = summary.op.validate_with_epoch_and_fork(
+                    scope,
+                    fork_origin,
+                    other.required_pow_for_post(true, summary.op.media.is_some()),
+                    other.config.pow_epoch_nonce,
+                    &other.config.grandfathered_post_prefixes,
+                )?;
+                if !inherited
+                    && !op_gf
+                    && other.config.require_media_for_thread
+                    && summary.op.media.is_none()
+                {
+                    return Err("board requires media to open a new thread".to_string());
+                }
+                inherited
+            };
+            if let Some(m) = &summary.op.media {
+                if other.presidio.blocked_media_hashes.contains(&m.sha256) {
+                    return Err("blocked media hash present in thread OP".to_string());
+                }
+                if !op_inherited && summary.op.media_epoch == other.presidio.epoch {
+                    active_epoch_media.insert(summary.op.post_id);
+                }
+            }
+            if summary.last_replies.len() > MAX_PREVIEW_REPLIES {
+                return Err("too many preview replies in thread summary".to_string());
+            }
+            for rep in &summary.last_replies {
+                if rep.is_op || rep.thread_id != *tid {
+                    return Err("invalid preview reply in thread summary".to_string());
+                }
+                if other.presidio.removed_posts.contains(&rep.post_id) {
+                    return Err("removed post must not remain in preview replies".to_string());
+                }
+                let rep_unchanged = same_policy
+                    && existing_t.is_some_and(|cur| cur.last_replies.contains(rep));
+                let rep_inherited = if rep_unchanged {
+                    rep.is_inherited_from_fork(scope, fork_origin)
+                } else {
+                    rep.validate_with_epoch_and_fork(
+                        scope,
+                        fork_origin,
+                        other.required_pow_for_post(false, rep.media.is_some()),
+                        other.config.pow_epoch_nonce,
+                        &other.config.grandfathered_post_prefixes,
+                    )?
+                };
+                if let Some(m) = &rep.media {
+                    if other.presidio.blocked_media_hashes.contains(&m.sha256) {
+                        return Err("blocked media hash present in preview reply".to_string());
+                    }
+                    if !rep_inherited && rep.media_epoch == other.presidio.epoch {
+                        active_epoch_media.insert(rep.post_id);
+                    }
+                }
+            }
+        }
+        if active_epoch_media.len() > other.config.freeze_after_media as usize {
+            return Err(
+                "activity-budget freeze: media uploads in current epoch exceed cap".to_string(),
+            );
+        }
+        if other.post_edits.len() > MAX_BOARD_POST_EDITS {
+            return Err("board post_edits exceeds cap".to_string());
+        }
+        for (pid, edit) in &other.post_edits {
+            if pid != &edit.post_id {
+                return Err("board post_edits map key mismatch".to_string());
+            }
+            let summary = other
+                .threads
+                .get(&edit.thread_id)
+                .ok_or_else(|| "board post edit targets missing thread".to_string())?;
+            let (target_post, first_later_ts) = if summary.op.post_id == *pid {
+                let next_ts = summary.last_replies.iter().map(|r| r.created_at_ms).min();
+                (&summary.op, next_ts)
+            } else if let Some(rep) = summary.last_replies.iter().find(|r| r.post_id == *pid) {
+                let next_ts = summary
+                    .last_replies
+                    .iter()
+                    .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                    .map(|o| o.created_at_ms)
+                    .min();
+                (rep, next_ts)
+            } else {
+                return Err("board post edit targets missing post".to_string());
+            };
+            let edit_unchanged = same_policy
+                && self.post_edits.get(pid) == Some(edit)
+                && self.threads.get(&edit.thread_id).is_some_and(|cur_t| {
+                    cur_t.op == *target_post || cur_t.last_replies.contains(target_post)
+                });
+            if edit_unchanged {
+                if edit.kind == IbPostEditKindV1::AuthorQuickEdit
+                    && first_later_ts.is_some_and(|next_ts| edit.edited_at_ms >= next_ts)
+                {
+                    return Err("author quick edit superseded by earlier reply".to_string());
+                }
+            } else {
+                edit.validate_against_post(
+                    scope,
+                    fork_origin,
+                    owner_founding,
+                    target_post,
+                    first_later_ts,
+                )?;
+            }
+        }
+        if other.author_deletes.len() > MAX_BOARD_AUTHOR_DELETES {
+            return Err("board author_deletes exceeds cap".to_string());
+        }
+        for (pid, del) in &other.author_deletes {
+            if pid != &del.post_id {
+                return Err("board author_deletes map key mismatch".to_string());
+            }
+            let summary = other
+                .threads
+                .get(&del.thread_id)
+                .ok_or_else(|| "board author delete targets missing thread".to_string())?;
+            let target_post = if summary.op.post_id == *pid {
+                &summary.op
+            } else if let Some(rep) = summary.last_replies.iter().find(|r| r.post_id == *pid) {
+                rep
+            } else {
+                return Err("board author delete targets missing post".to_string());
+            };
+            let del_unchanged = same_policy
+                && self.author_deletes.get(pid) == Some(del)
+                && self.threads.get(&del.thread_id).is_some_and(|cur_t| {
+                    cur_t.op == *target_post || cur_t.last_replies.contains(target_post)
+                });
+            if !del_unchanged {
+                del.validate_against_post(scope, fork_origin, target_post)?;
+            }
+        }
+        if other.retracted_reports.len() > MAX_RETRACTED_REPORTS {
+            return Err("retracted report set exceeds cap".to_string());
+        }
+        for (rid, ret) in &other.retracted_reports {
+            if rid != &ret.report_id {
+                return Err("retracted report map key mismatch".to_string());
+            }
+            if self.retracted_reports.get(rid) != Some(ret) {
+                ret.validate()?;
+            }
+        }
+        if other.reports.len() > MAX_REPORTS {
+            return Err("report queue exceeds cap".to_string());
+        }
+        for (rid, rep) in &other.reports {
+            if rid != &rep.report_id {
+                return Err("report map key mismatch".to_string());
+            }
+            if let Some(ret) = other.retracted_reports.get(rid) {
+                if ret.matches_report(rep) {
+                    return Err("retracted report must not remain in report queue".to_string());
+                }
+            }
+            if self.reports.get(rid) != Some(rep) {
+                rep.validate(scope)?;
+            }
+        }
+
+        // All newly added/changed records in `other` are now verified; merge state.
+        if other.config_version > self.config_version
+            || (other.config_version == self.config_version
+                && encode_cbor(&other.config)? < encode_cbor(&self.config)?)
+        {
+            self.config = other.config.clone();
+            self.config_version = other.config_version;
+            self.config_owner_keys = other.config_owner_keys.clone();
+            self.config_signature = other.config_signature.clone();
+        }
+        let prev_epoch = self.presidio.epoch;
+        let other_epoch = other.presidio.epoch;
+        if (other.presidio.epoch, other.presidio.last_heartbeat_ms, other.presidio.last_signer)
+            > (self.presidio.epoch, self.presidio.last_heartbeat_ms, self.presidio.last_signer)
+        {
+            self.presidio = other.presidio.clone();
+        }
+        if other_epoch > prev_epoch {
+            self.epoch_media_ids = other.epoch_media_ids.clone();
+        } else if other_epoch == prev_epoch {
+            self.epoch_media_ids.extend(other.epoch_media_ids.iter().copied());
+        }
+        self.created_at_ms = self.created_at_ms.min(other.created_at_ms);
+
+        for (tid, ot) in &other.threads {
+            match self.threads.get_mut(tid) {
+                None => {
+                    self.threads.insert(*tid, ot.clone());
+                }
+                Some(cur) => {
+                    cur.reply_count = cur.reply_count.max(ot.reply_count);
+                    cur.media_count = cur.media_count.max(ot.media_count);
+                    cur.last_bump_ms = cur.last_bump_ms.max(ot.last_bump_ms);
+                    cur.locked = cur.locked || ot.locked;
+                    let mut by_id: BTreeMap<[u8; 32], IbPostV1> = BTreeMap::new();
+                    for r in cur.last_replies.iter().chain(ot.last_replies.iter()) {
+                        by_id.entry(r.post_id).or_insert_with(|| r.clone());
+                    }
+                    let mut merged_reps: Vec<IbPostV1> = by_id.into_values().collect();
+                    merged_reps.sort_by_key(|r| (r.created_at_ms, r.post_id));
+                    cur.last_replies = merged_reps;
+                }
+            }
+        }
+        for (rid, rep) in &other.reports {
+            self.reports.entry(*rid).or_insert_with(|| rep.clone());
+        }
+        for (rid, ret) in &other.retracted_reports {
+            match self.retracted_reports.get_mut(rid) {
+                None => {
+                    self.retracted_reports.insert(*rid, ret.clone());
+                }
+                Some(cur) => {
+                    if (ret.retracted_at_ms, ret.pow_nonce) < (cur.retracted_at_ms, cur.pow_nonce) {
+                        *cur = ret.clone();
+                    }
+                }
+            }
+        }
+        merge_edit_map(&mut self.post_edits, &other.post_edits)?;
+        merge_author_delete_map(&mut self.author_deletes, &other.author_deletes)?;
+        let winning_fork_origin = self.config.fork_origin_scope;
+        self.enforce_caps_inner(Some((scope, winning_fork_origin)), !same_policy);
         Ok(())
     }
 }
@@ -2693,6 +3133,321 @@ impl IbThreadStateV1 {
         });
         Ok(())
     }
+
+    /// Incremental merge assuming `self` was already validated by the Freenet node.
+    /// Verifies only newly added or changed records in `other` (keyed on exact
+    /// whole-struct equality, never record ID alone), cutting per-reply host CPU
+    /// from O(N) hybrid PQ signature checks to O(1).
+    pub fn merge_incremental(
+        &mut self,
+        board_instance: [u8; 32],
+        owner_founding: [u8; 32],
+        thread_id: [u8; 32],
+        other: &Self,
+    ) -> Result<(), String> {
+        if other.pow_bits_reply > MAX_POW_BITS || other.pow_bits_media > MAX_POW_BITS {
+            return Err("invalid thread PoW bits".to_string());
+        }
+        if other.board_scope != self.board_scope {
+            return Err("thread board_scope mismatch on merge".to_string());
+        }
+        if other.moderation != self.moderation {
+            if let Some(m) = &other.moderation {
+                m.validate(board_instance, owner_founding, thread_id)?;
+            }
+        }
+        if other.pow_policy != self.pow_policy {
+            if let Some(p) = &other.pow_policy {
+                p.validate(other.board_scope, owner_founding, thread_id)?;
+            }
+        }
+        let other_eff_reply = other.effective_pow_reply();
+        let other_eff_media = other.effective_pow_media();
+        let other_eff_nonce = other.effective_pow_epoch_nonce();
+        let empty_gf = BTreeSet::new();
+        let other_gf = other
+            .pow_policy
+            .as_ref()
+            .map(|p| &p.grandfathered_reply_prefixes)
+            .unwrap_or(&empty_gf);
+
+        let self_gf = self
+            .pow_policy
+            .as_ref()
+            .map(|p| &p.grandfathered_reply_prefixes)
+            .unwrap_or(&empty_gf);
+        let same_policy = other_eff_reply == self.effective_pow_reply()
+            && other_eff_media == self.effective_pow_media()
+            && other_eff_nonce == self.effective_pow_epoch_nonce()
+            && other_gf == self_gf
+            && other.fork_origin_scope == self.fork_origin_scope
+            && other.pow_bits_reply == self.pow_bits_reply
+            && other.pow_bits_media == self.pow_bits_media
+            && other.pow_policy.is_some() == self.pow_policy.is_some();
+
+        if let Some(op) = &other.op {
+            if !op.is_op || op.thread_id != thread_id {
+                return Err("invalid thread OP".to_string());
+            }
+            if !(same_policy && self.op.as_ref() == Some(op)) {
+                if other.pow_policy.is_some() {
+                    op.validate_with_epoch_and_fork(
+                        other.board_scope,
+                        other.fork_origin_scope,
+                        0,
+                        None,
+                        &{
+                            let mut s = other_gf.clone();
+                            s.insert(post_id_prefix(&op.post_id));
+                            s
+                        },
+                    )?;
+                } else {
+                    let req = if op.media.is_some() {
+                        other.pow_bits_reply.max(other.pow_bits_media)
+                    } else {
+                        other.pow_bits_reply
+                    };
+                    op.validate_with_fork_fallback(
+                        other.board_scope,
+                        other.fork_origin_scope,
+                        req,
+                    )?;
+                }
+            }
+        }
+        if other.replies.len() > MAX_REPLIES_PER_THREAD {
+            return Err("thread reply count exceeds cap".to_string());
+        }
+        let other_removed = other.moderation.as_ref().map(|m| &m.removed_posts);
+        for (pid, rep) in &other.replies {
+            if pid != &rep.post_id || rep.is_op || rep.thread_id != thread_id {
+                return Err("invalid reply in thread state".to_string());
+            }
+            if other_removed.is_some_and(|set| set.contains(pid)) {
+                return Err("removed reply still present in thread state".to_string());
+            }
+            if !(same_policy && self.replies.get(pid) == Some(rep)) {
+                let req = if rep.media.is_some() {
+                    other_eff_reply.max(other_eff_media)
+                } else {
+                    other_eff_reply
+                };
+                rep.validate_with_epoch_and_fork(
+                    other.board_scope,
+                    other.fork_origin_scope,
+                    req,
+                    other_eff_nonce,
+                    other_gf,
+                )?;
+            }
+        }
+        if other.edits.len() > MAX_THREAD_POST_EDITS {
+            return Err("thread edits exceed cap".to_string());
+        }
+        for (pid, edit) in &other.edits {
+            if pid != &edit.post_id || edit.thread_id != thread_id {
+                return Err("thread edit key/thread mismatch".to_string());
+            }
+            let (target_post, first_later_ts) =
+                if let Some(op) = other.op.as_ref().filter(|o| o.post_id == *pid) {
+                    let next_ts = other.replies.values().map(|r| r.created_at_ms).min();
+                    (op, next_ts)
+                } else if let Some(rep) = other.replies.get(pid) {
+                    let next_ts = other
+                        .replies
+                        .values()
+                        .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                        .map(|o| o.created_at_ms)
+                        .min();
+                    (rep, next_ts)
+                } else {
+                    return Err("thread edit targets missing post".to_string());
+                };
+            let edit_unchanged = same_policy
+                && self.edits.get(pid) == Some(edit)
+                && (self.op.as_ref() == Some(target_post)
+                    || self.replies.get(pid) == Some(target_post));
+            if edit_unchanged {
+                if edit.kind == IbPostEditKindV1::AuthorQuickEdit
+                    && first_later_ts.is_some_and(|next_ts| edit.edited_at_ms >= next_ts)
+                {
+                    return Err("author quick edit superseded by earlier reply".to_string());
+                }
+            } else {
+                edit.validate_against_post(
+                    other.board_scope,
+                    other.fork_origin_scope,
+                    owner_founding,
+                    target_post,
+                    first_later_ts,
+                )?;
+            }
+        }
+        if other.author_deletes.len() > MAX_THREAD_AUTHOR_DELETES {
+            return Err("thread author_deletes exceeds cap".to_string());
+        }
+        for (pid, del) in &other.author_deletes {
+            if pid != &del.post_id || del.thread_id != thread_id {
+                return Err("thread author delete key/thread mismatch".to_string());
+            }
+            let target_post = if let Some(op) = other.op.as_ref().filter(|o| o.post_id == *pid) {
+                op
+            } else if let Some(rep) = other.replies.get(pid) {
+                rep
+            } else {
+                return Err("thread author delete targets missing post".to_string());
+            };
+            let del_unchanged = same_policy
+                && self.author_deletes.get(pid) == Some(del)
+                && (self.op.as_ref() == Some(target_post)
+                    || self.replies.get(pid) == Some(target_post));
+            if !del_unchanged {
+                del.validate_against_post(other.board_scope, other.fork_origin_scope, target_post)?;
+            }
+        }
+
+        // All newly added/changed records in `other` are now verified; merge into `self`.
+        if self.fork_origin_scope.is_none() && other.fork_origin_scope.is_some() {
+            self.fork_origin_scope = other.fork_origin_scope;
+        }
+        if self.op.is_none() && other.op.is_some() {
+            self.op = other.op.clone();
+        }
+        self.pow_bits_reply = self.pow_bits_reply.max(other.pow_bits_reply);
+        self.pow_bits_media = self.pow_bits_media.max(other.pow_bits_media);
+        if let Some(op_pol) = &other.pow_policy {
+            let take = match &self.pow_policy {
+                None => true,
+                Some(cp) => {
+                    op_pol.version > cp.version
+                        || (op_pol.version == cp.version
+                            && encode_cbor(op_pol)? < encode_cbor(cp)?)
+                }
+            };
+            if take {
+                self.pow_policy = Some(op_pol.clone());
+            }
+        }
+        if let Some(om) = &other.moderation {
+            let take = match &self.moderation {
+                None => true,
+                Some(cm) => {
+                    om.version > cm.version
+                        || (om.version == cm.version && encode_cbor(om)? < encode_cbor(cm)?)
+                }
+            };
+            if take {
+                self.moderation = Some(om.clone());
+            }
+        }
+        for (pid, rep) in &other.replies {
+            self.replies.entry(*pid).or_insert_with(|| rep.clone());
+        }
+        if let Some(m) = &self.moderation {
+            self.replies.retain(|pid, _| !m.removed_posts.contains(pid));
+        }
+        if !same_policy {
+            let eff_reply = self.effective_pow_reply();
+            let eff_media = self.effective_pow_media();
+            let eff_nonce = self.effective_pow_epoch_nonce();
+            let gf_prefixes = self
+                .pow_policy
+                .as_ref()
+                .map(|p| &p.grandfathered_reply_prefixes)
+                .unwrap_or(&empty_gf);
+            let board_scope = self.board_scope;
+            let fork_origin = self.fork_origin_scope;
+            self.replies.retain(|_, rep| {
+                let req = if rep.media.is_some() {
+                    eff_reply.max(eff_media)
+                } else {
+                    eff_reply
+                };
+                rep.validate_with_epoch_and_fork(
+                    board_scope,
+                    fork_origin,
+                    req,
+                    eff_nonce,
+                    gf_prefixes,
+                )
+                .is_ok()
+            });
+        }
+        if self.replies.len() > MAX_REPLIES_PER_THREAD {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .replies
+                .iter()
+                .map(|(pid, r)| (r.created_at_ms, *pid))
+                .collect();
+            order.sort();
+            for (_, pid) in order.into_iter().skip(MAX_REPLIES_PER_THREAD) {
+                self.replies.remove(&pid);
+            }
+        }
+        merge_edit_map(&mut self.edits, &other.edits)?;
+        let op_ref = self.op.as_ref();
+        let replies_ref = &self.replies;
+        let board_scope = self.board_scope;
+        let fork_origin = self.fork_origin_scope;
+        self.edits.retain(|pid, edit| {
+            if pid != &edit.post_id || edit.thread_id != thread_id {
+                return false;
+            }
+            let (target_post, first_later_ts) =
+                if let Some(op) = op_ref.filter(|o| o.post_id == *pid) {
+                    let next_ts = replies_ref.values().map(|r| r.created_at_ms).min();
+                    (op, next_ts)
+                } else if let Some(rep) = replies_ref.get(pid) {
+                    let next_ts = replies_ref
+                        .values()
+                        .filter(|o| (o.created_at_ms, o.post_id) > (rep.created_at_ms, rep.post_id))
+                        .map(|o| o.created_at_ms)
+                        .min();
+                    (rep, next_ts)
+                } else {
+                    return false;
+                };
+            if same_policy {
+                if edit.kind == IbPostEditKindV1::AuthorQuickEdit {
+                    first_later_ts.is_none_or(|next_ts| edit.edited_at_ms < next_ts)
+                } else {
+                    true
+                }
+            } else {
+                edit.validate_against_post(
+                    board_scope,
+                    fork_origin,
+                    owner_founding,
+                    target_post,
+                    first_later_ts,
+                )
+                .is_ok()
+            }
+        });
+        merge_author_delete_map(&mut self.author_deletes, &other.author_deletes)?;
+        let op_ref_del = self.op.as_ref();
+        let replies_ref_del = &self.replies;
+        self.author_deletes.retain(|pid, del| {
+            if pid != &del.post_id || del.thread_id != thread_id {
+                return false;
+            }
+            let target_post = if let Some(op) = op_ref_del.filter(|o| o.post_id == *pid) {
+                op
+            } else if let Some(rep) = replies_ref_del.get(pid) {
+                rep
+            } else {
+                return false;
+            };
+            if same_policy {
+                true
+            } else {
+                del.validate_against_post(board_scope, fork_origin, target_post)
+                    .is_ok()
+            }
+        });
+        Ok(())
+    }
 }
 
 /// One entry in the isolated Beta Imageboards directory (`ImageboardParamsV1::BetaDirectory`).
@@ -3094,6 +3849,105 @@ impl IbDirectoryStateV1 {
         }
         Ok(())
     }
+
+    /// Incremental merge assuming `self` was already validated by the Freenet node.
+    /// Verifies only directory entries/delists not already byte-equal in `self`.
+    pub fn merge_incremental(&mut self, other: &Self) -> Result<(), String> {
+        if other.entries.len() > MAX_DIR_ENTRIES {
+            return Err("beta directory exceeds cap".to_string());
+        }
+        if other.delisted.len() > MAX_DIR_ENTRIES * 2 {
+            return Err("beta directory delisted set exceeds cap".to_string());
+        }
+        for (k, v) in &other.entries {
+            if k != &v.board_instance {
+                return Err("directory entry key mismatch".to_string());
+            }
+            if self.entries.get(k) != Some(v) {
+                v.validate()?;
+            }
+        }
+        for (k, t) in &other.delisted {
+            if k != &t.board_instance {
+                return Err("directory delist key mismatch".to_string());
+            }
+            if self.delisted.get(k) != Some(t) {
+                t.validate()?;
+            }
+        }
+        for (k, v) in &other.entries {
+            if self.delisted.contains_key(k) {
+                if v.new_posts_since_creation > 0 {
+                    self.delisted.remove(k);
+                    self.entries.insert(*k, v.clone());
+                }
+                continue;
+            }
+            match self.entries.get(k) {
+                Some(cur) => {
+                    let cur_key = (
+                        cur.new_posts_since_creation > 0,
+                        cur.presidio_epoch,
+                        cur.updated_at_ms,
+                        cur.new_posts_since_creation,
+                        cur.reply_count,
+                    );
+                    let inc_key = (
+                        v.new_posts_since_creation > 0,
+                        v.presidio_epoch,
+                        v.updated_at_ms,
+                        v.new_posts_since_creation,
+                        v.reply_count,
+                    );
+                    if inc_key > cur_key {
+                        self.entries.insert(*k, v.clone());
+                    }
+                }
+                None => {
+                    self.entries.insert(*k, v.clone());
+                }
+            }
+        }
+        for (k, t) in &other.delisted {
+            if let Some(cur) = self.entries.get(k) {
+                if cur.new_posts_since_creation > 0 || cur.owner_founding != t.owner_founding {
+                    continue;
+                }
+                self.entries.remove(k);
+            }
+            match self.delisted.get(k) {
+                Some(cur_t) if cur_t.delisted_at_ms >= t.delisted_at_ms => {}
+                _ => {
+                    self.delisted.insert(*k, t.clone());
+                }
+            }
+        }
+        if self.entries.len() > MAX_DIR_ENTRIES {
+            let mut order: Vec<(u64, u32, [u8; 32])> = self
+                .entries
+                .iter()
+                .map(|(k, v)| (v.last_heartbeat_ms, v.reply_count, *k))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - MAX_DIR_ENTRIES;
+            for (_, _, k) in order.into_iter().take(evict_n) {
+                self.entries.remove(&k);
+            }
+        }
+        if self.delisted.len() > MAX_DIR_ENTRIES * 2 {
+            let mut order: Vec<(u64, [u8; 32])> = self
+                .delisted
+                .iter()
+                .map(|(k, t)| (t.delisted_at_ms, *k))
+                .collect();
+            order.sort();
+            let evict_n = order.len() - MAX_DIR_ENTRIES * 2;
+            for (_, k) in order.into_iter().take(evict_n) {
+                self.delisted.remove(&k);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3158,6 +4012,43 @@ impl ImageboardStateV1 {
                 Self::Thread(a),
                 Self::Thread(b),
             ) => a.merge(*board_instance, *owner_founding, *thread_id, b),
+            _ => Err("mismatched imageboard state variants on merge".to_string()),
+        }
+    }
+
+    /// Incremental merge assuming `self` was already validated by the Freenet node.
+    pub fn merge_incremental(
+        &mut self,
+        params: &ImageboardParamsV1,
+        other: &Self,
+    ) -> Result<(), String> {
+        params.verify()?;
+        match (params, self, other) {
+            (
+                ImageboardParamsV1::BetaDirectory { .. },
+                Self::BetaDirectory(a),
+                Self::BetaDirectory(b),
+            ) => a.merge_incremental(b),
+            (
+                ImageboardParamsV1::Board {
+                    owner_founding,
+                    salt,
+                    fork_of,
+                    ..
+                },
+                Self::Board(a),
+                Self::Board(b),
+            ) => a.merge_incremental(*owner_founding, *salt, *fork_of, b),
+            (
+                ImageboardParamsV1::Thread {
+                    board_instance,
+                    owner_founding,
+                    thread_id,
+                    ..
+                },
+                Self::Thread(a),
+                Self::Thread(b),
+            ) => a.merge_incremental(*board_instance, *owner_founding, *thread_id, b),
             _ => Err("mismatched imageboard state variants on merge".to_string()),
         }
     }
@@ -4429,5 +5320,197 @@ mod tests {
         let snap = thread.clone();
         thread.merge(board_inst, owner_id, tid, &snap).unwrap();
         assert_eq!(thread, snap);
+    }
+
+    #[test]
+    fn btc_anchor_binds_pow_and_sig_and_preserves_legacy_cbor_bytes() {
+        let (sk, _, _) = mk_keys(77);
+        let scope = [0x22u8; 32];
+        let tid = [0x33u8; 32];
+
+        // Legacy post (None, None) must match exact historical PostToSign CBOR encoding.
+        let legacy_post = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            true,
+            None,
+            "Legacy".into(),
+            "Body".into(),
+            None,
+            1,
+            false,
+            123_456,
+            4,
+            &sk,
+        )
+        .unwrap();
+        assert!(legacy_post.btc_block_hash.is_none());
+        assert!(legacy_post.btc_block_height.is_none());
+
+        #[derive(Serialize)]
+        struct LegacyPostToSign<'a> {
+            board_scope: [u8; 32],
+            thread_id: [u8; 32],
+            is_op: bool,
+            author_ephemeral_id: [u8; 32],
+            tripcode: &'a Option<String>,
+            subject: &'a str,
+            body: &'a str,
+            media: &'a Option<MediaRefV2>,
+            media_epoch: u64,
+            sage: bool,
+            created_at_ms: u64,
+        }
+        let legacy_msg = encode_cbor(&LegacyPostToSign {
+            board_scope: scope,
+            thread_id: tid,
+            is_op: true,
+            author_ephemeral_id: legacy_post.author_ephemeral_id,
+            tripcode: &legacy_post.tripcode,
+            subject: &legacy_post.subject,
+            body: &legacy_post.body,
+            media: &legacy_post.media,
+            media_epoch: legacy_post.media_epoch,
+            sage: legacy_post.sage,
+            created_at_ms: legacy_post.created_at_ms,
+        })
+        .unwrap();
+        assert_eq!(legacy_post.post_id, *blake3::hash(&legacy_msg).as_bytes());
+
+        // Anchored post binds btc_block_hash + btc_block_height into post_id, PoW, and signature.
+        let btc_hash = [0xABu8; 32];
+        let anchored = IbPostV1::sign_and_mine_with_anchor(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "Anchored reply".into(),
+            None,
+            1,
+            false,
+            123_999,
+            4,
+            None,
+            Some(btc_hash),
+            Some(900_123),
+            &sk,
+        )
+        .unwrap();
+        anchored.validate(scope, 4).unwrap();
+
+        let mut tampered_hash = anchored.clone();
+        tampered_hash.btc_block_hash = Some([0xCDu8; 32]);
+        assert!(tampered_hash.validate(scope, 4).is_err());
+
+        let mut tampered_height = anchored.clone();
+        tampered_height.btc_block_height = Some(900_124);
+        assert!(tampered_height.validate(scope, 4).is_err());
+
+        let mut zero_hash = anchored.clone();
+        zero_hash.btc_block_hash = Some([0u8; 32]);
+        assert!(zero_hash.validate(scope, 4).is_err());
+
+        let mut orphan_height = anchored.clone();
+        orphan_height.btc_block_hash = None;
+        assert!(orphan_height.validate(scope, 4).is_err());
+    }
+
+    #[test]
+    fn incremental_thread_merge_verifies_only_new_reply_and_rejects_same_id_forgery() {
+        let (_owner_sk, _, owner_id) = mk_keys(81);
+        let (author_sk, _, _) = mk_keys(82);
+        let salt = [9u8; 16];
+        let scope = board_scope_id(&owner_id, &salt, None);
+        let board_inst = [0x44u8; 32];
+
+        let tid = [0x55u8; 32];
+        let op = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            true,
+            None,
+            "Thread".into(),
+            "OP".into(),
+            None,
+            1,
+            false,
+            1_000,
+            4,
+            &author_sk,
+        )
+        .unwrap();
+        let mut base = IbThreadStateV1 {
+            board_scope: scope,
+            fork_origin_scope: None,
+            pow_bits_reply: 4,
+            pow_bits_media: 4,
+            op: Some(op),
+            replies: BTreeMap::new(),
+            moderation: None,
+            pow_policy: None,
+            edits: BTreeMap::new(),
+            author_deletes: BTreeMap::new(),
+        };
+        for i in 0..8u64 {
+            let r = IbPostV1::sign_and_mine(
+                scope,
+                tid,
+                false,
+                None,
+                String::new(),
+                format!("Reply {i}"),
+                None,
+                1,
+                false,
+                2_000 + i * 100,
+                4,
+                &author_sk,
+            )
+            .unwrap();
+            base.replies.insert(r.post_id, r);
+        }
+        base.validate(board_inst, owner_id, tid).unwrap();
+
+        // Build incoming state with 1 new reply alongside the 8 existing replies.
+        let new_rep = IbPostV1::sign_and_mine(
+            scope,
+            tid,
+            false,
+            None,
+            String::new(),
+            "Brand new reply".into(),
+            None,
+            1,
+            false,
+            9_999,
+            4,
+            &author_sk,
+        )
+        .unwrap();
+        let mut incoming = base.clone();
+        incoming.replies.insert(new_rep.post_id, new_rep);
+
+        let mut merged_full = base.clone();
+        merged_full.merge(board_inst, owner_id, tid, &incoming).unwrap();
+
+        let mut merged_inc = base.clone();
+        TEST_SIG_VERIFY_COUNT.with(|c| c.set(0));
+        merged_inc
+            .merge_incremental(board_inst, owner_id, tid, &incoming)
+            .unwrap();
+        let checks = TEST_SIG_VERIFY_COUNT.with(|c| c.get());
+        assert_eq!(checks, 1, "1 new reply must cost exactly 1 hybrid signature check, got {checks}");
+        assert_eq!(merged_inc, merged_full);
+        merged_inc.validate(board_inst, owner_id, tid).unwrap();
+
+        // Forged reply reusing an existing post_id must be rejected (memo never keys on ID alone).
+        let mut forged = base.clone();
+        let first_pid = *forged.replies.keys().next().unwrap();
+        forged.replies.get_mut(&first_pid).unwrap().body = "Tampered body".into();
+        let mut check_forged = base.clone();
+        assert!(check_forged
+            .merge_incremental(board_inst, owner_id, tid, &forged)
+            .is_err());
     }
 }

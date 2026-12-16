@@ -50,7 +50,7 @@ fn check_params_size(bytes: &[u8]) -> Result<(), ContractError> {
     Ok(())
 }
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for Contract {
     fn validate_state(
         parameters: Parameters<'static>,

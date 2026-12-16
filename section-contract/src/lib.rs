@@ -144,6 +144,7 @@ fn update_compact_page(
             })?;
     }
 
+    page_state.sort();
     let mut updated_state = vec![];
     into_writer(&page_state, &mut updated_state)
         .map_err(|e| ContractError::Deser(e.to_string()))?;
@@ -191,7 +192,7 @@ fn delta_compact_page(
 #[allow(dead_code)]
 struct SectionContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for SectionContract {
     fn validate_state(
         parameters: Parameters<'static>,

@@ -42,7 +42,7 @@ fn decode_cbor_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, 
 #[allow(dead_code)]
 struct DirectoryContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for DirectoryContract {
     fn validate_state(
         parameters: Parameters<'static>,

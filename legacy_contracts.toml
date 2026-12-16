@@ -274,3 +274,94 @@ version = "V4"
 description = "Imageboard v4: author self-delete (post, file-only, empty thread)"
 date = "2026-12-12"
 code_hash = "783add060e86532dbd63de95f3937b86bf8e472cdeafb9e016415b288f5855a3"
+
+[[entry]]
+kind = "board"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "cd15753ac10df31a27977c6f6eb0eb960ae5856520b6e666017348b23e82ac31"
+
+[[entry]]
+kind = "section"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "fdea44d9aeb2908cc8070ca1b5d68e61804888fb99b1473f3425d556efc15659"
+
+[[entry]]
+kind = "topic"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "359d842b5856402fe8d954bc4fffbcaa9522ce367bfa4089d5e5e5c370ec4f7d"
+
+[[entry]]
+kind = "member"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "47fb605018f11d0d29e492f902482ae6b8f6380d2bc07e4401bedc1f1dc4b2df"
+
+[[entry]]
+kind = "profile"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "65cd52ecf0357774f10f4e16a6f4a289ccab685002c3d0ba5478ba22819e5bef"
+
+[[entry]]
+kind = "secret"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "e05c9be021a97499bcf24675a4c2cff800332c0cca44e7062850e22a83754a05"
+
+[[entry]]
+kind = "moderation"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "4f47bfea94b09e4ce4a29b46facd19a4a48abcf04642730088588bd388f263de"
+
+[[entry]]
+kind = "activity"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "1a4d81f38e52c1973f9005d981739dc0c3e91e1c8c2c44cbdfc6dfdbbc04f3cd"
+
+[[entry]]
+kind = "vault"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "a99ae400184468bfe7afae503843221528966632597b70c1dea73d913684a864"
+
+[[entry]]
+kind = "dm"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "695dd29f15d226d3dc31a988c4935993fd19a93449a3d1f5484d9e4b26e0a661"
+
+[[entry]]
+kind = "dm_inbox"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "98ee8a135276ac330a1fffccfaf996706b69c73849997939f77de83c383c40f9"
+
+[[entry]]
+kind = "directory"
+version = "V7"
+description = "Enable #[contract(update_validates)] across migratable contracts"
+date = "2026-12-16"
+code_hash = "fbaf1c5b93d19bd6505a1601fcec7b7f1105b349adcff48f1b9370e3166e178f"
+
+[[entry]]
+kind = "imageboard"
+version = "V5"
+description = "Imageboard v5: incremental update_state, update_validates, optional btc_block_hash/height post anchor"
+date = "2026-12-16"
+code_hash = "565b1ba1de6b5af58c0b7d20d720a96005332fc25bc5fd146264cdc8b9442dc8"

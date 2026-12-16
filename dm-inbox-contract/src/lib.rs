@@ -29,7 +29,7 @@ fn check_size(bytes: &[u8], limit: usize, label: &str) -> Result<(), ContractErr
 #[allow(dead_code)]
 struct DmInboxContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for DmInboxContract {
     fn validate_state(
         parameters: Parameters<'static>,

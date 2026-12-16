@@ -101,7 +101,7 @@ where
     Ok(applied)
 }
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for Contract {
     fn validate_state(
         parameters: Parameters<'static>,

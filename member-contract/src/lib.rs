@@ -37,7 +37,7 @@ macro_rules! decode_exact {
 #[allow(dead_code)]
 struct MemberShardContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for MemberShardContract {
     fn validate_state(
         parameters: Parameters<'static>,

@@ -38,7 +38,7 @@ macro_rules! decode_exact {
 #[allow(dead_code)]
 struct ProfileContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for ProfileContract {
     fn validate_state(
         parameters: Parameters<'static>,

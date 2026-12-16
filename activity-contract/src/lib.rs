@@ -36,7 +36,7 @@ macro_rules! decode_exact {
 #[allow(dead_code)]
 struct ActivityContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for ActivityContract {
     fn validate_state(
         parameters: Parameters<'static>,
