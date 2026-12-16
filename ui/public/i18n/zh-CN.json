@@ -3095,5 +3095,15 @@
   "Smart Imageboard subscription management: keeps live subscriptions for the active board/thread, starred boards, Watched threads, and a compact recent LRU buffer, immediately unsubscribing on Unwatch, Hide, Forget, Prune, or turning Show NSFW off.": "智能贴图板订阅管理：仅保留当前打开的板块/主题、收藏板块、关注主题以及紧凑的近期 LRU 缓冲订阅，在取消关注、隐藏、遗忘、清理或关闭显示 NSFW 时立即取消订阅。",
   "Live Subscriptions counter (X / 500) in About and tightened forum shard cache caps (64/64/64) to stay comfortably within the node's per-client subscription limit.": "在「关于」中新增实时订阅计数（X / 500），并将论坛分片缓存上限收紧至（64/64/64），以便宽裕地保持在节点单客户端订阅限制内。",
   "Major host-node CPU speedup across all 13 migratable Forum, DM, Vault, Directory, and Imageboard contracts: opted into #[contract(update_validates)] with automatic legacy carry-forward so Freenet nodes skip redundant full-state re-validation on every update.": "全部 13 个可迁移合约（论坛、私信、保险库、目录和贴图板）大幅降低宿主节点 CPU 开销：启用 #[contract(update_validates)] 并自动结转旧版数据，使 Freenet 节点跳过每次更新时的冗余全量重验。",
-  "Imageboard contract v5: incremental update_state verifies only newly added posts/edits/deletes (cutting per-reply hybrid PQ signature checks from O(N) to O(1)) and adds optional Bitcoin block hash/height anchoring on new threads and replies when freenet-bitcoin is live.": "贴图板合约 v5：增量 update_state 仅校验新增的帖子、编辑和删除（将单条回复的混合后量子签名校验从 O(N) 降至 O(1)），并在 freenet-bitcoin 在线时为新主题和回复附带可选的比特币区块哈希/高度锚定。"
+  "Imageboard contract v5: incremental update_state verifies only newly added posts/edits/deletes (cutting per-reply hybrid PQ signature checks from O(N) to O(1)) and adds optional Bitcoin block hash/height anchoring on new threads and replies when freenet-bitcoin is live.": "贴图板合约 v5：增量 update_state 仅校验新增的帖子、编辑和删除（将单条回复的混合后量子签名校验从 O(N) 降至 O(1)），并在 freenet-bitcoin 在线时为新主题和回复附带可选的比特币区块哈希/高度锚定。",
+  "Updating public forums directory…": "正在更新公开论坛目录…",
+  "Automatically importing public forums from the previous contract version. No need to refresh — they will appear automatically.": "正在从上一版本合约自动导入公开论坛。无需刷新页面，它们会自动出现。",
+  "Updating imageboards directory…": "正在更新贴图板目录…",
+  "Automatically importing imageboards from the previous contract version. No need to refresh — they will appear automatically.": "正在从上一版本合约自动导入贴图板。无需刷新页面，它们会自动出现。",
+  "Loading imageboards from Freenet…": "正在从 Freenet 加载贴图板…",
+  "Automatically importing this imageboard from the previous contract version…": "正在从上一版本合约自动导入此贴图板…",
+  "No need to refresh — it will open automatically.": "无需刷新页面，它会自动打开。",
+  "Upgrading contracts — automatically importing existing forums and imageboards ({count} in progress). No need to refresh.": "正在升级合约 — 自动导入现有论坛和贴图板（进行中：{count}）。无需刷新页面。",
+  "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "清晰的升级后迁移提示：探索（#/explore）、贴图板（#/ib）以及顶部紧凑横幅现在会明确提示正在从旧版合约自动导入现有论坛与贴图板，不再误显示空状态。",
+  "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "更快的合约自动结转，无需手动刷新：探索页在超时时也会触发旧版目录恢复，贴图板则在 7 秒（原 20 秒）后即启动旧版目录导入。"
 }

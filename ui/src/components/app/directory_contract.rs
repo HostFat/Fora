@@ -173,14 +173,32 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         } else {
             // Stop the refresh spinner after a short window if the directory
             // contract has not been published yet on Freenet (or peers do not
-            // answer). Leave DIRECTORY_SYNCED false so the first publisher still
-            // sends a full Put rather than an Update.
+            // answer). If legacy directory generations exist, trigger the
+            // backward carry-forward probe on timeout too (in case the node
+            // did not emit an explicit NotFound) and keep loading active while
+            // migration is running.
             crate::util::safe_spawn_local(async move {
                 crate::util::sleep(std::time::Duration::from_secs(DIRECTORY_LOAD_TIMEOUT_SECS))
                     .await;
                 if DIRECTORY_LOAD_GEN.load(Ordering::SeqCst) == load_gen
                     && *DIRECTORY_LOADING.peek()
                 {
+                    if crate::components::app::contract_migration::is_directory_migration_active_peek()
+                    {
+                        return;
+                    }
+                    if DIRECTORY_STATE.peek().entries.is_empty() {
+                        let probed =
+                            crate::components::app::contract_migration::maybe_start_standalone_probe(
+                                crate::components::app::contract_migration::ContractKind::Directory,
+                                contract_id,
+                                to_cbor_vec(&directory_params()),
+                            )
+                            .await;
+                        if probed {
+                            return;
+                        }
+                    }
                     *DIRECTORY_LOADING.write() = false;
                 }
             });

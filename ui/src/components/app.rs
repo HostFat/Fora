@@ -3128,6 +3128,38 @@ pub fn App() -> Element {
                         }
                     }
                 }
+                // Automatic post-upgrade contract carry-forward indicator (visible only
+                // while legacy contracts are actively being imported in the background).
+                {
+                    let cm_prog = *crate::components::app::contract_migration::CONTRACT_MIGRATION_PROGRESS.read();
+                    let ib_dir_mig = usize::from(*crate::components::app::imageboard_contract::IB_DIRECTORY_MIGRATING.read());
+                    let ib_other_mig = *crate::components::app::imageboard_contract::IB_ACTIVE_MIGRATIONS.read();
+                    let total_mig = cm_prog
+                        .total_active
+                        .saturating_add(ib_dir_mig)
+                        .saturating_add(ib_other_mig);
+                    if total_mig > 0 {
+                        rsx! {
+                            div {
+                                class: "flex-shrink-0 flex items-center justify-center gap-2 bg-sky-500/15 border-y border-sky-500/40 px-3 py-1.5 text-center text-xs text-info-fg",
+                                role: "status",
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdRefreshCw,
+                                    size: 13,
+                                    class: "animate-spin flex-shrink-0",
+                                }
+                                span {
+                                    {tf(
+                                        "Upgrading contracts — automatically importing existing forums and imageboards ({count} in progress). No need to refresh.",
+                                        &[("count", &total_mig.to_string())],
+                                    )}
+                                }
+                            }
+                        }
+                    } else {
+                        rsx! {}
+                    }
+                }
                 // 24-word recovery phrase reminder: shown only once the user has
                 // created an identity on this device, hidden while browsing in
                 // read-only spectator preview, and permanently hidden once dismissed.

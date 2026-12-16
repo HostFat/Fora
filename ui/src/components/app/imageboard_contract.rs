@@ -378,6 +378,12 @@ pub static IB_DIRECTORY: GlobalSignal<IbDirectoryStateV1> = Global::new(IbDirect
 /// network update (prevents direct board/thread links from treating a public board
 /// as unlisted during the brief cold-start window).
 pub static IB_DIRECTORY_SYNCED: GlobalSignal<bool> = Global::new(|| false);
+/// True while `fetch_beta_directory` is actively fetching the Imageboards directory.
+pub static IB_DIRECTORY_LOADING: GlobalSignal<bool> = Global::new(|| false);
+/// True while `fetch_beta_directory` is probing/importing legacy Imageboard directory generations.
+pub static IB_DIRECTORY_MIGRATING: GlobalSignal<bool> = Global::new(|| false);
+/// Count of individual Imageboard board/thread legacy carry-forward probes currently in flight.
+pub static IB_ACTIVE_MIGRATIONS: GlobalSignal<usize> = Global::new(|| 0);
 pub static IB_BOARDS: GlobalSignal<HashMap<[u8; 32], IbBoardStateV1>> = Global::new(HashMap::new);
 pub static IB_THREADS: GlobalSignal<HashMap<[u8; 32], IbThreadStateV1>> =
     Global::new(HashMap::new);
@@ -3736,19 +3742,53 @@ pub async fn fetch_beta_directory() {
         return;
     }
     let _guard = BetaDirFetchGuard;
+    struct IbDirLoadingGuard;
+    impl Drop for IbDirLoadingGuard {
+        fn drop(&mut self) {
+            #[cfg(target_arch = "wasm32")]
+            crate::util::defer(|| {
+                *IB_DIRECTORY_LOADING.write() = false;
+            });
+        }
+    }
+    struct IbDirMigratingGuard;
+    impl Drop for IbDirMigratingGuard {
+        fn drop(&mut self) {
+            #[cfg(target_arch = "wasm32")]
+            crate::util::defer(|| {
+                *IB_DIRECTORY_MIGRATING.write() = false;
+            });
+        }
+    }
+    *IB_DIRECTORY_LOADING.write() = true;
+    let _loading_guard = IbDirLoadingGuard;
+
     let dir_params = beta_directory_params();
     let dir_id = ib_instance_bytes(&dir_params);
-    if get_ib_contract(dir_id, true).await.is_ok() {
+    let already_probed = LEGACY_DIR_PROBED.load(Ordering::SeqCst);
+    // Use a shorter initial timeout when legacy generations exist and have not
+    // yet been probed, so a post-upgrade carry-forward starts within ~7s rather
+    // than waiting 20s on a brand-new contract key.
+    let initial_timeout_secs = if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed {
+        7
+    } else {
+        15
+    };
+    let live_ok = get_ib_contract_with_timeout(dir_id, true, initial_timeout_secs)
+        .await
+        .is_ok();
+    if live_ok {
         *IB_DIRECTORY_SYNCED.write() = true;
         if let Ok(mut last) = LAST_BETA_DIR_FETCH_MS.lock() {
             *last = now_ms();
         }
     }
 
-    // Lazy backward probe across legacy Imageboard WASM generations (e.g. v1..v4)
+    // Lazy backward probe across legacy Imageboard WASM generations (e.g. v1..v5)
     // once per session so existing Beta Directory boards carry forward automatically.
-    let already_probed = LEGACY_DIR_PROBED.load(Ordering::SeqCst);
     if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed {
+        *IB_DIRECTORY_MIGRATING.write() = true;
+        let _migrating_guard = IbDirMigratingGuard;
         let mut carried_any = false;
         for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
             let legacy_dir_id = ib_instance_bytes_for_code_hash(gen.code_hash, &dir_params);
@@ -3794,7 +3834,34 @@ pub async fn fetch_beta_directory() {
         if carried_any {
             let merged = IB_DIRECTORY.peek().clone();
             let _ = put_ib_contract(&dir_params, &ImageboardStateV1::BetaDirectory(merged), true).await;
+            if let Ok(mut last) = LAST_BETA_DIR_FETCH_MS.lock() {
+                *last = now_ms();
+            }
         }
+        *IB_DIRECTORY_SYNCED.write() = true;
+    } else if !live_ok {
+        *IB_DIRECTORY_SYNCED.write() = true;
+    }
+}
+
+struct IbActiveMigrationGuard;
+impl IbActiveMigrationGuard {
+    fn enter() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        crate::util::defer(|| {
+            let cur = *IB_ACTIVE_MIGRATIONS.peek();
+            *IB_ACTIVE_MIGRATIONS.write() = cur.saturating_add(1);
+        });
+        Self
+    }
+}
+impl Drop for IbActiveMigrationGuard {
+    fn drop(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::util::defer(|| {
+            let cur = *IB_ACTIVE_MIGRATIONS.peek();
+            *IB_ACTIVE_MIGRATIONS.write() = cur.saturating_sub(1);
+        });
     }
 }
 
@@ -3873,6 +3940,7 @@ async fn fetch_ib_board_with_migration_inner(
         salt: rec.salt,
         fork_of: rec.fork_of,
     };
+    let _ib_mig_guard = IbActiveMigrationGuard::enter();
     for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
         let legacy_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
         if legacy_inst == cur_inst {
@@ -3957,6 +4025,7 @@ pub async fn fetch_ib_thread_with_migration(
         salt: rec.salt,
         fork_of: rec.fork_of,
     };
+    let _ib_mig_guard = IbActiveMigrationGuard::enter();
     for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
         let legacy_board_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
         if legacy_board_inst == cur_board {

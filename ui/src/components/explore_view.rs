@@ -1162,10 +1162,33 @@ pub fn ExploreView() -> Element {
                         }
                     }
 
-                    // Empty / loading states
-                    if !synced && (loading || !api_ready || last_fetch_ms == 0) && total_raw == 0 {
-                        div { class: "rounded-xl border border-border bg-panel p-8 text-center text-sm text-text-muted",
-                            {t("Loading public forums from Freenet…")}
+                    // Empty / loading / post-upgrade migration states
+                    if total_raw == 0
+                        && crate::components::app::contract_migration::is_directory_migration_active()
+                    {
+                        div { class: "rounded-xl border border-sky-500/40 bg-sky-500/10 p-8 text-center space-y-2",
+                            div { class: "inline-flex items-center justify-center gap-2 text-sm font-medium text-info-fg",
+                                Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdRefreshCw,
+                                    size: 15,
+                                    class: "animate-spin",
+                                }
+                                span { {t("Updating public forums directory…")} }
+                            }
+                            p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
+                                {t("Automatically importing public forums from the previous contract version. No need to refresh — they will appear automatically.")}
+                            }
+                        }
+                    } else if !synced && (loading || !api_ready || last_fetch_ms == 0) && total_raw == 0 {
+                        div { class: "rounded-xl border border-border bg-panel p-8 text-center",
+                            div { class: "inline-flex items-center justify-center gap-2 text-sm text-text-muted",
+                                Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdRefreshCw,
+                                    size: 14,
+                                    class: "animate-spin",
+                                }
+                                span { {t("Loading public forums from Freenet…")} }
+                            }
                         }
                     } else if total_raw == 0 {
                         div { class: "rounded-xl border border-dashed border-border bg-panel p-8 text-center space-y-3",

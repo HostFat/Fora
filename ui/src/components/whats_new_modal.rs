@@ -414,6 +414,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Imageboard contract v5: incremental update_state verifies only newly added posts/edits/deletes (cutting per-reply hybrid PQ signature checks from O(N) to O(1)) and adds optional Bitcoin block hash/height anchoring on new threads and replies when freenet-bitcoin is live.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 967,
+        items: &[
+            "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.",
+            "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

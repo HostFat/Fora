@@ -44,9 +44,9 @@ use crate::components::app::imageboard_contract::{
     toggle_ib_watch_thread, toggle_pin_ib_thread, unhide_ib_threads_batch,
     unhide_reported_post_locally, unwatch_ib_thread, update_ib_board_settings,
     IbAuthorIdentityMode, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
-    WatchedIbThread, IB_BOARDS, IB_DIRECTORY,
-    IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS, IB_VIEW_MODE,
-    STABLE_POST_NO_MIN,
+    WatchedIbThread, IB_ACTIVE_MIGRATIONS, IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_LOADING,
+    IB_DIRECTORY_MIGRATING, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS,
+    IB_VIEW_MODE, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
     download_media_v2, media_v2_object_url, MediaV2DownloadStatus, MEDIA_V2_DOWNLOADS,
@@ -4152,28 +4152,60 @@ pub fn ImageboardsBetaView() -> Element {
                     }
 
                     // Board list
-                    if visible_entries.is_empty() && deboosted_entries.is_empty() && private_boards.is_empty() {
-                        div { class: "rounded-xl border border-dashed border-border bg-panel p-8 text-center space-y-3",
-                            p { class: "text-sm font-medium text-text",
-                                {t("No imageboards discovered yet.")}
-                            }
-                            p { class: "text-xs text-text-muted",
-                                {t("Create the first one above or paste a Board ID to open it directly.")}
-                            }
-                            div { class: "pt-1",
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer",
-                                    onclick: move |_| {
-                                        suggested_origin_slug.set(None);
-                                        show_create.set(true);
-                                    },
-                                    Ld { icon: LdPlus, size: 14 }
-                                    span { {t("New Imageboard")} }
+                    {
+                        let ib_dir_loading = *IB_DIRECTORY_LOADING.read();
+                        let ib_dir_migrating = *IB_DIRECTORY_MIGRATING.read();
+                        if visible_entries.is_empty() && deboosted_entries.is_empty() && private_boards.is_empty() {
+                            if ib_dir_migrating {
+                                rsx! {
+                                    div { class: "rounded-xl border border-sky-500/40 bg-sky-500/10 p-8 text-center space-y-2",
+                                        div { class: "inline-flex items-center justify-center gap-2 text-sm font-medium text-info-fg",
+                                            Ld { icon: LdRefreshCw, size: 15, class: "animate-spin" }
+                                            span { {t("Updating imageboards directory…")} }
+                                        }
+                                        p { class: "text-xs text-text-muted max-w-md mx-auto",
+                                            {t("Automatically importing imageboards from the previous contract version. No need to refresh — they will appear automatically.")}
+                                        }
+                                    }
+                                }
+                            } else if !dir_synced || ib_dir_loading {
+                                rsx! {
+                                    div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
+                                        div { class: "inline-flex items-center justify-center gap-2 text-sm text-text-muted",
+                                            Ld { icon: LdRefreshCw, size: 14, class: "animate-spin" }
+                                            span { {t("Loading imageboards from Freenet…")} }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {
+                                    div { class: "rounded-xl border border-dashed border-border bg-panel p-8 text-center space-y-3",
+                                        p { class: "text-sm font-medium text-text",
+                                            {t("No imageboards discovered yet.")}
+                                        }
+                                        p { class: "text-xs text-text-muted",
+                                            {t("Create the first one above or paste a Board ID to open it directly.")}
+                                        }
+                                        div { class: "pt-1",
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer",
+                                                onclick: move |_| {
+                                                    suggested_origin_slug.set(None);
+                                                    show_create.set(true);
+                                                },
+                                                Ld { icon: LdPlus, size: 14 }
+                                                span { {t("New Imageboard")} }
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        } else {
+                            rsx! {}
                         }
-                    } else if !visible_entries.is_empty() && is_compact_dir {
+                    }
+                    if !visible_entries.is_empty() && is_compact_dir {
                         div { class: "rounded-xl border border-border bg-panel/70 p-3 flex flex-wrap items-center gap-2",
                             for (live_inst, entry, pow_eval) in visible_entries {
                                 {
@@ -7403,9 +7435,23 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
     let now = now_ms();
 
     let Some(board) = board_opt else {
+        let ib_migrating = *IB_ACTIVE_MIGRATIONS.read() > 0 || *IB_DIRECTORY_MIGRATING.read();
         return rsx! {
-            div { class: "flex-1 flex flex-col items-center justify-center p-8 gap-3 text-text-muted",
-                p { class: "text-sm", {t("Loading imageboard from Freenet…")} }
+            div { class: "flex-1 flex flex-col items-center justify-center p-8 gap-3 text-text-muted text-center",
+                if ib_migrating {
+                    div { class: "inline-flex items-center gap-2 text-sm font-medium text-info-fg",
+                        Ld { icon: LdRefreshCw, size: 15, class: "animate-spin" }
+                        span { {t("Automatically importing this imageboard from the previous contract version…")} }
+                    }
+                    p { class: "text-xs text-text-muted max-w-md",
+                        {t("No need to refresh — it will open automatically.")}
+                    }
+                } else {
+                    div { class: "inline-flex items-center gap-2 text-sm",
+                        Ld { icon: LdRefreshCw, size: 14, class: "animate-spin" }
+                        span { {t("Loading imageboard from Freenet…")} }
+                    }
+                }
                 button {
                     r#type: "button",
                     class: "px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",

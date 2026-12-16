@@ -233,6 +233,62 @@ pub struct CarriedForwardState {
 
 static ACTIVE_PROBE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Reactive summary of in-flight legacy contract carry-forward migrations so
+/// Explore, Forum views, and the global top banner can show clear progress
+/// instead of flashing empty states after a planned contract upgrade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContractMigrationProgress {
+    pub total_active: usize,
+    pub directory_active: bool,
+}
+
+pub static CONTRACT_MIGRATION_PROGRESS: dioxus::prelude::GlobalSignal<ContractMigrationProgress> =
+    dioxus::prelude::Global::new(ContractMigrationProgress::default);
+
+fn compute_migration_progress() -> ContractMigrationProgress {
+    let Ok(active) = ACTIVE_TARGETS.lock() else {
+        return ContractMigrationProgress::default();
+    };
+    let total_active = active.len();
+    let directory_active = active
+        .iter()
+        .any(|(kind, _)| *kind == ContractKind::Directory);
+    ContractMigrationProgress {
+        total_active,
+        directory_active,
+    }
+}
+
+fn sync_migration_progress_signal() {
+    let progress = compute_migration_progress();
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::util::defer(move || {
+            let mut slot = CONTRACT_MIGRATION_PROGRESS.write();
+            if *slot != progress {
+                *slot = progress;
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = progress;
+    }
+}
+
+/// Non-reactive check for whether a legacy Public Directory carry-forward
+/// probe is currently in flight.
+pub fn is_directory_migration_active_peek() -> bool {
+    compute_migration_progress().directory_active
+}
+
+/// Reactive check for whether a legacy Public Directory carry-forward probe
+/// is currently in flight.
+pub fn is_directory_migration_active() -> bool {
+    use dioxus::prelude::ReadableExt;
+    CONTRACT_MIGRATION_PROGRESS.read().directory_active || is_directory_migration_active_peek()
+}
+
 static BOARD_MIGRATION_HINTS: LazyLock<Mutex<BTreeMap<KeySetId, BoardMigrationState>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
@@ -413,10 +469,21 @@ fn sweep_expired_probes(now: i64) {
         ACTIVE_PROBE_COUNT.store(probes.len(), Ordering::Release);
     }
     if !expired_targets.is_empty() {
+        let mut expired_directory = false;
         if let Ok(mut active) = ACTIVE_TARGETS.lock() {
             for target in &expired_targets {
                 active.remove(target);
+                if target.0 == ContractKind::Directory {
+                    expired_directory = true;
+                }
             }
+        }
+        sync_migration_progress_signal();
+        if expired_directory {
+            #[cfg(target_arch = "wasm32")]
+            crate::util::defer(|| {
+                crate::components::app::directory_contract::handle_directory_not_found();
+            });
         }
         // Negative-cache expired targets for the rest of the session so
         // non-existent legacy shards/sections cannot re-trigger a 30s probe
@@ -451,6 +518,7 @@ pub fn reset_on_disconnect() {
     if let Ok(mut active) = ACTIVE_TARGETS.lock() {
         active.clear();
     }
+    sync_migration_progress_signal();
     if let Ok(mut pending) = PENDING_CARRY_FORWARD_SUBSCRIPTIONS.lock() {
         pending.clear();
     }
@@ -1018,6 +1086,7 @@ async fn start_probe_inner(
         }
         active.insert(target);
     }
+    sync_migration_progress_signal();
 
     let first_gen = candidates.remove(0);
     let current_key = contract_key_from_code_hash(current_code_hash, &params_bytes);
@@ -1096,6 +1165,7 @@ fn cleanup_probe(
     if let Ok(mut active) = ACTIVE_TARGETS.lock() {
         active.remove(&target);
     }
+    sync_migration_progress_signal();
     if mark_exhausted {
         if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
             exhausted.insert(target);
