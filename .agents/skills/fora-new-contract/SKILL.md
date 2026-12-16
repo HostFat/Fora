@@ -28,6 +28,16 @@ Before wiring UI code, verify the core state satisfies Freenet CRDT invariants:
 - Sybil/spam resistance (e.g., domain-separated BLAKE3 PoW) for permissionless writes.
 - Unit tests in `<feature>-core` and `<feature>-contract` proving merge commutativity, idempotence, cap enforcement, and rejection of invalid signatures/PoW.
 
+### Incremental Signature Verification & `update_validates` (from `dapp-builder` v1.45.1)
+
+Every peer hosting a contract executes `update_state` on every update. With hybrid post-quantum signatures (`Ed25519 + ML-DSA-65`), re-verifying the entire state on every update burns massive CPU on host nodes:
+- **`update_state` verifies only newly added records:** treat the stored `state` argument as already validated by the node and memoize verified records keyed on `(check_kind, verifying_key, signed_bytes_or_hash, signature)` — **never** on record ID alone (a forged record reusing an existing ID must never skip verification).
+- **Keep `validate_state` a full verification** for unseen states.
+- **Opt in to `#[contract(update_validates)]`** (`freenet-stdlib >= 0.12.2`, `freenet-macros >= 0.3.2`, honored by `freenet-core >= 0.2.167`) once a unit test proves `update_state` treats every `UpdateData` (including full state) as untrusted and rejects any output that would fail `validate_state`.
+- **Compile signature/hash crates at `opt-level = 3`** in `<feature>-contract/Cargo.toml` (`[profile.release.package.ed25519-dalek]`, `curve25519-dalek`, `blake3`, `ml-dsa`, `slh-dsa`, `sha2`, `freenet-crypto`) while keeping the contract itself at `opt-level = "z"`.
+- **Test the verification cost, not just correctness:** assert in a unit test that adding 1 new signed record performs O(1) signature checks rather than O(N), and fuzz/compare the memoized path against full `validate_state` (including duplicates and corrupted signatures).
+- **Never apply `#[contract(update_validates)]` or profile changes to already-deployed contracts casually** — both alter WASM bytes and re-key the contract; apply them only on brand-new contracts or planned migrations with legacy carry-forward.
+
 ## 3. Register Reproducible WASM Build in `tools/wasm-tool`
 
 1. Add the new contract entry to `tools/wasm-tool/src/main.rs` (`watch_paths` pointing only to `<feature>-core/` and `<feature>-contract/`, output to `ui/public/contracts/fora_<feature>_contract.wasm`).
