@@ -36,14 +36,16 @@ use crate::components::app::imageboard_contract::{
     reset_ib_anonymous_identity, resolve_board_record_reactive, resolve_current_board_instance,
     resolve_presidio_role, self_delete_ib_post, set_active_ib_route, set_ib_alias,
     set_ib_author_identity_mode,
-    set_ib_auto_watch, set_ib_dir_layout, set_ib_media_open_mode, set_ib_pow_signal_engine,
+    set_ib_auto_watch, set_ib_dir_layout, set_ib_media_open_mode, set_ib_popular_threads_filter,
+    set_ib_pow_signal_engine,
     set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_show_nsfw, set_ib_show_spicy,
     set_ib_unblur_nsfw_in_nsfw_boards, set_ib_view_mode, short_id_b58, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_ib_hidden_thread, toggle_ib_saved_board,
     toggle_ib_watch_thread, toggle_pin_ib_thread, unhide_ib_threads_batch,
     unhide_reported_post_locally, unwatch_ib_thread, update_ib_board_settings,
-    IbAuthorIdentityMode, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput, IbViewMode,
+    IbAuthorIdentityMode, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput,
+    IbPopularThreadsFilter, IbViewMode,
     WatchedIbThread, IB_ACTIVE_MIGRATIONS, IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_LOADING,
     IB_DIRECTORY_MIGRATING, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS,
     IB_VIEW_MODE, STABLE_POST_NO_MIN,
@@ -73,7 +75,7 @@ use crate::i18n::{t, tf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArrowDown, LdArrowLeft, LdArrowRight, LdBell, LdBookOpen, LdBookmark, LdChevronDown,
+    LdArrowDown, LdArrowLeft, LdArrowRight, LdBell, LdBookOpen, LdBookmark, LdCheck, LdChevronDown,
     LdChevronUp, LdCopy,
     LdCrown, LdDownload, LdEllipsisVertical, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdFlag,
     LdFlame, LdGitFork, LdGlobe, LdHistory, LdImage, LdInfo, LdLayoutGrid, LdLink, LdList, LdLock,
@@ -2977,11 +2979,106 @@ fn IbPowSignalActions(
     }
 }
 
+/// Maximum number of cards rendered in the `#/ib` "Popular Threads" box.
+const MAX_POPULAR_THREADS_SHOWN: usize = 8;
+/// Initial per-board cap in "Popular Threads" so a single busy board doesn't crowd out others.
+const MAX_POPULAR_THREADS_PER_BOARD: usize = 2;
+
+#[derive(Clone, Debug, PartialEq)]
+struct PopularThreadCard {
+    board_inst: [u8; 32],
+    board_b58: String,
+    board_slug: String,
+    board_title: String,
+    board_color: String,
+    board_rating: ContentRatingV2,
+    thread_id: [u8; 32],
+    thread_b58: String,
+    subject: String,
+    excerpt: String,
+    reply_count: u32,
+    last_bump_ms: u64,
+    thumb_data_url: Option<String>,
+    is_video: bool,
+    is_spoiler: bool,
+    is_quarantined: bool,
+    is_nsfw_post: bool,
+    has_media: bool,
+    score: f64,
+}
+
+fn popular_thread_matches_filter(
+    filter: IbPopularThreadsFilter,
+    board_rating: ContentRatingV2,
+    op_is_nsfw: bool,
+) -> bool {
+    match filter {
+        IbPopularThreadsFilter::WorksafeOnly => {
+            matches!(board_rating, ContentRatingV2::General | ContentRatingV2::Unset) && !op_is_nsfw
+        }
+        IbPopularThreadsFilter::WorksafeAndSpicy => {
+            !matches!(board_rating, ContentRatingV2::Nsfw) && !op_is_nsfw
+        }
+        IbPopularThreadsFilter::NsfwOnly => {
+            matches!(board_rating, ContentRatingV2::Nsfw) || op_is_nsfw
+        }
+        IbPopularThreadsFilter::All => true,
+    }
+}
+
+fn compute_popular_thread_score(
+    reply_count: u32,
+    last_bump_ms: u64,
+    now_ms: u64,
+    has_media: bool,
+) -> f64 {
+    let age_hours = (now_ms.saturating_sub(last_bump_ms) as f64) / 3_600_000.0;
+    let base = (reply_count as f64) + 1.0 + if has_media { 0.4 } else { 0.0 };
+    base / (age_hours + 2.0).powf(1.2)
+}
+
+fn select_popular_threads_with_board_cap(
+    mut candidates: Vec<PopularThreadCard>,
+    max_total: usize,
+    max_per_board: usize,
+) -> Vec<PopularThreadCard> {
+    candidates.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.reply_count.cmp(&a.reply_count))
+            .then_with(|| b.last_bump_ms.cmp(&a.last_bump_ms))
+            .then_with(|| a.thread_id.cmp(&b.thread_id))
+    });
+    let mut selected = Vec::with_capacity(max_total.min(candidates.len()));
+    let mut per_board: BTreeMap<[u8; 32], usize> = BTreeMap::new();
+    let mut overflow = Vec::new();
+    for card in candidates {
+        let count = per_board.entry(card.board_inst).or_insert(0);
+        if *count < max_per_board {
+            *count += 1;
+            selected.push(card);
+            if selected.len() >= max_total {
+                return selected;
+            }
+        } else {
+            overflow.push(card);
+        }
+    }
+    for card in overflow {
+        if selected.len() >= max_total {
+            break;
+        }
+        selected.push(card);
+    }
+    selected
+}
+
 /// Beta Directory View (`/ib`) — homonym-friendly directory + Favorites ⭐ + Create modal.
 #[component]
 pub fn ImageboardsBetaView() -> Element {
     let mut show_hidden = use_signal(|| false);
     let mut show_deboosted = use_signal(|| false);
+    let mut show_popular_options = use_signal(|| false);
     let mut search_q = use_signal(String::new);
     let mut open_id_input = use_signal(String::new);
     let mut show_create = use_signal(|| false);
@@ -3052,8 +3149,9 @@ pub fn ImageboardsBetaView() -> Element {
             return;
         }
         let prefs_snap = IB_PREFS.read().clone();
-        let allow_sp = prefs_snap.show_spicy;
-        let allow_ns = prefs_snap.show_nsfw;
+        let pop_filter = prefs_snap.popular_threads_filter;
+        let allow_sp = prefs_snap.show_spicy || pop_filter.allows_spicy();
+        let allow_ns = prefs_snap.show_nsfw || pop_filter.allows_nsfw();
         let inc_hid = *show_hidden.read();
         let dir_snap = IB_DIRECTORY.read().clone();
         let live_snap = IB_BOARDS.read().clone();
@@ -3170,6 +3268,7 @@ pub fn ImageboardsBetaView() -> Element {
     }
     let mut entries: Vec<([u8; 32], fora_imageboard_core::IbDirectoryEntryV1)> =
         deduped.into_values().collect();
+    let all_public_dir_entries = entries.clone();
 
     // Private / unlisted boards kept by this user: owned unlisted, explicitly saved, or favorited unlisted.
     // Public boards already listed in IB_DIRECTORY are excluded; favorites are only classified as
@@ -3535,6 +3634,147 @@ pub fn ImageboardsBetaView() -> Element {
             visible_entries.push((live_inst, entry, eval));
         }
     }
+
+    // Build Popular Threads across public directory boards using the independent
+    // 4-option Popular Threads filter (default: WorksafeOnly, zero fetches to NSFW).
+    let popular_filter = prefs.popular_threads_filter;
+    let popular_threads: Vec<PopularThreadCard> = if q.is_empty() && total_dir_boards > 0 {
+        let mut candidates = Vec::new();
+        for (live_inst, entry) in &all_public_dir_entries {
+            let b58 = bs58::encode(live_inst).into_string();
+            if prefs.hidden_boards.contains(&b58) {
+                continue;
+            }
+            let Some(board) = live_boards.get(live_inst) else {
+                continue;
+            };
+            if entry.owner_stepped_down || board.config.owner_stepped_down {
+                continue;
+            }
+            let pow_tid = ib_pow_signal_target_id(*live_inst);
+            let median_deboost =
+                median_deboost_for_target(&pow_snapshot, &all_dir_targets, pow_tid);
+            let pow_eval = evaluate_signal(
+                PowSignalScope::ImageboardsDirectory,
+                &pow_snapshot,
+                pow_tid,
+                0,
+                median_deboost,
+            );
+            let is_fav = prefs.favorites.contains(&b58);
+            if pow_filter_on && pow_eval.status == PowSignalStatus::Deboosted && !is_fav {
+                continue;
+            }
+            let hide_contested_media = pow_filter_on
+                && should_hide_ib_contested_previews(true, dir_synced, is_fav, pow_eval.status);
+            let board_rating = board.config.effective_content_rating();
+            let canary_expired = is_canary_expired(
+                board.presidio.last_heartbeat_ms,
+                board.config.canary_window_days,
+                now,
+            );
+            let is_quarantined_epoch =
+                board.is_media_frozen() || board.is_media_quarantined() || canary_expired;
+            let cur_epoch = board.presidio.epoch;
+            let b_slug = board.config.slug.clone();
+            let b_title = if board.config.title.trim().is_empty() {
+                format!("/{b_slug}/")
+            } else {
+                board.config.title.clone()
+            };
+            let b_color = board_color_hex(live_inst).to_string();
+
+            for thr in board.threads.values() {
+                if board.presidio.removed_threads.contains(&thr.thread_id)
+                    || board.presidio.removed_posts.contains(&thr.op.post_id)
+                {
+                    continue;
+                }
+                let tid_b58 = bs58::encode(thr.thread_id).into_string();
+                if prefs.hidden_threads.contains(&tid_b58)
+                    || is_post_locally_hidden(&thr.op.post_id)
+                {
+                    continue;
+                }
+                if effective_ib_author_delete(Some(board), None, &thr.op.post_id).is_some() {
+                    continue;
+                }
+                let op_edit = effective_ib_post_edit(Some(board), None, &thr.op.post_id);
+                let (eff_sub, eff_body) = effective_ib_post_text(&thr.op, op_edit);
+                let (body_nsfw, body_spoiler, clean_body) = unwrap_ib_post_body_flags(&eff_body);
+                let media_ref = thr.op.media.as_ref().filter(|m| {
+                    !board.presidio.blocked_media_hashes.contains(&m.sha256)
+                        && !is_media_hash_locally_blocked(&m.sha256)
+                });
+                let media_nsfw = media_ref.is_some_and(|m| m.nsfw);
+                let media_spoiler =
+                    media_ref.is_some_and(|m| is_ib_spoiler_filename(&m.filename));
+                let op_is_nsfw = body_nsfw || media_nsfw;
+                if !popular_thread_matches_filter(popular_filter, board_rating, op_is_nsfw) {
+                    continue;
+                }
+                let is_spoiler = body_spoiler || media_spoiler;
+                let is_quarantined = media_ref.is_some()
+                    && (hide_contested_media
+                        || (is_quarantined_epoch && thr.op.media_epoch == cur_epoch));
+                let has_media = media_ref.is_some();
+                let is_video = media_ref
+                    .is_some_and(|m| is_video_declared(&m.mime, strip_ib_spoiler_filename(&m.filename)));
+                let thumb_data_url = if is_spoiler || is_quarantined {
+                    None
+                } else {
+                    media_ref.and_then(|m| {
+                        m.thumb_webp.as_ref().and_then(|bytes| {
+                            if fora_media_v2_core::is_valid_webp_thumb(bytes) {
+                                Some(format!("data:image/webp;base64,{}", BASE64.encode(bytes)))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                };
+                let subject = eff_sub.trim().to_string();
+                let excerpt = if body_spoiler {
+                    String::new()
+                } else {
+                    clean_body.trim().to_string()
+                };
+                if subject.is_empty() && excerpt.is_empty() && !has_media {
+                    continue;
+                }
+                let score =
+                    compute_popular_thread_score(thr.reply_count, thr.last_bump_ms, now, has_media);
+                candidates.push(PopularThreadCard {
+                    board_inst: *live_inst,
+                    board_b58: b58.clone(),
+                    board_slug: b_slug.clone(),
+                    board_title: b_title.clone(),
+                    board_color: b_color.clone(),
+                    board_rating,
+                    thread_id: thr.thread_id,
+                    thread_b58: tid_b58,
+                    subject,
+                    excerpt,
+                    reply_count: thr.reply_count,
+                    last_bump_ms: thr.last_bump_ms,
+                    thumb_data_url,
+                    is_video,
+                    is_spoiler,
+                    is_quarantined,
+                    is_nsfw_post: op_is_nsfw,
+                    has_media,
+                    score,
+                });
+            }
+        }
+        select_popular_threads_with_board_cap(
+            candidates,
+            MAX_POPULAR_THREADS_SHOWN,
+            MAX_POPULAR_THREADS_PER_BOARD,
+        )
+    } else {
+        Vec::new()
+    };
     let show_deboosted_open = *show_deboosted.read();
 
     rsx! {
@@ -4661,6 +4901,228 @@ pub fn ImageboardsBetaView() -> Element {
                                                     IbPowSignalActions {
                                                         target_id: live_inst,
                                                         eval: pow_eval,
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Popular Threads box (4chan-style discovery across public boards,
+                    // positioned above "Start a missing board:" with independent Worksafe-by-default options).
+                    if total_dir_boards > 0 && q.is_empty() {
+                        div { class: "rounded-xl border border-border bg-panel/70 p-3.5 space-y-3",
+                            div { class: "flex items-center justify-between gap-2",
+                                div { class: "flex items-center gap-2 min-w-0",
+                                    Ld { icon: LdFlame, size: 15, class: "text-accent flex-shrink-0" }
+                                    h2 { class: "text-sm font-semibold text-text truncate",
+                                        {t("Popular Threads")}
+                                    }
+                                    match popular_filter {
+                                        IbPopularThreadsFilter::WorksafeOnly => rsx! {},
+                                        IbPopularThreadsFilter::WorksafeAndSpicy => rsx! {
+                                            span { class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30 flex-shrink-0",
+                                                {t("Worksafe + Spicy")}
+                                            }
+                                        },
+                                        IbPopularThreadsFilter::NsfwOnly => rsx! {
+                                            span { class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-500/15 text-red-400 border border-red-500/30 flex-shrink-0",
+                                                {t("NSFW Only")}
+                                            }
+                                        },
+                                        IbPopularThreadsFilter::All => rsx! {
+                                            span { class: "px-1.5 py-0.5 rounded text-[10px] font-medium bg-surface text-text-muted border border-border flex-shrink-0",
+                                                {t("All Content")}
+                                            }
+                                        },
+                                    }
+                                }
+                                div { class: "relative flex-shrink-0",
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-surface hover:bg-surface-hover text-xs text-text-muted hover:text-text transition-colors cursor-pointer",
+                                        aria_expanded: *show_popular_options.read(),
+                                        aria_haspopup: "menu",
+                                        onclick: move |evt| {
+                                            evt.stop_propagation();
+                                            let cur = *show_popular_options.peek();
+                                            show_popular_options.set(!cur);
+                                        },
+                                        span { {t("Options")} }
+                                        Ld { icon: LdChevronDown, size: 13 }
+                                    }
+                                    if *show_popular_options.read() {
+                                        div {
+                                            class: "fixed inset-0 z-40",
+                                            onclick: move |evt| {
+                                                evt.stop_propagation();
+                                                show_popular_options.set(false);
+                                            },
+                                        }
+                                        div {
+                                            class: "absolute right-0 mt-1.5 w-56 rounded-xl border border-border bg-panel shadow-xl py-1 z-50",
+                                            role: "menu",
+                                            for (opt_val, opt_label) in [
+                                                (IbPopularThreadsFilter::WorksafeOnly, t("Show Worksafe Content Only")),
+                                                (IbPopularThreadsFilter::WorksafeAndSpicy, t("Show Worksafe + Spicy")),
+                                                (IbPopularThreadsFilter::NsfwOnly, t("Show NSFW Content Only")),
+                                                (IbPopularThreadsFilter::All, t("Show All Content")),
+                                            ] {
+                                                {
+                                                    let selected = popular_filter == opt_val;
+                                                    rsx! {
+                                                        button {
+                                                            key: "{opt_label}",
+                                                            r#type: "button",
+                                                            role: "menuitemradio",
+                                                            aria_checked: selected,
+                                                            class: if selected {
+                                                                "w-full px-3 py-1.5 text-left text-xs font-medium text-accent bg-accent/10 flex items-center gap-2 cursor-pointer"
+                                                            } else {
+                                                                "w-full px-3 py-1.5 text-left text-xs text-text hover:bg-surface-hover flex items-center gap-2 cursor-pointer"
+                                                            },
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                set_ib_popular_threads_filter(opt_val);
+                                                                show_popular_options.set(false);
+                                                            },
+                                                            span { class: "w-3.5 flex items-center justify-center flex-shrink-0",
+                                                                if selected {
+                                                                    Ld { icon: LdCheck, size: 13, class: "text-accent" }
+                                                                }
+                                                            }
+                                                            span { class: "truncate", "{opt_label}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if popular_threads.is_empty() {
+                                p { class: "text-xs text-text-muted text-center py-4",
+                                    {t("No popular threads match this filter yet.")}
+                                }
+                            } else {
+                                div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3",
+                                    for card in popular_threads {
+                                        {
+                                            let nav_route = format!(
+                                                "/ib/{}/thread/{}",
+                                                card.board_b58, card.thread_b58
+                                            );
+                                            let full_heading = if !card.subject.is_empty() {
+                                                card.subject.clone()
+                                            } else {
+                                                card.excerpt.clone()
+                                            };
+                                            let rating_badge = match card.board_rating {
+                                                ContentRatingV2::Nsfw => Some(("NSFW", "bg-red-500/15 text-red-400 border-red-500/30")),
+                                                ContentRatingV2::Spicy => Some(("Spicy", "bg-amber-500/15 text-amber-400 border-amber-500/30")),
+                                                _ if card.is_nsfw_post => Some(("NSFW", "bg-red-500/15 text-red-400 border-red-500/30")),
+                                                _ => None,
+                                            };
+                                            rsx! {
+                                                button {
+                                                    key: "pop-{card.board_b58}-{card.thread_b58}",
+                                                    r#type: "button",
+                                                    class: "group flex flex-col rounded-xl border border-border bg-surface/70 hover:border-accent/60 hover:bg-surface transition-colors overflow-hidden text-left cursor-pointer",
+                                                    onclick: move |_| navigate_hash(&nav_route),
+                                                    div { class: "px-2.5 pt-2 pb-1.5 flex items-center justify-between gap-1.5 min-w-0",
+                                                        div { class: "flex items-center gap-1.5 min-w-0",
+                                                            span {
+                                                                class: "w-2 h-2 rounded-full flex-shrink-0",
+                                                                style: "background-color: {card.board_color}",
+                                                            }
+                                                            span {
+                                                                class: "text-[11px] font-semibold text-text truncate min-w-0",
+                                                                title: "/{card.board_slug}/ · {card.board_title}",
+                                                                "/{card.board_slug}/"
+                                                            }
+                                                        }
+                                                        if let Some((badge_txt, badge_cls)) = rating_badge {
+                                                            span { class: "px-1 py-0.5 rounded text-[9px] font-semibold border flex-shrink-0 {badge_cls}",
+                                                                "{badge_txt}"
+                                                            }
+                                                        }
+                                                    }
+                                                    if card.has_media {
+                                                        div { class: "relative w-full aspect-[4/3] bg-black/25 overflow-hidden flex items-center justify-center",
+                                                            if card.is_quarantined {
+                                                                div { class: "flex flex-col items-center justify-center gap-1 px-2 text-center text-amber-400",
+                                                                    Ld { icon: LdShieldAlert, size: 18 }
+                                                                    span { class: "text-[10px] font-medium", {t("Media quarantined")} }
+                                                                }
+                                                            } else if card.is_spoiler {
+                                                                div { class: "flex flex-col items-center justify-center gap-1 px-2 text-center text-text-muted",
+                                                                    Ld { icon: LdEyeOff, size: 18 }
+                                                                    span { class: "text-[10px] font-semibold uppercase tracking-wide", {t("Spoiler")} }
+                                                                }
+                                                            } else if let Some(ref url) = card.thumb_data_url {
+                                                                img {
+                                                                    src: "{url}",
+                                                                    alt: "{full_heading}",
+                                                                    loading: "lazy",
+                                                                    class: "w-full h-full object-cover group-hover:scale-[1.02] transition-transform",
+                                                                }
+                                                                if card.is_video {
+                                                                    span { class: "absolute bottom-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-semibold",
+                                                                        Ld { icon: LdFilm, size: 10 }
+                                                                        span { "VIDEO" }
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                div { class: "flex flex-col items-center justify-center gap-1 text-text-muted/70",
+                                                                    if card.is_video {
+                                                                        Ld { icon: LdFilm, size: 20 }
+                                                                    } else {
+                                                                        Ld { icon: LdImage, size: 20 }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "p-2.5 flex-1 flex flex-col justify-between gap-1.5 min-w-0",
+                                                        div { class: "space-y-0.5 min-w-0",
+                                                            if !card.subject.is_empty() {
+                                                                span {
+                                                                    class: "block text-xs font-semibold text-text line-clamp-2 break-words",
+                                                                    title: "{card.subject}",
+                                                                    "{card.subject}"
+                                                                }
+                                                            }
+                                                            if !card.excerpt.is_empty() {
+                                                                span {
+                                                                    class: if card.has_media {
+                                                                        "block text-[11px] text-text-muted line-clamp-2 break-words"
+                                                                    } else {
+                                                                        "block text-[11px] text-text-muted line-clamp-4 break-words"
+                                                                    },
+                                                                    title: "{card.excerpt}",
+                                                                    "{card.excerpt}"
+                                                                }
+                                                            } else if card.is_spoiler {
+                                                                span { class: "block text-[11px] italic text-text-muted",
+                                                                    {t("Spoiler hidden — open thread to view")}
+                                                                }
+                                                            }
+                                                        }
+                                                        div { class: "flex items-center justify-between gap-1 pt-1 text-[10px] text-text-muted border-t border-border/40",
+                                                            span { class: "inline-flex items-center gap-1",
+                                                                Ld { icon: LdMessageSquare, size: 10 }
+                                                                span {
+                                                                    {tf("{n} replies", &[("n", &card.reply_count.to_string())])}
+                                                                }
+                                                            }
+                                                            span { class: "truncate max-w-[55%] text-right opacity-80",
+                                                                title: "{card.board_title}",
+                                                                "{card.board_title}"
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -11939,5 +12401,113 @@ mod tests {
             true,
             PowSignalStatus::Deboosted
         ));
+    }
+
+    #[test]
+    fn popular_threads_filter_and_board_cap_work() {
+        // WorksafeOnly excludes Spicy, NSFW boards, and NSFW-tagged posts on General boards
+        assert!(popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeOnly,
+            ContentRatingV2::General,
+            false
+        ));
+        assert!(!popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeOnly,
+            ContentRatingV2::General,
+            true
+        ));
+        assert!(!popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeOnly,
+            ContentRatingV2::Spicy,
+            false
+        ));
+        assert!(!popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeOnly,
+            ContentRatingV2::Nsfw,
+            false
+        ));
+
+        // WorksafeAndSpicy includes General + Spicy, excludes NSFW boards and NSFW posts
+        assert!(popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeAndSpicy,
+            ContentRatingV2::Spicy,
+            false
+        ));
+        assert!(!popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeAndSpicy,
+            ContentRatingV2::Spicy,
+            true
+        ));
+        assert!(!popular_thread_matches_filter(
+            IbPopularThreadsFilter::WorksafeAndSpicy,
+            ContentRatingV2::Nsfw,
+            false
+        ));
+
+        // NsfwOnly strictly includes NSFW boards or NSFW-tagged posts, excluding Spicy non-NSFW
+        assert!(popular_thread_matches_filter(
+            IbPopularThreadsFilter::NsfwOnly,
+            ContentRatingV2::Nsfw,
+            false
+        ));
+        assert!(popular_thread_matches_filter(
+            IbPopularThreadsFilter::NsfwOnly,
+            ContentRatingV2::General,
+            true
+        ));
+        assert!(!popular_thread_matches_filter(
+            IbPopularThreadsFilter::NsfwOnly,
+            ContentRatingV2::Spicy,
+            false
+        ));
+
+        // All includes everything
+        assert!(popular_thread_matches_filter(
+            IbPopularThreadsFilter::All,
+            ContentRatingV2::Spicy,
+            false
+        ));
+        assert!(popular_thread_matches_filter(
+            IbPopularThreadsFilter::All,
+            ContentRatingV2::Nsfw,
+            true
+        ));
+
+        // Board cap gives diversity to other boards before filling remaining slots
+        let mk = |b: u8, t: u8, score: f64| PopularThreadCard {
+            board_inst: [b; 32],
+            board_b58: format!("b{b}"),
+            board_slug: format!("s{b}"),
+            board_title: format!("Board {b}"),
+            board_color: "#22c55e".to_string(),
+            board_rating: ContentRatingV2::General,
+            thread_id: [t; 32],
+            thread_b58: format!("t{t}"),
+            subject: format!("Thread {t}"),
+            excerpt: String::new(),
+            reply_count: 1,
+            last_bump_ms: 1_000,
+            thumb_data_url: None,
+            is_video: false,
+            is_spoiler: false,
+            is_quarantined: false,
+            is_nsfw_post: false,
+            has_media: false,
+            score,
+        };
+        let picked = select_popular_threads_with_board_cap(
+            vec![
+                mk(1, 1, 10.0),
+                mk(1, 2, 9.0),
+                mk(1, 3, 8.0),
+                mk(2, 4, 5.0),
+            ],
+            3,
+            2,
+        );
+        assert_eq!(picked.len(), 3);
+        assert_eq!(picked[0].thread_id, [1; 32]);
+        assert_eq!(picked[1].thread_id, [2; 32]);
+        assert_eq!(picked[2].thread_id, [4; 32]);
     }
 }

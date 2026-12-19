@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "Klares Migrations-Feedback nach Upgrades: Entdecken (#/explore), Imageboards (#/ib) und ein kompakter oberer Hinweis zeigen nun an, wenn bestehende Foren und Imageboards automatisch aus einer früheren Contract-Version importiert werden, statt leere Ansichten einzublenden.",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "Schnelleres automatisches Contract-Carry-Forward ohne manuelles Neuladen: Entdecken startet die Legacy-Verzeichnis-Wiederherstellung nun auch bei Timeout, und Imageboards beginnt den Legacy-Import nach 7 s statt 20 s.",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "Emoji-Reaktionen im Forum: Ein Klick oder Tippen irgendwo auf eine Reaktion schaltet sie direkt um, beim Überfahren mit der Maus am Desktop erscheinen die Namen und auf Mobilgeräten zeigt langes Drücken denselben Tooltip (eigene Beiträge bleiben schreibgeschützt).",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "Behoben, dass das Vertrags-Upgrade-Banner nach dem Neuladen oder durch optionale Hintergrundverträge erneut erschien: Es wird jetzt nur noch angezeigt, solange aktive Foren, Themen oder Imageboards tatsächlich aus einer früheren Version importiert werden."
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "Behoben, dass das Vertrags-Upgrade-Banner nach dem Neuladen oder durch optionale Hintergrundverträge erneut erschien: Es wird jetzt nur noch angezeigt, solange aktive Foren, Themen oder Imageboards tatsächlich aus einer früheren Version importiert werden.",
+  "Popular Threads": "Beliebte Threads",
+  "Worksafe + Spicy": "Jugendfrei + Pikant",
+  "NSFW Only": "Nur NSFW",
+  "All Content": "Alle Inhalte",
+  "Options": "Optionen",
+  "Show Worksafe Content Only": "Nur jugendfreie Inhalte anzeigen",
+  "Show Worksafe + Spicy": "Jugendfrei + Pikant anzeigen",
+  "Show NSFW Content Only": "Nur NSFW-Inhalte anzeigen",
+  "Show All Content": "Alle Inhalte anzeigen",
+  "No popular threads match this filter yet.": "Noch keine beliebten Threads für diesen Filter.",
+  "Media quarantined": "Medien in Quarantäne",
+  "Spoiler hidden — open thread to view": "Spoiler ausgeblendet — Thread öffnen zum Anzeigen",
+  "{n} replies": "{n} Antworten",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "Beliebte Threads auf Imageboards (#/ib): Entdecke bis zu 8 aktive Threads aus öffentlichen Boards mit sofortigen Vorschaubildern und unabhängigem Optionen-Filter (standardmäßig nur jugendfrei, jugendfrei + pikant, nur NSFW oder alle Inhalte) unter Wahrung von Zero-Fetch-Privatsphäre, Spoilern und Presidio-Quarantäne."
 }

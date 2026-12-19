@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "Retour clair pendant la migration après mise à jour : Explorer (#/explore), Imageboards (#/ib) et une bannière compacte en haut indiquent désormais quand les forums et imageboards existants sont automatiquement importés depuis une ancienne version de contrat au lieu d'afficher un état vide.",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "Migration automatique des contrats plus rapide sans rechargement manuel : Explorer lance désormais la récupération de l'ancien annuaire aussi en cas de délai expiré, et Imageboards démarre l'importation après 7 s au lieu de 20 s.",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "Réactions emoji dans les forums : cliquer ou appuyer n'importe où sur une réaction l'ajoute ou la retire directement, le survol sur ordinateur affiche qui a réagi et un appui long sur mobile affiche la même infobulle des noms (vos propres messages restent en lecture seule).",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "Correction de la bannière de mise à jour des contrats qui réapparaissait après un rechargement ou pour des contrats optionnels en arrière-plan : elle ne s'affiche désormais que lorsque des forums, sujets ou imageboards actifs sont réellement importés depuis une ancienne version."
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "Correction de la bannière de mise à jour des contrats qui réapparaissait après un rechargement ou pour des contrats optionnels en arrière-plan : elle ne s'affiche désormais que lorsque des forums, sujets ou imageboards actifs sont réellement importés depuis une ancienne version.",
+  "Popular Threads": "Fils populaires",
+  "Worksafe + Spicy": "Tout public + Épicé",
+  "NSFW Only": "NSFW uniquement",
+  "All Content": "Tout le contenu",
+  "Options": "Options",
+  "Show Worksafe Content Only": "Afficher le contenu tout public uniquement",
+  "Show Worksafe + Spicy": "Afficher tout public + épicé",
+  "Show NSFW Content Only": "Afficher le contenu NSFW uniquement",
+  "Show All Content": "Afficher tout le contenu",
+  "No popular threads match this filter yet.": "Aucun fil populaire ne correspond encore à ce filtre.",
+  "Media quarantined": "Média en quarantaine",
+  "Spoiler hidden — open thread to view": "Spoiler masqué — ouvrez le fil pour le voir",
+  "{n} replies": "{n} réponses",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "Fils populaires sur Imageboards (#/ib) : parcourez jusqu'à 8 fils actifs parmi les tableaux publics avec miniatures instantanées et un filtre Options indépendant (contenu tout public par défaut, tout public + épicé, NSFW uniquement ou tout) respectant la confidentialité sans préchargement, les spoilers et la quarantaine Presidio."
 }

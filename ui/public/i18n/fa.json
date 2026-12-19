@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "بازخورد شفاف مهاجرت پس از ارتقا: کاوش (#/explore)، ایمیج‌بوردها (#/ib) و یک بنر فشرده در بالا اکنون نشان می‌دهند که انجمن‌ها و ایمیج‌بوردهای موجود به‌طور خودکار از نسخه قبلی قرارداد در حال وارد شدن هستند، به‌جای نمایش وضعیت خالی.",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "انتقال خودکار سریع‌تر قراردادها بدون نیاز به تازه‌سازی دستی صفحه: کاوش اکنون در صورت اتمام مهلت نیز بازیابی فهرست قبلی را آغاز می‌کند و ایمیج‌بوردها وارد کردن فهرست قبلی را پس از ۷ ثانیه به جای ۲۰ ثانیه شروع می‌کنند.",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "واکنش‌های ایموجی در انجمن‌ها: کلیک یا لمس هر قسمت از واکنش اکنون آن را مستقیماً اضافه یا حذف می‌کند، نگه داشتن ماوس در دسکتاپ نام واکنش‌دهندگان را نشان می‌دهد و لمس طولانی در موبایل همان راهنما را باز می‌کند (پست‌های خودتان فقط خواندنی می‌مانند).",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "مشکل ظاهر شدن دوباره نوار ارتقای قراردادها پس از بارگذاری مجدد یا به‌خاطر قراردادهای اختیاری پس‌زمینه برطرف شد: اکنون فقط هنگام واردسازی واقعی انجمن‌ها، موضوع‌ها یا ایمیج‌بردهای فعال از نسخه قبلی نمایش داده می‌شود."
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "مشکل ظاهر شدن دوباره نوار ارتقای قراردادها پس از بارگذاری مجدد یا به‌خاطر قراردادهای اختیاری پس‌زمینه برطرف شد: اکنون فقط هنگام واردسازی واقعی انجمن‌ها، موضوع‌ها یا ایمیج‌بردهای فعال از نسخه قبلی نمایش داده می‌شود.",
+  "Popular Threads": "رشته‌بحث‌های محبوب",
+  "Worksafe + Spicy": "ایمن + تند",
+  "NSFW Only": "فقط NSFW",
+  "All Content": "همه محتواها",
+  "Options": "گزینه‌ها",
+  "Show Worksafe Content Only": "نمایش فقط محتوای ایمن",
+  "Show Worksafe + Spicy": "نمایش ایمن + تند",
+  "Show NSFW Content Only": "نمایش فقط محتوای NSFW",
+  "Show All Content": "نمایش همه محتواها",
+  "No popular threads match this filter yet.": "هنوز هیچ رشته‌بحث محبوبی با این فیلتر مطابقت ندارد.",
+  "Media quarantined": "رسانه در قرنطینه",
+  "Spoiler hidden — open thread to view": "اسپویلر پنهان — برای مشاهده رشته‌بحث را باز کنید",
+  "{n} replies": "{n} پاسخ",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "رشته‌بحث‌های محبوب در Imageboards (#/ib): تا ۸ رشته‌بحث فعال را در بردهای عمومی با بندانگشتی‌های فوری و فیلتر مستقل گزینه‌ها (به‌طور پیش‌فرض فقط ایمن، ایمن + تند، فقط NSFW یا همه محتواها) با رعایت حریم خصوصی بدون دریافت پیش‌زمینه، اسپویلرها و قرنطینه Presidio مرور کنید."
 }

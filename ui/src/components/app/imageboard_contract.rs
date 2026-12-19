@@ -249,6 +249,35 @@ pub struct LocalIbPrefs {
     /// one-time legacy Beta Directory carry-forward probe has already finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_dir_probed_code_hash: Option<String>,
+    /// Independent content-rating filter for the `#/ib` "Popular Threads" box
+    /// (default: `WorksafeOnly` — zero network fetches toward NSFW boards until changed).
+    #[serde(default)]
+    pub popular_threads_filter: IbPopularThreadsFilter,
+}
+
+/// Content filter for the `#/ib` "Popular Threads" section (4chan-style options dropdown,
+/// adapted to Fora's 3-tier General / Spicy / NSFW ratings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IbPopularThreadsFilter {
+    /// Only General (SFW) boards and non-NSFW threads (default).
+    #[default]
+    WorksafeOnly,
+    /// General + Spicy boards (excludes NSFW boards and NSFW-tagged threads).
+    WorksafeAndSpicy,
+    /// Strictly NSFW boards and explicitly NSFW-tagged threads (excludes Spicy).
+    NsfwOnly,
+    /// All public boards (General + Spicy + NSFW).
+    All,
+}
+
+impl IbPopularThreadsFilter {
+    pub fn allows_spicy(self) -> bool {
+        matches!(self, Self::WorksafeAndSpicy | Self::All)
+    }
+
+    pub fn allows_nsfw(self) -> bool {
+        matches!(self, Self::NsfwOnly | Self::All)
+    }
 }
 
 /// How anonymous per-thread posting identity (`device_thread_id_salt`) is retained locally.
@@ -303,6 +332,7 @@ impl Default for LocalIbPrefs {
             media_show_nsfw: false,
             unblur_nsfw_in_nsfw_boards: false,
             legacy_dir_probed_code_hash: None,
+            popular_threads_filter: IbPopularThreadsFilter::WorksafeOnly,
         }
     }
 }
@@ -360,6 +390,7 @@ static IB_SHOW_SPICY_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_UNBLUR_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_POPULAR_FILTER_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SALT_RESET_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
@@ -843,6 +874,12 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             && loaded.legacy_dir_probed_code_hash.is_some()
         {
             cur.legacy_dir_probed_code_hash = loaded.legacy_dir_probed_code_hash.clone();
+        }
+        if !IB_POPULAR_FILTER_TOUCHED.load(Ordering::SeqCst)
+            && cur.popular_threads_filter == IbPopularThreadsFilter::WorksafeOnly
+            && loaded.popular_threads_filter != IbPopularThreadsFilter::WorksafeOnly
+        {
+            cur.popular_threads_filter = loaded.popular_threads_filter;
         }
         merge_lww_set(
             &mut cur.favorites,
@@ -1910,6 +1947,14 @@ pub fn set_ib_unblur_nsfw_in_nsfw_boards(unblur: bool) {
     IB_UNBLUR_NSFW_TOUCHED.store(true, Ordering::SeqCst);
     IB_PREFS.with_mut(|p| {
         p.unblur_nsfw_in_nsfw_boards = unblur;
+        save_ib_prefs(p);
+    });
+}
+
+pub fn set_ib_popular_threads_filter(filter: IbPopularThreadsFilter) {
+    IB_POPULAR_FILTER_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        p.popular_threads_filter = filter;
         save_ib_prefs(p);
     });
 }
@@ -6882,6 +6927,10 @@ mod tests {
         assert!(!legacy.show_nsfw);
         assert!(!legacy.media_show_nsfw);
         assert!(!legacy.unblur_nsfw_in_nsfw_boards);
+        assert_eq!(
+            legacy.popular_threads_filter,
+            IbPopularThreadsFilter::WorksafeOnly
+        );
 
         let custom = LocalIbPrefs {
             author_identity_mode: IbAuthorIdentityMode::SessionOnly,
@@ -6889,6 +6938,7 @@ mod tests {
             show_nsfw: true,
             media_show_nsfw: true,
             unblur_nsfw_in_nsfw_boards: true,
+            popular_threads_filter: IbPopularThreadsFilter::NsfwOnly,
             ..Default::default()
         };
         let encoded = freenet_stdlib::prelude::serde_json::to_vec(&custom).unwrap();
@@ -6899,5 +6949,9 @@ mod tests {
         assert!(decoded.show_nsfw);
         assert!(decoded.media_show_nsfw);
         assert!(decoded.unblur_nsfw_in_nsfw_boards);
+        assert_eq!(
+            decoded.popular_threads_filter,
+            IbPopularThreadsFilter::NsfwOnly
+        );
     }
 }

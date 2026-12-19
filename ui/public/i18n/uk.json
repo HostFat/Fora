@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "Зрозумілий індикатор міграції після оновлення: Огляд (#/explore), Іміджборди (#/ib) і компактний верхній банер тепер показують, що наявні форуми та іміджборди автоматично імпортуються з попередньої версії контракту, замість порожніх станів.",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "Швидше автоматичне перенесення контрактів без ручного оновлення сторінки: Огляд тепер запускає відновлення старого каталогу і за таймаутом, а Іміджборди починають імпорт через 7 с замість 20 с.",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "Емодзі-реакції на форумах: натискання на будь-яку частину реакції тепер одразу додає або прибирає її, наведення миші на ПК показує, хто відреагував, а довге натискання на мобільному показує ту саму підказку з іменами (власні дописи залишаються лише для читання).",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "Виправлено повторну появу банера оновлення контрактів після перезавантаження або через необов'язкові фонові контракти: тепер він показується лише під час реального імпорту активних форумів, тем або іміджбордів із попередньої версії."
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "Виправлено повторну появу банера оновлення контрактів після перезавантаження або через необов'язкові фонові контракти: тепер він показується лише під час реального імпорту активних форумів, тем або іміджбордів із попередньої версії.",
+  "Popular Threads": "Популярні треди",
+  "Worksafe + Spicy": "Безпечний + Гострий",
+  "NSFW Only": "Лише NSFW",
+  "All Content": "Увесь контент",
+  "Options": "Опції",
+  "Show Worksafe Content Only": "Показувати лише безпечний контент",
+  "Show Worksafe + Spicy": "Показувати безпечний + гострий",
+  "Show NSFW Content Only": "Показувати лише NSFW",
+  "Show All Content": "Показувати увесь контент",
+  "No popular threads match this filter yet.": "Поки немає популярних тредів за цим фільтром.",
+  "Media quarantined": "Медіа на карантині",
+  "Spoiler hidden — open thread to view": "Спойлер приховано — відкрийте тред для перегляду",
+  "{n} replies": "{n} відповідей",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "Популярні треди в Imageboards (#/ib): переглядайте до 8 активних тредів серед публічних дошок із миттєвими мініатюрами та незалежним фільтром Опції (типово лише безпечний контент, безпечний + гострий, лише NSFW або все) із дотриманням приватності без фонових запитів, спойлерів і карантину Presidio."
 }

@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "清晰的升級後遷移提示：探索（#/explore）、貼圖板（#/ib）以及頂部精簡橫幅現在會明確提示正在從舊版合約自動匯入現有論壇與貼圖板，不再誤顯示空狀態。",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "更快的合約自動承接，無需手動重新整理：探索頁在逾時時也會觸發舊版目錄復原，貼圖板則在 7 秒（原 20 秒）後即啟動舊版目錄匯入。",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "論壇表情回應：現在點擊或輕觸回應的任意位置即可直接新增或取消，桌面端懸停可查看回應成員，行動端長按顯示相同的名稱提示（自己的貼文仍維持唯讀）。",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "修復了重新整理後或因選用背景合約導致合約升級橫幅反覆出現的問題：現在僅在活躍論壇、主題或貼圖版確實正在從舊版本合約匯入時顯示。"
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "修復了重新整理後或因選用背景合約導致合約升級橫幅反覆出現的問題：現在僅在活躍論壇、主題或貼圖版確實正在從舊版本合約匯入時顯示。",
+  "Popular Threads": "熱門主題",
+  "Worksafe + Spicy": "一般 + 辛辣",
+  "NSFW Only": "僅限 NSFW",
+  "All Content": "全部內容",
+  "Options": "選項",
+  "Show Worksafe Content Only": "僅顯示一般安全內容",
+  "Show Worksafe + Spicy": "顯示一般 + 辛辣內容",
+  "Show NSFW Content Only": "僅顯示 NSFW 內容",
+  "Show All Content": "顯示全部內容",
+  "No popular threads match this filter yet.": "目前沒有符合此篩選條件的熱門主題。",
+  "Media quarantined": "媒體已隔離",
+  "Spoiler hidden — open thread to view": "劇透已隱藏 — 開啟主題檢視",
+  "{n} replies": "{n} 則回覆",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "貼圖版 (#/ib) 新增熱門主題：在公開看板中瀏覽最多 8 個活躍主題與即時縮圖，並提供獨立的選項篩選器（預設僅顯示一般安全內容，可選一般+辛辣、僅 NSFW 或全部內容），嚴格遵守零背景預取隱私、劇透隱藏與 Presidio 隔離規則。"
 }

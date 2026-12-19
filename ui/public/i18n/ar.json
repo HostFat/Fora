@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "مؤشر واضح لترحيل البيانات بعد الترقية: تعرض صفحة الاستكشاف (#/explore) ولوحات الصور (#/ib) وشريط علوي مدمج عند استيراد المنتديات ولوحات الصور تلقائيًا من إصدار عقد سابق بدلًا من إظهار حالة فارغة.",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "ترحيل تلقائي أسرع للعقود دون الحاجة لتحديث الصفحة يدويًا: تطلق صفحة الاستكشاف استرداد الدليل السابق عند انتهاء المهلة أيضًا، وتبدأ لوحات الصور استيراد الدليل السابق بعد 7 ثوانٍ بدلًا من 20 ثانية.",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "تفاعلات الإيموجي في المنتديات: النقر أو الضغط في أي مكان على التفاعل يضيفه أو يزيله مباشرة، وتمرير الفأرة على الحاسوب يعرض من تفاعل، والضغط المطوّل على الجوال يعرض نفس التلميح بالأسماء (تبقى منشوراتك للقراءة فقط).",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "تم إصلاح إعادة ظهور شريط ترقية العقود بعد التحديث أو بسبب العقود الخلفية الاختيارية: يظهر الآن فقط أثناء استيراد المنتديات أو المواضيع أو لوحات الصور النشطة فعلياً من إصدار عقد سابق."
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "تم إصلاح إعادة ظهور شريط ترقية العقود بعد التحديث أو بسبب العقود الخلفية الاختيارية: يظهر الآن فقط أثناء استيراد المنتديات أو المواضيع أو لوحات الصور النشطة فعلياً من إصدار عقد سابق.",
+  "Popular Threads": "المواضيع الشائعة",
+  "Worksafe + Spicy": "آمن للعمل + حاد",
+  "NSFW Only": "NSFW فقط",
+  "All Content": "كل المحتوى",
+  "Options": "خيارات",
+  "Show Worksafe Content Only": "إظهار المحتوى الآمن فقط",
+  "Show Worksafe + Spicy": "إظهار الآمن + الحاد",
+  "Show NSFW Content Only": "إظهار محتوى NSFW فقط",
+  "Show All Content": "إظهار كل المحتوى",
+  "No popular threads match this filter yet.": "لا توجد مواضيع شائعة تطابق هذا الفلتر بعد.",
+  "Media quarantined": "وسائط في الحجر",
+  "Spoiler hidden — open thread to view": "محتوى مخفي — افتح الموضوع للعرض",
+  "{n} replies": "{n} ردود",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "المواضيع الشائعة في لوحات الصور (#/ib): تصفح حتى 8 مواضيع نشطة عبر اللوحات العامة مع صور مصغرة فورية وفلتر خيارات مستقل (المحتوى الآمن فقط افتراضياً، آمن + حاد، NSFW فقط، أو كل المحتوى) مع احترام الخصوصية بدون جلب مسبق وحماية الحرق وحجر Presidio."
 }

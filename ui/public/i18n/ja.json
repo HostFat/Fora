@@ -3107,5 +3107,19 @@
   "Clear post-upgrade migration feedback: Explore (#/explore), Imageboards (#/ib), and a compact top banner now show when existing forums and imageboards are being automatically imported from a previous contract version instead of flashing empty states.": "アップデート後の移行状況を明確に表示：探索（#/explore）、Imageboards（#/ib）、および上部コンパクトバナーで、空の状態を表示する代わりに前のコントラクトバージョンからの自動インポート中であることを案内します。",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "手動リロード不要でより高速なコントラクト自動引き継ぎ：探索はタイムアウト時にも旧ディレクトリの復元を開始し、Imageboards は 20 秒ではなく 7 秒後に旧ディレクトリ取り込みを開始します。",
   "Forum emoji reactions: clicking or tapping anywhere on a reaction now toggles it directly, hovering on desktop shows who reacted, and long-pressing on mobile shows the same names tooltip (own posts stay read-only).": "フォーラムの絵文字リアクション：リアクションのどこをクリック／タップしても直接オン・オフできるようになり、デスクトップではホバー、モバイルでは長押しでリアクションした人のツールチップが表示されます（自分の投稿は読み取り専用のまま）。",
-  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "再読み込み後や任意のバックグラウンドコントラクトでコントラクト更新バナーが再表示される問題を修正しました。アクティブなフォーラム・トピック・画像掲示板が実際に旧バージョンから移行中のときだけ表示されます。"
+  "Fixed the contract upgrade banner reappearing after reloads or for optional background contracts: it now shows only while active forums, topics, or imageboards are genuinely importing from a previous contract version.": "再読み込み後や任意のバックグラウンドコントラクトでコントラクト更新バナーが再表示される問題を修正しました。アクティブなフォーラム・トピック・画像掲示板が実際に旧バージョンから移行中のときだけ表示されます。",
+  "Popular Threads": "人気のスレッド",
+  "Worksafe + Spicy": "全年齢 + 過激",
+  "NSFW Only": "NSFWのみ",
+  "All Content": "すべて表示",
+  "Options": "オプション",
+  "Show Worksafe Content Only": "全年齢コンテンツのみ表示",
+  "Show Worksafe + Spicy": "全年齢 + 過激を表示",
+  "Show NSFW Content Only": "NSFWコンテンツのみ表示",
+  "Show All Content": "すべてのコンテンツを表示",
+  "No popular threads match this filter yet.": "このフィルターに一致する人気スレッドはまだありません。",
+  "Media quarantined": "隔離中のメディア",
+  "Spoiler hidden — open thread to view": "ネタバレ非表示 — スレッドを開いて表示",
+  "{n} replies": "{n} 件の返信",
+  "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "画像掲示板 (#/ib) に「人気のスレッド」を追加：公開板から最大8件の活発なスレッドを即時サムネイル付きで一覧表示し、ゼロフェッチプライバシー・ネタバレ・Presidio隔離を守りつつ独立したオプションフィルター（既定は全年齢のみ、全年齢＋過激、NSFWのみ、すべて）で切り替えられます。"
 }
