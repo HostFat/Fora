@@ -434,6 +434,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 970,
+        items: &[
+            "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

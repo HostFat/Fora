@@ -3026,6 +3026,33 @@ fn popular_thread_matches_filter(
     }
 }
 
+fn compact_popular_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut char_count = 0usize;
+    let mut truncated = false;
+    for word in raw.split_whitespace() {
+        let wlen = word.chars().count();
+        let sep = usize::from(!out.is_empty());
+        if char_count + sep + wlen > max_chars {
+            if out.is_empty() {
+                out.extend(word.chars().take(max_chars.saturating_sub(1)));
+            }
+            truncated = true;
+            break;
+        }
+        if sep == 1 {
+            out.push(' ');
+            char_count += 1;
+        }
+        out.push_str(word);
+        char_count += wlen;
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
 fn compute_popular_thread_score(
     reply_count: u32,
     last_bump_ms: u64,
@@ -3733,11 +3760,11 @@ pub fn ImageboardsBetaView() -> Element {
                         })
                     })
                 };
-                let subject = eff_sub.trim().to_string();
+                let subject = compact_popular_text(eff_sub.trim(), 90);
                 let excerpt = if body_spoiler {
                     String::new()
                 } else {
-                    clean_body.trim().to_string()
+                    compact_popular_text(clean_body.trim(), 120)
                 };
                 if subject.is_empty() && excerpt.is_empty() && !has_media {
                     continue;
@@ -5008,7 +5035,7 @@ pub fn ImageboardsBetaView() -> Element {
                                     {t("No popular threads match this filter yet.")}
                                 }
                             } else {
-                                div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3",
+                                div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5",
                                     for card in popular_threads {
                                         {
                                             let nav_route = format!(
@@ -5020,6 +5047,10 @@ pub fn ImageboardsBetaView() -> Element {
                                             } else {
                                                 card.excerpt.clone()
                                             };
+                                            let replies_title = tf(
+                                                "{n} replies",
+                                                &[("n", &card.reply_count.to_string())],
+                                            );
                                             let rating_badge = match card.board_rating {
                                                 ContentRatingV2::Nsfw => Some(("NSFW", "bg-red-500/15 text-red-400 border-red-500/30")),
                                                 ContentRatingV2::Spicy => Some(("Spicy", "bg-amber-500/15 text-amber-400 border-amber-500/30")),
@@ -5032,7 +5063,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                     r#type: "button",
                                                     class: "group flex flex-col rounded-xl border border-border bg-surface/70 hover:border-accent/60 hover:bg-surface transition-colors overflow-hidden text-left cursor-pointer",
                                                     onclick: move |_| navigate_hash(&nav_route),
-                                                    div { class: "px-2.5 pt-2 pb-1.5 flex items-center justify-between gap-1.5 min-w-0",
+                                                    div { class: "px-2 py-1.5 flex items-center justify-between gap-1 min-w-0",
                                                         div { class: "flex items-center gap-1.5 min-w-0",
                                                             span {
                                                                 class: "w-2 h-2 rounded-full flex-shrink-0",
@@ -5044,22 +5075,30 @@ pub fn ImageboardsBetaView() -> Element {
                                                                 "/{card.board_slug}/"
                                                             }
                                                         }
-                                                        if let Some((badge_txt, badge_cls)) = rating_badge {
-                                                            span { class: "px-1 py-0.5 rounded text-[9px] font-semibold border flex-shrink-0 {badge_cls}",
-                                                                "{badge_txt}"
+                                                        div { class: "flex items-center gap-1 flex-shrink-0",
+                                                            if let Some((badge_txt, badge_cls)) = rating_badge {
+                                                                span { class: "px-1 py-0.5 rounded text-[9px] font-semibold border leading-none {badge_cls}",
+                                                                    "{badge_txt}"
+                                                                }
+                                                            }
+                                                            span {
+                                                                class: "inline-flex items-center gap-0.5 text-[10px] text-text-muted tabular-nums",
+                                                                title: "{replies_title}",
+                                                                Ld { icon: LdMessageSquare, size: 10 }
+                                                                span { "{card.reply_count}" }
                                                             }
                                                         }
                                                     }
                                                     if card.has_media {
-                                                        div { class: "relative w-full aspect-[4/3] bg-black/25 overflow-hidden flex items-center justify-center",
+                                                        div { class: "relative w-full h-24 sm:h-28 bg-black/25 overflow-hidden flex items-center justify-center",
                                                             if card.is_quarantined {
                                                                 div { class: "flex flex-col items-center justify-center gap-1 px-2 text-center text-amber-400",
-                                                                    Ld { icon: LdShieldAlert, size: 18 }
+                                                                    Ld { icon: LdShieldAlert, size: 16 }
                                                                     span { class: "text-[10px] font-medium", {t("Media quarantined")} }
                                                                 }
                                                             } else if card.is_spoiler {
                                                                 div { class: "flex flex-col items-center justify-center gap-1 px-2 text-center text-text-muted",
-                                                                    Ld { icon: LdEyeOff, size: 18 }
+                                                                    Ld { icon: LdEyeOff, size: 16 }
                                                                     span { class: "text-[10px] font-semibold uppercase tracking-wide", {t("Spoiler")} }
                                                                 }
                                                             } else if let Some(ref url) = card.thumb_data_url {
@@ -5070,7 +5109,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                                     class: "w-full h-full object-cover group-hover:scale-[1.02] transition-transform",
                                                                 }
                                                                 if card.is_video {
-                                                                    span { class: "absolute bottom-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-semibold",
+                                                                    span { class: "absolute bottom-1 right-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-semibold",
                                                                         Ld { icon: LdFilm, size: 10 }
                                                                         span { "VIDEO" }
                                                                     }
@@ -5078,49 +5117,41 @@ pub fn ImageboardsBetaView() -> Element {
                                                             } else {
                                                                 div { class: "flex flex-col items-center justify-center gap-1 text-text-muted/70",
                                                                     if card.is_video {
-                                                                        Ld { icon: LdFilm, size: 20 }
+                                                                        Ld { icon: LdFilm, size: 18 }
                                                                     } else {
-                                                                        Ld { icon: LdImage, size: 20 }
+                                                                        Ld { icon: LdImage, size: 18 }
                                                                     }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                    div { class: "p-2.5 flex-1 flex flex-col justify-between gap-1.5 min-w-0",
-                                                        div { class: "space-y-0.5 min-w-0",
-                                                            if !card.subject.is_empty() {
-                                                                span {
-                                                                    class: "block text-xs font-semibold text-text line-clamp-2 break-words",
-                                                                    title: "{card.subject}",
-                                                                    "{card.subject}"
-                                                                }
+                                                    div { class: "p-2 space-y-0.5 min-w-0",
+                                                        if !card.subject.is_empty() {
+                                                            span {
+                                                                class: "block text-xs font-semibold text-text line-clamp-2 break-words leading-snug",
+                                                                title: "{card.subject}",
+                                                                "{card.subject}"
                                                             }
                                                             if !card.excerpt.is_empty() {
                                                                 span {
-                                                                    class: if card.has_media {
-                                                                        "block text-[11px] text-text-muted line-clamp-2 break-words"
-                                                                    } else {
-                                                                        "block text-[11px] text-text-muted line-clamp-4 break-words"
-                                                                    },
+                                                                    class: "hidden sm:line-clamp-1 text-[11px] text-text-muted break-words leading-snug",
                                                                     title: "{card.excerpt}",
                                                                     "{card.excerpt}"
                                                                 }
-                                                            } else if card.is_spoiler {
-                                                                span { class: "block text-[11px] italic text-text-muted",
-                                                                    {t("Spoiler hidden — open thread to view")}
-                                                                }
                                                             }
-                                                        }
-                                                        div { class: "flex items-center justify-between gap-1 pt-1 text-[10px] text-text-muted border-t border-border/40",
-                                                            span { class: "inline-flex items-center gap-1",
-                                                                Ld { icon: LdMessageSquare, size: 10 }
-                                                                span {
-                                                                    {tf("{n} replies", &[("n", &card.reply_count.to_string())])}
-                                                                }
+                                                        } else if !card.excerpt.is_empty() {
+                                                            span {
+                                                                class: if card.has_media {
+                                                                    "block text-[11px] text-text-muted line-clamp-2 break-words leading-snug"
+                                                                } else {
+                                                                    "block text-[11px] text-text-muted line-clamp-3 break-words leading-snug"
+                                                                },
+                                                                title: "{card.excerpt}",
+                                                                "{card.excerpt}"
                                                             }
-                                                            span { class: "truncate max-w-[55%] text-right opacity-80",
-                                                                title: "{card.board_title}",
-                                                                "{card.board_title}"
+                                                        } else if card.is_spoiler {
+                                                            span { class: "block text-[11px] italic text-text-muted line-clamp-2",
+                                                                {t("Spoiler hidden — open thread to view")}
                                                             }
                                                         }
                                                     }
