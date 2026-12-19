@@ -440,6 +440,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 971,
+        items: &[
+            "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

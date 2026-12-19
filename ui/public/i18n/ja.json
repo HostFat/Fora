@@ -3122,5 +3122,6 @@
   "Spoiler hidden — open thread to view": "ネタバレ非表示 — スレッドを開いて表示",
   "{n} replies": "{n} 件の返信",
   "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "画像掲示板 (#/ib) に「人気のスレッド」を追加：公開板から最大8件の活発なスレッドを即時サムネイル付きで一覧表示し、ゼロフェッチプライバシー・ネタバレ・Presidio隔離を守りつつ独立したオプションフィルター（既定は全年齢のみ、全年齢＋過激、NSFWのみ、すべて）で切り替えられます。",
-  "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "画像掲示板 (#/ib) の「人気のスレッド」カードをコンパクト化：デスクトップ・モバイルのサムネイルを小さくし、モバイルの本文抜粋を最大2行に整理して、返信数をカード上部ヘッダーへ移動しました。"
+  "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "画像掲示板 (#/ib) の「人気のスレッド」カードをコンパクト化：デスクトップ・モバイルのサムネイルを小さくし、モバイルの本文抜粋を最大2行に整理して、返信数をカード上部ヘッダーへ移動しました。",
+  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "デスクトップの「人気のスレッド」で切り抜きなしのコンパクトな中央サムネイル表示と画像付きスレッド優先（4chan風）に変更し、新規作成する画像掲示板では「新規スレッドにメディア必須」を既定で有効にしました。"
 }

@@ -3122,5 +3122,6 @@
   "Spoiler hidden — open thread to view": "劇透已隱藏 — 開啟主題檢視",
   "{n} replies": "{n} 則回覆",
   "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "貼圖版 (#/ib) 新增熱門主題：在公開看板中瀏覽最多 8 個活躍主題與即時縮圖，並提供獨立的選項篩選器（預設僅顯示一般安全內容，可選一般+辛辣、僅 NSFW 或全部內容），嚴格遵守零背景預取隱私、劇透隱藏與 Presidio 隔離規則。",
-  "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "貼圖版 (#/ib) 熱門主題卡片更精簡：縮小桌面與行動端縮圖，行動端文字摘要精簡為最多 2 行，並將回覆數移至卡片頂部標題列。"
+  "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "貼圖版 (#/ib) 熱門主題卡片更精簡：縮小桌面與行動端縮圖，行動端文字摘要精簡為最多 2 行，並將回覆數移至卡片頂部標題列。",
+  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "桌面端熱門主題現已改用不裁切的置中精簡縮圖並優先顯示附圖主題（4chan 風格）；新建貼圖版現預設開啟「新主題必須附帶媒體」。"
 }

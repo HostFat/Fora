@@ -3069,6 +3069,11 @@ fn select_popular_threads_with_board_cap(
     max_total: usize,
     max_per_board: usize,
 ) -> Vec<PopularThreadCard> {
+    // 4chan-style visual uniformity (A1): show only threads with media whenever
+    // at least one media thread exists, falling back to text-only only when 0 exist.
+    if candidates.iter().any(|c| c.has_media) {
+        candidates.retain(|c| c.has_media);
+    }
     candidates.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -3121,7 +3126,7 @@ pub fn ImageboardsBetaView() -> Element {
     let mut content_rating = use_signal(|| ContentRatingV2::General);
     let mut max_threads = use_signal(|| 100u16);
     let bump_limit = use_signal(|| 300u16);
-    let mut require_media = use_signal(|| false);
+    let mut require_media = use_signal(|| true);
     let mut allow_tripcodes = use_signal(|| true);
     let mut per_thread_ids = use_signal(|| true);
     let mut pow_reply = use_signal(|| 18u8);
@@ -5090,7 +5095,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                         }
                                                     }
                                                     if card.has_media {
-                                                        div { class: "relative w-full h-24 sm:h-28 bg-black/25 overflow-hidden flex items-center justify-center",
+                                                        div { class: "relative w-full h-24 sm:h-28 bg-black/25 sm:bg-black/15 sm:px-2 sm:py-1.5 overflow-hidden flex items-center justify-center",
                                                             if card.is_quarantined {
                                                                 div { class: "flex flex-col items-center justify-center gap-1 px-2 text-center text-amber-400",
                                                                     Ld { icon: LdShieldAlert, size: 16 }
@@ -5106,7 +5111,7 @@ pub fn ImageboardsBetaView() -> Element {
                                                                     src: "{url}",
                                                                     alt: "{full_heading}",
                                                                     loading: "lazy",
-                                                                    class: "w-full h-full object-cover group-hover:scale-[1.02] transition-transform",
+                                                                    class: "w-full h-full object-cover sm:w-auto sm:h-auto sm:max-w-[155px] sm:max-h-full sm:object-contain sm:rounded group-hover:scale-[1.02] transition-transform",
                                                                 }
                                                                 if card.is_video {
                                                                     span { class: "absolute bottom-1 right-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-semibold",
@@ -12504,8 +12509,9 @@ mod tests {
             true
         ));
 
-        // Board cap gives diversity to other boards before filling remaining slots
-        let mk = |b: u8, t: u8, score: f64| PopularThreadCard {
+        // Board cap gives diversity to other boards before filling remaining slots,
+        // and A1 prefers media threads exclusively whenever at least one exists.
+        let mk = |b: u8, t: u8, score: f64, has_media: bool| PopularThreadCard {
             board_inst: [b; 32],
             board_b58: format!("b{b}"),
             board_slug: format!("s{b}"),
@@ -12523,15 +12529,16 @@ mod tests {
             is_spoiler: false,
             is_quarantined: false,
             is_nsfw_post: false,
-            has_media: false,
+            has_media,
             score,
         };
         let picked = select_popular_threads_with_board_cap(
             vec![
-                mk(1, 1, 10.0),
-                mk(1, 2, 9.0),
-                mk(1, 3, 8.0),
-                mk(2, 4, 5.0),
+                mk(1, 1, 10.0, true),
+                mk(1, 2, 9.0, true),
+                mk(1, 3, 8.0, true),
+                mk(2, 4, 5.0, true),
+                mk(3, 5, 99.0, false),
             ],
             3,
             2,
@@ -12540,5 +12547,14 @@ mod tests {
         assert_eq!(picked[0].thread_id, [1; 32]);
         assert_eq!(picked[1].thread_id, [2; 32]);
         assert_eq!(picked[2].thread_id, [4; 32]);
+
+        // Fallback to text-only threads when zero media threads exist
+        let fallback = select_popular_threads_with_board_cap(
+            vec![mk(1, 9, 5.0, false)],
+            3,
+            2,
+        );
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].thread_id, [9; 32]);
     }
 }
