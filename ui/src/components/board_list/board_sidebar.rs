@@ -4,6 +4,7 @@
 
 use super::{
     board_drop_index_from_y, bump_signal_u64, collect_board_entries, collect_favorite_imageboards,
+    collect_starred_forums,
     filter_board_entries, finish_board_drag, navigate_to_board, set_board_archived, ArchiveBoxIcon,
     BoardAliasEditor, BoardMonogram, BoardRowMeta, BoardSearchInput, FilteredBoardEntries,
     RestoreBoxIcon, SettingsGearIcon, TrashIcon, BOARD_FILTER_THRESHOLD,
@@ -601,6 +602,33 @@ pub fn BoardSidebar() -> Element {
                     },
                     Ld { icon: LdGlobe, size: 15, class: "text-accent flex-shrink-0" }
                     span { class: "truncate", {t("Explore Public Forums")} }
+                }
+                {
+                    let saved_forums = collect_starred_forums();
+                    if saved_forums.is_empty() {
+                        rsx! {}
+                    } else {
+                        rsx! {
+                            div { class: "px-2 pb-1 flex items-center gap-1 flex-wrap",
+                                for (sf_id, sf_label) in saved_forums {
+                                    button {
+                                        key: "sb-saved-forum-{sf_id}",
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-amber-500/40 text-[10px] font-medium text-text max-w-[165px] transition-colors",
+                                        title: "{sf_label}",
+                                        onclick: move |_| {
+                                            crate::components::device_drawer::close();
+                                            if let Some(win) = window() {
+                                                let _ = win.location().set_hash(&format!("/view/{sf_id}"));
+                                            }
+                                        },
+                                        span { "⭐" }
+                                        span { class: "truncate", "{sf_label}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 button {
                     r#type: "button",

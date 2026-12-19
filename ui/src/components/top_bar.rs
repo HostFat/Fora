@@ -2,8 +2,9 @@
 
 use crate::board_data::SendMessageError;
 use crate::components::app::{
-    directory_contract::DIRECTORY_STATE, BoardSwitcherLayout, BOARDS, BOARD_SWITCHER_LAYOUT,
-    COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, EXPLORE_INFO_MODAL, QUOTE_COLLECTION,
+    directory_contract::DIRECTORY_STATE, toggle_starred_forum, BoardSwitcherLayout, BOARDS,
+    BOARD_SWITCHER_LAYOUT, COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, EXPLORE_INFO_MODAL,
+    QUOTE_COLLECTION, STARRED_FORUMS,
 };
 use crate::components::board_list::{active_ib_header_title, ForumsImageboardsToggle};
 use crate::components::board_sync_chip::BoardSyncChip;
@@ -14,7 +15,7 @@ use crate::util::avatar::member_avatar_url;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdBell, LdCrown, LdHome, LdInfo, LdKeyRound, LdMessageSquare, LdMessagesSquare, LdQuote,
-    LdSearch, LdSlidersHorizontal, LdUsers,
+    LdSearch, LdSlidersHorizontal, LdStar, LdUsers,
 };
 use fora_core::board_state::member::MemberId;
 
@@ -479,6 +480,9 @@ pub fn TopBar() -> Element {
                     "Join this forum to post ({req_summary}).",
                     &[("req_summary", &req_summary)],
                 );
+                let owner_b58 = bs58::encode(owner_vk.as_bytes()).into_string();
+                let is_starred = STARRED_FORUMS.read().contains_key(&owner_b58);
+                let preview_board_name = board_data.display_name();
                 rsx! {
                     if open_join {
                         div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center gap-2 flex-nowrap overflow-x-auto text-xs sm:text-sm",
@@ -495,6 +499,30 @@ pub fn TopBar() -> Element {
                             }
                             button {
                                 r#type: "button",
+                                class: if is_starred {
+                                    "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+                                } else {
+                                    "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-amber-400 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+                                },
+                                title: if is_starred { t("Remove from saved forums") } else { t("Save forum to favorites") },
+                                aria_label: if is_starred { t("Remove from saved forums") } else { t("Save forum to favorites") },
+                                onclick: {
+                                    let b58 = owner_b58.clone();
+                                    let bname = preview_board_name.clone();
+                                    move |_| {
+                                        let saved = toggle_starred_forum(b58.clone(), bname.clone());
+                                        crate::components::app::toasts::show(if saved {
+                                            t("Forum saved to favorites.")
+                                        } else {
+                                            t("Forum removed from favorites.")
+                                        });
+                                    }
+                                },
+                                Ld { icon: LdStar, size: 12 }
+                                span { {if is_starred { t("Saved") } else { t("Save") }} }
+                            }
+                            button {
+                                r#type: "button",
                                 class: "text-[11px] sm:text-xs text-accent hover:underline whitespace-nowrap flex-shrink-0",
                                 onclick: move |_| {
                                     crate::components::identity_guide_modal::open_with_context(
@@ -508,6 +536,30 @@ pub fn TopBar() -> Element {
                         div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center gap-2 flex-wrap text-xs sm:text-sm",
                             span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold whitespace-nowrap flex-shrink-0",
                                 {t("Read-only preview")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: if is_starred {
+                                    "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+                                } else {
+                                    "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-amber-400 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+                                },
+                                title: if is_starred { t("Remove from saved forums") } else { t("Save forum to favorites") },
+                                aria_label: if is_starred { t("Remove from saved forums") } else { t("Save forum to favorites") },
+                                onclick: {
+                                    let b58 = owner_b58.clone();
+                                    let bname = preview_board_name.clone();
+                                    move |_| {
+                                        let saved = toggle_starred_forum(b58.clone(), bname.clone());
+                                        crate::components::app::toasts::show(if saved {
+                                            t("Forum saved to favorites.")
+                                        } else {
+                                            t("Forum removed from favorites.")
+                                        });
+                                    }
+                                },
+                                Ld { icon: LdStar, size: 12 }
+                                span { {if is_starred { t("Saved") } else { t("Save") }} }
                             }
                             span { class: "text-text-muted text-xs",
                                 {t("An invite link from the owner or a member is required to join and post.")}

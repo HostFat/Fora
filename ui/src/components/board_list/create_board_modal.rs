@@ -734,6 +734,11 @@ pub fn CreateBoardModal() -> Element {
                             placeholder: t("Enter your nickname"),
                             oninput: move |evt| nickname.set(evt.value().to_string())
                         }
+                        if crate::components::open_join_modal::looks_like_pasted_id_or_url(&nickname.read(), None) {
+                            p { class: "mt-1.5 text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5",
+                                {t("Looks like you pasted an ID or link instead of a nickname.")}
+                            }
+                        }
                     }
 
                     div { class: "space-y-1.5",

@@ -530,6 +530,7 @@ const UI_PREF_DIRTY_AUTO_LOAD_IMAGES_BOARDS: u32 = 1 << 18;
 const UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS: u32 = 1 << 19;
 const UI_PREF_DIRTY_GATEWAY_BANNER_DISMISSED: u32 = 1 << 20;
 const UI_PREF_DIRTY_SHOW_SECTION_COLORS: u32 = 1 << 21;
+const UI_PREF_DIRTY_STARRED_FORUMS: u32 = 1 << 22;
 
 pub static AUTO_LOAD_VIDEO_MAX_MB_BOARDS: GlobalSignal<std::collections::BTreeMap<String, u16>> =
     Global::new(load_auto_load_video_max_mb_boards);
@@ -1404,6 +1405,79 @@ pub fn unhide_directory_board(board_id_b58: &str) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS);
 }
 
+fn load_starred_forums() -> std::collections::BTreeMap<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-starred-forums-v1").ok().flatten())
+        {
+            if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
+                std::collections::BTreeMap<String, String>,
+            >(&raw)
+            {
+                return map;
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_starred_forums_to_local_storage(starred: &std::collections::BTreeMap<String, String>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Ok(raw) = freenet_stdlib::prelude::serde_json::to_string(starred) {
+            if let Some(storage) =
+                web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item("fora-starred-forums-v1", &raw);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = starred;
+    }
+}
+
+/// Toggle a public forum in the user's device-local Saved / Starred Forums list
+/// (purely local metadata — zero background Freenet subscriptions until opened).
+/// Returns `true` if the forum is now starred, `false` if removed.
+pub fn toggle_starred_forum(board_id_b58: String, label: String) -> bool {
+    let clean_label = label.trim().to_string();
+    let (now_starred, updated) = {
+        let mut map = STARRED_FORUMS.write();
+        let now_starred = if map.contains_key(&board_id_b58) {
+            map.remove(&board_id_b58);
+            false
+        } else {
+            let stored = if clean_label.is_empty() {
+                board_id_b58.chars().take(10).collect()
+            } else {
+                clean_label
+            };
+            map.insert(board_id_b58, stored);
+            true
+        };
+        (now_starred, map.clone())
+    };
+    save_starred_forums_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_STARRED_FORUMS);
+    now_starred
+}
+
+pub fn remove_starred_forum(board_id_b58: &str) {
+    let (removed, updated) = {
+        let mut map = STARRED_FORUMS.write();
+        let removed = map.remove(board_id_b58).is_some();
+        (removed, map.clone())
+    };
+    if removed {
+        save_starred_forums_to_local_storage(&updated);
+        mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_STARRED_FORUMS);
+    }
+}
+
 /// Extract and validate a canonical base58 forum owner key from either a raw
 /// base58 forum ID or a URL/hash containing `/forum/<id>`, `/board/<id>`, or `/view/<id>`.
 pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
@@ -1490,6 +1564,8 @@ struct PersistedUiPrefs {
     auto_load_video_max_mb_boards: Option<std::collections::BTreeMap<String, u16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show_section_colors: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starred_forums: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1517,6 +1593,7 @@ struct UiPrefsSnapshot {
     auto_load_images_boards: std::collections::BTreeSet<String>,
     auto_load_video_max_mb_boards: std::collections::BTreeMap<String, u16>,
     show_section_colors: bool,
+    starred_forums: std::collections::BTreeMap<String, String>,
 }
 
 impl UiPrefsSnapshot {
@@ -1544,6 +1621,7 @@ impl UiPrefsSnapshot {
             && self.auto_load_images_boards.is_empty()
             && self.auto_load_video_max_mb_boards.is_empty()
             && self.show_section_colors
+            && self.starred_forums.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1612,6 +1690,11 @@ impl UiPrefsSnapshot {
                 None
             } else {
                 Some(false)
+            },
+            starred_forums: if self.starred_forums.is_empty() {
+                None
+            } else {
+                Some(self.starred_forums.clone())
             },
         }
     }
@@ -1753,6 +1836,11 @@ fn merge_ui_prefs(
                 merged.show_section_colors = val;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_STARRED_FORUMS == 0 {
+            if let Some(starred) = prefs.starred_forums {
+                merged.starred_forums = starred;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1846,6 +1934,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         auto_load_images_boards: AUTO_LOAD_IMAGES_BOARDS.peek().clone(),
         auto_load_video_max_mb_boards: AUTO_LOAD_VIDEO_MAX_MB_BOARDS.peek().clone(),
         show_section_colors: *SHOW_SECTION_COLORS.peek(),
+        starred_forums: STARRED_FORUMS.peek().clone(),
     }
 }
 
@@ -1982,6 +2071,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.show_section_colors != current.show_section_colors {
         *SHOW_SECTION_COLORS.write() = merged.show_section_colors;
         save_show_section_colors_to_local_storage(merged.show_section_colors);
+    }
+    if merged.starred_forums != current.starred_forums {
+        *STARRED_FORUMS.write() = merged.starred_forums.clone();
+        save_starred_forums_to_local_storage(&merged.starred_forums);
     }
     if !*UI_PREFS_LOADED_SIGNAL.peek() {
         *UI_PREFS_LOADED_SIGNAL.write() = true;
@@ -2266,6 +2359,8 @@ pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
 > = Global::new(load_directory_activity_board_overrides);
 pub static DIRECTORY_HIDDEN_BOARDS: GlobalSignal<std::collections::BTreeMap<String, String>> =
     Global::new(load_directory_hidden_boards);
+pub static STARRED_FORUMS: GlobalSignal<std::collections::BTreeMap<String, String>> =
+    Global::new(load_starred_forums);
 pub static DIRECTORY_FILTER_PREFS: GlobalSignal<DirectoryFilterPrefsV1> =
     Global::new(load_directory_filter_prefs);
 pub static DISMISSED_BOARD_NOTICES: GlobalSignal<std::collections::BTreeMap<String, u64>> =
@@ -4711,6 +4806,7 @@ mod ui_prefs_tests {
             auto_load_images_boards: std::collections::BTreeSet::new(),
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
             show_section_colors: true,
+            starred_forums: std::collections::BTreeMap::new(),
         }
     }
 
@@ -4788,6 +4884,10 @@ mod ui_prefs_tests {
                 2,
             )]),
             show_section_colors: false,
+            starred_forums: std::collections::BTreeMap::from([(
+                "starredBoardId".to_string(),
+                "Saved Forum".to_string(),
+            )]),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -4822,6 +4922,7 @@ mod ui_prefs_tests {
             auto_load_images_boards: std::collections::BTreeSet::new(),
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
             show_section_colors: true,
+            starred_forums: std::collections::BTreeMap::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -4846,6 +4947,7 @@ mod ui_prefs_tests {
             auto_load_images_boards: None,
             auto_load_video_max_mb_boards: None,
             show_section_colors: Some(false),
+            starred_forums: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -4883,6 +4985,7 @@ mod ui_prefs_tests {
             auto_load_images_boards: None,
             auto_load_video_max_mb_boards: None,
             show_section_colors: None,
+            starred_forums: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -4920,6 +5023,7 @@ mod ui_prefs_tests {
             auto_load_images_boards: std::collections::BTreeSet::new(),
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
             show_section_colors: true,
+            starred_forums: std::collections::BTreeMap::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

@@ -446,6 +446,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 972,
+        items: &[
+            "Saved Forums (⭐): star any public forum from Explore or from its read-only preview bar to keep quick access in Explore and the forum switcher without joining or opening background subscriptions — even if the owner later delists it from Explore.",
+            "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

@@ -1365,7 +1365,7 @@ pub fn MembersView() -> Element {
                                                 handle_member_click(member_id);
                                             }
                                         },
-                                        span { class: "font-medium", "{nickname}" }
+                                        span { class: "font-medium [overflow-wrap:anywhere]", "{nickname}" }
                                         for tag in tags.iter().copied() {
                                             " "
                                             span { class: "member-icon inline-flex items-center align-middle", title: "{tag.tooltip()}",

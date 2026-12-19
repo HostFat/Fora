@@ -18,9 +18,9 @@ use crate::components::app::{
         ensure_recent_pow_signal_shards_loaded, evaluate_signal, median_deboost_for_target,
         read_pow_signal_snapshot, submit_pow_signal_vote, PowSignalEngine, POW_SIGNAL_MINING,
     },
-    set_directory_filter_prefs, unhide_directory_board, BOARDS, CREATE_BOARD_MODAL,
-    DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL,
-    SYNC_STATUS, WEB_API,
+    set_directory_filter_prefs, remove_starred_forum, toggle_starred_forum, unhide_directory_board,
+    BOARDS, CREATE_BOARD_MODAL, DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS,
+    DirectoryFilterPrefsV1, EXPLORE_INFO_MODAL, STARRED_FORUMS, SYNC_STATUS, WEB_API,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
@@ -31,7 +31,7 @@ use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdChevronDown, LdChevronUp, LdClock, LdEyeOff, LdFlag, LdFlame, LdInfo, LdLink, LdPlus,
-    LdSearch, LdSettings, LdShieldCheck, LdSparkles, LdTriangleAlert, LdUsers, LdX,
+    LdSearch, LdSettings, LdShieldCheck, LdSparkles, LdStar, LdTriangleAlert, LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{
@@ -586,6 +586,35 @@ fn DirectoryBoardCard(
                     }
                 }
                 div { class: "flex items-center gap-1.5 flex-shrink-0",
+                    {
+                        let board_id_b58_star = bs58::encode(owner_bytes).into_string();
+                        let is_starred = STARRED_FORUMS.read().contains_key(&board_id_b58_star);
+                        let board_label_star = entry.listing.name.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: if is_starred {
+                                    "inline-flex items-center justify-center p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-400 transition-colors cursor-pointer"
+                                } else {
+                                    "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-amber-400 transition-colors cursor-pointer"
+                                },
+                                title: if is_starred { t("Remove from saved forums") } else { t("Save forum to favorites") },
+                                aria_label: if is_starred { t("Remove from saved forums") } else { t("Save forum to favorites") },
+                                onclick: move |_| {
+                                    let saved = toggle_starred_forum(
+                                        board_id_b58_star.clone(),
+                                        board_label_star.clone(),
+                                    );
+                                    crate::components::app::toasts::show(if saved {
+                                        t("Forum saved to favorites.")
+                                    } else {
+                                        t("Forum removed from favorites.")
+                                    });
+                                },
+                                Ld { icon: LdStar, size: 14 }
+                            }
+                        }
+                    }
                     button {
                         r#type: "button",
                         class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
@@ -1156,6 +1185,113 @@ pub fn ExploreView() -> Element {
                                             set_directory_filter_prefs(next);
                                         },
                                         {t("Reset filters")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Saved / Starred Forums bar (persisted locally — zero background subscriptions;
+                    // remains accessible in read-only preview even if the owner later delists from Explore).
+                    {
+                        let starred_map = STARRED_FORUMS.read().clone();
+                        if starred_map.is_empty() {
+                            rsx! {}
+                        } else {
+                            let boards_snap = BOARDS.read();
+                            let dir_snap = DIRECTORY_STATE.read();
+                            let mut saved_items: Vec<(String, String, [u8; 32], bool, bool)> = starred_map
+                                .into_iter()
+                                .filter_map(|(b58, cached_name)| {
+                                    let bytes: [u8; 32] =
+                                        bs58::decode(&b58).into_vec().ok()?.try_into().ok()?;
+                                    let owner_key = KeySetId::from_bytes(bytes);
+                                    let joined = boards_snap
+                                        .map
+                                        .get(&owner_key)
+                                        .is_some_and(|b| !b.spectator);
+                                    let dir_entry = dir_snap
+                                        .entries
+                                        .iter()
+                                        .find(|e| e.listing.board_owner == bytes);
+                                    let in_dir = dir_entry.is_some();
+                                    let display_name = boards_snap
+                                        .map
+                                        .get(&owner_key)
+                                        .map(|b| b.display_name())
+                                        .filter(|n| !n.trim().is_empty())
+                                        .or_else(|| {
+                                            dir_entry
+                                                .map(|e| e.listing.name.clone())
+                                                .filter(|n| !n.trim().is_empty())
+                                        })
+                                        .unwrap_or(cached_name);
+                                    Some((b58, display_name, bytes, joined, in_dir))
+                                })
+                                .collect();
+                            saved_items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+                            if saved_items.is_empty() {
+                                rsx! {}
+                            } else {
+                                rsx! {
+                                    div { class: "rounded-xl border border-border bg-panel/70 px-3 py-2.5 space-y-2",
+                                        div { class: "flex items-center justify-between gap-2",
+                                            div { class: "flex items-center gap-1.5 text-xs font-semibold text-text",
+                                                Ld { icon: LdStar, size: 13, class: "text-amber-400 flex-shrink-0" }
+                                                span { {t("Saved Forums")} }
+                                                span { class: "text-[11px] font-normal text-text-muted",
+                                                    "({saved_items.len()})"
+                                                }
+                                            }
+                                            span { class: "text-[11px] text-text-muted hidden sm:inline",
+                                                {t("Accessible in read-only preview even if unlisted from Explore.")}
+                                            }
+                                        }
+                                        div { class: "flex items-center gap-1.5 flex-wrap",
+                                            for (b58, name, owner_bytes, joined, in_dir) in saved_items {
+                                                {
+                                                    let b58_rm = b58.clone();
+                                                    let initials = board_initials(&name);
+                                                    let badge_style = board_badge_style(&KeySetId::from_bytes(owner_bytes));
+                                                    rsx! {
+                                                        div {
+                                                            key: "saved-forum-{b58}",
+                                                            class: "inline-flex items-center gap-1 pl-1.5 pr-1 py-1 rounded-full bg-surface hover:bg-surface-hover border border-border text-xs text-text max-w-[240px] transition-colors",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "inline-flex items-center gap-1.5 min-w-0 cursor-pointer",
+                                                                title: "{name}",
+                                                                onclick: move |_| open_public_board(owner_bytes),
+                                                                BoardMonogram {
+                                                                    initials,
+                                                                    badge_style,
+                                                                    compact: true,
+                                                                }
+                                                                span { class: "truncate font-medium min-w-0", "{name}" }
+                                                                if synced && !in_dir && !joined {
+                                                                    span {
+                                                                        class: "px-1 py-0.5 rounded bg-panel border border-border/80 text-[9px] text-text-muted flex-shrink-0",
+                                                                        title: t("Not currently listed in Explore"),
+                                                                        {t("Unlisted")}
+                                                                    }
+                                                                }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "p-0.5 rounded-full text-text-muted hover:text-text hover:bg-panel transition-colors flex-shrink-0 cursor-pointer",
+                                                                title: t("Remove from saved forums"),
+                                                                aria_label: t("Remove from saved forums"),
+                                                                onclick: move |evt| {
+                                                                    evt.stop_propagation();
+                                                                    remove_starred_forum(&b58_rm);
+                                                                },
+                                                                Ld { icon: LdX, size: 11 }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

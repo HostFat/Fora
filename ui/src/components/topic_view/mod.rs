@@ -2133,7 +2133,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 div { class: "flex items-center gap-1.5 min-w-0",
                                     button {
                                         r#type: "button",
-                                        class: "group cursor-pointer font-semibold text-accent text-left truncate",
+                                        class: "group cursor-pointer font-semibold text-accent text-left min-w-0 max-w-full truncate",
                                         onclick: {
                                             let nav = navigator;
                                             let bid = board_id.clone();
@@ -2145,10 +2145,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 });
                                             }
                                         },
-                                        title: "{op_author_title}",
+                                        title: if op_author_title.is_empty() { author.clone() } else { op_author_title.clone() },
                                         span {
-                                            class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                            span { class: "group-hover:underline underline-offset-2", "{author}" }
+                                            class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80 min-w-0 max-w-full" } else { "inline-flex items-center gap-1 min-w-0 max-w-full" },
+                                            span { class: "group-hover:underline underline-offset-2 truncate min-w-0", "{author}" }
                                             if op_nick_loading {
                                                 span {
                                                     class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
@@ -2192,11 +2192,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     }
 
                     // Desktop left author sidebar (~176px)
-                    aside { class: "hidden md:flex md:flex-col md:w-44 lg:w-48 flex-shrink-0 border-r border-border/70 bg-surface/25 px-3.5 py-3 gap-1.5",
-                        div { class: "flex items-center gap-1.5 flex-wrap",
+                    aside { class: "hidden md:flex md:flex-col md:w-44 lg:w-48 flex-shrink-0 border-r border-border/70 bg-surface/25 px-3.5 py-3 gap-1.5 min-w-0 overflow-hidden",
+                        div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
                             button {
                                 r#type: "button",
-                                class: "group cursor-pointer text-sm font-semibold text-accent text-left break-words",
+                                class: "group cursor-pointer text-sm font-semibold text-accent text-left min-w-0 max-w-full [overflow-wrap:anywhere]",
                                 onclick: {
                                     let nav = navigator;
                                     let bid = board_id.clone();
@@ -2208,19 +2208,19 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         });
                                     }
                                 },
-                                title: "{op_author_title}",
+                                title: if op_author_title.is_empty() { author.clone() } else { op_author_title.clone() },
                                 span {
-                                    class: if op_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                    span { class: "group-hover:underline underline-offset-2", "{author}" }
+                                    class: if op_nick_loading { "inline font-mono opacity-80 [overflow-wrap:anywhere]" } else { "inline [overflow-wrap:anywhere]" },
+                                    span { class: "group-hover:underline underline-offset-2 [overflow-wrap:anywhere]", "{author}" }
                                     if op_nick_loading {
                                         span {
-                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                            class: "inline-block ml-1 align-middle w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75",
                                             aria_hidden: "true",
                                         }
                                     }
                                 }
                             }
-                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
+                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium flex-shrink-0", {t("OP")} }
                         }
                         AuthorRoleBadges { role: op_role.clone(), compact: false }
                         button {
@@ -3379,17 +3379,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 div { class: "flex items-center gap-1.5 min-w-0 flex-wrap",
                                                     button {
                                                         r#type: "button",
-                                                        class: "group cursor-pointer font-semibold text-accent text-left truncate",
+                                                        class: "group cursor-pointer font-semibold text-accent text-left min-w-0 max-w-full truncate",
                                                         onclick: move |_| {
                                                             navigator_prof_m.push(Route::Profile {
                                                                 board_id: prof_board_m.clone(),
                                                                 member_key: post_author_id.to_string(),
                                                             });
                                                         },
-                                                        title: "{post_author_title}",
+                                                        title: if post_author_title.is_empty() { author.clone() } else { post_author_title.clone() },
                                                         span {
-                                                            class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                                            span { class: "group-hover:underline underline-offset-2", "{author}" }
+                                                            class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80 min-w-0 max-w-full" } else { "inline-flex items-center gap-1 min-w-0 max-w-full" },
+                                                            span { class: "group-hover:underline underline-offset-2 truncate min-w-0", "{author}" }
                                                             if post_nick_loading {
                                                                 span {
                                                                     class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
@@ -3439,31 +3439,31 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
 
                                     // Desktop left author column (~176px)
-                                    aside { class: "hidden md:flex md:flex-col md:w-44 lg:w-48 flex-shrink-0 border-r border-border/70 bg-surface/25 px-3.5 py-3 gap-1.5",
-                                        div { class: "flex items-center gap-1.5 flex-wrap",
+                                    aside { class: "hidden md:flex md:flex-col md:w-44 lg:w-48 flex-shrink-0 border-r border-border/70 bg-surface/25 px-3.5 py-3 gap-1.5 min-w-0 overflow-hidden",
+                                        div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
                                             button {
                                                 r#type: "button",
-                                                class: "group cursor-pointer text-sm font-semibold text-accent text-left break-words",
+                                                class: "group cursor-pointer text-sm font-semibold text-accent text-left min-w-0 max-w-full [overflow-wrap:anywhere]",
                                                 onclick: move |_| {
                                                     navigator_prof.push(Route::Profile {
                                                         board_id: prof_board.clone(),
                                                         member_key: post_author_id.to_string(),
                                                     });
                                                 },
-                                                title: "{post_author_title}",
+                                                title: if post_author_title.is_empty() { author.clone() } else { post_author_title.clone() },
                                                 span {
-                                                    class: if post_nick_loading { "inline-flex items-center gap-1 font-mono opacity-80" } else { "inline-flex items-center gap-1" },
-                                                    span { class: "group-hover:underline underline-offset-2", "{author}" }
+                                                    class: if post_nick_loading { "inline font-mono opacity-80 [overflow-wrap:anywhere]" } else { "inline [overflow-wrap:anywhere]" },
+                                                    span { class: "group-hover:underline underline-offset-2 [overflow-wrap:anywhere]", "{author}" }
                                                     if post_nick_loading {
                                                         span {
-                                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75 flex-shrink-0",
+                                                            class: "inline-block ml-1 align-middle w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-75",
                                                             aria_hidden: "true",
                                                         }
                                                     }
                                                 }
                                             }
                                             if is_op_author {
-                                                span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
+                                                span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium flex-shrink-0", {t("OP")} }
                                             }
                                         }
                                         AuthorRoleBadges { role: post_role.clone(), compact: false }

@@ -24,6 +24,32 @@ pub fn close() {
     *OPEN_JOIN_MODAL.write() = None;
 }
 
+/// Detect when a user accidentally pastes a Freenet Forum ID, Member ID, or URL
+/// into a Nickname input (used for a non-blocking warning).
+pub(crate) fn looks_like_pasted_id_or_url(raw: &str, forum_id_b58: Option<&str>) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if forum_id_b58.is_some_and(|fid| !fid.is_empty() && trimmed == fid) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("freenet:")
+        || lower.contains("/forum/")
+        || lower.contains("#/forum/")
+    {
+        return true;
+    }
+    // Single unbroken base58/base32-like token of 36+ ASCII alphanumerics (e.g. a 43-char Forum ID).
+    trimmed.len() >= 36
+        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
+        && trimmed.bytes().any(|b| b.is_ascii_digit())
+        && trimmed.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
 #[component]
 pub fn OpenJoinModal() -> Element {
     // All hooks MUST stay unconditionally above any early return!
@@ -299,6 +325,18 @@ pub fn OpenJoinModal() -> Element {
                                 nickname.set(val);
                                 error.set(None);
                             },
+                        }
+                        {
+                            let owner_b58 = bs58::encode(owner_vk.as_bytes()).into_string();
+                            if looks_like_pasted_id_or_url(&nickname.read(), Some(&owner_b58)) {
+                                rsx! {
+                                    p { class: "text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5",
+                                        {t("Looks like you pasted a Forum ID or link instead of a nickname. Normal members need owner or admin approval to rename later.")}
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
                         }
                     }
 
@@ -737,5 +775,26 @@ pub fn OpenJoinModal() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_pasted_id_or_url;
+
+    #[test]
+    fn looks_like_pasted_id_or_url_detects_ids_and_urls_without_false_positives() {
+        let fid = "meESoYTpLdd9KmbsMJd6zanQ2SgpKJSthgc6tGfh9SL";
+        assert!(looks_like_pasted_id_or_url(fid, Some(fid)));
+        assert!(looks_like_pasted_id_or_url(fid, None));
+        assert!(looks_like_pasted_id_or_url(
+            "https://freenet.org/open/#/forum/abc",
+            None
+        ));
+        assert!(looks_like_pasted_id_or_url("freenet:BvbQPohf6mico", None));
+        assert!(!looks_like_pasted_id_or_url("404", Some(fid)));
+        assert!(!looks_like_pasted_id_or_url("HostFat", Some(fid)));
+        assert!(!looks_like_pasted_id_or_url("Alice in Wonderland", Some(fid)));
+        assert!(!looks_like_pasted_id_or_url("", Some(fid)));
     }
 }

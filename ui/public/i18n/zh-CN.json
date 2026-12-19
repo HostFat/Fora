@@ -3123,5 +3123,16 @@
   "{n} replies": "{n} 条回复",
   "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "贴图版 (#/ib) 新增热门主题：在公共板块中浏览最多 8 个活跃主题及即时缩略图，并提供独立的选项筛选器（默认仅显示常规安全内容，可选常规+辛辣、仅 NSFW 或全部内容），严格遵守零后台预取隐私、剧透隐藏与 Presidio 隔离规则。",
   "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "贴图版 (#/ib) 热门主题卡片更紧凑：缩小桌面与移动端缩略图，移动端文本摘要精简为最多 2 行，并将回复数移至卡片顶部标题栏。",
-  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "桌面端热门主题现已改用不裁剪的居中紧凑缩略图并优先展示带图主题（4chan 风格）；新建贴图版现默认开启“新主题必须附带媒体”。"
+  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "桌面端热门主题现已改用不裁剪的居中紧凑缩略图并优先展示带图主题（4chan 风格）；新建贴图版现默认开启“新主题必须附带媒体”。",
+  "Looks like you pasted a Forum ID or link instead of a nickname. Normal members need owner or admin approval to rename later.": "看起来你粘贴了论坛 ID 或链接而不是昵称。普通成员日后改名需要版主或管理员批准。",
+  "Looks like you pasted an ID or link instead of a nickname.": "看起来你粘贴了 ID 或链接而不是昵称。",
+  "Save forum to favorites": "将论坛保存到收藏",
+  "Remove from saved forums": "从已保存的论坛移除",
+  "Forum saved to favorites.": "论坛已保存到收藏。",
+  "Forum removed from favorites.": "论坛已从收藏移除。",
+  "Saved Forums": "已保存的论坛",
+  "Accessible in read-only preview even if unlisted from Explore.": "即使从探索中下架，仍可通过只读预览访问。",
+  "Not currently listed in Explore": "当前未列在探索中",
+  "Saved Forums (⭐): star any public forum from Explore or from its read-only preview bar to keep quick access in Explore and the forum switcher without joining or opening background subscriptions — even if the owner later delists it from Explore.": "已保存的论坛 (⭐)：可在“探索”或只读预览栏中收藏任意公开论坛，无需加入或开启后台订阅即可在“探索”和论坛切换器中一键访问——即使版主日后将其从“探索”下架。",
+  "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.": "修复了无空格超长昵称（如误粘贴的 ID）在桌面端主题作者栏和成员列表中溢出的问题，并在昵称输入框粘贴论坛 ID 或链接时显示非阻塞提醒。"
 }

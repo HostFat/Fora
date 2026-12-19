@@ -3123,5 +3123,16 @@
   "{n} replies": "{n} 則回覆",
   "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "貼圖版 (#/ib) 新增熱門主題：在公開看板中瀏覽最多 8 個活躍主題與即時縮圖，並提供獨立的選項篩選器（預設僅顯示一般安全內容，可選一般+辛辣、僅 NSFW 或全部內容），嚴格遵守零背景預取隱私、劇透隱藏與 Presidio 隔離規則。",
   "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "貼圖版 (#/ib) 熱門主題卡片更精簡：縮小桌面與行動端縮圖，行動端文字摘要精簡為最多 2 行，並將回覆數移至卡片頂部標題列。",
-  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "桌面端熱門主題現已改用不裁切的置中精簡縮圖並優先顯示附圖主題（4chan 風格）；新建貼圖版現預設開啟「新主題必須附帶媒體」。"
+  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "桌面端熱門主題現已改用不裁切的置中精簡縮圖並優先顯示附圖主題（4chan 風格）；新建貼圖版現預設開啟「新主題必須附帶媒體」。",
+  "Looks like you pasted a Forum ID or link instead of a nickname. Normal members need owner or admin approval to rename later.": "看起來你貼上了論壇 ID 或連結而非暱稱。一般成員日後改名需要版主或管理員核准。",
+  "Looks like you pasted an ID or link instead of a nickname.": "看起來你貼上了 ID 或連結而非暱稱。",
+  "Save forum to favorites": "將論壇儲存到收藏",
+  "Remove from saved forums": "從已儲存的論壇移除",
+  "Forum saved to favorites.": "論壇已儲存到收藏。",
+  "Forum removed from favorites.": "論壇已從收藏移除。",
+  "Saved Forums": "已儲存的論壇",
+  "Accessible in read-only preview even if unlisted from Explore.": "即使從探索中下架，仍可透過唯讀預覽造訪。",
+  "Not currently listed in Explore": "目前未列於探索中",
+  "Saved Forums (⭐): star any public forum from Explore or from its read-only preview bar to keep quick access in Explore and the forum switcher without joining or opening background subscriptions — even if the owner later delists it from Explore.": "已儲存的論壇 (⭐)：可在「探索」或唯讀預覽列中收藏任意公開論壇，無需加入或開啟背景訂閱即可在「探索」與論壇切換器中一鍵開啟——即使版主日後將其從「探索」下架。",
+  "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.": "修復了無空白超長暱稱（如誤貼的 ID）在桌面端主題作者欄與成員列表中溢出的問題，並在暱稱欄位貼上論壇 ID 或連結時顯示非阻擋提醒。"
 }

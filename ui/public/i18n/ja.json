@@ -3123,5 +3123,16 @@
   "{n} replies": "{n} 件の返信",
   "Popular Threads on Imageboards (#/ib): browse up to 8 active threads across public boards with instant thumbnails and an independent Options filter (Show Worksafe Content Only by default, Worksafe + Spicy, NSFW Only, or All Content) that respects zero-fetch privacy, spoilers, and Presidio quarantine.": "画像掲示板 (#/ib) に「人気のスレッド」を追加：公開板から最大8件の活発なスレッドを即時サムネイル付きで一覧表示し、ゼロフェッチプライバシー・ネタバレ・Presidio隔離を守りつつ独立したオプションフィルター（既定は全年齢のみ、全年齢＋過激、NSFWのみ、すべて）で切り替えられます。",
   "Compact Popular Threads cards on Imageboards (#/ib): smaller thumbnails on desktop and mobile, tighter 2-line text excerpts on mobile, and reply count moved into the card header.": "画像掲示板 (#/ib) の「人気のスレッド」カードをコンパクト化：デスクトップ・モバイルのサムネイルを小さくし、モバイルの本文抜粋を最大2行に整理して、返信数をカード上部ヘッダーへ移動しました。",
-  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "デスクトップの「人気のスレッド」で切り抜きなしのコンパクトな中央サムネイル表示と画像付きスレッド優先（4chan風）に変更し、新規作成する画像掲示板では「新規スレッドにメディア必須」を既定で有効にしました。"
+  "Popular Threads on desktop now renders uncropped, compact centered thumbnails and prioritizes media threads (4chan-style); newly created imageboards now enable \"Require media for new threads\" by default.": "デスクトップの「人気のスレッド」で切り抜きなしのコンパクトな中央サムネイル表示と画像付きスレッド優先（4chan風）に変更し、新規作成する画像掲示板では「新規スレッドにメディア必須」を既定で有効にしました。",
+  "Looks like you pasted a Forum ID or link instead of a nickname. Normal members need owner or admin approval to rename later.": "ニックネームの代わりにフォーラムIDやリンクが貼り付けられているようです。一般メンバーが後から名前を変更するにはオーナーまたは管理者の承認が必要です。",
+  "Looks like you pasted an ID or link instead of a nickname.": "ニックネームの代わりにIDやリンクが貼り付けられているようです。",
+  "Save forum to favorites": "フォーラムをお気に入りに保存",
+  "Remove from saved forums": "保存済みフォーラムから削除",
+  "Forum saved to favorites.": "フォーラムをお気に入りに保存しました。",
+  "Forum removed from favorites.": "フォーラムをお気に入りから削除しました。",
+  "Saved Forums": "保存済みフォーラム",
+  "Accessible in read-only preview even if unlisted from Explore.": "Exploreから非掲載になっても閲覧専用プレビューで開けます。",
+  "Not currently listed in Explore": "現在Exploreに掲載されていません",
+  "Saved Forums (⭐): star any public forum from Explore or from its read-only preview bar to keep quick access in Explore and the forum switcher without joining or opening background subscriptions — even if the owner later delists it from Explore.": "保存済みフォーラム (⭐)：Exploreや閲覧専用プレビューバーから公開フォーラムに星を付けて保存でき、参加やバックグラウンド購読なしでExploreとフォーラム切替からすぐ開けます（後でExploreから非掲載になっても閲覧可能）。",
+  "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.": "スペースのない長いニックネーム（貼り付けたIDなど）がデスクトップの投稿者欄やメンバー一覧からはみ出す不具合を修正し、ニックネーム欄にフォーラムIDやURLを貼り付けた際の非ブロック警告を追加しました。"
 }

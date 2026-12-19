@@ -334,6 +334,51 @@ pub(crate) fn ForumsImageboardsToggle(
     }
 }
 
+/// Collect the user's saved/starred public forums (board_id_b58, display label)
+/// that are not already joined as active member boards, for quick 1-click read-only
+/// preview access inside the top switcher dropdown and desktop sidebar.
+pub(super) fn collect_starred_forums() -> Vec<(String, String)> {
+    let starred = crate::components::app::STARRED_FORUMS.read();
+    if starred.is_empty() {
+        return Vec::new();
+    }
+    let boards = BOARDS.read();
+    let aliases = BOARD_ALIASES.read();
+    let dir = crate::components::app::directory_contract::DIRECTORY_STATE.read();
+    let mut items: Vec<(String, String)> = starred
+        .iter()
+        .filter_map(|(b58, cached_name)| {
+            let bytes: [u8; 32] = bs58::decode(b58).into_vec().ok()?.try_into().ok()?;
+            let key = KeySetId::from_bytes(bytes);
+            if boards.map.get(&key).is_some_and(|b| !b.spectator) {
+                return None;
+            }
+            let label = aliases
+                .get(b58)
+                .filter(|a| !a.trim().is_empty())
+                .cloned()
+                .or_else(|| {
+                    boards
+                        .map
+                        .get(&key)
+                        .map(|b| b.display_name())
+                        .filter(|n| !n.trim().is_empty())
+                })
+                .or_else(|| {
+                    dir.entries
+                        .iter()
+                        .find(|e| e.listing.board_owner == bytes)
+                        .map(|e| e.listing.name.clone())
+                        .filter(|n| !n.trim().is_empty())
+                })
+                .unwrap_or_else(|| cached_name.clone());
+            Some((b58.clone(), label))
+        })
+        .collect();
+    items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    items
+}
+
 /// Collect the user's favorite Imageboards (board_id_b58, compact display label)
 /// for quick 1-click chips inside the top switcher dropdown and desktop sidebar.
 pub(super) fn collect_favorite_imageboards() -> Vec<(String, String)> {
@@ -2488,20 +2533,50 @@ pub fn BoardList() -> Element {
                             }
                         }
 
-                        // Compact footer actions (Explore, Imageboards Beta + favorites, Create, Import)
+                        // Compact footer actions (Explore + saved forums, Imageboards + favorites, Media, Create, Import)
                         div { class: "border-t border-border bg-surface/35 divide-y divide-border/60",
-                            button {
-                                r#type: "button",
-                                class: "w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
-                                onclick: move |_| {
-                                    is_open.set(false);
-                                    crate::components::device_drawer::close();
-                                    if let Some(win) = window() {
-                                        let _ = win.location().set_hash("/explore");
+                            div {
+                                button {
+                                    r#type: "button",
+                                    class: "w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                                    onclick: move |_| {
+                                        is_open.set(false);
+                                        crate::components::device_drawer::close();
+                                        if let Some(win) = window() {
+                                            let _ = win.location().set_hash("/explore");
+                                        }
+                                    },
+                                    Ld { size: 18, icon: LdGlobe, class: "text-accent flex-shrink-0" }
+                                    span { {t("Explore Public Forums")} }
+                                }
+                                {
+                                    let saved_forums = collect_starred_forums();
+                                    if saved_forums.is_empty() {
+                                        rsx! {}
+                                    } else {
+                                        rsx! {
+                                            div { class: "px-4 pb-2.5 pt-0.5 flex items-center gap-1.5 flex-wrap",
+                                                for (sf_id, sf_label) in saved_forums {
+                                                    button {
+                                                        key: "dd-saved-forum-{sf_id}",
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-panel hover:bg-surface-hover border border-amber-500/40 text-[11px] font-medium text-text max-w-[190px] transition-colors",
+                                                        title: "{sf_label}",
+                                                        onclick: move |_| {
+                                                            is_open.set(false);
+                                                            crate::components::device_drawer::close();
+                                                            if let Some(win) = window() {
+                                                                let _ = win.location().set_hash(&format!("/view/{sf_id}"));
+                                                            }
+                                                        },
+                                                        span { "⭐" }
+                                                        span { class: "truncate", "{sf_label}" }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                },
-                                Ld { size: 18, icon: LdGlobe, class: "text-accent flex-shrink-0" }
-                                span { {t("Explore Public Forums")} }
+                                }
                             }
                             div {
                                 button {
