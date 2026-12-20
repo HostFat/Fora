@@ -18,6 +18,15 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
 - **Long text & flex overflow safety:**
   - Always pair truncated/clamped text containers inside flex rows with `min-w-0`.
   - Use `line-clamp-2 break-words` (typically on an inner `<span>` inside clickable buttons) plus a `title` attribute containing the full untruncated text so long user-generated titles/descriptions cannot break card layouts.
+  - For unbroken strings (base58 IDs, hashes, URLs) inside narrow columns or sidebars (e.g. `topic_view` author `aside`, member lists), pair `min-w-0 max-w-full` with `[overflow-wrap:anywhere]` and avoid rigid `inline-flex` wrappers on the text span.
+  - For image thumbnails inside wide desktop cards (e.g. Popular Threads), avoid full-width `object-cover` strips that heavily crop subjects; prefer centered `sm:object-contain` with a bounded `sm:max-w-[...]` on desktop.
+- **Tooltips, read-only controls, and mobile long-press:**
+  - Omit the native HTML `title` attribute on elements that already render a custom tooltip (e.g. `.reaction-tooltip`) so browsers do not show a duplicate tooltip.
+  - Do not set HTML `disabled` on read-only buttons that must still respond to hover/touch/long-press for inspection; use `aria_disabled="true"` and guard writes in the handlers.
+  - For mobile long-press (~450–500 ms), use `onpointerdown`/`onpointermove`/`onpointerup`/`onpointercancel` filtered to `pointer_type() != "mouse"` with a generational `hold_seq`, `suppress_next_click`, `select-none`, `-webkit-touch-callout: none`, and `oncontextmenu` `prevent_default()`.
+- **Post-upgrade migration banners & silent prefetches:**
+  - User-facing contract migration indicators must track only core navigation contracts (`Directory`, `Board`, `Section`, `Topic`) and active user opens (`subscribe == true`), never optional background contracts (`Profile`, `Activity`, `Moderation`, `Secret`, `Member`, `Vault`, `Dm`, `DmInbox`) or silent directory prefetches (`subscribe == false`).
+  - Attach a timeout cleanup task (`PROBE_TIMEOUT_MS + 250ms`) to every visible probe so stalled requests never pin the banner.
 - **Tailwind CSS v4:** After introducing new Tailwind utility classes in `ui/src/`, run `npm run build:css` inside `ui/` so `ui/assets/styles.css` (and `ui/public/styles.css` + `ui/public/fora_logo.svg`) stays in sync.
 - **Container-relative static assets (mirror independence):** Never use Dioxus `asset!()` for `styles.css` or `fora_logo.svg` — `dx build --base-path` bakes the official container ID into `fora-ui_bg.wasm` and breaks independent mirrors. Resolve static assets via `crate::util::site_asset_url(...)` and keep `ui/public/styles.css` + `ui/public/fora_logo.svg` synced (handled by `npm --prefix ui run build:css`, `ui/tests/serve-example.mjs`, and `.github/workflows/rust.yml`).
 - **Cross-container cold-node warmup:** Whenever fetching a subpath from another Freenet web-container (contracts, mirror-base, remote `site-config.json`), fall back to warming up its container root (`/v1/contract/web/<id>/`) before retrying so cold nodes unpack the archive first.
@@ -33,6 +42,8 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
   - Store the global default plus an explicit per-board override map (`BTreeMap<String, bool>`) keyed by base58 board ID, with a clear reset-to-default action in Board Settings.
   - Keep composer options (`+ Additional Options...`) synchronized with the effective per-board preference.
 - Local hiding/blacklists are client-side filters persisted in `ui_prefs_v1`; always provide an easy way to inspect, add by board ID or board URL, and unhide entries.
+- **Freenet sandboxed iframe persistence:** Inside Freenet's opaque-origin iframe, `window.localStorage` is unavailable. Never rely solely on `localStorage` or RAM-only atomics for flags or preferences that must survive page reloads (e.g. one-time legacy probe markers, Saved Forums, Popular Threads filter); always persist them through `chat_delegate`-backed preference stores (`ui_prefs_v1` in `app.rs` or `LocalIbPrefs` in `imageboard_contract.rs`) with `#[serde(default)]`.
+- **Zero-subscription saved/starred lists:** Client-side read-only bookmark lists (e.g. `STARRED_FORUMS`) must store only lightweight local metadata (`board_id -> label`) with **zero** background Freenet subscriptions, opening `open_spectator_board` strictly on-demand when clicked (staying within the node's 500-subscription budget).
 
 ## 4. Public Website (`site/` — `freefora.org`)
 
