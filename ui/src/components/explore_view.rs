@@ -831,6 +831,7 @@ pub fn ExploreView() -> Element {
         let cur_tag = selected_tag.read().clone();
         let prefs = DIRECTORY_FILTER_PREFS.read();
         let boards_guard = BOARDS.read();
+        let starred_guard = STARRED_FORUMS.read();
 
         let mut main_matching: Vec<EvaluatedEntry> = Vec::new();
         let mut deboosted_forums: Vec<EvaluatedEntry> = Vec::new();
@@ -843,10 +844,13 @@ pub fn ExploreView() -> Element {
                 .map
                 .get(&owner_key)
                 .is_some_and(|b| !b.spectator);
-            if prefs.pow_signal_filter
-                && item.pow_eval.status == PowSignalStatus::Deboosted
-                && !already_joined
-            {
+            let is_starred = starred_guard.contains_key(&owner_key.to_base58());
+            if should_collapse_deboosted_forum(
+                prefs.pow_signal_filter,
+                item.pow_eval.status,
+                already_joined,
+                is_starred,
+            ) {
                 deboosted_forums.push(item.clone());
             } else {
                 main_matching.push(item.clone());
@@ -2538,4 +2542,50 @@ mod tests {
             "BvbQPohf…dyaLMW"
         );
     }
+
+    #[test]
+    fn starred_and_joined_forums_are_never_collapsed_by_pow_deboost() {
+        assert!(should_collapse_deboosted_forum(
+            true,
+            PowSignalStatus::Deboosted,
+            false,
+            false
+        ));
+        assert!(!should_collapse_deboosted_forum(
+            true,
+            PowSignalStatus::Deboosted,
+            true,
+            false
+        ));
+        assert!(!should_collapse_deboosted_forum(
+            true,
+            PowSignalStatus::Deboosted,
+            false,
+            true
+        ));
+        assert!(!should_collapse_deboosted_forum(
+            false,
+            PowSignalStatus::Deboosted,
+            false,
+            false
+        ));
+        assert!(!should_collapse_deboosted_forum(
+            true,
+            PowSignalStatus::Contested,
+            false,
+            false
+        ));
+    }
+}
+
+fn should_collapse_deboosted_forum(
+    pow_signal_filter: bool,
+    status: PowSignalStatus,
+    already_joined: bool,
+    is_starred: bool,
+) -> bool {
+    pow_signal_filter
+        && status == PowSignalStatus::Deboosted
+        && !already_joined
+        && !is_starred
 }
