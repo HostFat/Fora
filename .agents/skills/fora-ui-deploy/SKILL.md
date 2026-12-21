@@ -10,17 +10,17 @@ description: >-
 
 Follow this sequence whenever modifying `ui/` without changing contract or delegate Rust crates.
 
-## 1. Static Check & Unit Tests
+## 1. Unit Tests & Static Check
 
-Run the WASM target compile check and both native UI unit test suites (default and `--features example-data`, matching CI `rust.yml`):
+Run the native UI unit test suite with `--features example-data` (which is a strict superset of the default test suite — running all default tests, `example_data`, and 14-language i18n catalog completeness in a single compile/link pass; GitHub Actions CI still tests both default and `--features example-data`):
 
 ```bash
-cargo check --locked -p fora-ui --target wasm32-unknown-unknown
-cargo test --locked -p fora-ui --bin fora-ui
 cargo test --locked -p fora-ui --bin fora-ui --features example-data
 ```
 
-Confirm zero compile errors and all unit tests pass before building the bundle (the test suite also enforces 14-language i18n catalog completeness across `ui/i18n/en.json` and `ui/public/i18n/*.json`).
+When iterating without deploying immediately, run `cargo check --locked -p fora-ui --target wasm32-unknown-unknown`. When proceeding directly to Step 3 (`deploy-fast.ps1`), `dx build` already compiles for `wasm32-unknown-unknown` incrementally, so a separate `cargo check` pass can be skipped.
+
+Confirm zero compile errors and all unit tests pass before building the bundle.
 
 ## 2. Rebuild Tailwind CSS
 

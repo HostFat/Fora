@@ -50,4 +50,10 @@ include = []
 # serve: [dev-server] only
 script = []
 
+[web.wasm_opt]
+# Disable Dioxus's default `-O4` wasm-opt pass (which spent ~3m20s per build on
+# the 24+ MiB UI bundle while saving ~0% after xz chunk compression). Production
+# `--release` builds still get full rustc LTO + `opt-level = "z"`.
+level = "0"
+
 

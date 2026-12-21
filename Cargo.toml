@@ -127,6 +127,7 @@ inherits = "release"
 opt-level = 1
 lto = false
 codegen-units = 16
+incremental = true
 
 [profile.release-fast.package."*"]
 opt-level = 1
@@ -162,6 +163,9 @@ opt-level = 2
 [profile.dev.package.blake3]
 opt-level = 2
 
+[profile.dev.package.argon2]
+opt-level = 2
+
 [profile.test.package."*"]
 debug = false
 
@@ -184,6 +188,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.test.package.blake3]
+opt-level = 2
+
+[profile.test.package.argon2]
 opt-level = 2
 
 # Optimize hot post-quantum and signature/hash crypto crates for speed in release
