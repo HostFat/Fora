@@ -16,8 +16,8 @@ use dioxus::prelude::*;
 use fora_pow_signal_argon2_core as a2;
 use fora_pow_signal_core::{
     epoch_id_for_ms, mine_ballot, PowSignalBallotV1, PowSignalDirection, PowSignalEvaluation,
-    PowSignalParamsV1, PowSignalScope, PowSignalStateV1, PowSignalStatus, DEFAULT_CLIENT_POW_BITS,
-    MAX_STATE_BYTES, MIN_POW_BITS, RECENT_EPOCH_WINDOW,
+    PowSignalParamsV1, PowSignalScope, PowSignalStateV1, PowSignalStatus, BASE_CONTEST_FLOOR_UNITS,
+    DEFAULT_CLIENT_POW_BITS, MAX_STATE_BYTES, MIN_POW_BITS,
 };
 #[cfg(not(feature = "no-sync"))]
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
@@ -27,8 +27,40 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractWasmAPIVersion, WrappedContract, WrappedState,
 };
 use freenet_stdlib::prelude::{ContractInstanceId, ContractKey, Parameters, UpdateData};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
+
+/// Client-side rolling window of 72-hour UTC epoch shards (`20 × 72h = 60 days`).
+/// Older closed epochs (`age >= 2`) are fetched with `subscribe: false` so active
+/// Freenet subscriptions stay at just 2 per scope (`E` and `E-1`).
+pub const CLIENT_EPOCH_WINDOW: u32 = 20;
+
+/// Fixed-point denominator for `CLIENT_EPOCH_WEIGHTS`.
+const CLIENT_DECAY_DENOM: u64 = 64;
+
+/// Gentle ~12-day (4-epoch) half-life decay across the 60-day rolling window.
+/// Heavy uncontested reports stay `Deboosted` across all 20 epochs without requiring
+/// repetitive re-voting, while fresh `Defend` votes (`weight = 64`, `2×` multiplier)
+/// can overturn stale reports immediately.
+const CLIENT_EPOCH_WEIGHTS: [u64; CLIENT_EPOCH_WINDOW as usize] = [
+    64, 54, 45, 38, 32, 27, 23, 19, 16, 13, 11, 9, 8, 7, 6, 5, 4, 3, 3, 2,
+];
+
+/// Maximum remembered deboosted targets stored in `ui_prefs_v1` (`chat_delegate`).
+pub const MAX_REMEMBERED_DEBOOSTED: usize = 512;
+
+/// Device-local memory of targets previously observed as `Deboosted` by real
+/// community PoW consensus, persisted via `chat_delegate` (`ui_prefs_v1`).
+/// Keeps un-defended spam/abusive targets `Deboosted` on this device even after
+/// their 60-day PoW epoch shards eventually roll off the window, and clears
+/// automatically as soon as fresh `Defend` votes arrive.
+pub static REMEMBERED_DEBOOSTED_TARGETS: GlobalSignal<BTreeSet<String>> =
+    Global::new(BTreeSet::new);
+
+/// Pending async transitions `(key -> should_remember)` deduplicating writes
+/// scheduled during reactive renders.
+static PENDING_DEBOOST_MEMORY_OPS: LazyLock<Mutex<HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const GRIND_CHUNK_BLAKE3: u64 = 20_000;
 const ARGON2_MAX_ATTEMPTS: u64 = 4_096;
@@ -127,6 +159,8 @@ pub static POW_SIGNAL_MINING: GlobalSignal<Option<(PowSignalScope, [u8; 32], Pow
 #[derive(Clone)]
 pub struct PowSignalReadSnapshot {
     summaries: BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+    engine: PowSignalEngine,
+    btc_only: bool,
 }
 
 impl PowSignalReadSnapshot {
@@ -166,7 +200,11 @@ impl PowSignalReadSnapshot {
                 }
             }
         }
-        Self { summaries: out }
+        Self {
+            summaries: out,
+            engine: self.engine,
+            btc_only: self.btc_only,
+        }
     }
 }
 
@@ -380,21 +418,6 @@ fn to_a2_direction(dir: PowSignalDirection) -> a2::PowSignalDirection {
     }
 }
 
-fn from_a2_eval(e: a2::PowSignalEvaluation) -> PowSignalEvaluation {
-    PowSignalEvaluation {
-        status: match e.status {
-            a2::PowSignalStatus::Normal => PowSignalStatus::Normal,
-            a2::PowSignalStatus::Contested => PowSignalStatus::Contested,
-            a2::PowSignalStatus::Deboosted => PowSignalStatus::Deboosted,
-        },
-        deboost_units: e.deboost_units,
-        defend_units: e.defend_units,
-        threshold_units: e.threshold_units,
-        deboost_ballots: e.deboost_ballots,
-        defend_ballots: e.defend_ballots,
-    }
-}
-
 pub fn pow_signal_params(scope: PowSignalScope, epoch_id: u32) -> PowSignalParamsV1 {
     PowSignalParamsV1::new(scope, epoch_id)
 }
@@ -446,20 +469,28 @@ pub fn is_pow_signal_contract_response(response: &ContractResponse) -> bool {
         .is_some_and(|m| m.contains_key(&id))
 }
 
-/// Lazily fetch and subscribe to the 4 most recent 72h epoch shards (`E`, `E-1`, `E-2`, `E-3`)
-/// for `(scope, engine)`. When `engine == Blake3`, Argon2id shards are never touched.
+/// Lazily fetch the recent 60-day rolling window of 72h epoch shards (`E ..= E-19`)
+/// for `(scope, engine)`. Only the active epoch (`E`) and immediate prior epoch (`E-1`)
+/// hold live subscriptions; older closed epochs use one-shot `Get` (`subscribe: false`).
+/// When `engine == Blake3`, Argon2id shards are never touched.
 pub fn ensure_recent_pow_signal_shards_loaded(scope: PowSignalScope, engine: PowSignalEngine) {
     crate::components::app::freenet_bitcoin::ensure_bitcoin_tip_synced();
     let cur = current_pow_signal_epoch();
-    for age in 0..RECENT_EPOCH_WINDOW {
+    for age in 0..CLIENT_EPOCH_WINDOW {
         let Some(ep) = cur.checked_sub(age) else {
             continue;
         };
-        ensure_shard_loaded(scope, engine, ep);
+        let subscribe = age <= 1;
+        ensure_shard_loaded(scope, engine, ep, subscribe);
     }
 }
 
-fn ensure_shard_loaded(scope: PowSignalScope, engine: PowSignalEngine, epoch_id: u32) {
+fn ensure_shard_loaded(
+    scope: PowSignalScope,
+    engine: PowSignalEngine,
+    epoch_id: u32,
+    subscribe: bool,
+) {
     let key = match engine {
         PowSignalEngine::Blake3 => pow_signal_key(scope, epoch_id),
         PowSignalEngine::Argon2id => pow_signal_argon2_key(scope, epoch_id),
@@ -467,7 +498,7 @@ fn ensure_shard_loaded(scope: PowSignalScope, engine: PowSignalEngine, epoch_id:
     let cid = *key.id();
     #[cfg(feature = "no-sync")]
     {
-        let _ = cid;
+        let _ = (cid, subscribe);
         return;
     }
     #[cfg(not(feature = "no-sync"))]
@@ -481,7 +512,7 @@ fn ensure_shard_loaded(scope: PowSignalScope, engine: PowSignalEngine, epoch_id:
             let req = ClientRequest::ContractOp(ContractRequest::Get {
                 key: cid,
                 return_contract_code: false,
-                subscribe: true,
+                subscribe,
                 blocking_subscribe: false,
             });
             if send_client_request(req).await.is_err() {
@@ -691,17 +722,22 @@ pub fn read_pow_signal_snapshot(
             POW_SIGNAL_ARGON2_FORUM_BTC_SUMMARIES.read().clone()
         }
     };
-    PowSignalReadSnapshot { summaries }
+    PowSignalReadSnapshot {
+        summaries,
+        engine,
+        btc_only: use_btc_only,
+    }
 }
 
-/// Reactively count `(btc_anchored_ballots, total_ballots)` across the recent 4-epoch window
-/// for `(scope, engine)` so the PoW Info modal can display live anchoring coverage.
+/// Reactively count `(btc_anchored_ballots, total_ballots)` across the 60-day rolling window
+/// (`CLIENT_EPOCH_WINDOW = 20` epochs) for `(scope, engine)` so the PoW Info modal reflects
+/// live anchoring coverage.
 pub fn btc_anchored_ballot_counts(
     scope: PowSignalScope,
     engine: PowSignalEngine,
 ) -> (usize, usize) {
     let cur = current_pow_signal_epoch();
-    let min_ep = cur.saturating_sub(RECENT_EPOCH_WINDOW.saturating_sub(1));
+    let min_ep = cur.saturating_sub(CLIENT_EPOCH_WINDOW.saturating_sub(1));
     let count_map =
         |map: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>| -> usize {
             map.range(min_ep..=cur)
@@ -733,23 +769,43 @@ pub fn btc_anchored_ballot_counts(
 /// network median can raise thresholds above `BASE_CONTEST_FLOOR_UNITS`.
 pub const MIN_OTHER_TARGETS_FOR_MEDIAN: usize = 5;
 
-fn decayed_deboost_at_summaries(
+fn decayed_work_at_window(
     summaries: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
     ref_epoch: u32,
     target_id: [u8; 32],
-) -> u64 {
-    let weights: [(u32, u64); 4] = [(0, 8), (1, 4), (2, 2), (3, 1)];
-    let mut scaled = 0u64;
-    for (age, weight) in weights {
-        let Some(ep) = ref_epoch.checked_sub(age) else {
+) -> (u64, u64, usize, usize) {
+    let mut deboost_scaled = 0u64;
+    let mut defend_scaled = 0u64;
+    let mut deboost_ballots = 0usize;
+    let mut defend_ballots = 0usize;
+
+    for (age_idx, &weight) in CLIENT_EPOCH_WEIGHTS.iter().enumerate() {
+        let Some(ep) = ref_epoch.checked_sub(age_idx as u32) else {
             continue;
         };
         let Some(b) = summaries.get(&ep).and_then(|m| m.get(&target_id)) else {
             continue;
         };
-        scaled = scaled.saturating_add(b.deboost_work.saturating_mul(weight));
+        deboost_scaled = deboost_scaled.saturating_add(b.deboost_work.saturating_mul(weight));
+        defend_scaled = defend_scaled.saturating_add(b.defend_work.saturating_mul(weight));
+        deboost_ballots = deboost_ballots.saturating_add(b.deboost_ballots);
+        defend_ballots = defend_ballots.saturating_add(b.defend_ballots);
     }
-    scaled / 8
+
+    (
+        deboost_scaled / CLIENT_DECAY_DENOM,
+        defend_scaled / CLIENT_DECAY_DENOM,
+        deboost_ballots,
+        defend_ballots,
+    )
+}
+
+fn decayed_deboost_at_summaries(
+    summaries: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+    ref_epoch: u32,
+    target_id: [u8; 32],
+) -> u64 {
+    decayed_work_at_window(summaries, ref_epoch, target_id).0
 }
 
 /// Compute a leave-one-out network median of recent deboost work across *all* other
@@ -842,23 +898,151 @@ pub fn apply_fast_track_deboost(mut eval: PowSignalEvaluation) -> PowSignalEvalu
     eval
 }
 
-/// Evaluate a target Imageboard or Forum under the 72h anti-trick limbo + fast-track rule.
+/// Pure client-side evaluation of a target across the 60-day (`CLIENT_EPOCH_WINDOW`)
+/// rolling window under the 72h anti-trick limbo + fast-track rule.
+pub fn evaluate_target_signal_window(
+    summaries: &BTreeMap<u32, BTreeMap<[u8; 32], a2::PrecomputedBucketSummary>>,
+    current_epoch: u32,
+    target_id: [u8; 32],
+    activity_mass_units: u64,
+    median_recent_deboost: u64,
+) -> PowSignalEvaluation {
+    let threshold_units = BASE_CONTEST_FLOOR_UNITS
+        .max(median_recent_deboost / 2)
+        .max(activity_mass_units);
+
+    let (deboost_now, defend_now, deboost_ballots, defend_ballots) =
+        decayed_work_at_window(summaries, current_epoch, target_id);
+    let exceeded_now = deboost_now >= threshold_units && defend_now.saturating_mul(2) < deboost_now;
+
+    if !exceeded_now {
+        return PowSignalEvaluation {
+            status: PowSignalStatus::Normal,
+            deboost_units: deboost_now,
+            defend_units: defend_now,
+            threshold_units,
+            deboost_ballots,
+            defend_ballots,
+        };
+    }
+
+    let exceeded_prev_1 = current_epoch.checked_sub(1).is_some_and(|ep| {
+        let (d, f, _, _) = decayed_work_at_window(summaries, ep, target_id);
+        d >= threshold_units && f.saturating_mul(2) < d
+    });
+    let exceeded_prev_2 = current_epoch.checked_sub(2).is_some_and(|ep| {
+        let (d, f, _, _) = decayed_work_at_window(summaries, ep, target_id);
+        d >= threshold_units && f.saturating_mul(2) < d
+    });
+
+    let status = if exceeded_prev_1 && exceeded_prev_2 {
+        PowSignalStatus::Deboosted
+    } else {
+        PowSignalStatus::Contested
+    };
+
+    apply_fast_track_deboost(PowSignalEvaluation {
+        status,
+        deboost_units: deboost_now,
+        defend_units: defend_now,
+        threshold_units,
+        deboost_ballots,
+        defend_ballots,
+    })
+}
+
+/// Stable device-local persistence key for a remembered `Deboosted` target.
+pub fn deboost_memory_key(
+    scope: PowSignalScope,
+    engine: PowSignalEngine,
+    target_id: [u8; 32],
+) -> String {
+    let scope_tag = match scope {
+        PowSignalScope::ImageboardsDirectory => "ib",
+        PowSignalScope::ForumsDirectory => "forum",
+    };
+    format!(
+        "{scope_tag}:{}:{}",
+        engine.as_str(),
+        bs58::encode(target_id).into_string()
+    )
+}
+
+/// Pure transition rule for device-local persistent `Deboosted` memory:
+/// - Returns `(effective_eval, desired_memory_update)`.
+/// - When network shards already mark a target `Deboosted`, remember it.
+/// - When fresh `Defend` votes return it to `Normal`, clear it from memory.
+/// - When old PoW shards have rolled off completely (`deboost_units == 0 && defend_units == 0`)
+///   and the target was previously remembered as `Deboosted`, keep it `Deboosted`.
+pub fn apply_deboost_memory_rule(
+    mut eval: PowSignalEvaluation,
+    is_remembered: bool,
+) -> (PowSignalEvaluation, Option<bool>) {
+    match eval.status {
+        PowSignalStatus::Deboosted => {
+            let update = (!is_remembered).then_some(true);
+            (eval, update)
+        }
+        PowSignalStatus::Normal => {
+            if eval.defend_units > 0 {
+                let update = is_remembered.then_some(false);
+                (eval, update)
+            } else if eval.deboost_units == 0 && is_remembered {
+                eval.status = PowSignalStatus::Deboosted;
+                (eval, None)
+            } else {
+                (eval, None)
+            }
+        }
+        PowSignalStatus::Contested => (eval, None),
+    }
+}
+
+fn schedule_deboost_memory_update(key: String, should_remember: bool) {
+    if !crate::components::app::is_ui_prefs_loaded() {
+        return;
+    }
+    if let Ok(mut pending) = PENDING_DEBOOST_MEMORY_OPS.lock() {
+        if pending.get(&key).copied() == Some(should_remember) {
+            return;
+        }
+        pending.insert(key.clone(), should_remember);
+    }
+    crate::util::safe_spawn_local(async move {
+        if let Ok(mut pending) = PENDING_DEBOOST_MEMORY_OPS.lock() {
+            pending.remove(&key);
+        }
+        crate::components::app::update_remembered_deboosted_target(key, should_remember);
+    });
+}
+
+/// Evaluate a target Imageboard or Forum under the 60-day rolling window, 72h
+/// anti-trick limbo + fast-track rule, and device-local persistent `Deboosted` memory.
 pub fn evaluate_signal(
-    _scope: PowSignalScope,
+    scope: PowSignalScope,
     snapshot: &PowSignalReadSnapshot,
     target_id: [u8; 32],
     activity_mass_units: u64,
     median_recent_deboost: u64,
 ) -> PowSignalEvaluation {
     let cur = current_pow_signal_epoch();
-    let base = from_a2_eval(a2::evaluate_target_signal(
+    let eval = evaluate_target_signal_window(
         &snapshot.summaries,
         cur,
         target_id,
         activity_mass_units,
         median_recent_deboost,
-    ));
-    apply_fast_track_deboost(base)
+    );
+    if snapshot.btc_only {
+        return eval;
+    }
+    let mem_key = deboost_memory_key(scope, snapshot.engine, target_id);
+    let is_remembered = REMEMBERED_DEBOOSTED_TARGETS.read().contains(&mem_key);
+    let (effective, desired_update) = apply_deboost_memory_rule(eval, is_remembered);
+    if let Some(should_remember) = desired_update {
+        schedule_deboost_memory_update(mem_key, should_remember);
+    }
+    effective
 }
 
 async fn yield_to_browser() {
@@ -1364,5 +1548,70 @@ mod tests {
         assert_eq!(entry.deboost_ballots, 1);
         assert!(entry.deboost_work >= 1);
         assert!(entry.deboost_work < full.get(&target_id).unwrap().deboost_work);
+    }
+
+    #[test]
+    fn sixty_day_window_keeps_heavy_deboost_alive_and_fresh_defend_overturns_immediately() {
+        let target = [0xABu8; 32];
+        let mut summaries = BTreeMap::new();
+        let mut ep0 = BTreeMap::new();
+        ep0.insert(
+            target,
+            a2::PrecomputedBucketSummary {
+                deboost_work: 512,
+                defend_work: 0,
+                deboost_ballots: 24,
+                defend_ballots: 0,
+            },
+        );
+        summaries.insert(6932u32, ep0);
+
+        // Epoch 6936 (age 4 = 12 days later): previously expired under 4-epoch window,
+        // now still strongly Deboosted (512 * 32 / 64 = 256 units).
+        let ev_age4 = evaluate_target_signal_window(&summaries, 6936, target, 0, 0);
+        assert_eq!(ev_age4.status, PowSignalStatus::Deboosted);
+        assert_eq!(ev_age4.deboost_units, 256);
+
+        // Epoch 6951 (age 19 = 57 days later): still Deboosted (512 * 2 / 64 = 16 >= 6).
+        let ev_age19 = evaluate_target_signal_window(&summaries, 6951, target, 0, 0);
+        assert_eq!(ev_age19.status, PowSignalStatus::Deboosted);
+        assert_eq!(ev_age19.deboost_units, 16);
+
+        // Fresh Defend at age 19 (only 8 units, 2x weight = 16 >= 16) restores Normal immediately!
+        let mut ep_def = BTreeMap::new();
+        ep_def.insert(
+            target,
+            a2::PrecomputedBucketSummary {
+                deboost_work: 0,
+                defend_work: 8,
+                deboost_ballots: 0,
+                defend_ballots: 2,
+            },
+        );
+        summaries.insert(6951u32, ep_def);
+        let ev_defended = evaluate_target_signal_window(&summaries, 6951, target, 0, 0);
+        assert_eq!(ev_defended.status, PowSignalStatus::Normal);
+        assert_eq!(ev_defended.defend_units, 8);
+    }
+
+    #[test]
+    fn deboost_memory_keeps_expired_undefended_target_deboosted_until_defended() {
+        // 1. Live network Deboosted => requests remembering
+        let live_deboost = mk_eval(PowSignalStatus::Deboosted, 128, 0, 6, 10);
+        let (eff1, upd1) = apply_deboost_memory_rule(live_deboost, false);
+        assert_eq!(eff1.status, PowSignalStatus::Deboosted);
+        assert_eq!(upd1, Some(true));
+
+        // 2. After 60-day window expires with 0 votes on either side => stays Deboosted
+        let expired_empty = mk_eval(PowSignalStatus::Normal, 0, 0, 6, 0);
+        let (eff2, upd2) = apply_deboost_memory_rule(expired_empty, true);
+        assert_eq!(eff2.status, PowSignalStatus::Deboosted);
+        assert_eq!(upd2, None);
+
+        // 3. Fresh Defend arrives => returns to Normal and clears memory
+        let freshly_defended = mk_eval(PowSignalStatus::Normal, 0, 6, 6, 0);
+        let (eff3, upd3) = apply_deboost_memory_rule(freshly_defended, true);
+        assert_eq!(eff3.status, PowSignalStatus::Normal);
+        assert_eq!(upd3, Some(false));
     }
 }

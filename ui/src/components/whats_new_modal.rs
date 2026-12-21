@@ -453,6 +453,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 973,
+        items: &[
+            "Community PoW signals now stay active across a 60-day rolling window (20 epochs, using one-shot reads for closed historical epochs so active subscriptions drop from 4 to 2) with gentler decay and device-local memory for previously Deboosted targets until fresh Defend votes arrive.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

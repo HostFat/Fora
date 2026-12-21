@@ -3134,5 +3134,6 @@
   "Accessible in read-only preview even if unlisted from Explore.": "即使從探索中下架，仍可透過唯讀預覽造訪。",
   "Not currently listed in Explore": "目前未列於探索中",
   "Saved Forums (⭐): star any public forum from Explore or from its read-only preview bar to keep quick access in Explore and the forum switcher without joining or opening background subscriptions — even if the owner later delists it from Explore.": "已儲存的論壇 (⭐)：可在「探索」或唯讀預覽列中收藏任意公開論壇，無需加入或開啟背景訂閱即可在「探索」與論壇切換器中一鍵開啟——即使版主日後將其從「探索」下架。",
-  "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.": "修復了無空白超長暱稱（如誤貼的 ID）在桌面端主題作者欄與成員列表中溢出的問題，並在暱稱欄位貼上論壇 ID 或連結時顯示非阻擋提醒。"
+  "Fixed long unbroken nicknames (such as pasted IDs) overflowing the desktop author column in forum topics and member lists, and added a non-blocking warning if a Forum ID or URL is pasted into the Nickname field.": "修復了無空白超長暱稱（如誤貼的 ID）在桌面端主題作者欄與成員列表中溢出的問題，並在暱稱欄位貼上論壇 ID 或連結時顯示非阻擋提醒。",
+  "Community PoW signals now stay active across a 60-day rolling window (20 epochs, using one-shot reads for closed historical epochs so active subscriptions drop from 4 to 2) with gentler decay and device-local memory for previously Deboosted targets until fresh Defend votes arrive.": "社群 PoW 訊號現在會在 60 天滾動視窗內保持有效（20 個週期，已結束的歷史週期採用一次性讀取，使活躍訂閱數從 4 降至 2），衰減更平緩，並在裝置本地記住先前已降權的目標，直到出現新的維護投票。"
 }

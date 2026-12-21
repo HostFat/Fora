@@ -531,6 +531,7 @@ const UI_PREF_DIRTY_AUTO_LOAD_VIDEO_BOARDS: u32 = 1 << 19;
 const UI_PREF_DIRTY_GATEWAY_BANNER_DISMISSED: u32 = 1 << 20;
 const UI_PREF_DIRTY_SHOW_SECTION_COLORS: u32 = 1 << 21;
 const UI_PREF_DIRTY_STARRED_FORUMS: u32 = 1 << 22;
+const UI_PREF_DIRTY_REMEMBERED_DEBOOSTED: u32 = 1 << 23;
 
 pub static AUTO_LOAD_VIDEO_MAX_MB_BOARDS: GlobalSignal<std::collections::BTreeMap<String, u16>> =
     Global::new(load_auto_load_video_max_mb_boards);
@@ -1516,6 +1517,35 @@ static UI_PREFS_DIRTY_MASK: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 pub static LAST_SEEN_WEB_VERSION: GlobalSignal<Option<u64>> =
     Global::new(load_last_seen_web_version);
 
+/// Update the device-local set of remembered `Deboosted` PoW targets and persist
+/// to `chat_delegate` (`ui_prefs_v1`). Bounded deterministically to `MAX_REMEMBERED_DEBOOSTED`.
+pub fn update_remembered_deboosted_target(key: String, should_remember: bool) {
+    let mut updated = crate::components::app::pow_signal_contract::REMEMBERED_DEBOOSTED_TARGETS
+        .peek()
+        .clone();
+    let changed = if should_remember {
+        if updated.contains(&key) {
+            false
+        } else {
+            while updated.len() >= crate::components::app::pow_signal_contract::MAX_REMEMBERED_DEBOOSTED {
+                if let Some(first) = updated.iter().next().cloned() {
+                    updated.remove(&first);
+                } else {
+                    break;
+                }
+            }
+            updated.insert(key)
+        }
+    } else {
+        updated.remove(&key)
+    };
+    if changed {
+        *crate::components::app::pow_signal_contract::REMEMBERED_DEBOOSTED_TARGETS.write() =
+            updated;
+        mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_REMEMBERED_DEBOOSTED);
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PersistedUiPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1566,6 +1596,8 @@ struct PersistedUiPrefs {
     show_section_colors: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     starred_forums: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remembered_deboosted_targets: Option<std::collections::BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1594,6 +1626,7 @@ struct UiPrefsSnapshot {
     auto_load_video_max_mb_boards: std::collections::BTreeMap<String, u16>,
     show_section_colors: bool,
     starred_forums: std::collections::BTreeMap<String, String>,
+    remembered_deboosted_targets: std::collections::BTreeSet<String>,
 }
 
 impl UiPrefsSnapshot {
@@ -1622,6 +1655,7 @@ impl UiPrefsSnapshot {
             && self.auto_load_video_max_mb_boards.is_empty()
             && self.show_section_colors
             && self.starred_forums.is_empty()
+            && self.remembered_deboosted_targets.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1695,6 +1729,11 @@ impl UiPrefsSnapshot {
                 None
             } else {
                 Some(self.starred_forums.clone())
+            },
+            remembered_deboosted_targets: if self.remembered_deboosted_targets.is_empty() {
+                None
+            } else {
+                Some(self.remembered_deboosted_targets.clone())
             },
         }
     }
@@ -1841,6 +1880,20 @@ fn merge_ui_prefs(
                 merged.starred_forums = starred;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_REMEMBERED_DEBOOSTED == 0 {
+            if let Some(mut remembered) = prefs.remembered_deboosted_targets {
+                while remembered.len()
+                    > crate::components::app::pow_signal_contract::MAX_REMEMBERED_DEBOOSTED
+                {
+                    if let Some(first) = remembered.iter().next().cloned() {
+                        remembered.remove(&first);
+                    } else {
+                        break;
+                    }
+                }
+                merged.remembered_deboosted_targets = remembered;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1935,6 +1988,10 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         auto_load_video_max_mb_boards: AUTO_LOAD_VIDEO_MAX_MB_BOARDS.peek().clone(),
         show_section_colors: *SHOW_SECTION_COLORS.peek(),
         starred_forums: STARRED_FORUMS.peek().clone(),
+        remembered_deboosted_targets:
+            crate::components::app::pow_signal_contract::REMEMBERED_DEBOOSTED_TARGETS
+                .peek()
+                .clone(),
     }
 }
 
@@ -2075,6 +2132,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.starred_forums != current.starred_forums {
         *STARRED_FORUMS.write() = merged.starred_forums.clone();
         save_starred_forums_to_local_storage(&merged.starred_forums);
+    }
+    if merged.remembered_deboosted_targets != current.remembered_deboosted_targets {
+        *crate::components::app::pow_signal_contract::REMEMBERED_DEBOOSTED_TARGETS.write() =
+            merged.remembered_deboosted_targets.clone();
     }
     if !*UI_PREFS_LOADED_SIGNAL.peek() {
         *UI_PREFS_LOADED_SIGNAL.write() = true;
@@ -4807,6 +4868,7 @@ mod ui_prefs_tests {
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
             show_section_colors: true,
             starred_forums: std::collections::BTreeMap::new(),
+            remembered_deboosted_targets: std::collections::BTreeSet::new(),
         }
     }
 
@@ -4888,6 +4950,9 @@ mod ui_prefs_tests {
                 "starredBoardId".to_string(),
                 "Saved Forum".to_string(),
             )]),
+            remembered_deboosted_targets: std::collections::BTreeSet::from([
+                "ib:blake3:TestTarget123".to_string(),
+            ]),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -4923,6 +4988,7 @@ mod ui_prefs_tests {
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
             show_section_colors: true,
             starred_forums: std::collections::BTreeMap::new(),
+            remembered_deboosted_targets: std::collections::BTreeSet::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -4948,6 +5014,7 @@ mod ui_prefs_tests {
             auto_load_video_max_mb_boards: None,
             show_section_colors: Some(false),
             starred_forums: None,
+            remembered_deboosted_targets: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -4986,6 +5053,7 @@ mod ui_prefs_tests {
             auto_load_video_max_mb_boards: None,
             show_section_colors: None,
             starred_forums: None,
+            remembered_deboosted_targets: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -5024,6 +5092,7 @@ mod ui_prefs_tests {
             auto_load_video_max_mb_boards: std::collections::BTreeMap::new(),
             show_section_colors: true,
             starred_forums: std::collections::BTreeMap::new(),
+            remembered_deboosted_targets: std::collections::BTreeSet::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);
