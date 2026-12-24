@@ -209,6 +209,7 @@ pub async fn handle_get_response(
                         collapsed_groups: Vec::new(),
                         last_visit: 0,
                         topic_read: std::collections::HashMap::new(),
+                        topic_read_replies: std::collections::HashMap::new(),
                         topic_drafts: std::collections::HashMap::new(),
                         pending_uploads: Vec::new(),
                         subscribed_categories: Vec::new(),

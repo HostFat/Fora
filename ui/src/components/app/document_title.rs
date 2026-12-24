@@ -108,7 +108,8 @@ fn get_current_board_name() -> Option<String> {
     }
 }
 
-/// Count total unread topics across all joined, non-archived, non-muted boards
+/// Count total unread messages across all joined, non-archived, non-muted boards
+/// (respecting each board's `notification_mode`: `All` vs `MentionsAndReplies`).
 pub fn count_total_unread_messages() -> usize {
     let boards = BOARDS.read();
     boards
@@ -119,7 +120,7 @@ pub fn count_total_unread_messages() -> usize {
                 && !boards.is_archived(**owner)
                 && board_data.notification_mode != crate::board_data::NotificationMode::Muted
         })
-        .map(|(_, board_data)| crate::util::notifications::count_unread_topics_live(board_data))
+        .map(|(_, board_data)| crate::util::notifications::count_unread_live(board_data).messages)
         .sum()
 }
 
@@ -143,39 +144,25 @@ pub fn update_document_title() {
         .unwrap_or(APP_NAME)
         .to_string();
 
-    let title = match (board_name, is_visible, unread_count) {
-        // Board selected, tab visible (or no unread).
-        (Some(name), true, _) => {
+    let title = match (board_name, unread_count) {
+        (Some(name), 0) => {
             if name.eq_ignore_ascii_case(&app_name) {
                 name
             } else {
                 format!("{name} · {app_name}")
             }
         }
-        (Some(name), false, 0) => {
-            if name.eq_ignore_ascii_case(&app_name) {
-                name
-            } else {
-                format!("{name} · {app_name}")
-            }
-        }
-
-        // Board selected, tab hidden with unread topics - show count.
-        (Some(name), false, count) => {
+        (Some(name), count) => {
             if name.eq_ignore_ascii_case(&app_name) {
                 format!("({count}) {name}")
             } else {
                 format!("({count}) {name} · {app_name}")
             }
         }
-
-        // No board selected, tab visible (or no unread) - show app/site name
-        (None, true, _) => app_name,
-        (None, false, 0) => app_name,
-
-        // No board selected, tab hidden with unread topics - show count
-        (None, false, count) => format!("({count}) {app_name}"),
+        (None, 0) => app_name,
+        (None, count) => format!("({count}) {app_name}"),
     };
+    let _ = is_visible;
 
     set_document_title(&title);
 }

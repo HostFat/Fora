@@ -532,6 +532,34 @@ pub fn latest_loaded_post_at(owner: KeySetId, topic_id: MessageId) -> Option<i64
     latest
 }
 
+/// Total reply count across all loaded parts of a topic.
+pub fn loaded_reply_count(owner: KeySetId, topic_id: MessageId) -> u32 {
+    let tid = *topic_id.as_bytes();
+    let cache = TOPIC_CACHE.read();
+    let mut total: usize = 0;
+    for conv in cache.values() {
+        if conv.params.board_owner != owner || conv.params.topic_id != tid {
+            continue;
+        }
+        total = total.saturating_add(conv.state.posts().len());
+    }
+    total.min(u32::MAX as usize) as u32
+}
+
+/// Non-reactive total reply count across all loaded parts of a topic.
+fn loaded_reply_count_peek(owner: KeySetId, topic_id: MessageId) -> u32 {
+    let tid = *topic_id.as_bytes();
+    let cache = TOPIC_CACHE.peek();
+    let mut total: usize = 0;
+    for conv in cache.values() {
+        if conv.params.board_owner != owner || conv.params.topic_id != tid {
+            continue;
+        }
+        total = total.saturating_add(conv.state.posts().len());
+    }
+    total.min(u32::MAX as usize) as u32
+}
+
 /// True when any loaded part of `topic_id` contains a reply authored by
 /// `member_id` or a post body that mentions `member_id` / `nickname`.
 pub fn topic_involves_or_mentions_member(
@@ -577,11 +605,21 @@ pub fn topic_involves_or_mentions_member(
 /// Mark a topic as read locally and persist to the delegate after this user
 /// publishes a new topic or reply, so self-authored posts never appear unread.
 fn mark_own_topic_activity_read(owner: KeySetId, topic_id: MessageId, at: i64) {
+    let loaded_replies = loaded_reply_count_peek(owner, topic_id);
     let mut changed = false;
     BOARDS.with_mut(|boards| {
         if let Some(board) = boards.map.get_mut(&owner) {
-            if at > board.topic_last_read(&topic_id) {
-                board.mark_topic_read(topic_id, at);
+            let index_replies = board
+                .board_state
+                .topics
+                .activity_for(&topic_id)
+                .map(|a| a.activity.reply_count)
+                .unwrap_or(0);
+            let replies = loaded_replies.max(index_replies);
+            if at > board.topic_last_read(&topic_id)
+                || board.topic_last_read_replies(&topic_id).is_none_or(|r| replies > r)
+            {
+                board.mark_topic_read_with_replies(topic_id, at, replies);
                 changed = true;
             }
         }

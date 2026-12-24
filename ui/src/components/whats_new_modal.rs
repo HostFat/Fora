@@ -465,6 +465,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed a startup delegate timeout race that could reset local UI preferences, DM read/mute state, or member favorites on slow cold node boots, and ensured the 24-word recovery reminder stays permanently hidden once your backup is confirmed.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 976,
+        items: &[
+            "Global unread message badges are now visible everywhere in the top bar (including Explore, Imageboards, and Media) and browser tab title, respecting each forum's notification mode (All vs Mentions & replies vs Muted), with detailed 'messages in topics' tooltips and per-topic +N/New pills in Notifications.",
+            "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

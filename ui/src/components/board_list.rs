@@ -93,6 +93,30 @@ pub(crate) fn ForumsImageboardsToggle(
     #[props(default = false)] on_media: bool,
 ) -> Element {
     let mut mobile_menu_open = use_signal(|| false);
+    let global_unread = use_memo(move || {
+        let boards = BOARDS.read();
+        let mut total = crate::util::notifications::UnreadCounts::default();
+        for (owner, board_data) in &boards.map {
+            if board_data.spectator
+                || boards.is_archived(*owner)
+                || board_data.notification_mode == crate::board_data::NotificationMode::Muted
+            {
+                continue;
+            }
+            total.add_assign(crate::util::notifications::count_unread_live(board_data));
+        }
+        total
+    });
+    let unread_counts = global_unread();
+    let unread_tooltip = if unread_counts.messages > 0 {
+        format!(
+            "{} · {}",
+            t("Forums"),
+            crate::util::notifications::format_unread_summary(unread_counts)
+        )
+    } else {
+        t("Forums")
+    };
     let on_forums_section = !on_imageboards && !on_media;
     let active_label = if on_imageboards {
         t("Imageboards")
@@ -107,7 +131,7 @@ pub(crate) fn ForumsImageboardsToggle(
         div { class: "relative inline-flex sm:hidden flex-shrink-0 justify-self-start",
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1 h-8 px-2 rounded-xl bg-surface hover:bg-surface-hover border border-border text-accent transition-colors",
+                class: "relative inline-flex items-center justify-center gap-1 h-8 px-2 rounded-xl bg-surface hover:bg-surface-hover border border-border text-accent transition-colors",
                 title: "{active_label}",
                 aria_label: "{active_label}",
                 aria_haspopup: "menu",
@@ -140,6 +164,13 @@ pub(crate) fn ForumsImageboardsToggle(
                             path { d: "M8 16h48" }
                             path { d: "M14 16v12M50 16v12" }
                         }
+                    }
+                }
+                if unread_counts.messages > 0 {
+                    span {
+                        class: "px-1 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-semibold flex-shrink-0",
+                        title: "{unread_tooltip}",
+                        "{unread_counts.messages}"
                     }
                 }
                 Ld {
@@ -196,8 +227,16 @@ pub(crate) fn ForumsImageboardsToggle(
                             }
                             span { class: "truncate", {t("Forums")} }
                         }
-                        if on_forums_section {
-                            Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                        div { class: "flex items-center gap-1.5 flex-shrink-0",
+                            if unread_counts.messages > 0 {
+                                span {
+                                    class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold",
+                                    "{unread_counts.messages}"
+                                }
+                            }
+                            if on_forums_section {
+                                Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                            }
                         }
                     }
                     button {
@@ -254,7 +293,7 @@ pub(crate) fn ForumsImageboardsToggle(
                 r#type: "button",
                 role: "tab",
                 aria_selected: if on_explore { "true" } else { "false" },
-                title: t("Forums"),
+                title: "{unread_tooltip}",
                 aria_label: t("Forums"),
                 class: if on_explore {
                     "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
@@ -285,6 +324,16 @@ pub(crate) fn ForumsImageboardsToggle(
                     }
                 }
                 span { class: "hidden sm:inline", {t("Forums")} }
+                if unread_counts.messages > 0 {
+                    span {
+                        class: if on_explore {
+                            "px-1.5 min-w-4 h-4 rounded-full bg-white text-accent text-[10px] leading-4 text-center font-bold flex-shrink-0"
+                        } else {
+                            "px-1.5 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-bold flex-shrink-0"
+                        },
+                        "{unread_counts.messages}"
+                    }
+                }
             }
             button {
                 r#type: "button",
@@ -450,6 +499,7 @@ pub(super) struct BoardListEntry {
     pub is_owner: bool,
     pub is_spectator: bool,
     pub unread_count: usize,
+    pub unread_topics: usize,
 }
 
 pub(crate) fn board_badge_style(board_key: &KeySetId) -> &'static str {
@@ -556,10 +606,10 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
             let is_private = board_data.is_private();
             let is_owner = !as_member && !board_data.spectator && board_data.is_active_owner();
             let is_spectator = board_data.spectator;
-            let unread_count = if board_data.spectator || awaiting_sync {
-                0
+            let unread = if board_data.spectator || awaiting_sync {
+                crate::util::notifications::UnreadCounts::default()
             } else {
-                crate::util::notifications::count_unread_topics_live(board_data)
+                crate::util::notifications::count_unread_live(board_data)
             };
             Some(BoardListEntry {
                 board_key,
@@ -576,7 +626,8 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
                 is_private,
                 is_owner,
                 is_spectator,
-                unread_count,
+                unread_count: unread.messages,
+                unread_topics: unread.topics,
             })
         })
         .collect();
@@ -595,6 +646,9 @@ pub(super) struct FilteredBoardEntries {
     pub active_count: usize,
     pub archived_count: usize,
     pub other_unread_total: usize,
+    pub other_unread_topics: usize,
+    pub total_unread_messages: usize,
+    pub total_unread_topics: usize,
 }
 
 pub(super) fn filter_board_entries(items: &[BoardListEntry], query: &str) -> FilteredBoardEntries {
@@ -607,6 +661,13 @@ pub(super) fn filter_board_entries(items: &[BoardListEntry], query: &str) -> Fil
         .filter(|e| !e.is_current)
         .map(|e| e.unread_count)
         .sum();
+    let other_unread_topics: usize = active_all
+        .iter()
+        .filter(|e| !e.is_current)
+        .map(|e| e.unread_topics)
+        .sum();
+    let total_unread_messages: usize = active_all.iter().map(|e| e.unread_count).sum();
+    let total_unread_topics: usize = active_all.iter().map(|e| e.unread_topics).sum();
     let active_items: Vec<_> = active_all
         .iter()
         .filter(|e| matches_board_query(e, query))
@@ -624,6 +685,9 @@ pub(super) fn filter_board_entries(items: &[BoardListEntry], query: &str) -> Fil
         active_count,
         archived_count,
         other_unread_total,
+        other_unread_topics,
+        total_unread_messages,
+        total_unread_topics,
     }
 }
 
@@ -1111,6 +1175,9 @@ pub fn BoardList() -> Element {
         active_count,
         archived_count,
         other_unread_total,
+        other_unread_topics,
+        total_unread_messages,
+        total_unread_topics,
         ..
     } = filter_board_entries(&items, &query);
     let can_drag = active_count > 1 && query.is_empty();
@@ -1299,8 +1366,25 @@ pub fn BoardList() -> Element {
                         if on_forum_view && other_unread_total > 0 {
                             span {
                                 class: "px-1.5 py-0.5 rounded-full bg-accent text-text-inverse text-[10px] font-semibold flex-shrink-0",
-                                title: tf("{count} unread topic(s) in other forums", &[("count", &other_unread_total.to_string())]),
+                                title: tf(
+                                    "{messages} unread message(s) in {topics} topic(s) in other forums",
+                                    &[
+                                        ("messages", &other_unread_total.to_string()),
+                                        ("topics", &other_unread_topics.to_string()),
+                                    ],
+                                ),
                                 "{other_unread_total}"
+                            }
+                        } else if on_explore && total_unread_messages > 0 {
+                            span {
+                                class: "px-1.5 py-0.5 rounded-full bg-accent text-text-inverse text-[10px] font-semibold flex-shrink-0",
+                                title: crate::util::notifications::format_unread_summary(
+                                    crate::util::notifications::UnreadCounts {
+                                        topics: total_unread_topics,
+                                        messages: total_unread_messages,
+                                    },
+                                ),
+                                "{total_unread_messages}"
                             }
                         }
                         // Mobile-only compact status icon (Contested / Deboosted) between board title and dropdown chevron
@@ -2272,6 +2356,12 @@ pub fn BoardList() -> Element {
                                                     if entry.unread_count > 0 {
                                                         span {
                                                             class: "px-2 py-0.5 rounded-full bg-accent text-text-inverse text-[11px] font-semibold flex-shrink-0",
+                                                            title: crate::util::notifications::format_unread_summary(
+                                                                crate::util::notifications::UnreadCounts {
+                                                                    topics: entry.unread_topics,
+                                                                    messages: entry.unread_count,
+                                                                },
+                                                            ),
                                                             "{entry.unread_count}"
                                                         }
                                                     }

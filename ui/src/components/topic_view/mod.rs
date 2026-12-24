@@ -559,20 +559,22 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     });
 
     use_effect(move || {
-        let (owner, last_read, at) = {
+        let (owner, last_read, prev_replies, at, replies) = {
             let board_guard = board.read();
             let Some(merged_board) = board_guard.as_ref() else {
                 return;
             };
             let owner = merged_board.owner_vk;
             let loaded_latest = topic_contract::latest_loaded_post_at(owner, topic_id_value);
+            let loaded_replies = topic_contract::loaded_reply_count(owner, topic_id_value);
             let last_read = merged_board.topic_last_read(&topic_id_value);
+            let prev_replies = merged_board.topic_last_read_replies(&topic_id_value);
             // Combine index activity, topic entry creation time, and the latest
             // actually loaded post timestamp so reading a reply before the
             // activity shard catches up never pops the topic back to unread.
             let topics = &merged_board.board_state.topics;
-            let index_at = topics
-                .activity_for(&topic_id_value)
+            let activity = topics.activity_for(&topic_id_value);
+            let index_at = activity
                 .map(|activity| activity.activity.last_activity)
                 .or_else(|| {
                     topics
@@ -582,19 +584,23 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         .map(|entry| entry.entry.created_at)
                 })
                 .unwrap_or(last_read);
+            let index_replies = activity.map(|a| a.activity.reply_count).unwrap_or(0);
             let at = loaded_latest.map_or(index_at, |ts| index_at.max(ts));
-            (owner, last_read, at)
+            let replies = index_replies.max(loaded_replies);
+            (owner, last_read, prev_replies, at, replies)
         };
         if initial_unread_cutoff.peek().is_none() && last_read > 0 && at > last_read {
             initial_unread_cutoff.set(Some(last_read));
         }
-        if at <= last_read || *marked_read.read() >= at {
+        let needs_reply_watermark = prev_replies.is_none_or(|prev| replies > prev);
+        if (at <= last_read || *marked_read.read() >= at) && !needs_reply_watermark {
             return;
         }
-        marked_read.set(at);
+        let next_marked = at.max(*marked_read.peek());
+        marked_read.set(next_marked);
         BOARDS.with_mut(|boards| {
             if let Some(board) = boards.map.get_mut(&owner) {
-                board.mark_topic_read(topic_id_value, at);
+                board.mark_topic_read_with_replies(topic_id_value, at, replies);
             }
         });
         spawn(async {

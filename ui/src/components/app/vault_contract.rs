@@ -976,6 +976,7 @@ fn restore_gap_discovered_owned_board_nonblocking(
                 collapsed_groups: Vec::new(),
                 last_visit: 0,
                 topic_read: HashMap::new(),
+                topic_read_replies: HashMap::new(),
                 topic_drafts: HashMap::new(),
                 pending_uploads: Vec::new(),
                 subscribed_categories: Vec::new(),

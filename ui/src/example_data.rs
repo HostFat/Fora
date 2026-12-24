@@ -882,6 +882,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
         collapsed_groups: Vec::new(),
         last_visit: 0,
         topic_read: HashMap::new(),
+        topic_read_replies: HashMap::new(),
         topic_drafts: HashMap::new(),
         pending_uploads: Vec::new(),
         subscribed_categories: Vec::new(),

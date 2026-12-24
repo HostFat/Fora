@@ -90,13 +90,13 @@ pub fn TopBar() -> Element {
         }
     });
 
-    // Unread notifications for the bell badge (reuses the already-merged memo).
+    // Unread notifications for the bell badge (live message & topic counts).
     let unread_notifications = use_memo(move || {
         current_board_data
             .read()
             .as_ref()
-            .map(crate::util::notifications::count_unread_topics)
-            .unwrap_or(0)
+            .map(crate::util::notifications::count_unread_live)
+            .unwrap_or_default()
     });
 
     let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
@@ -345,7 +345,18 @@ pub fn TopBar() -> Element {
                         // Notifications button
                         button {
                             r#type: "button",
-                            title: t("Notifications"),
+                            title: {
+                                let counts = unread_notifications();
+                                if counts.messages > 0 {
+                                    format!(
+                                        "{} · {}",
+                                        t("Notifications"),
+                                        crate::util::notifications::format_unread_summary(counts)
+                                    )
+                                } else {
+                                    t("Notifications")
+                                }
+                            },
                             aria_label: t("Notifications"),
                             class: tab_class(notifications_active),
                             onclick: move |ev: MouseEvent| {
@@ -356,10 +367,10 @@ pub fn TopBar() -> Element {
                             },
                             span { class: "relative inline-flex items-center",
                                 Ld { icon: LdBell, size: 16, class: tab_icon_class(notifications_active) }
-                                if unread_notifications() > 0 {
+                                if unread_notifications().messages > 0 {
                                     span {
-                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center",
-                                        "{unread_notifications()}"
+                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-semibold",
+                                        "{unread_notifications().messages}"
                                     }
                                 }
                             }

@@ -228,6 +228,11 @@ pub struct BoardData {
     #[serde(default)]
     pub topic_read: HashMap<MessageId, i64>,
 
+    /// Reply count observed when each topic was last marked read (used to
+    /// compute exact unread message counts without fetching topic bodies).
+    #[serde(default)]
+    pub topic_read_replies: HashMap<MessageId, u32>,
+
     /// Unsent reply drafts per topic. Local UI state, never shared.
     #[serde(default)]
     pub topic_drafts: HashMap<MessageId, String>,
@@ -388,9 +393,26 @@ impl BoardData {
         self.topic_read.get(topic).copied().unwrap_or(0)
     }
 
+    pub fn topic_last_read_replies(&self, topic: &MessageId) -> Option<u32> {
+        self.topic_read_replies.get(topic).copied()
+    }
+
     pub fn mark_topic_read(&mut self, topic: MessageId, at: i64) {
         if at > self.topic_last_read(&topic) {
             self.topic_read.insert(topic, at);
+        }
+    }
+
+    pub fn mark_topic_read_with_replies(&mut self, topic: MessageId, at: i64, reply_count: u32) {
+        let prev_ts = self.topic_last_read(&topic);
+        if at > prev_ts {
+            self.topic_read.insert(topic, at);
+        }
+        if at >= prev_ts {
+            let entry = self.topic_read_replies.entry(topic).or_insert(reply_count);
+            if reply_count > *entry {
+                *entry = reply_count;
+            }
         }
     }
 

@@ -185,17 +185,24 @@ fn TopicNotificationsView() -> Element {
             })
             .filter_map(|entry| {
                 let topic_id = entry.entry.topic_id;
-                let last_at = board_data
-                    .board_state
-                    .topics
-                    .activity_for(&topic_id)
+                let activity = board_data.board_state.topics.activity_for(&topic_id);
+                let last_at = activity
                     .map(|activity| activity.activity.last_activity)
                     .unwrap_or(entry.entry.created_at);
-                if last_at <= board_data.topic_last_read(&topic_id)
+                let reply_count = activity.map(|a| a.activity.reply_count).unwrap_or(0);
+                let last_read = board_data.topic_last_read(&topic_id);
+                let unread_msgs = crate::util::notifications::unread_messages_for_topic(
+                    last_read,
+                    board_data.topic_last_read_replies(&topic_id),
+                    last_at,
+                    reply_count,
+                );
+                if unread_msgs == 0
                     || !crate::util::notifications::topic_matches_notification_mode(&board_data, entry)
                 {
                     return None;
                 }
+                let is_brand_new = last_read == 0;
                 let title = crate::components::app::topic_contract::read_text(
                     &board_data,
                     &entry.entry.title,
@@ -208,36 +215,47 @@ fn TopicNotificationsView() -> Element {
                 let section = section.and_then(|id| {
                     crate::components::app::topic_contract::section_name(&board_data, &id)
                 });
-                Some((topic_id, title, author, last_at, section, entry.entry.author))
+                Some((
+                    topic_id,
+                    title,
+                    author,
+                    last_at,
+                    section,
+                    entry.entry.author,
+                    unread_msgs,
+                    is_brand_new,
+                ))
             })
             .collect()
     };
     unread.compact_sort_by_key(|entry| std::cmp::Reverse(entry.3));
+    let total_unread_messages: usize = unread
+        .iter()
+        .fold(0usize, |acc, entry| acc.saturating_add(entry.6));
 
     let has_more_pages = crate::components::app::section_contract::has_more_pages(owner);
     let board_id = bs58::encode(board_data.owner_vk.as_bytes()).into_string();
     let result_board = board_id.clone();
     let mark_all = {
-        let marks: Vec<(fora_core::board_state::message::MessageId, i64)> = board_data
+        let marks: Vec<(fora_core::board_state::message::MessageId, i64, u32)> = board_data
             .board_state
             .topics
             .entries
             .iter()
             .map(|entry| {
-                let last_at = board_data
-                    .board_state
-                    .topics
-                    .activity_for(&entry.entry.topic_id)
+                let activity = board_data.board_state.topics.activity_for(&entry.entry.topic_id);
+                let last_at = activity
                     .map(|activity| activity.activity.last_activity)
                     .unwrap_or(entry.entry.created_at);
-                (entry.entry.topic_id, last_at)
+                let reply_count = activity.map(|a| a.activity.reply_count).unwrap_or(0);
+                (entry.entry.topic_id, last_at, reply_count)
             })
             .collect();
         move |_| {
             BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.map.get_mut(&owner) {
-                    for &(topic_id, last_at) in &marks {
-                        board.mark_topic_read(topic_id, last_at);
+                    for &(topic_id, last_at, reply_count) in &marks {
+                        board.mark_topic_read_with_replies(topic_id, last_at, reply_count);
                     }
                 }
             });
@@ -339,9 +357,16 @@ fn TopicNotificationsView() -> Element {
                     } else if unread.is_empty() {
                         p { class: "text-text-muted text-sm", {t("No unread topics.")} }
                     } else {
-                        p { class: "text-xs text-text-muted mb-2", {tf("{count} unread topic(s)", &[("count", &unread.len().to_string())])} }
+                        p { class: "text-xs text-text-muted mb-2",
+                            {crate::util::notifications::format_unread_summary(
+                                crate::util::notifications::UnreadCounts {
+                                    topics: unread.len(),
+                                    messages: total_unread_messages,
+                                },
+                            )}
+                        }
                         div { class: "space-y-2",
-                            for (topic_id, title, author, last_at, section, _) in unread {
+                            for (topic_id, title, author, last_at, section, _, unread_msgs, is_brand_new) in unread {
                                 {
                                     let topic = bs58::encode(topic_id.as_bytes()).into_string();
                                     let nav = navigator;
@@ -357,12 +382,26 @@ fn TopicNotificationsView() -> Element {
                                                     topic_id: topic.clone(),
                                                 });
                                             },
-                                            div { class: "flex items-baseline gap-2 flex-wrap",
-                                                span { class: "text-base font-semibold text-text", "{title}" }
-                                                span { class: "text-xs text-text-muted", {tf("by {author}", &[("author", &author)])} }
-                                                span { class: "text-xs text-text-muted", "· {format_utc_as_local_time(last_at)}" }
-                                                if let Some(section) = section {
-                                                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted", "{section}" }
+                                            div { class: "flex items-center justify-between gap-2",
+                                                div { class: "flex items-baseline gap-2 flex-wrap min-w-0",
+                                                    span { class: "text-base font-semibold text-text break-words", "{title}" }
+                                                    span { class: "text-xs text-text-muted", {tf("by {author}", &[("author", &author)])} }
+                                                    span { class: "text-xs text-text-muted", "· {format_utc_as_local_time(last_at)}" }
+                                                    if let Some(section) = section {
+                                                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted", "{section}" }
+                                                    }
+                                                }
+                                                div { class: "flex items-center gap-1 flex-shrink-0",
+                                                    if is_brand_new {
+                                                        span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 border border-accent/40 text-accent text-[10px] font-semibold",
+                                                            {t("New")}
+                                                        }
+                                                    }
+                                                    if !is_brand_new || unread_msgs > 1 {
+                                                        span { class: "px-2 py-0.5 rounded-full bg-accent text-white text-[11px] font-semibold font-mono",
+                                                            "+{unread_msgs}"
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

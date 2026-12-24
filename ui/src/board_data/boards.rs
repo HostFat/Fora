@@ -1339,10 +1339,11 @@ impl Boards {
             collapsed_groups: Vec::new(),
             last_visit: 0,
             topic_read: HashMap::new(),
+            topic_read_replies: HashMap::new(),
             topic_drafts: HashMap::new(),
             pending_uploads: Vec::new(),
             subscribed_categories: Vec::new(),
-            notification_mode: NotificationMode::MentionsAndReplies,
+            notification_mode: NotificationMode::All,
             mail_visibility: MailVisibility::Hidden,
             nickname_requests: Vec::new(),
         };
@@ -2127,6 +2128,12 @@ fn merge_local_board_fields(
         let entry = target.topic_read.entry(*topic_id).or_insert(ts);
         if ts > *entry {
             *entry = ts;
+        }
+    }
+    for (topic_id, &replies) in &incoming.topic_read_replies {
+        let entry = target.topic_read_replies.entry(*topic_id).or_insert(replies);
+        if replies > *entry {
+            *entry = replies;
         }
     }
     for (topic_id, draft) in &incoming.topic_drafts {

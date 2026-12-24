@@ -109,6 +109,12 @@ pub fn BoardSidebar() -> Element {
                                     if entry.unread_count > 0 {
                                         span {
                                             class: "absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[9px] leading-4 text-center font-bold border border-panel",
+                                            title: crate::util::notifications::format_unread_summary(
+                                                crate::util::notifications::UnreadCounts {
+                                                    topics: entry.unread_topics,
+                                                    messages: entry.unread_count,
+                                                },
+                                            ),
                                             "{entry.unread_count}"
                                         }
                                     }
@@ -358,6 +364,12 @@ pub fn BoardSidebar() -> Element {
                                         if entry.unread_count > 0 {
                                             span {
                                                 class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
+                                                title: crate::util::notifications::format_unread_summary(
+                                                    crate::util::notifications::UnreadCounts {
+                                                        topics: entry.unread_topics,
+                                                        messages: entry.unread_count,
+                                                    },
+                                                ),
                                                 "{entry.unread_count}"
                                             }
                                         }

@@ -68,42 +68,94 @@ pub fn topic_matches_notification_mode(board: &BoardData, entry: &AuthorizedTopi
     }
 }
 
-/// Count unread visible topics in `board` respecting `board.notification_mode`.
-pub fn count_unread_topics(board: &BoardData) -> usize {
-    if board.notification_mode == NotificationMode::Muted {
-        return 0;
-    }
-    board
-        .board_state
-        .topics
-        .entries
-        .iter()
-        .filter(|entry| {
-            !board.board_state.topics.is_hidden(&entry.entry.topic_id)
-                && board
-                    .board_state
-                    .topics
-                    .merged_into(&entry.entry.topic_id)
-                    .is_none()
-        })
-        .filter(|entry| {
-            let last_at = board
-                .board_state
-                .topics
-                .activity_for(&entry.entry.topic_id)
-                .map(|activity| activity.activity.last_activity)
-                .unwrap_or(entry.entry.created_at);
-            last_at > board.topic_last_read(&entry.entry.topic_id)
-                && topic_matches_notification_mode(board, entry)
-        })
-        .count()
+/// Combined unread topic & message counters for a board or across boards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnreadCounts {
+    pub topics: usize,
+    pub messages: usize,
 }
 
-/// Count unread visible topics in `board` incorporating live section pages and
-/// activity feeds WITHOUT cloning `BoardData` or merging member/profile/moderation shards.
-pub fn count_unread_topics_live(board: &BoardData) -> usize {
-    if board.notification_mode == NotificationMode::Muted {
+impl UnreadCounts {
+    pub fn add_assign(&mut self, other: UnreadCounts) {
+        self.topics = self.topics.saturating_add(other.topics);
+        self.messages = self.messages.saturating_add(other.messages);
+    }
+}
+
+/// Compute unread message count for a single topic using only index metadata
+/// (`last_activity` & `reply_count`) plus local read watermarks (`topic_read` &
+/// `topic_read_replies`) — zero extra network fetches or subscriptions.
+pub fn unread_messages_for_topic(
+    last_read: i64,
+    last_read_replies: Option<u32>,
+    last_at: i64,
+    reply_count: u32,
+) -> usize {
+    if last_at <= last_read {
         return 0;
+    }
+    if last_read == 0 {
+        return 1usize.saturating_add(reply_count as usize);
+    }
+    match last_read_replies {
+        Some(prev) => reply_count.saturating_sub(prev).max(1) as usize,
+        None => 1,
+    }
+}
+
+/// Format a clear summary string such as `"5 unread message(s) in 2 topic(s)"`.
+pub fn format_unread_summary(counts: UnreadCounts) -> String {
+    crate::i18n::tf(
+        "{messages} unread message(s) in {topics} topic(s)",
+        &[
+            ("messages", &counts.messages.to_string()),
+            ("topics", &counts.topics.to_string()),
+        ],
+    )
+}
+
+/// Count unread visible topics & messages in `board` respecting `board.notification_mode`.
+pub fn count_unread(board: &BoardData) -> UnreadCounts {
+    if board.notification_mode == NotificationMode::Muted {
+        return UnreadCounts::default();
+    }
+    let mut counts = UnreadCounts::default();
+    for entry in &board.board_state.topics.entries {
+        let tid = &entry.entry.topic_id;
+        if board.board_state.topics.is_hidden(tid)
+            || board.board_state.topics.merged_into(tid).is_some()
+        {
+            continue;
+        }
+        let activity = board.board_state.topics.activity_for(tid);
+        let last_at = activity
+            .map(|a| a.activity.last_activity)
+            .unwrap_or(entry.entry.created_at);
+        let reply_count = activity.map(|a| a.activity.reply_count).unwrap_or(0);
+        let msgs = unread_messages_for_topic(
+            board.topic_last_read(tid),
+            board.topic_last_read_replies(tid),
+            last_at,
+            reply_count,
+        );
+        if msgs > 0 && topic_matches_notification_mode(board, entry) {
+            counts.topics += 1;
+            counts.messages = counts.messages.saturating_add(msgs);
+        }
+    }
+    counts
+}
+
+/// Count unread visible topics in `board` respecting `board.notification_mode`.
+pub fn count_unread_topics(board: &BoardData) -> usize {
+    count_unread(board).topics
+}
+
+/// Count unread visible topics & messages in `board` incorporating live section pages and
+/// activity feeds WITHOUT cloning `BoardData` or merging member/profile/moderation shards.
+pub fn count_unread_live(board: &BoardData) -> UnreadCounts {
+    if board.notification_mode == NotificationMode::Muted {
+        return UnreadCounts::default();
     }
     let merged_owned = if board.board_state.mode
         == fora_core::board_state::BoardModeV1::SectionedTopicIndex
@@ -117,27 +169,40 @@ pub fn count_unread_topics_live(board: &BoardData) -> usize {
     };
     let index = merged_owned.as_ref().unwrap_or(&board.board_state.topics);
     let live_activity =
-        crate::components::app::activity_contract::latest_activity_map_for(board.owner_vk);
-    index
-        .entries
-        .iter()
-        .filter(|entry| {
-            !index.is_hidden(&entry.entry.topic_id)
-                && index.merged_into(&entry.entry.topic_id).is_none()
-        })
-        .filter(|entry| {
-            let tid = &entry.entry.topic_id;
-            let base_at = index
-                .activity_for(tid)
-                .map(|activity| activity.activity.last_activity)
-                .unwrap_or(entry.entry.created_at);
-            let last_at = live_activity
-                .get(tid)
-                .copied()
-                .map_or(base_at, |live| live.max(base_at));
-            last_at > board.topic_last_read(tid) && topic_matches_notification_mode(board, entry)
-        })
-        .count()
+        crate::components::app::activity_contract::latest_activity_summary_map_for(board.owner_vk);
+    let mut counts = UnreadCounts::default();
+    for entry in &index.entries {
+        let tid = &entry.entry.topic_id;
+        if index.is_hidden(tid) || index.merged_into(tid).is_some() {
+            continue;
+        }
+        let base_activity = index.activity_for(tid);
+        let base_at = base_activity
+            .map(|a| a.activity.last_activity)
+            .unwrap_or(entry.entry.created_at);
+        let base_replies = base_activity.map(|a| a.activity.reply_count).unwrap_or(0);
+        let (last_at, reply_count) = match live_activity.get(tid).copied() {
+            Some((live_at, live_replies)) => (live_at.max(base_at), live_replies.max(base_replies)),
+            None => (base_at, base_replies),
+        };
+        let msgs = unread_messages_for_topic(
+            board.topic_last_read(tid),
+            board.topic_last_read_replies(tid),
+            last_at,
+            reply_count,
+        );
+        if msgs > 0 && topic_matches_notification_mode(board, entry) {
+            counts.topics += 1;
+            counts.messages = counts.messages.saturating_add(msgs);
+        }
+    }
+    counts
+}
+
+/// Count unread visible topics in `board` incorporating live section pages and
+/// activity feeds WITHOUT cloning `BoardData` or merging member/profile/moderation shards.
+pub fn count_unread_topics_live(board: &BoardData) -> usize {
+    count_unread_live(board).topics
 }
 
 #[cfg(test)]
@@ -156,5 +221,20 @@ mod tests {
             NoticeKind::Mention
         ));
         assert!(!mode_allows(NotificationMode::Muted, NoticeKind::Reply));
+    }
+
+    #[test]
+    fn unread_messages_for_topic_handles_new_delta_and_legacy_read_states() {
+        // Read up-to-date => 0
+        assert_eq!(unread_messages_for_topic(100, Some(5), 100, 5), 0);
+        assert_eq!(unread_messages_for_topic(200, Some(5), 100, 5), 0);
+        // Never opened => OP (1) + all replies
+        assert_eq!(unread_messages_for_topic(0, None, 100, 0), 1);
+        assert_eq!(unread_messages_for_topic(0, None, 100, 4), 5);
+        // Opened previously with reply watermark => exact delta (>= 1)
+        assert_eq!(unread_messages_for_topic(100, Some(2), 200, 5), 3);
+        assert_eq!(unread_messages_for_topic(100, Some(5), 200, 5), 1);
+        // Legacy read (timestamp recorded before reply watermark existed) => conservative 1
+        assert_eq!(unread_messages_for_topic(100, None, 200, 8), 1);
     }
 }

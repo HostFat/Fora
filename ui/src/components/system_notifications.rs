@@ -150,11 +150,31 @@ pub fn SystemNotificationsBridge() -> Element {
                     document.visibility_state() == web_sys::VisibilityState::Hidden
                 })
                 .unwrap_or(false);
-            if !hidden {
-                return;
-            }
-            for (title, body, tag, route_hash, _) in pending {
-                show_route_notification(&title, &body, &tag, &route_hash);
+            if hidden {
+                for (title, body, tag, route_hash, _) in pending {
+                    show_route_notification(&title, &body, &tag, &route_hash);
+                }
+            } else if !pending.is_empty() {
+                let active_route = crate::components::app::CURRENT_HASH
+                    .peek()
+                    .trim_start_matches('#')
+                    .to_string();
+                let mut shown = 0usize;
+                for (title, body, _tag, route_hash, _) in pending {
+                    if active_route == route_hash {
+                        continue;
+                    }
+                    let summary = if body.trim().is_empty() {
+                        title
+                    } else {
+                        format!("{title}: {body}")
+                    };
+                    crate::components::app::toasts::show_link(summary, route_hash);
+                    shown += 1;
+                    if shown >= 2 {
+                        break;
+                    }
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]

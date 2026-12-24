@@ -362,26 +362,42 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
     Ok(())
 }
 
-/// Reactive lookup map of `topic_id -> freshest last_activity` across all
-/// loaded activity feeds of `owner`. Used by `DocumentTitleUpdater` so unread
-/// counting avoids cloning `BoardData` or merging member/profile/moderation shards.
-pub fn latest_activity_map_for(owner: KeySetId) -> HashMap<MessageId, i64> {
+/// Reactive lookup map of `topic_id -> (freshest last_activity, max reply_count)`
+/// across all loaded activity feeds of `owner`. Used by live unread counters so
+/// exact unread message counts stay fresh without cloning `BoardData` or fetching
+/// topic bodies.
+pub fn latest_activity_summary_map_for(owner: KeySetId) -> HashMap<MessageId, (i64, u32)> {
     let boards = ACTIVITY_BOARDS.read();
-    let mut best: HashMap<MessageId, i64> = HashMap::new();
+    let mut best: HashMap<MessageId, (i64, u32)> = HashMap::new();
     for board in boards.values().filter(|board| board.params.owner == owner) {
         for entry in &board.state.entries {
             let tid = entry.activity.activity.topic_id;
             let ts = entry.activity.activity.last_activity;
+            let replies = entry.activity.activity.reply_count;
             best.entry(tid)
                 .and_modify(|cur| {
-                    if ts > *cur {
-                        *cur = ts;
+                    if ts > cur.0 {
+                        cur.0 = ts;
+                    }
+                    if replies > cur.1 {
+                        cur.1 = replies;
                     }
                 })
-                .or_insert(ts);
+                .or_insert((ts, replies));
         }
     }
     best
+}
+
+/// Reactive lookup map of `topic_id -> freshest last_activity` across all
+/// loaded activity feeds of `owner`. Used by `DocumentTitleUpdater` so unread
+/// counting avoids cloning `BoardData` or merging member/profile/moderation shards.
+#[allow(dead_code)]
+pub fn latest_activity_map_for(owner: KeySetId) -> HashMap<MessageId, i64> {
+    latest_activity_summary_map_for(owner)
+        .into_iter()
+        .map(|(tid, (ts, _))| (tid, ts))
+        .collect()
 }
 
 /// Non-reactive lookup for the freshest activity record for `topic_id` across
