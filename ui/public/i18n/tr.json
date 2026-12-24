@@ -3140,5 +3140,13 @@
   "{messages} unread message(s) in {topics} topic(s)": "{topics} konuda {messages} okunmamış mesaj",
   "{messages} unread message(s) in {topics} topic(s) in other forums": "Diğer forumlardaki {topics} konuda {messages} okunmamış mesaj",
   "Global unread message badges are now visible everywhere in the top bar (including Explore, Imageboards, and Media) and browser tab title, respecting each forum's notification mode (All vs Mentions & replies vs Muted), with detailed 'messages in topics' tooltips and per-topic +N/New pills in Notifications.": "Genel okunmamış mesaj rozetleri artık üst çubuğun her yerinde (Keşfet, Imageboards ve Medya dahil) ve tarayıcı sekmesi başlığında görünür; her forumun bildirim moduna (Tümü, Bahsetmeler ve yanıtlar veya Sessiz) uyar, ayrıntılı ipuçları ve Bildirimler'de konu başına +N/Yeni etiketleri sunar.",
-  "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.": "Yeni oluşturulan forumlar artık sahipleri için varsayılan olarak tüm etkinlik bildirimlerini açar ve uygulama içi tıklanabilir bildirimler, Freenet'in korumalı iframe'i içinde bile yeni konu ve yanıtları anında haber verir."
+  "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.": "Yeni oluşturulan forumlar artık sahipleri için varsayılan olarak tüm etkinlik bildirimlerini açar ve uygulama içi tıklanabilir bildirimler, Freenet'in korumalı iframe'i içinde bile yeni konu ve yanıtları anında haber verir.",
+  "{n} pending Presidio report(s)": "{n} bekleyen Presidio bildirimi",
+  "{messages} new reply(s) in {threads} watched thread(s)": "{threads} takip edilen konuda {messages} yeni yanıt",
+  "{messages} new post(s) in {boards} board(s)": "{boards} panoda {messages} yeni gönderi",
+  "All posts": "Tüm gönderiler",
+  "Reports only": "Yalnızca bildirimler",
+  "New Presidio report": "Yeni Presidio bildirimi",
+  "New reply in watched thread": "Takip edilen konuda yeni yanıt",
+  "Global Imageboards notifications: a live badge on the Imageboards tab (and browser tab title) now tracks pending Presidio reports (highlighted in red), unread Watched Thread replies, and new posts on boards you own or moderate — with clickable live toasts and per-board Notifications mode (All posts / Reports only / Off) inside the Presidio panel.": "Genel Imageboards bildirimleri: Imageboards sekmesindeki (ve tarayıcı sekme başlığındaki) canlı rozet artık bekleyen Presidio bildirimlerini (kırmızı vurgulu), takip edilen konulardaki okunmamış yanıtları ve sahip olduğunuz veya yönettiğiniz panolardaki yeni gönderileri takip eder — tıklanabilir canlı bildirimler ve Presidio panelinde pano bazlı Bildirimler modu (Tüm gönderiler / Yalnızca bildirimler / Kapalı) ile."
 }

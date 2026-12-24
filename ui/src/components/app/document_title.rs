@@ -108,20 +108,30 @@ fn get_current_board_name() -> Option<String> {
     }
 }
 
-/// Count total unread messages across all joined, non-archived, non-muted boards
-/// (respecting each board's `notification_mode`: `All` vs `MentionsAndReplies`).
+/// Count total unread messages across all joined, non-archived, non-muted forums
+/// (respecting each forum's `notification_mode`: `All` vs `MentionsAndReplies`)
+/// plus active Imageboards notifications (Presidio reports, watched threads,
+/// and `AllPosts` boards).
 pub fn count_total_unread_messages() -> usize {
-    let boards = BOARDS.read();
-    boards
-        .map
-        .iter()
-        .filter(|(owner, board_data)| {
-            !board_data.spectator
-                && !boards.is_archived(**owner)
-                && board_data.notification_mode != crate::board_data::NotificationMode::Muted
-        })
-        .map(|(_, board_data)| crate::util::notifications::count_unread_live(board_data).messages)
-        .sum()
+    let forum_unread: usize = {
+        let boards = BOARDS.read();
+        boards
+            .map
+            .iter()
+            .filter(|(owner, board_data)| {
+                !board_data.spectator
+                    && !boards.is_archived(**owner)
+                    && board_data.notification_mode != crate::board_data::NotificationMode::Muted
+            })
+            .map(|(_, board_data)| {
+                crate::util::notifications::count_unread_live(board_data).messages
+            })
+            .sum()
+    };
+    let ib_unread =
+        crate::components::app::imageboard_contract::compute_global_ib_notifications()
+            .total_badge();
+    forum_unread.saturating_add(ib_unread)
 }
 
 /// Update the document title based on current state

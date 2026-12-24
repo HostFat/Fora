@@ -3140,5 +3140,13 @@
   "{messages} unread message(s) in {topics} topic(s)": "{topics}件のトピックに{messages}件の未読メッセージ",
   "{messages} unread message(s) in {topics} topic(s) in other forums": "他のフォーラムの{topics}件のトピックに{messages}件の未読メッセージ",
   "Global unread message badges are now visible everywhere in the top bar (including Explore, Imageboards, and Media) and browser tab title, respecting each forum's notification mode (All vs Mentions & replies vs Muted), with detailed 'messages in topics' tooltips and per-topic +N/New pills in Notifications.": "未読メッセージのグローバルバッジが上部バー全体（Explore、Imageboards、Mediaを含む）およびブラウザタブタイトルに表示されるようになり、各フォーラムの通知モード（すべて／メンションと返信／ミュート）を尊重し、通知画面に詳細ツールチップとトピックごとの +N／New バッジを追加しました。",
-  "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.": "新しく作成したフォーラムはオーナー向けにデフォルトで「すべてのアクティビティ」通知が有効になり、Freenetのサンドボックスiframe内でも新しいトピックや返信をアプリ内のクリック可能なトーストでリアルタイム通知します。"
+  "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.": "新しく作成したフォーラムはオーナー向けにデフォルトで「すべてのアクティビティ」通知が有効になり、Freenetのサンドボックスiframe内でも新しいトピックや返信をアプリ内のクリック可能なトーストでリアルタイム通知します。",
+  "{n} pending Presidio report(s)": "未対応のPresidio通報 {n}件",
+  "{messages} new reply(s) in {threads} watched thread(s)": "ウォッチ中スレッド {threads}件 に新着返信 {messages}件",
+  "{messages} new post(s) in {boards} board(s)": "板 {boards}件 に新着投稿 {messages}件",
+  "All posts": "すべての投稿",
+  "Reports only": "通報のみ",
+  "New Presidio report": "新しいPresidio通報",
+  "New reply in watched thread": "ウォッチ中のスレッドに新着返信",
+  "Global Imageboards notifications: a live badge on the Imageboards tab (and browser tab title) now tracks pending Presidio reports (highlighted in red), unread Watched Thread replies, and new posts on boards you own or moderate — with clickable live toasts and per-board Notifications mode (All posts / Reports only / Off) inside the Presidio panel.": "Imageboardsのグローバル通知：Imageboardsタブ（およびブラウザのタブタイトル）のライブバッジで、未対応のPresidio通報（赤表示）、ウォッチ中スレッドの未読返信、自分がオーナー／モデレーターの板の新着投稿をリアルタイム追跡できるようになりました。クリック可能なライブトーストと、Presidioパネル内の板ごとの通知モード（すべての投稿 / 通報のみ / オフ）も備えています。"
 }

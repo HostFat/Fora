@@ -25,18 +25,21 @@ use crate::components::app::imageboard_contract::{
     clear_active_ib_route_if_matches, create_imageboard,
     create_imageboard_with_replies, delist_ib_board_keep_owner, dismiss_ib_report_locally,
     edit_ib_pinned_op_as_owner, edit_ib_post_as_author, effective_ib_author_delete,
-    effective_ib_post_edit, effective_ib_post_text, fetch_beta_directory,
+    effective_ib_board_notify_mode, effective_ib_post_edit, effective_ib_post_text,
+    fetch_beta_directory,
     fetch_ib_board_with_migration, fetch_ib_thread_with_migration, forget_ib_board_permanently,
     get_local_media_upload_record, has_active_ib_author_salt, has_cancelable_report_for_post,
     heal_ib_thread_from_board_preview, ib_board_instance_from_parts, ib_instance_bytes,
     ib_pow_signal_target_id, is_ib_board_burned, is_ib_report_active, is_local_author_of_ib_post,
-    is_media_hash_locally_blocked, is_post_locally_hidden, mark_ib_thread_seen, now_ms,
+    is_media_hash_locally_blocked, is_post_locally_hidden, mark_ib_board_seen,
+    mark_ib_thread_seen, now_ms,
     presidio_advance_and_cleanup, prune_ib_watched_threads, publish_ib_board_to_directory,
     publish_ib_reply, publish_ib_thread, read_ib_pow_signal_snapshot, repair_ib_media_from_file,
     reset_ib_anonymous_identity, resolve_board_record_reactive, resolve_current_board_instance,
     resolve_presidio_role, self_delete_ib_post, set_active_ib_route, set_ib_alias,
     set_ib_author_identity_mode,
-    set_ib_auto_watch, set_ib_dir_layout, set_ib_media_open_mode, set_ib_popular_threads_filter,
+    set_ib_auto_watch, set_ib_board_notify_mode, set_ib_dir_layout, set_ib_media_open_mode,
+    set_ib_popular_threads_filter,
     set_ib_pow_signal_engine,
     set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_show_nsfw, set_ib_show_spicy,
     set_ib_unblur_nsfw_in_nsfw_boards, set_ib_view_mode, short_id_b58, stable_post_no,
@@ -44,10 +47,11 @@ use crate::components::app::imageboard_contract::{
     toggle_ib_favorite, toggle_ib_hidden, toggle_ib_hidden_thread, toggle_ib_saved_board,
     toggle_ib_watch_thread, toggle_pin_ib_thread, unhide_ib_threads_batch,
     unhide_reported_post_locally, unwatch_ib_thread, update_ib_board_settings,
-    IbAuthorIdentityMode, IbDirLayout, IbMediaOpenMode, IbMediaUploadInput,
-    IbPopularThreadsFilter, IbViewMode,
+    IbAuthorIdentityMode, IbBoardNotificationMode, IbDirLayout, IbMediaOpenMode,
+    IbMediaUploadInput, IbPopularThreadsFilter, IbViewMode,
     WatchedIbThread, IB_ACTIVE_MIGRATIONS, IB_BOARDS, IB_DIRECTORY, IB_DIRECTORY_LOADING,
-    IB_DIRECTORY_MIGRATING, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS, IB_THREADS,
+    IB_DIRECTORY_MIGRATING, IB_DIRECTORY_SYNCED, IB_POW_SIGNAL_FILTER_ON, IB_PREFS,
+    IB_PREFS_LOADED_SIGNAL, IB_THREADS,
     IB_VIEW_MODE, STABLE_POST_NO_MIN,
 };
 use crate::components::app::media_v2_contract::{
@@ -7878,6 +7882,29 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         }
     });
     use_effect(move || {
+        let prefs_ready = cfg!(feature = "no-sync") || *IB_PREFS_LOADED_SIGNAL.read();
+        if !prefs_ready {
+            return;
+        }
+        let Some(inst) = board_bytes else {
+            return;
+        };
+        let latest_bump = {
+            let boards = IB_BOARDS.read();
+            let cur = resolve_current_board_instance(inst);
+            boards.get(&cur).map(|b| {
+                b.threads
+                    .values()
+                    .map(|t| t.last_bump_ms)
+                    .max()
+                    .unwrap_or(1)
+            })
+        };
+        if let Some(ts) = latest_bump {
+            mark_ib_board_seen(inst, ts);
+        }
+    });
+    use_effect(move || {
         let pending = *IB_HEADER_CMD.read();
         let Some((target_inst, cmd)) = pending else {
             return;
@@ -9008,6 +9035,36 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         });
                                     },
                                     {t("Renew Heartbeat & Advance Epoch")}
+                                }
+                            }
+
+                            // Per-board notification mode (device-local)
+                            {
+                                let cur_notify_mode = effective_ib_board_notify_mode(
+                                    &IB_PREFS.read(),
+                                    board_inst,
+                                    true,
+                                );
+                                rsx! {
+                                    div { class: "flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-border/60",
+                                        span { class: "text-text-muted font-medium",
+                                            {t("Notifications")}
+                                        }
+                                        select {
+                                            class: "px-2 py-1 rounded-lg bg-surface border border-border text-xs text-text focus:outline-none focus:border-accent",
+                                            aria_label: t("Notifications"),
+                                            value: "{cur_notify_mode.as_str()}",
+                                            onchange: move |ev| {
+                                                set_ib_board_notify_mode(
+                                                    board_inst,
+                                                    IbBoardNotificationMode::from_str(&ev.value()),
+                                                );
+                                            },
+                                            option { value: "all", {t("All posts")} }
+                                            option { value: "reports", {t("Reports only")} }
+                                            option { value: "off", {t("Off")} }
+                                        }
+                                    }
                                 }
                             }
 

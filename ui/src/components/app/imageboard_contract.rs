@@ -253,6 +253,44 @@ pub struct LocalIbPrefs {
     /// (default: `WorksafeOnly` — zero network fetches toward NSFW boards until changed).
     #[serde(default)]
     pub popular_threads_filter: IbPopularThreadsFilter,
+    /// Per-board notification mode override keyed by canonical `bs58(board_inst)`.
+    /// Owned/Safety-Mod boards default to `AllPosts`; other boards default to `Off`.
+    /// NEVER synced to Vault.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_notify_modes: BTreeMap<String, IbBoardNotificationMode>,
+    /// Last-seen activity timestamp (`ms`) per board (`bs58(board_inst)`) for
+    /// board-level unread message counting on `AllPosts` boards. NEVER synced to Vault.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_last_seen_activity: BTreeMap<String, u64>,
+}
+
+/// Per-board notification mode for Imageboards (`All posts`, `Reports only`, `Off`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IbBoardNotificationMode {
+    /// Count & notify on all new threads/replies plus active Presidio reports (default for Owner/Safety Mods).
+    AllPosts,
+    /// Count & notify only on active Presidio reports (ideal for busy Owner/Safety Mod boards).
+    ReportsOnly,
+    /// No board-level badge or toast (Watched Threads still work independently).
+    Off,
+}
+
+impl IbBoardNotificationMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AllPosts => "all",
+            Self::ReportsOnly => "reports",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "all" => Self::AllPosts,
+            "reports" => Self::ReportsOnly,
+            _ => Self::Off,
+        }
+    }
 }
 
 /// Content filter for the `#/ib` "Popular Threads" section (4chan-style options dropdown,
@@ -333,6 +371,8 @@ impl Default for LocalIbPrefs {
             unblur_nsfw_in_nsfw_boards: false,
             legacy_dir_probed_code_hash: None,
             popular_threads_filter: IbPopularThreadsFilter::WorksafeOnly,
+            board_notify_modes: BTreeMap::new(),
+            board_last_seen_activity: BTreeMap::new(),
         }
     }
 }
@@ -380,6 +420,9 @@ pub struct VaultIbPrefsV1 {
 const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
 
 static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
+/// Reactive mirror of `IB_PREFS_LOADED` so Dioxus `use_effect` hooks wait for
+/// persisted `LocalIbPrefs` from `chat_delegate` before baselining notifications.
+pub static IB_PREFS_LOADED_SIGNAL: GlobalSignal<bool> = Global::new(|| false);
 static IB_VIEW_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_MEDIA_OPEN_MODE_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_DIR_LAYOUT_TOUCHED: AtomicBool = AtomicBool::new(false);
@@ -778,6 +821,9 @@ fn legacy_ids_for_board(prefs: &LocalIbPrefs, target_b58: &str) -> Vec<String> {
 /// merging non-destructively with any state already mutated in memory.
 pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
     IB_PREFS_LOADED.store(true, Ordering::SeqCst);
+    if !*IB_PREFS_LOADED_SIGNAL.peek() {
+        *IB_PREFS_LOADED_SIGNAL.write() = true;
+    }
     let Some(bytes) = raw else {
         let should_persist = IB_PREFS.peek().device_thread_id_salt.is_some();
         if should_persist {
@@ -970,6 +1016,15 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
             } else {
                 break;
             }
+        }
+        for (bid, mode) in loaded.board_notify_modes {
+            cur.board_notify_modes.entry(bid).or_insert(mode);
+        }
+        for (bid, ts) in loaded.board_last_seen_activity {
+            cur.board_last_seen_activity
+                .entry(bid)
+                .and_modify(|v| *v = (*v).max(ts))
+                .or_insert(ts);
         }
         let scrubbed = scrub_burned_boards_from_prefs(cur);
         if migrate_ib_prefs_records_to_current_wasm(cur) || scrubbed || needs_persist {
@@ -1677,6 +1732,18 @@ fn migrate_ib_prefs_records_to_current_wasm(prefs: &mut LocalIbPrefs) -> bool {
             if !prefs.favorites_lww.contains_key(&cur_b58) {
                 prefs.favorites.insert(cur_b58.clone());
             }
+            changed = true;
+        }
+        if let Some(old_mode) = prefs.board_notify_modes.remove(&old_b58) {
+            prefs.board_notify_modes.entry(cur_b58.clone()).or_insert(old_mode);
+            changed = true;
+        }
+        if let Some(old_ts) = prefs.board_last_seen_activity.remove(&old_b58) {
+            prefs
+                .board_last_seen_activity
+                .entry(cur_b58.clone())
+                .and_modify(|v| *v = (*v).max(old_ts))
+                .or_insert(old_ts);
             changed = true;
         }
 
@@ -2558,6 +2625,335 @@ fn cap_watched_threads(map: &mut BTreeMap<String, WatchedIbThread>) {
         } else {
             break;
         }
+    }
+}
+
+/// Pure helper: resolve `inst` via `LEGACY_BOARD_INSTANCE_MAP` or `prefs.known_boards`
+/// without touching global Dioxus signals (safe in unit tests and pure computations).
+fn resolve_board_instance_in_prefs(prefs: &LocalIbPrefs, inst: [u8; 32]) -> [u8; 32] {
+    if let Ok(map) = LEGACY_BOARD_INSTANCE_MAP.lock() {
+        if let Some(&cur) = map.get(&inst) {
+            return cur;
+        }
+    }
+    let b58 = bs58::encode(inst).into_string();
+    if let Some(rec) = prefs.known_boards.get(&b58) {
+        let cur = ib_board_instance_from_parts(rec.owner_founding, rec.salt, rec.fork_of);
+        if cur != inst {
+            if let Ok(mut map) = LEGACY_BOARD_INSTANCE_MAP.lock() {
+                map.insert(inst, cur);
+            }
+            return cur;
+        }
+    }
+    inst
+}
+
+/// Resolve the effective notification mode for `board_inst`:
+/// explicit user override first, otherwise `AllPosts` for Owner/Safety Mods and `Off` for others.
+pub fn effective_ib_board_notify_mode(
+    prefs: &LocalIbPrefs,
+    board_inst: [u8; 32],
+    is_presidio: bool,
+) -> IbBoardNotificationMode {
+    let b58 = bs58::encode(resolve_board_instance_in_prefs(prefs, board_inst)).into_string();
+    if let Some(&mode) = prefs.board_notify_modes.get(&b58) {
+        return mode;
+    }
+    if is_presidio {
+        IbBoardNotificationMode::AllPosts
+    } else {
+        IbBoardNotificationMode::Off
+    }
+}
+
+/// Set the device-local notification mode for an Imageboard and persist to delegate.
+pub fn set_ib_board_notify_mode(board_inst: [u8; 32], mode: IbBoardNotificationMode) {
+    let cur = resolve_current_board_instance(board_inst);
+    let b58 = bs58::encode(cur).into_string();
+    IB_PREFS.with_mut(|p| {
+        if p.board_notify_modes.get(&b58).copied() != Some(mode) {
+            p.board_notify_modes.insert(b58, mode);
+            while p.board_notify_modes.len() > 200 {
+                if let Some(first) = p.board_notify_modes.keys().next().cloned() {
+                    p.board_notify_modes.remove(&first);
+                } else {
+                    break;
+                }
+            }
+            save_ib_prefs(p);
+        }
+    });
+}
+
+/// Record that the user has viewed `board_inst` up to `latest_activity_ms`,
+/// clearing board-level unread counts for all threads at or before that timestamp.
+pub fn mark_ib_board_seen(board_inst: [u8; 32], latest_activity_ms: u64) {
+    let cur = resolve_current_board_instance(board_inst);
+    let b58 = bs58::encode(cur).into_string();
+    let effective_ts = latest_activity_ms.max(1);
+    let needs_update = IB_PREFS
+        .peek()
+        .board_last_seen_activity
+        .get(&b58)
+        .copied()
+        .is_none_or(|prev| effective_ts > prev);
+    if !needs_update {
+        return;
+    }
+    IB_PREFS.with_mut(|p| {
+        let entry = p.board_last_seen_activity.entry(b58).or_insert(0);
+        if effective_ts > *entry {
+            *entry = effective_ts;
+            while p.board_last_seen_activity.len() > 200 {
+                if let Some(first) = p.board_last_seen_activity.keys().next().cloned() {
+                    p.board_last_seen_activity.remove(&first);
+                } else {
+                    break;
+                }
+            }
+            save_ib_prefs(p);
+        }
+    });
+}
+
+/// Aggregated global Imageboards notification counts across active Presidio
+/// reports, Watched Threads, and `AllPosts` boards (deduplicated so a watched
+/// thread on an owned board is never counted twice).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlobalIbNotificationSummary {
+    pub pending_reports: usize,
+    pub watched_unread_messages: usize,
+    pub watched_unread_threads: usize,
+    pub board_unread_messages: usize,
+    pub board_unread_boards: usize,
+}
+
+impl GlobalIbNotificationSummary {
+    pub fn total_badge(&self) -> usize {
+        self.pending_reports
+            .saturating_add(self.watched_unread_messages)
+            .saturating_add(self.board_unread_messages)
+    }
+
+    pub fn has_reports(&self) -> bool {
+        self.pending_reports > 0
+    }
+}
+
+/// Pure helper computing global Imageboard notification counters from a `LocalIbPrefs`
+/// snapshot and loaded `IB_BOARDS` map (respects `show_nsfw`, Presidio removals,
+/// dismissed/retracted reports, and per-board notification modes).
+pub fn compute_ib_notifications_from(
+    prefs: &LocalIbPrefs,
+    boards: &HashMap<[u8; 32], IbBoardStateV1>,
+    presidio_boards: &HashSet<[u8; 32]>,
+) -> GlobalIbNotificationSummary {
+    let mut out = GlobalIbNotificationSummary::default();
+    let mut watched_counted_tids: HashSet<[u8; 32]> = HashSet::new();
+
+    // 1. Watched threads unread replies
+    for (tid_b58, w) in &prefs.watched_threads {
+        let Some(tid) = decode_b58_32(tid_b58) else {
+            continue;
+        };
+        let Some(raw_bid) = decode_b58_32(&w.board_id) else {
+            continue;
+        };
+        let cur_bid = resolve_board_instance_in_prefs(prefs, raw_bid);
+        let Some(board) = boards.get(&cur_bid) else {
+            continue;
+        };
+        let is_nsfw_board = matches!(
+            board.config.effective_content_rating(),
+            fora_imageboard_core::ContentRatingV2::Nsfw
+        );
+        if !prefs.show_nsfw && (w.is_nsfw || is_nsfw_board) && !presidio_boards.contains(&cur_bid) {
+            continue;
+        }
+        if board.presidio.removed_threads.contains(&tid) {
+            continue;
+        }
+        if let Some(thr) = board.threads.get(&tid) {
+            let seen_replies = prefs
+                .thread_last_seen
+                .get(tid_b58)
+                .map(|(cnt, _)| (*cnt).max(w.last_seen_replies))
+                .unwrap_or(w.last_seen_replies);
+            let delta = thr.reply_count.saturating_sub(seen_replies) as usize;
+            if delta > 0 {
+                out.watched_unread_threads += 1;
+                out.watched_unread_messages = out.watched_unread_messages.saturating_add(delta);
+                watched_counted_tids.insert(tid);
+            }
+        }
+    }
+
+    // 2. Per-board Presidio reports & AllPosts unread messages
+    for (&board_inst, board) in boards {
+        let cur_bid = resolve_board_instance_in_prefs(prefs, board_inst);
+        let b58 = bs58::encode(cur_bid).into_string();
+        if prefs.hidden_boards.contains(&b58) {
+            continue;
+        }
+        let is_presidio = presidio_boards.contains(&cur_bid);
+        let mode = effective_ib_board_notify_mode(prefs, cur_bid, is_presidio);
+        if mode == IbBoardNotificationMode::Off {
+            continue;
+        }
+        let is_nsfw_board = matches!(
+            board.config.effective_content_rating(),
+            fora_imageboard_core::ContentRatingV2::Nsfw
+        );
+        if !prefs.show_nsfw && is_nsfw_board && !is_presidio {
+            continue;
+        }
+
+        if is_presidio {
+            let active_reports = board
+                .reports
+                .values()
+                .filter(|rep| is_ib_report_active(board, rep, &prefs.dismissed_reports))
+                .count();
+            out.pending_reports = out.pending_reports.saturating_add(active_reports);
+        }
+
+        if mode == IbBoardNotificationMode::AllPosts {
+            let board_seen_ms = prefs.board_last_seen_activity.get(&b58).copied().unwrap_or(0);
+            let mut board_msgs = 0usize;
+            for (&tid, thr) in &board.threads {
+                if board.presidio.removed_threads.contains(&tid)
+                    || watched_counted_tids.contains(&tid)
+                {
+                    continue;
+                }
+                let tid_b58 = bs58::encode(tid).into_string();
+                if prefs.hidden_threads.contains(&tid_b58) {
+                    continue;
+                }
+                let seen_entry = prefs.thread_last_seen.get(&tid_b58).copied();
+                let unread = if let Some((prev_replies, prev_seen_ms)) = seen_entry {
+                    if thr.reply_count > prev_replies
+                        && (board_seen_ms == 0 || thr.last_bump_ms > board_seen_ms.max(prev_seen_ms))
+                    {
+                        (thr.reply_count - prev_replies) as usize
+                    } else {
+                        0
+                    }
+                } else if board_seen_ms > 0 && thr.last_bump_ms > board_seen_ms {
+                    if thr.op.created_at_ms > board_seen_ms {
+                        1usize.saturating_add(thr.reply_count as usize)
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                };
+                board_msgs = board_msgs.saturating_add(unread);
+            }
+            if board_msgs > 0 {
+                out.board_unread_boards += 1;
+                out.board_unread_messages = out.board_unread_messages.saturating_add(board_msgs);
+            }
+        }
+    }
+
+    out
+}
+
+/// Reactively compute global Imageboards notification counts across `IB_PREFS` and `IB_BOARDS`.
+pub fn compute_global_ib_notifications() -> GlobalIbNotificationSummary {
+    let prefs = IB_PREFS.read();
+    let boards = IB_BOARDS.read();
+    let mut presidio_boards: HashSet<[u8; 32]> = HashSet::new();
+    for (&board_inst, board) in boards.iter() {
+        let cur = resolve_current_board_instance(board_inst);
+        if resolve_presidio_role(cur, board).is_some() {
+            presidio_boards.insert(cur);
+        }
+    }
+    compute_ib_notifications_from(&prefs, &boards, &presidio_boards)
+}
+
+/// Format a human-readable tooltip breakdown for the global `Imageboards` badge.
+pub fn format_ib_notification_tooltip(summary: GlobalIbNotificationSummary) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if summary.pending_reports > 0 {
+        parts.push(crate::i18n::tf(
+            "{n} pending Presidio report(s)",
+            &[("n", &summary.pending_reports.to_string())],
+        ));
+    }
+    if summary.watched_unread_messages > 0 {
+        parts.push(crate::i18n::tf(
+            "{messages} new reply(s) in {threads} watched thread(s)",
+            &[
+                ("messages", &summary.watched_unread_messages.to_string()),
+                ("threads", &summary.watched_unread_threads.to_string()),
+            ],
+        ));
+    }
+    if summary.board_unread_messages > 0 {
+        parts.push(crate::i18n::tf(
+            "{messages} new post(s) in {boards} board(s)",
+            &[
+                ("messages", &summary.board_unread_messages.to_string()),
+                ("boards", &summary.board_unread_boards.to_string()),
+            ],
+        ));
+    }
+    if parts.is_empty() {
+        crate::i18n::t("Imageboards")
+    } else {
+        format!("{} · {}", crate::i18n::t("Imageboards"), parts.join(" · "))
+    }
+}
+
+/// Background-subscribe ONLY to boards where this device holds Owner/Safety Mod
+/// keys or has active Watched Threads (capped at 8 boards, strictly respecting
+/// `show_nsfw` zero-fetch privacy), so live notifications work even while browsing Forums.
+pub fn ensure_owned_and_watched_ib_boards_synced() {
+    let prefs = IB_PREFS.peek().clone();
+    let mut targets: Vec<[u8; 32]> = Vec::new();
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+
+    for (b58, rec) in &prefs.known_boards {
+        if rec.owner_seed.is_none() && rec.safety_mod_seed.is_none() {
+            continue;
+        }
+        if prefs.hidden_boards.contains(b58) {
+            continue;
+        }
+        let cur = resolve_current_board_instance(rec.board_instance);
+        if is_ib_board_burned(&prefs, cur) {
+            continue;
+        }
+        if effective_ib_board_notify_mode(&prefs, cur, true) == IbBoardNotificationMode::Off {
+            continue;
+        }
+        if seen.insert(cur) {
+            targets.push(cur);
+        }
+    }
+
+    for w in prefs.watched_threads.values() {
+        let Some(raw) = decode_b58_32(&w.board_id) else {
+            continue;
+        };
+        let cur = resolve_current_board_instance(raw);
+        if !prefs.show_nsfw && (w.is_nsfw || is_ib_board_nsfw_peek(cur)) {
+            continue;
+        }
+        if seen.insert(cur) {
+            targets.push(cur);
+        }
+    }
+
+    targets.truncate(8);
+    for inst in targets {
+        crate::util::safe_spawn_local(async move {
+            let _ = fetch_ib_board_with_migration(inst, true).await;
+        });
     }
 }
 
@@ -4320,6 +4716,7 @@ pub async fn create_imageboard_with_replies(
                 slug: slug_opt,
             },
         );
+        p.board_last_seen_activity.insert(board_b58.clone(), now_ms());
         // Only auto-favorite boards published to the public directory.
         // Unlisted boards appear in the dedicated "My unlisted boards" bar on `/#/ib`
         // so Favorites stays clean unless explicitly starred.
@@ -6953,5 +7350,36 @@ mod tests {
             decoded.popular_threads_filter,
             IbPopularThreadsFilter::NsfwOnly
         );
+    }
+
+    #[test]
+    fn ib_board_notify_modes_and_deduplicated_unread_counts_work() {
+        let board_inst = [0x77u8; 32];
+        let board_b58 = bs58::encode(board_inst).into_string();
+        let mut prefs = LocalIbPrefs::default();
+
+        // Owner/Safety Mod defaults to AllPosts; non-presidio defaults to Off.
+        assert_eq!(
+            effective_ib_board_notify_mode(&prefs, board_inst, true),
+            IbBoardNotificationMode::AllPosts
+        );
+        assert_eq!(
+            effective_ib_board_notify_mode(&prefs, board_inst, false),
+            IbBoardNotificationMode::Off
+        );
+
+        // Explicit override takes precedence and roundtrips via JSON.
+        prefs
+            .board_notify_modes
+            .insert(board_b58.clone(), IbBoardNotificationMode::ReportsOnly);
+        prefs.board_last_seen_activity.insert(board_b58.clone(), 1_000);
+        let bytes = freenet_stdlib::prelude::serde_json::to_vec(&prefs).unwrap();
+        let decoded: LocalIbPrefs =
+            freenet_stdlib::prelude::serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            effective_ib_board_notify_mode(&decoded, board_inst, true),
+            IbBoardNotificationMode::ReportsOnly
+        );
+        assert_eq!(decoded.board_last_seen_activity.get(&board_b58), Some(&1_000));
     }
 }

@@ -117,6 +117,13 @@ pub(crate) fn ForumsImageboardsToggle(
     } else {
         t("Forums")
     };
+    let ib_notif = use_memo(
+        crate::components::app::imageboard_contract::compute_global_ib_notifications,
+    );
+    let ib_summary = ib_notif();
+    let ib_total = ib_summary.total_badge();
+    let ib_tooltip =
+        crate::components::app::imageboard_contract::format_ib_notification_tooltip(ib_summary);
     let on_forums_section = !on_imageboards && !on_media;
     let active_label = if on_imageboards {
         t("Imageboards")
@@ -125,6 +132,13 @@ pub(crate) fn ForumsImageboardsToggle(
     } else {
         t("Forums")
     };
+    let combined_mobile_total = unread_counts.messages.saturating_add(ib_total);
+    let combined_mobile_tooltip = match (unread_counts.messages > 0, ib_total > 0) {
+        (true, true) => format!("{unread_tooltip}\n{ib_tooltip}"),
+        (true, false) => unread_tooltip.clone(),
+        (false, true) => ib_tooltip.clone(),
+        (false, false) => active_label.clone(),
+    };
 
     rsx! {
         // Mobile: single active-section icon + chevron dropdown
@@ -132,7 +146,7 @@ pub(crate) fn ForumsImageboardsToggle(
             button {
                 r#type: "button",
                 class: "relative inline-flex items-center justify-center gap-1 h-8 px-2 rounded-xl bg-surface hover:bg-surface-hover border border-border text-accent transition-colors",
-                title: "{active_label}",
+                title: "{combined_mobile_tooltip}",
                 aria_label: "{active_label}",
                 aria_haspopup: "menu",
                 aria_expanded: if *mobile_menu_open.read() { "true" } else { "false" },
@@ -166,11 +180,15 @@ pub(crate) fn ForumsImageboardsToggle(
                         }
                     }
                 }
-                if unread_counts.messages > 0 {
+                if combined_mobile_total > 0 {
                     span {
-                        class: "px-1 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-semibold flex-shrink-0",
-                        title: "{unread_tooltip}",
-                        "{unread_counts.messages}"
+                        class: if ib_summary.has_reports() {
+                            "px-1 min-w-4 h-4 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold flex-shrink-0"
+                        } else {
+                            "px-1 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-semibold flex-shrink-0"
+                        },
+                        title: "{combined_mobile_tooltip}",
+                        "{combined_mobile_total}"
                     }
                 }
                 Ld {
@@ -256,8 +274,21 @@ pub(crate) fn ForumsImageboardsToggle(
                             Ld { icon: LdImage, size: 15, class: "text-accent flex-shrink-0" }
                             span { class: "truncate", {t("Imageboards")} }
                         }
-                        if on_imageboards {
-                            Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                        div { class: "flex items-center gap-1.5 flex-shrink-0",
+                            if ib_total > 0 {
+                                span {
+                                    class: if ib_summary.has_reports() {
+                                        "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-semibold"
+                                    } else {
+                                        "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold"
+                                    },
+                                    title: "{ib_tooltip}",
+                                    "{ib_total}"
+                                }
+                            }
+                            if on_imageboards {
+                                Ld { icon: LdCheck, size: 14, class: "text-accent flex-shrink-0" }
+                            }
                         }
                     }
                     button {
@@ -339,7 +370,7 @@ pub(crate) fn ForumsImageboardsToggle(
                 r#type: "button",
                 role: "tab",
                 aria_selected: if on_imageboards { "true" } else { "false" },
-                title: t("Imageboards"),
+                title: "{ib_tooltip}",
                 aria_label: t("Imageboards"),
                 class: if on_imageboards {
                     "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
@@ -356,6 +387,18 @@ pub(crate) fn ForumsImageboardsToggle(
                     class: if on_imageboards { "flex-shrink-0" } else { "text-accent flex-shrink-0" },
                 }
                 span { class: "hidden sm:inline", {t("Imageboards")} }
+                if ib_total > 0 {
+                    span {
+                        class: if ib_summary.has_reports() {
+                            "px-1.5 min-w-4 h-4 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-bold flex-shrink-0"
+                        } else if on_imageboards {
+                            "px-1.5 min-w-4 h-4 rounded-full bg-white text-accent text-[10px] leading-4 text-center font-bold flex-shrink-0"
+                        } else {
+                            "px-1.5 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-bold flex-shrink-0"
+                        },
+                        "{ib_total}"
+                    }
+                }
             }
             button {
                 r#type: "button",
@@ -2669,19 +2712,37 @@ pub fn BoardList() -> Element {
                                 }
                             }
                             div {
-                                button {
-                                    r#type: "button",
-                                    class: "w-full flex items-center justify-between gap-2 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
-                                    onclick: move |_| {
-                                        is_open.set(false);
-                                        crate::components::device_drawer::close();
-                                        if let Some(win) = window() {
-                                            let _ = win.location().set_hash("/ib");
+                                {
+                                    let dd_ib_summary = crate::components::app::imageboard_contract::compute_global_ib_notifications();
+                                    let dd_ib_total = dd_ib_summary.total_badge();
+                                    let dd_ib_tooltip = crate::components::app::imageboard_contract::format_ib_notification_tooltip(dd_ib_summary);
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "w-full flex items-center justify-between gap-2 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                                            title: "{dd_ib_tooltip}",
+                                            onclick: move |_| {
+                                                is_open.set(false);
+                                                crate::components::device_drawer::close();
+                                                if let Some(win) = window() {
+                                                    let _ = win.location().set_hash("/ib");
+                                                }
+                                            },
+                                            span { class: "inline-flex items-center gap-3 min-w-0",
+                                                Ld { size: 18, icon: LdImage, class: "text-accent flex-shrink-0" }
+                                                span { class: "truncate", {t("Imageboards")} }
+                                            }
+                                            if dd_ib_total > 0 {
+                                                span {
+                                                    class: if dd_ib_summary.has_reports() {
+                                                        "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-semibold flex-shrink-0"
+                                                    } else {
+                                                        "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0"
+                                                    },
+                                                    "{dd_ib_total}"
+                                                }
+                                            }
                                         }
-                                    },
-                                    span { class: "inline-flex items-center gap-3 min-w-0",
-                                        Ld { size: 18, icon: LdImage, class: "text-accent flex-shrink-0" }
-                                        span { class: "truncate", {t("Imageboards")} }
                                     }
                                 }
                                 {

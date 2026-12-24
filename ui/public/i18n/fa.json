@@ -3140,5 +3140,13 @@
   "{messages} unread message(s) in {topics} topic(s)": "{messages} پیام خوانده‌نشده در {topics} موضوع",
   "{messages} unread message(s) in {topics} topic(s) in other forums": "{messages} پیام خوانده‌نشده در {topics} موضوع در انجمن‌های دیگر",
   "Global unread message badges are now visible everywhere in the top bar (including Explore, Imageboards, and Media) and browser tab title, respecting each forum's notification mode (All vs Mentions & replies vs Muted), with detailed 'messages in topics' tooltips and per-topic +N/New pills in Notifications.": "نشان‌های سراسری پیام‌های خوانده‌نشده اکنون در سراسر نوار بالایی (از جمله کاوش، ایمیج‌بوردها و رسانه) و عنوان تب مرورگر نمایش داده می‌شوند، با احترام به حالت اعلان هر انجمن (همه، منشن‌ها و پاسخ‌ها یا بی‌صدا)، همراه با راهنمای دقیق و برچسب‌های +N/جدید برای هر موضوع در اعلان‌ها.",
-  "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.": "انجمن‌های تازه‌ساخته‌شده اکنون به‌طور پیش‌فرض اعلان «همه فعالیت‌ها» را برای مالک فعال می‌کنند و اعلان‌های قابل کلیک درون برنامه حتی در iframe ایزوله‌شده Freenet شما را از موضوع‌ها و پاسخ‌های جدید آگاه می‌کنند."
+  "Newly created forums now default to All activity notifications for their owner, and live in-app clickable toasts alert you to new topics and replies even inside Freenet's sandboxed iframe.": "انجمن‌های تازه‌ساخته‌شده اکنون به‌طور پیش‌فرض اعلان «همه فعالیت‌ها» را برای مالک فعال می‌کنند و اعلان‌های قابل کلیک درون برنامه حتی در iframe ایزوله‌شده Freenet شما را از موضوع‌ها و پاسخ‌های جدید آگاه می‌کنند.",
+  "{n} pending Presidio report(s)": "{n} گزارش Presidio در انتظار بررسی",
+  "{messages} new reply(s) in {threads} watched thread(s)": "{messages} پاسخ جدید در {threads} رشته دنبال‌شده",
+  "{messages} new post(s) in {boards} board(s)": "{messages} پست جدید در {boards} برد",
+  "All posts": "همه پست‌ها",
+  "Reports only": "فقط گزارش‌ها",
+  "New Presidio report": "گزارش جدید Presidio",
+  "New reply in watched thread": "پاسخ جدید در رشته دنبال‌شده",
+  "Global Imageboards notifications: a live badge on the Imageboards tab (and browser tab title) now tracks pending Presidio reports (highlighted in red), unread Watched Thread replies, and new posts on boards you own or moderate — with clickable live toasts and per-board Notifications mode (All posts / Reports only / Off) inside the Presidio panel.": "اعلان‌های سراسری ایمیج‌بردها: یک نشان زنده روی تب ایمیج‌بردها (و در عنوان تب مرورگر) اکنون گزارش‌های در انتظار Presidio (با رنگ قرمز)، پاسخ‌های خوانده‌نشده در رشته‌های دنبال‌شده و پست‌های جدید در بردهایی که مالک یا ناظر آن‌ها هستید را دنبال می‌کند — همراه با اعلان‌های زنده قابل کلیک و حالت اعلان برای هر برد (همه پست‌ها / فقط گزارش‌ها / خاموش) در پنل Presidio."
 }
