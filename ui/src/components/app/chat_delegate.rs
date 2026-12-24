@@ -613,67 +613,62 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 fire_load_media_shares_request().await;
             }
 
-            // Retry auxiliary delegate reads (including HD master seed) if the
-            // initial Get raced registration, then release UI startup gates.
+            // Retry auxiliary delegate reads (including HD master seed) with backoff
+            // if an initial Get raced delegate registration or a slow cold node.
+            // CRITICAL: Never fabricate `apply_persisted_*(None)` on timeout for
+            // auxiliary stores — doing so treats a slow delegate as "key missing"
+            // and allows background writers (e.g. `WhatsNewModal`, PoW memory,
+            // DM read tracking, Time Machine) to clobber real saved preferences
+            // with defaults, or causes once-per-session loaders to drop the real
+            // response when it arrives moments later. A genuine missing key always
+            // returns `GetResponse { value: None }` from the delegate.
             crate::util::safe_spawn_local(async {
-                futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
-                if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
-                    fire_load_master_seed_request().await;
+                for delay_ms in [2000u64, 4000, 8000] {
+                    futures_timer::Delay::new(std::time::Duration::from_millis(delay_ms)).await;
+                    let mut pending_any = false;
+                    if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
+                        pending_any = true;
+                        fire_load_master_seed_request().await;
+                    }
+                    if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
+                        pending_any = true;
+                        fire_load_dm_ui_state_request().await;
+                    }
+                    if !crate::components::members::is_favorites_loaded() {
+                        pending_any = true;
+                        fire_load_member_favorites_request().await;
+                    }
+                    if !crate::components::app::is_ui_prefs_loaded() {
+                        pending_any = true;
+                        fire_load_ui_prefs_request().await;
+                    }
+                    if !crate::components::app::imageboard_contract::is_ib_prefs_loaded() {
+                        pending_any = true;
+                        fire_load_ib_prefs_request().await;
+                    }
+                    if !crate::components::bookmarks_modal::is_bookmarks_follows_loaded() {
+                        pending_any = true;
+                        fire_load_bookmarks_follows_request().await;
+                    }
+                    if !crate::components::app::time_machine::is_time_machine_loaded() {
+                        pending_any = true;
+                        fire_load_time_machine_request().await;
+                    }
+                    if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
+                        pending_any = true;
+                        fire_load_ib_time_machine_request().await;
+                    }
+                    if !crate::util::media_share::is_media_shares_loaded() {
+                        pending_any = true;
+                        fire_load_media_shares_request().await;
+                    }
+                    if !pending_any {
+                        break;
+                    }
                 }
-                if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
-                    fire_load_dm_ui_state_request().await;
-                }
-                if !crate::components::members::is_favorites_loaded() {
-                    fire_load_member_favorites_request().await;
-                }
-                if !crate::components::app::is_ui_prefs_loaded() {
-                    fire_load_ui_prefs_request().await;
-                }
-                if !crate::components::app::imageboard_contract::is_ib_prefs_loaded() {
-                    fire_load_ib_prefs_request().await;
-                }
-                if !crate::components::bookmarks_modal::is_bookmarks_follows_loaded() {
-                    fire_load_bookmarks_follows_request().await;
-                }
-                if !crate::components::app::time_machine::is_time_machine_loaded() {
-                    fire_load_time_machine_request().await;
-                }
-                if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
-                    fire_load_ib_time_machine_request().await;
-                }
-                if !crate::util::media_share::is_media_shares_loaded() {
-                    fire_load_media_shares_request().await;
-                }
-                futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
-                if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
-                    fire_load_master_seed_request().await;
-                }
-                if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
-                    crate::components::app::dm_inbox_contract::apply_persisted_ui_state(None);
-                }
-                if !crate::components::members::is_favorites_loaded() {
-                    crate::components::members::apply_persisted_favorites(None);
-                }
-                if !crate::components::app::is_ui_prefs_loaded() {
-                    crate::components::app::apply_persisted_ui_prefs(None);
-                }
-                if !crate::components::app::imageboard_contract::is_ib_prefs_loaded() {
-                    crate::components::app::imageboard_contract::apply_persisted_ib_prefs(None);
-                }
-                if !crate::components::bookmarks_modal::is_bookmarks_follows_loaded() {
-                    crate::components::bookmarks_modal::apply_persisted_bookmarks_follows(None);
-                }
-                if !crate::components::app::time_machine::is_time_machine_loaded() {
-                    crate::components::app::time_machine::apply_persisted_time_machine(None);
-                }
-                if !crate::components::app::ib_time_machine::is_ib_time_machine_loaded() {
-                    crate::components::app::ib_time_machine::apply_persisted_ib_time_machine(None);
-                }
-                if !crate::util::media_share::is_media_shares_loaded() {
-                    crate::util::media_share::apply_persisted_media_shares(None);
-                }
-                // Give the second HD master seed retry a final grace window,
-                // then release the HD_STORE_LOADED gate so startup never hangs.
+                // Give the final HD master seed retry a grace window, then release
+                // the HD_STORE_LOADED gate so the Identities drawer never hangs if
+                // the delegate is completely unresponsive.
                 if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
                     futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
                     if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {

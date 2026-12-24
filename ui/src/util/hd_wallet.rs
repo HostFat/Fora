@@ -409,6 +409,7 @@ pub fn mark_backup_confirmed() {
         let snapshot = store.clone();
         *HD_STORE.write() = Some(store);
         persist_hd_store_snapshot(snapshot);
+        crate::components::app::dismiss_backup_banner();
     });
 }
 

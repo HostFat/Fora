@@ -2274,6 +2274,22 @@ pub fn dismiss_backup_banner() {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_BACKUP_BANNER_DISMISSED);
 }
 
+fn should_show_backup_banner(
+    prefs_loaded: bool,
+    hd_loaded: bool,
+    dismissed: bool,
+    viewing_spectator_board: bool,
+    backup_confirmed: bool,
+    has_local_identity_or_board: bool,
+) -> bool {
+    prefs_loaded
+        && hd_loaded
+        && !dismissed
+        && !viewing_spectator_board
+        && !backup_confirmed
+        && has_local_identity_or_board
+}
+
 fn load_gateway_banner_dismissed() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -3316,14 +3332,27 @@ pub fn App() -> Element {
                         rsx! {}
                     }
                 }
-                // 24-word recovery phrase reminder: shown only once the user has
-                // created an identity on this device, hidden while browsing in
-                // read-only spectator preview, and permanently hidden once dismissed.
-                if !*WIP_BANNER_DISMISSED.read()
-                    && !viewing_spectator_board
-                    && (crate::util::hd_wallet::HD_STORE.read().is_some()
-                        || BOARDS.read().map.values().any(|b| !b.spectator))
-                {
+                // 24-word recovery phrase reminder: shown only once delegate state
+                // has loaded, the user has created an identity/forum on this device,
+                // backup has not yet been confirmed, not in read-only spectator
+                // preview, and not dismissed.
+                if {
+                    let hd_guard = crate::util::hd_wallet::HD_STORE.read();
+                    let backup_confirmed = hd_guard
+                        .as_ref()
+                        .is_some_and(|s| s.backup_confirmed_at.is_some());
+                    let has_local_identity_or_board = hd_guard.is_some()
+                        || BOARDS.read().map.values().any(|b| !b.spectator);
+                    drop(hd_guard);
+                    should_show_backup_banner(
+                        *UI_PREFS_LOADED_SIGNAL.read(),
+                        *crate::util::hd_wallet::HD_STORE_LOADED.read(),
+                        *WIP_BANNER_DISMISSED.read(),
+                        viewing_spectator_board,
+                        backup_confirmed,
+                        has_local_identity_or_board,
+                    )
+                } {
                     div { class: "flex-shrink-0 flex items-center justify-between gap-2 bg-warning-bg border-y border-amber-500/45 px-2.5 sm:px-3 py-1 text-[11px] text-warn-fg",
                         p { class: "flex-1 min-w-0 text-center leading-snug",
                             {t("Save your 24-word recovery phrase so you never lose access to your identities.")}
@@ -5102,6 +5131,21 @@ mod ui_prefs_tests {
         let (unchanged, should_persist) = merge_ui_prefs(defaults(), None, 0);
         assert_eq!(unchanged, defaults());
         assert!(!should_persist);
+    }
+
+    #[test]
+    fn backup_banner_stays_hidden_until_loaded_or_when_confirmed_or_dismissed() {
+        // Hidden while delegate state is still loading (prevents sandbox iframe flash).
+        assert!(!should_show_backup_banner(false, true, false, false, false, true));
+        assert!(!should_show_backup_banner(true, false, false, false, false, true));
+        // Hidden once 24-word backup is confirmed (`Backed up ✓`), even if ui_prefs_v1 was reset.
+        assert!(!should_show_backup_banner(true, true, false, false, true, true));
+        // Hidden if manually dismissed or browsing in spectator preview or brand-new device.
+        assert!(!should_show_backup_banner(true, true, true, false, false, true));
+        assert!(!should_show_backup_banner(true, true, false, true, false, true));
+        assert!(!should_show_backup_banner(true, true, false, false, false, false));
+        // Visible only when loaded, has local identity/board, unconfirmed, not dismissed, not spectator.
+        assert!(should_show_backup_banner(true, true, false, false, false, true));
     }
 
     #[test]

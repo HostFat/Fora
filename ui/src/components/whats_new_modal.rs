@@ -459,6 +459,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Community PoW signals now stay active across a 60-day rolling window (20 epochs, using one-shot reads for closed historical epochs so active subscriptions drop from 4 to 2) with gentler decay and device-local memory for previously Deboosted targets until fresh Defend votes arrive.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 975,
+        items: &[
+            "Fixed a startup delegate timeout race that could reset local UI preferences, DM read/mute state, or member favorites on slow cold node boots, and ensured the 24-word recovery reminder stays permanently hidden once your backup is confirmed.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
