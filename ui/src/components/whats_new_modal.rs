@@ -497,6 +497,19 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 983,
+        items: &[
+            "BitcoinTalk-style Last Post column on forum topic lists and section cards: see who replied last and when without opening each topic, and click it to jump straight to the last post (even on multi-page topics).",
+            "Desktop mode switcher (Forums | Imageboards | Media) now stays visible to the left of your nickname inside forums, keeping 1-click navigation and live notification badges always in view.",
+        ],
+    },
+    ReleaseNoteEntry {
+        version: 984,
+        items: &[
+            "Encrypted Vault sync for forum read state and notification settings: read topics, Mark all read, per-forum notification mode (All vs Mentions & replies vs Muted), and the topics you replied to now stay in sync across devices and survive page reloads.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
