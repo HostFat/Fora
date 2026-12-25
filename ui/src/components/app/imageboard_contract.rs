@@ -262,6 +262,11 @@ pub struct LocalIbPrefs {
     /// board-level unread message counting on `AllPosts` boards. NEVER synced to Vault.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_last_seen_activity: BTreeMap<String, u64>,
+    /// Automatically renew Presidio heartbeat when Owner/Safety Mod opens a clean board
+    /// (zero pending reports, not frozen/quarantined/overdue, and >= half the canary
+    /// window has elapsed since last heartbeat). Device-local, default `true`.
+    #[serde(default = "default_pow_signal_filter")]
+    pub auto_renew_presidio_on_visit: bool,
 }
 
 /// Per-board notification mode for Imageboards (`All posts`, `Reports only`, `Off`).
@@ -373,6 +378,7 @@ impl Default for LocalIbPrefs {
             popular_threads_filter: IbPopularThreadsFilter::WorksafeOnly,
             board_notify_modes: BTreeMap::new(),
             board_last_seen_activity: BTreeMap::new(),
+            auto_renew_presidio_on_visit: true,
         }
     }
 }
@@ -435,6 +441,7 @@ static IB_MEDIA_SHOW_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_UNBLUR_NSFW_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_POPULAR_FILTER_TOUCHED: AtomicBool = AtomicBool::new(false);
 static IB_SALT_RESET_TOUCHED: AtomicBool = AtomicBool::new(false);
+static IB_AUTO_RENEW_TOUCHED: AtomicBool = AtomicBool::new(false);
 
 pub static IB_PREFS: GlobalSignal<LocalIbPrefs> = Global::new(load_ib_prefs);
 /// Transient in-memory cache of verified `(owner_founding, salt, fork_of)` board
@@ -1025,6 +1032,9 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
                 .entry(bid)
                 .and_modify(|v| *v = (*v).max(ts))
                 .or_insert(ts);
+        }
+        if !IB_AUTO_RENEW_TOUCHED.load(Ordering::SeqCst) {
+            cur.auto_renew_presidio_on_visit = loaded.auto_renew_presidio_on_visit;
         }
         let scrubbed = scrub_burned_boards_from_prefs(cur);
         if migrate_ib_prefs_records_to_current_wasm(cur) || scrubbed || needs_persist {
@@ -2793,12 +2803,96 @@ pub fn mark_ib_board_seen(board_inst: [u8; 32], latest_activity_ms: u64) {
     });
 }
 
+/// Toggle automatic Presidio heartbeat renewal when this device (as Owner or
+/// delegated Safety Mod) opens a clean imageboard.
+pub fn set_ib_auto_renew_presidio(enabled: bool) {
+    IB_AUTO_RENEW_TOUCHED.store(true, Ordering::SeqCst);
+    IB_PREFS.with_mut(|p| {
+        if p.auto_renew_presidio_on_visit != enabled {
+            p.auto_renew_presidio_on_visit = enabled;
+            save_ib_prefs(p);
+        }
+    });
+}
+
+/// Pure helper: true when a board's Presidio canary window has already elapsed.
+pub fn is_ib_canary_expired(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool {
+    let window_ms = (window_days.max(1) as u64).saturating_mul(86_400_000);
+    now.saturating_sub(last_heartbeat_ms) > window_ms
+}
+
+/// Pure helper: true when a board's Presidio canary is NOT yet expired, but has
+/// <= min(3 days, window / 3) remaining before expiry.
+pub fn is_ib_canary_due_soon(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool {
+    let window_ms = (window_days.max(1) as u64).saturating_mul(86_400_000);
+    let elapsed = now.saturating_sub(last_heartbeat_ms);
+    if elapsed > window_ms {
+        return false;
+    }
+    let remaining = window_ms - elapsed;
+    let warn_threshold = (3u64 * 86_400_000).min(window_ms / 3).max(12 * 3_600_000);
+    remaining <= warn_threshold
+}
+
+/// Pure decision function for automatic Presidio heartbeat renewal on board visit.
+#[allow(clippy::too_many_arguments)]
+pub fn should_auto_renew_presidio_from_flags(
+    last_heartbeat_ms: u64,
+    window_days: u16,
+    is_presidio: bool,
+    auto_renew_enabled: bool,
+    owner_stepped_down: bool,
+    is_frozen_or_quarantined: bool,
+    has_active_reports: bool,
+    now: u64,
+) -> bool {
+    if !is_presidio || !auto_renew_enabled || owner_stepped_down || is_frozen_or_quarantined {
+        return false;
+    }
+    if has_active_reports || is_ib_canary_expired(last_heartbeat_ms, window_days, now) {
+        return false;
+    }
+    let window_ms = (window_days.max(1) as u64).saturating_mul(86_400_000);
+    let min_elapsed = (window_ms / 2).max(24 * 3_600_000).min(window_ms);
+    now.saturating_sub(last_heartbeat_ms) >= min_elapsed
+}
+
+/// Pure helper: decide whether opening a board should automatically renew its
+/// Presidio heartbeat in the background.
+///
+/// Safety invariant: NEVER auto-renews when there are active Presidio reports,
+/// when media are quarantined/frozen, when the Canary is already overdue (explicit
+/// review click required), or before half the Canary window has elapsed.
+pub fn should_auto_renew_presidio_on_visit(
+    board: &IbBoardStateV1,
+    is_presidio: bool,
+    auto_renew_enabled: bool,
+    dismissed_reports: &BTreeSet<String>,
+    now: u64,
+) -> bool {
+    let has_active_reports = board
+        .reports
+        .values()
+        .any(|rep| is_ib_report_active(board, rep, dismissed_reports));
+    should_auto_renew_presidio_from_flags(
+        board.presidio.last_heartbeat_ms,
+        board.config.canary_window_days,
+        is_presidio,
+        auto_renew_enabled,
+        board.config.owner_stepped_down,
+        board.is_media_frozen() || board.is_media_quarantined(),
+        has_active_reports,
+        now,
+    )
+}
+
 /// Aggregated global Imageboards notification counts across active Presidio
-/// reports, Watched Threads, and `AllPosts` boards (deduplicated so a watched
-/// thread on an owned board is never counted twice).
+/// reports, Canary renewal alerts, Watched Threads, and `AllPosts` boards
+/// (deduplicated so a watched thread on an owned board is never counted twice).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GlobalIbNotificationSummary {
     pub pending_reports: usize,
+    pub canary_alerts: usize,
     pub watched_unread_messages: usize,
     pub watched_unread_threads: usize,
     pub board_unread_messages: usize,
@@ -2808,22 +2902,24 @@ pub struct GlobalIbNotificationSummary {
 impl GlobalIbNotificationSummary {
     pub fn total_badge(&self) -> usize {
         self.pending_reports
+            .saturating_add(self.canary_alerts)
             .saturating_add(self.watched_unread_messages)
             .saturating_add(self.board_unread_messages)
     }
 
-    pub fn has_reports(&self) -> bool {
-        self.pending_reports > 0
+    pub fn has_urgent(&self) -> bool {
+        self.pending_reports > 0 || self.canary_alerts > 0
     }
 }
 
 /// Pure helper computing global Imageboard notification counters from a `LocalIbPrefs`
 /// snapshot and loaded `IB_BOARDS` map (respects `show_nsfw`, Presidio removals,
-/// dismissed/retracted reports, and per-board notification modes).
+/// dismissed/retracted reports, Canary alerts, and per-board notification modes).
 pub fn compute_ib_notifications_from(
     prefs: &LocalIbPrefs,
     boards: &HashMap<[u8; 32], IbBoardStateV1>,
     presidio_boards: &HashSet<[u8; 32]>,
+    now: u64,
 ) -> GlobalIbNotificationSummary {
     let mut out = GlobalIbNotificationSummary::default();
     let mut watched_counted_tids: HashSet<[u8; 32]> = HashSet::new();
@@ -2892,6 +2988,22 @@ pub fn compute_ib_notifications_from(
                 .filter(|rep| is_ib_report_active(board, rep, &prefs.dismissed_reports))
                 .count();
             out.pending_reports = out.pending_reports.saturating_add(active_reports);
+            if !board.config.owner_stepped_down
+                && (board.is_media_frozen()
+                    || board.is_media_quarantined()
+                    || is_ib_canary_expired(
+                        board.presidio.last_heartbeat_ms,
+                        board.config.canary_window_days,
+                        now,
+                    )
+                    || is_ib_canary_due_soon(
+                        board.presidio.last_heartbeat_ms,
+                        board.config.canary_window_days,
+                        now,
+                    ))
+            {
+                out.canary_alerts = out.canary_alerts.saturating_add(1);
+            }
         }
 
         if mode == IbBoardNotificationMode::AllPosts {
@@ -2948,7 +3060,7 @@ pub fn compute_global_ib_notifications() -> GlobalIbNotificationSummary {
             presidio_boards.insert(cur);
         }
     }
-    compute_ib_notifications_from(&prefs, &boards, &presidio_boards)
+    compute_ib_notifications_from(&prefs, &boards, &presidio_boards, now_ms())
 }
 
 /// Format a human-readable tooltip breakdown for the global `Imageboards` badge.
@@ -2958,6 +3070,12 @@ pub fn format_ib_notification_tooltip(summary: GlobalIbNotificationSummary) -> S
         parts.push(crate::i18n::tf(
             "{n} pending Presidio report(s)",
             &[("n", &summary.pending_reports.to_string())],
+        ));
+    }
+    if summary.canary_alerts > 0 {
+        parts.push(crate::i18n::tf(
+            "{n} board(s) need Presidio review",
+            &[("n", &summary.canary_alerts.to_string())],
         ));
     }
     if summary.watched_unread_messages > 0 {
@@ -7504,5 +7622,51 @@ mod tests {
             resolve_ib_board_display_label(&prefs, &empty_boards, &empty_dir, &board_b58),
             Some("My Tech".to_string())
         );
+    }
+
+    #[test]
+    fn presidio_auto_renew_and_canary_due_soon_enforce_safety_invariants() {
+        let day = 86_400_000u64;
+        let hb = 1_700_000_000_000u64;
+        // 14-day window:
+        // Day 5: neither expired nor due soon
+        assert!(!is_ib_canary_expired(hb, 14, hb + 5 * day));
+        assert!(!is_ib_canary_due_soon(hb, 14, hb + 5 * day));
+        // Day 12 (2 days left <= 3d): due soon, not expired
+        assert!(!is_ib_canary_expired(hb, 14, hb + 12 * day));
+        assert!(is_ib_canary_due_soon(hb, 14, hb + 12 * day));
+        // Day 15: expired, not "due soon"
+        assert!(is_ib_canary_expired(hb, 14, hb + 15 * day));
+        assert!(!is_ib_canary_due_soon(hb, 14, hb + 15 * day));
+
+        // Day 3 (< half window = 7d): skip auto-renew
+        assert!(!should_auto_renew_presidio_from_flags(
+            hb,
+            14,
+            true,
+            true,
+            false,
+            false,
+            false,
+            hb + 3 * day
+        ));
+        // Day 8 (>= half window, clean board): auto-renew allowed for Owner/Mod
+        assert!(should_auto_renew_presidio_from_flags(
+            hb,
+            14,
+            true,
+            true,
+            false,
+            false,
+            false,
+            hb + 8 * day
+        ));
+        // Pending reports, frozen/quarantined, stepped down, disabled, non-presidio, or overdue -> NEVER auto-renew
+        assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, true, false, false, true, hb + 8 * day));
+        assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, true, false, true, false, hb + 8 * day));
+        assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, true, true, false, false, hb + 8 * day));
+        assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, false, false, false, false, hb + 8 * day));
+        assert!(!should_auto_renew_presidio_from_flags(hb, 14, false, true, false, false, false, hb + 8 * day));
+        assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, true, false, false, false, hb + 15 * day));
     }
 }

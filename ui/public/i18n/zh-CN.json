@@ -3193,5 +3193,14 @@
   "Saving to your Media list…": "正在保存到你的媒体列表…",
   "This link is a multi-media album": "此链接是多图/视频相册",
   "Title / label (optional)": "标题 / 标签（可选）",
-  "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.": "媒体 (#/media) 升级：端到端加密独立页面与多媒体相册（ChaCha20-Poly1305，密钥仅存于 URL 的 #k= 片段中，Freenet 上零明文元数据）、默认 WebP 优化（最大 2048px，移除 EXIF）与“保留原始文件”开关、一键复制原始文件直链、保存链接到 Fora 以及便携 JSON 列表导出/导入。"
+  "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.": "媒体 (#/media) 升级：端到端加密独立页面与多媒体相册（ChaCha20-Poly1305，密钥仅存于 URL 的 #k= 片段中，Freenet 上零明文元数据）、默认 WebP 优化（最大 2048px，移除 EXIF）与“保留原始文件”开关、一键复制原始文件直链、保存链接到 Fora 以及便携 JSON 列表导出/导入。",
+  "{n} board(s) need Presidio review": "{n} 个版块需要 Presidio 检查",
+  "Presidio renewal needed on your board(s) — open a board to review and renew:": "你的版块需要续期 Presidio — 请打开版块检查并续期：",
+  "Overdue": "已逾期",
+  "Due soon": "即将到期",
+  "Presidio heartbeat auto-renewed (Epoch #{ep}).": "Presidio 心跳已自动续期（周期 #{ep}）。",
+  "Review reports ({n})": "查看举报（{n}）",
+  "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "打开无异常版块时自动续期 Presidio 心跳（仅在无待处理举报或隔离时）",
+  "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "智能图版 Presidio 自动续期：当你访问自己拥有或管理的版块且已过 Canary 窗口一半时，在无待处理举报且无隔离/冻结的情况下会自动续期 Presidio 心跳（可在 Presidio 面板中开关）。",
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "在逾期/隔离横幅中新增直接续期按钮，并在 #/ib 与全局 Imageboards 角标中加入到期/逾期提醒。"
 }

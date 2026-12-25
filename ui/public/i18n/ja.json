@@ -3193,5 +3193,14 @@
   "Saving to your Media list…": "メディアリストに保存中…",
   "This link is a multi-media album": "このリンクはマルチメディアアルバムです",
   "Title / label (optional)": "タイトル / ラベル（任意）",
-  "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.": "メディア (#/media) の大幅強化：エンドツーエンド暗号化スタンドアロンページ＆マルチメディアアルバム（ChaCha20-Poly1305で鍵はURLの #k= フラグメントのみに保持、Freenet上に平文メタデータなし）、デフォルトWebP最適化（最大2048px・EXIF除去）と「元のファイルを保持」オプション、1クリックRawリンクコピー、Foraへのリンク保存、JSONリストの書き出し/読み込みを追加しました。"
+  "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.": "メディア (#/media) の大幅強化：エンドツーエンド暗号化スタンドアロンページ＆マルチメディアアルバム（ChaCha20-Poly1305で鍵はURLの #k= フラグメントのみに保持、Freenet上に平文メタデータなし）、デフォルトWebP最適化（最大2048px・EXIF除去）と「元のファイルを保持」オプション、1クリックRawリンクコピー、Foraへのリンク保存、JSONリストの書き出し/読み込みを追加しました。",
+  "{n} board(s) need Presidio review": "Presidio確認が必要な板 {n}件",
+  "Presidio renewal needed on your board(s) — open a board to review and renew:": "あなたの板でPresidioの更新が必要です — 板を開いて確認・更新してください:",
+  "Overdue": "期限超過",
+  "Due soon": "まもなく期限",
+  "Presidio heartbeat auto-renewed (Epoch #{ep}).": "Presidioハートビートを自動更新しました (Epoch #{ep})。",
+  "Review reports ({n})": "通報を確認 ({n})",
+  "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "問題のない板を開いたときにPresidioハートビートを自動更新する（未対応通報や隔離がない場合のみ）",
+  "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "ImageboardsのスマートPresidio自動更新：オーナーまたはモデレーターの板を開くと、Canary期間の半分を過ぎていて未対応の通報や隔離・凍結がない場合のみPresidioハートビートを自動更新します（Presidioパネルで設定可能）。",
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "期限超過・隔離バナー内に直接「ハートビートを更新」ボタンを追加し、#/ib およびグローバルImageboardsバッジに視覚的なリマインダーを表示するようにしました。"
 }

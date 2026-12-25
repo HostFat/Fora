@@ -30,19 +30,21 @@ use crate::components::app::imageboard_contract::{
     fetch_ib_board_with_migration, fetch_ib_thread_with_migration, forget_ib_board_permanently,
     get_local_media_upload_record, has_active_ib_author_salt, has_cancelable_report_for_post,
     heal_ib_thread_from_board_preview, ib_board_instance_from_parts, ib_instance_bytes,
-    ib_pow_signal_target_id, is_ib_board_burned, is_ib_report_active, is_local_author_of_ib_post,
+    ib_pow_signal_target_id, is_ib_board_burned, is_ib_canary_due_soon, is_ib_canary_expired,
+    is_ib_report_active, is_local_author_of_ib_post,
     is_media_hash_locally_blocked, is_post_locally_hidden, mark_ib_board_seen,
     mark_ib_thread_seen, now_ms,
     presidio_advance_and_cleanup, prune_ib_watched_threads, publish_ib_board_to_directory,
     publish_ib_reply, publish_ib_thread, read_ib_pow_signal_snapshot, repair_ib_media_from_file,
     reset_ib_anonymous_identity, resolve_board_record_reactive, resolve_current_board_instance,
     resolve_presidio_role, self_delete_ib_post, set_active_ib_route, set_ib_alias,
-    set_ib_author_identity_mode,
+    set_ib_author_identity_mode, set_ib_auto_renew_presidio,
     set_ib_auto_watch, set_ib_board_notify_mode, set_ib_dir_layout, set_ib_media_open_mode,
     set_ib_popular_threads_filter,
     set_ib_pow_signal_engine,
     set_ib_pow_signal_filter, set_ib_show_abandoned, set_ib_show_nsfw, set_ib_show_spicy,
-    set_ib_unblur_nsfw_in_nsfw_boards, set_ib_view_mode, short_id_b58, stable_post_no,
+    set_ib_unblur_nsfw_in_nsfw_boards, set_ib_view_mode, short_id_b58,
+    should_auto_renew_presidio_on_visit, stable_post_no,
     step_down_and_burn_imageboard, submit_ib_report, sync_directory_entry_if_owner,
     toggle_ib_favorite, toggle_ib_hidden, toggle_ib_hidden_thread, toggle_ib_saved_board,
     toggle_ib_watch_thread, toggle_pin_ib_thread, unhide_ib_threads_batch,
@@ -4077,6 +4079,84 @@ pub fn ImageboardsBetaView() -> Element {
                         }
                     }
 
+                    // Presidio renewal reminder for Owner / Safety Mod boards (visual only — never auto-renews from #/ib)
+                    {
+                        let mut presidio_alerts: Vec<(String, String, bool)> = Vec::new();
+                        let mut seen_alert: HashSet<[u8; 32]> = HashSet::new();
+                        for (&inst, lb) in &live_boards {
+                            let cur_inst = resolve_current_board_instance(inst);
+                            if !seen_alert.insert(cur_inst)
+                                || lb.config.owner_stepped_down
+                                || is_ib_board_burned(&prefs, cur_inst)
+                            {
+                                continue;
+                            }
+                            if resolve_presidio_role(cur_inst, lb).is_none() {
+                                continue;
+                            }
+                            let overdue = lb.is_media_frozen()
+                                || lb.is_media_quarantined()
+                                || is_ib_canary_expired(
+                                    lb.presidio.last_heartbeat_ms,
+                                    lb.config.canary_window_days,
+                                    now,
+                                );
+                            let due_soon = !overdue
+                                && is_ib_canary_due_soon(
+                                    lb.presidio.last_heartbeat_ms,
+                                    lb.config.canary_window_days,
+                                    now,
+                                );
+                            if overdue || due_soon {
+                                let b58 = bs58::encode(cur_inst).into_string();
+                                presidio_alerts.push((b58, format!("/{}/", lb.config.slug), overdue));
+                            }
+                        }
+                        presidio_alerts.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+                        if presidio_alerts.is_empty() {
+                            rsx! {}
+                        } else {
+                            let any_overdue = presidio_alerts.iter().any(|(_, _, ov)| *ov);
+                            rsx! {
+                                div {
+                                    class: if any_overdue {
+                                        "rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                                    } else {
+                                        "rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                                    },
+                                    div { class: "flex items-center gap-2 min-w-0",
+                                        Ld {
+                                            icon: LdShieldAlert,
+                                            size: 15,
+                                            class: if any_overdue { "text-red-400 flex-shrink-0" } else { "text-amber-500 flex-shrink-0" },
+                                        }
+                                        span { class: "font-medium text-text",
+                                            {t("Presidio renewal needed on your board(s) — open a board to review and renew:")}
+                                        }
+                                    }
+                                    div { class: "flex items-center gap-1.5 flex-wrap",
+                                        for (alert_b58, alert_slug, is_ov) in presidio_alerts {
+                                            button {
+                                                key: "presidio-alert-{alert_b58}",
+                                                r#type: "button",
+                                                class: if is_ov {
+                                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 font-semibold transition-colors"
+                                                } else {
+                                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-400 font-semibold transition-colors"
+                                                },
+                                                onclick: move |_| navigate_hash(&format!("/ib/{alert_b58}")),
+                                                span { class: "font-mono", "{alert_slug}" }
+                                                span { class: "text-[10px] opacity-90",
+                                                    {if is_ov { t("Overdue") } else { t("Due soon") }}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Dedicated Private boards box (separate from the public directory in both Compact & Detailed views)
                     if !private_boards.is_empty() {
                         div { class: "rounded-xl border border-accent/25 bg-panel/80 p-3.5 space-y-2.5",
@@ -7904,6 +7984,52 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
             mark_ib_board_seen(inst, ts);
         }
     });
+    // Smart auto-renew Presidio heartbeat when Owner/Safety Mod visits a clean board
+    // (>= half the canary window elapsed, zero pending reports, not frozen/quarantined/overdue).
+    let mut auto_renewed_board = use_signal(|| None::<[u8; 32]>);
+    use_effect(move || {
+        let ready = !cfg!(feature = "no-sync")
+            && *SYNC_STATUS.read() == SynchronizerStatus::Connected
+            && WEB_API.read().is_some()
+            && *IB_PREFS_LOADED_SIGNAL.read();
+        if !ready {
+            return;
+        }
+        let Some(inst) = board_bytes else {
+            return;
+        };
+        let cur = resolve_current_board_instance(inst);
+        if *auto_renewed_board.peek() == Some(cur) {
+            return;
+        }
+        let should_renew = {
+            let prefs = IB_PREFS.read();
+            let boards = IB_BOARDS.read();
+            boards.get(&cur).is_some_and(|b| {
+                let is_pres = resolve_presidio_role(cur, b).is_some();
+                should_auto_renew_presidio_on_visit(
+                    b,
+                    is_pres,
+                    prefs.auto_renew_presidio_on_visit,
+                    &prefs.dismissed_reports,
+                    now_ms(),
+                )
+            })
+        };
+        if should_renew {
+            auto_renewed_board.set(Some(cur));
+            crate::util::safe_spawn_local(async move {
+                if let Ok(ep) =
+                    presidio_advance_and_cleanup(cur, Vec::new(), Vec::new(), Vec::new()).await
+                {
+                    crate::components::app::toasts::show(tf(
+                        "Presidio heartbeat auto-renewed (Epoch #{ep}).",
+                        &[("ep", &ep.to_string())],
+                    ));
+                }
+            });
+        }
+    });
     use_effect(move || {
         let pending = *IB_HEADER_CMD.read();
         let Some((target_inst, cmd)) = pending else {
@@ -9000,17 +9126,65 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
 
                     // Activity-Budget Freeze / Auto-Quarantine / Canary Banner
                     if is_frozen || canary_expired {
-                        div { class: "rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-xs space-y-1",
-                            p { class: "font-semibold text-red-400",
-                                {t("Media uploads paused & recent epoch media quarantined.")}
+                        div { class: "rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-xs flex flex-wrap items-center justify-between gap-3",
+                            div { class: "space-y-1 min-w-0 flex-1",
+                                p { class: "font-semibold text-red-400",
+                                    {t("Media uploads paused & recent epoch media quarantined.")}
+                                }
+                                p { class: "text-text-muted",
+                                    {t("Owner or a delegated Safety Mod must review the current epoch and renew presidio, or the community can launch a 1-Click Fork above.")}
+                                }
                             }
-                            p { class: "text-text-muted",
-                                {t("Owner or a delegated Safety Mod must review the current epoch and renew presidio, or the community can launch a 1-Click Fork above.")}
+                            if can_presidio {
+                                div { class: "flex items-center gap-2 flex-wrap flex-shrink-0",
+                                    if !active_reports.is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-red-500/40 text-red-300 font-semibold transition-colors",
+                                            onclick: move |_| show_presidio.set(true),
+                                            {tf("Review reports ({n})", &[("n", &active_reports.len().to_string())])}
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors",
+                                        onclick: move |_| {
+                                            spawn(async move {
+                                                match presidio_advance_and_cleanup(board_inst, Vec::new(), Vec::new(), Vec::new()).await {
+                                                    Ok(ep) => crate::components::app::toasts::show(
+                                                        tf("Presidio renewed (Epoch #{ep}).", &[("ep", &ep.to_string())])
+                                                    ),
+                                                    Err(e) => crate::components::app::toasts::show_error(e),
+                                                }
+                                            });
+                                        },
+                                        {t("Renew Heartbeat & Advance Epoch")}
+                                    }
+                                }
                             }
                         }
                     } else if is_quarantined {
-                        div { class: "rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-500",
-                            {t("Auto-quarantine threshold reached for this epoch: newly uploaded media are hidden until Owner or Safety Mod reviews.")}
+                        div { class: "rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs flex flex-wrap items-center justify-between gap-2.5",
+                            span { class: "text-amber-500 min-w-0 flex-1",
+                                {t("Auto-quarantine threshold reached for this epoch: newly uploaded media are hidden until Owner or Safety Mod reviews.")}
+                            }
+                            if can_presidio {
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold flex-shrink-0 transition-colors",
+                                    onclick: move |_| {
+                                        spawn(async move {
+                                            match presidio_advance_and_cleanup(board_inst, Vec::new(), Vec::new(), Vec::new()).await {
+                                                Ok(ep) => crate::components::app::toasts::show(
+                                                    tf("Presidio renewed (Epoch #{ep}).", &[("ep", &ep.to_string())])
+                                                ),
+                                                Err(e) => crate::components::app::toasts::show_error(e),
+                                            }
+                                        });
+                                    },
+                                    {t("Renew Heartbeat & Advance Epoch")}
+                                }
+                            }
                         }
                     }
 
@@ -9063,6 +9237,17 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                             option { value: "all", {t("All posts")} }
                                             option { value: "reports", {t("Reports only")} }
                                             option { value: "off", {t("Off")} }
+                                        }
+                                    }
+                                    label { class: "flex items-center gap-2 pt-2 border-t border-border/60 text-xs text-text-muted cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "accent-accent",
+                                            checked: IB_PREFS.read().auto_renew_presidio_on_visit,
+                                            onchange: move |ev| set_ib_auto_renew_presidio(ev.checked()),
+                                        }
+                                        span {
+                                            {t("Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)")}
                                         }
                                     }
                                 }

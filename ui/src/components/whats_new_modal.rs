@@ -484,6 +484,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 981,
+        items: &[
+            "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).",
+            "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

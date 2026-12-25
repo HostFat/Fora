@@ -182,7 +182,7 @@ pub(crate) fn ForumsImageboardsToggle(
                 }
                 if combined_mobile_total > 0 {
                     span {
-                        class: if ib_summary.has_reports() {
+                        class: if ib_summary.has_urgent() {
                             "px-1 min-w-4 h-4 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold flex-shrink-0"
                         } else {
                             "px-1 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-semibold flex-shrink-0"
@@ -277,7 +277,7 @@ pub(crate) fn ForumsImageboardsToggle(
                         div { class: "flex items-center gap-1.5 flex-shrink-0",
                             if ib_total > 0 {
                                 span {
-                                    class: if ib_summary.has_reports() {
+                                    class: if ib_summary.has_urgent() {
                                         "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-semibold"
                                     } else {
                                         "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold"
@@ -389,7 +389,7 @@ pub(crate) fn ForumsImageboardsToggle(
                 span { class: "hidden sm:inline", {t("Imageboards")} }
                 if ib_total > 0 {
                     span {
-                        class: if ib_summary.has_reports() {
+                        class: if ib_summary.has_urgent() {
                             "px-1.5 min-w-4 h-4 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-bold flex-shrink-0"
                         } else if on_imageboards {
                             "px-1.5 min-w-4 h-4 rounded-full bg-white text-accent text-[10px] leading-4 text-center font-bold flex-shrink-0"
@@ -2727,7 +2727,7 @@ pub fn BoardList() -> Element {
                                             }
                                             if dd_ib_total > 0 {
                                                 span {
-                                                    class: if dd_ib_summary.has_reports() {
+                                                    class: if dd_ib_summary.has_urgent() {
                                                         "px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-semibold flex-shrink-0"
                                                     } else {
                                                         "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0"

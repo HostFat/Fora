@@ -3193,5 +3193,14 @@
   "Saving to your Media list…": "جارٍ الحفظ في قائمة الوسائط…",
   "This link is a multi-media album": "هذا الرابط عبارة عن ألبوم متعدد الوسائط",
   "Title / label (optional)": "العنوان / التسمية (اختياري)",
-  "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.": "ترقيات الوسائط (#/media): صفحات مستقلة وألبومات متعددة الوسائط مشفّرة من طرف إلى طرف (ChaCha20-Poly1305 مع إبقاء المفتاح في جزء #k= من الرابط فقط دون أي بيانات وصفية نصية على Freenet)، تحسين WebP افتراضي (بحد أقصى 2048px وحذف EXIF) مع خيار الاحتفاظ بالملف الأصلي، نسخ الرابط الخام بنقرة واحدة، حفظ الروابط إلى Fora، وتصدير/استيراد القائمة بصيغة JSON."
+  "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.": "ترقيات الوسائط (#/media): صفحات مستقلة وألبومات متعددة الوسائط مشفّرة من طرف إلى طرف (ChaCha20-Poly1305 مع إبقاء المفتاح في جزء #k= من الرابط فقط دون أي بيانات وصفية نصية على Freenet)، تحسين WebP افتراضي (بحد أقصى 2048px وحذف EXIF) مع خيار الاحتفاظ بالملف الأصلي، نسخ الرابط الخام بنقرة واحدة، حفظ الروابط إلى Fora، وتصدير/استيراد القائمة بصيغة JSON.",
+  "{n} board(s) need Presidio review": "{n} لوحة(ات) تحتاج مراجعة Presidio",
+  "Presidio renewal needed on your board(s) — open a board to review and renew:": "يلزم تجديد Presidio على لوحاتك — افتح لوحة للمراجعة والتجديد:",
+  "Overdue": "متأخر",
+  "Due soon": "يستحق قريباً",
+  "Presidio heartbeat auto-renewed (Epoch #{ep}).": "تم تجديد نبضة Presidio تلقائياً (الحقبة #{ep}).",
+  "Review reports ({n})": "مراجعة البلاغات ({n})",
+  "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "تجديد نبضة Presidio تلقائياً عند فتح لوحة نظيفة (بلا بلاغات معلّقة أو حجر)",
+  "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "تجديد تلقائي ذكي لـ Presidio في لوحات الصور: عند فتح لوحة تملكها أو تشرف عليها يتم تجديد نبضة Presidio تلقائياً بعد مرور نصف نافذة Canary (فقط عند عدم وجود بلاغات معلّقة أو حجر/تجميد، ويمكن تعديله من لوحة Presidio).",
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "تمت إضافة زر مباشر لتجديد النبضة داخل شريط التأخير/الحجر، مع تنبيهات مرئية على #/ib وفي شارة لوحات الصور العامة."
 }
