@@ -1340,10 +1340,13 @@ impl Boards {
             last_visit: 0,
             topic_read: HashMap::new(),
             topic_read_replies: HashMap::new(),
+            read_all_before: 0,
+            participated_topics: std::collections::HashSet::new(),
             topic_drafts: HashMap::new(),
             pending_uploads: Vec::new(),
             subscribed_categories: Vec::new(),
             notification_mode: NotificationMode::All,
+            notification_mode_updated_at: 0,
             mail_visibility: MailVisibility::Hidden,
             nickname_requests: Vec::new(),
         };
@@ -2136,6 +2139,10 @@ fn merge_local_board_fields(
             *entry = replies;
         }
     }
+    target.read_all_before = target.read_all_before.max(incoming.read_all_before);
+    target
+        .participated_topics
+        .extend(incoming.participated_topics.iter().copied());
     for (topic_id, draft) in &incoming.topic_drafts {
         if !draft.trim().is_empty() {
             target
@@ -2157,9 +2164,14 @@ fn merge_local_board_fields(
         }
     }
 
-    if upgrading_spectator
-        || (target.notification_mode == NotificationMode::MentionsAndReplies
-            && incoming.notification_mode != NotificationMode::MentionsAndReplies)
+    if incoming.notification_mode_updated_at > target.notification_mode_updated_at {
+        target.notification_mode = incoming.notification_mode;
+        target.notification_mode_updated_at = incoming.notification_mode_updated_at;
+    } else if target.notification_mode_updated_at == 0
+        && incoming.notification_mode_updated_at == 0
+        && (upgrading_spectator
+            || (target.notification_mode == NotificationMode::MentionsAndReplies
+                && incoming.notification_mode != NotificationMode::MentionsAndReplies))
     {
         target.notification_mode = incoming.notification_mode;
     }

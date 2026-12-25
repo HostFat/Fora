@@ -40,7 +40,9 @@ pub fn topic_matches_notification_mode(board: &BoardData, entry: &AuthorizedTopi
                 return false;
             }
             let self_id = MemberId::from(&board.self_sk.verifying_key());
-            if entry.entry.author == self_id {
+            if entry.entry.author == self_id
+                || board.has_participated_in_topic(&entry.entry.topic_id)
+            {
                 return true;
             }
             let self_nick = self_nickname(board, self_id);
@@ -236,5 +238,74 @@ mod tests {
         assert_eq!(unread_messages_for_topic(100, Some(5), 200, 5), 1);
         // Legacy read (timestamp recorded before reply watermark existed) => conservative 1
         assert_eq!(unread_messages_for_topic(100, None, 200, 8), 1);
+    }
+
+    #[test]
+    fn persisted_participated_topics_match_mentions_and_replies_with_cold_cache() {
+        use fora_core::board_state::privacy::SealedBytes;
+        use fora_core::board_state::topics::{AuthorizedTopicEntryV1, TopicEntryV1};
+        use fora_core::crypto::ForaSigningKey;
+        use std::collections::{BTreeMap, HashMap};
+
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let other_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let mut boards = crate::board_data::Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
+            removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: crate::board_data::ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        };
+        let owner_vk = boards.create_new_board_with_name(
+            owner_sk,
+            "Test".to_string(),
+            "Alice".to_string(),
+            false,
+        );
+        let board = boards.map.get_mut(&owner_vk).expect("board");
+        board.set_notification_mode(NotificationMode::MentionsAndReplies, 500);
+
+        let tid = fora_core::board_state::message::MessageId::from_bytes([99u8; 32]);
+        let entry = AuthorizedTopicEntryV1::new(
+            TopicEntryV1 {
+                topic_id: tid,
+                part: 0,
+                protocol_version: 1,
+                author: other_sk.member_id(),
+                title: SealedBytes::public(b"Other user's thread".to_vec()),
+                preview: SealedBytes::public(b"No mention here".to_vec()),
+                header_hash: [0u8; 32],
+                created_at: 1_000,
+                generation: 1,
+                section: None,
+                section_chain: Vec::new(),
+            },
+            &other_sk,
+        );
+
+        // Before participation (and without TOPIC_CACHE loaded), another user's topic does not match.
+        assert!(!topic_matches_notification_mode(board, &entry));
+
+        // After persisting participation, it matches even with cold TOPIC_CACHE.
+        assert!(board.mark_topic_participated(tid));
+        assert!(topic_matches_notification_mode(board, &entry));
+
+        // Marking all read advances `topic_last_read` floor for older topics too.
+        assert!(board.mark_all_read_at(2_000));
+        assert_eq!(board.topic_last_read(&tid), 2_000);
+        assert_eq!(unread_messages_for_topic(board.topic_last_read(&tid), None, 1_500, 3), 0);
+        assert_eq!(unread_messages_for_topic(board.topic_last_read(&tid), None, 2_500, 4), 1);
     }
 }

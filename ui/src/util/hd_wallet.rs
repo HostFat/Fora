@@ -45,6 +45,53 @@ pub const VAULT_PAYLOAD_VERSION: u16 = 1;
 /// Cap optional DM backup bytes embedded inside the Personal Vault so the total
 /// encrypted vault stays well below the 256 KiB contract limit.
 pub const MAX_VAULT_DM_BACKUP_BYTES: usize = 64 * 1024;
+/// Maximum number of per-topic read watermarks synced per forum inside the Vault
+/// (newest read timestamps kept; older topics are covered by `read_all_before`).
+pub const MAX_VAULT_TOPIC_READ_PER_BOARD: usize = 256;
+/// Maximum number of participated topic IDs synced per forum inside the Vault
+/// so "Mentions & replies" survives reloads and device switches without overflowing
+/// the 256 KiB padded Vault budget.
+pub const MAX_VAULT_PARTICIPATED_TOPICS_PER_BOARD: usize = 256;
+
+fn bound_vault_topic_read(
+    topic_read: &BTreeMap<MessageId, i64>,
+    topic_read_replies: &BTreeMap<MessageId, u32>,
+) -> (BTreeMap<MessageId, i64>, BTreeMap<MessageId, u32>) {
+    let mut entries: Vec<(MessageId, i64)> = topic_read.iter().map(|(&k, &v)| (k, v)).collect();
+    if entries.len() > MAX_VAULT_TOPIC_READ_PER_BOARD {
+        entries.compact_sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.as_bytes().cmp(b.0.as_bytes())));
+        entries.truncate(MAX_VAULT_TOPIC_READ_PER_BOARD);
+    }
+    let bounded_read: BTreeMap<MessageId, i64> = entries.into_iter().collect();
+    let bounded_replies: BTreeMap<MessageId, u32> = topic_read_replies
+        .iter()
+        .filter(|(k, _)| bounded_read.contains_key(*k))
+        .map(|(&k, &v)| (k, v))
+        .collect();
+    (bounded_read, bounded_replies)
+}
+
+fn bound_vault_participated(
+    ids: impl IntoIterator<Item = MessageId>,
+    read_map: &BTreeMap<MessageId, i64>,
+) -> Vec<MessageId> {
+    let mut unique: Vec<MessageId> = Vec::new();
+    let mut seen: std::collections::HashSet<MessageId> = std::collections::HashSet::new();
+    for id in ids {
+        if seen.insert(id) {
+            unique.push(id);
+        }
+    }
+    unique.compact_sort_by(|a, b| {
+        let ta = read_map.get(a).copied().unwrap_or(0);
+        let tb = read_map.get(b).copied().unwrap_or(0);
+        tb.cmp(&ta).then_with(|| a.as_bytes().cmp(b.as_bytes()))
+    });
+    if unique.len() > MAX_VAULT_PARTICIPATED_TOPICS_PER_BOARD {
+        unique.truncate(MAX_VAULT_PARTICIPATED_TOPICS_PER_BOARD);
+    }
+    unique
+}
 
 fn default_true() -> bool {
     true
@@ -533,6 +580,18 @@ pub struct VaultBoardEntry {
     pub cached_name: Option<String>,
     #[serde(default)]
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_mode: Option<NotificationMode>,
+    #[serde(default)]
+    pub notification_mode_updated_at: i64,
+    #[serde(default)]
+    pub read_all_before: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub topic_read: BTreeMap<MessageId, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub topic_read_replies: BTreeMap<MessageId, u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participated_topics: Vec<MessageId>,
 }
 
 /// Cleartext payload encrypted inside `fora-vault-contract`.
@@ -698,6 +757,13 @@ pub fn build_vault_payload(
             !(name.is_empty() || is_unsynced_default_name)
         });
         let updated_at_ms = boards.joined_at.get(&owner_vk).copied().unwrap_or(0);
+        let raw_read: BTreeMap<MessageId, i64> =
+            bd.topic_read.iter().map(|(&k, &v)| (k, v)).collect();
+        let raw_replies: BTreeMap<MessageId, u32> =
+            bd.topic_read_replies.iter().map(|(&k, &v)| (k, v)).collect();
+        let (topic_read, topic_read_replies) = bound_vault_topic_read(&raw_read, &raw_replies);
+        let participated_topics =
+            bound_vault_participated(bd.participated_topics.iter().copied(), &raw_read);
         vault_boards.push(VaultBoardEntry {
             owner_vk,
             owner_hd_index: bd.owner_hd_index,
@@ -713,6 +779,12 @@ pub fn build_vault_payload(
             self_member_info: bd.self_member_info.clone(),
             cached_name,
             updated_at_ms,
+            notification_mode: Some(bd.notification_mode),
+            notification_mode_updated_at: bd.notification_mode_updated_at,
+            read_all_before: bd.read_all_before,
+            topic_read,
+            topic_read_replies,
+            participated_topics,
         });
     }
     vault_boards.compact_sort_by(|a, b| a.owner_vk.as_bytes().cmp(b.owner_vk.as_bytes()));
@@ -981,6 +1053,44 @@ pub fn merge_vault_payloads_with_seed(
                 {
                     ex.cached_name = b.cached_name.clone();
                 }
+                if b.notification_mode.is_some() {
+                    if b.notification_mode_updated_at > ex.notification_mode_updated_at {
+                        ex.notification_mode = b.notification_mode;
+                        ex.notification_mode_updated_at = b.notification_mode_updated_at;
+                    } else if ex.notification_mode_updated_at == 0
+                        && b.notification_mode_updated_at == 0
+                        && (ex.notification_mode.is_none()
+                            || (ex.notification_mode == Some(NotificationMode::MentionsAndReplies)
+                                && b.notification_mode
+                                    != Some(NotificationMode::MentionsAndReplies)))
+                    {
+                        ex.notification_mode = b.notification_mode;
+                    }
+                }
+                ex.read_all_before = ex.read_all_before.max(b.read_all_before);
+                for (&tid, &ts) in &b.topic_read {
+                    let cur = ex.topic_read.entry(tid).or_insert(ts);
+                    if ts > *cur {
+                        *cur = ts;
+                    }
+                }
+                for (&tid, &rep) in &b.topic_read_replies {
+                    let cur = ex.topic_read_replies.entry(tid).or_insert(rep);
+                    if rep > *cur {
+                        *cur = rep;
+                    }
+                }
+                let (bounded_read, bounded_replies) =
+                    bound_vault_topic_read(&ex.topic_read, &ex.topic_read_replies);
+                ex.participated_topics = bound_vault_participated(
+                    ex.participated_topics
+                        .iter()
+                        .chain(b.participated_topics.iter())
+                        .copied(),
+                    &ex.topic_read,
+                );
+                ex.topic_read = bounded_read;
+                ex.topic_read_replies = bounded_replies;
             })
             .or_insert_with(|| b.clone());
     }
@@ -1543,6 +1653,49 @@ fn apply_vault_payload_to_local_inner(
                     existing.self_member_info = vb.self_member_info.clone();
                     stats.changed = true;
                 }
+                if vb.read_all_before > existing.read_all_before {
+                    existing.read_all_before = vb.read_all_before;
+                    stats.changed = true;
+                }
+                for (&tid, &ts) in &vb.topic_read {
+                    let cur = existing.topic_read.get(&tid).copied().unwrap_or(0);
+                    if ts > cur {
+                        existing.topic_read.insert(tid, ts);
+                        stats.changed = true;
+                    }
+                }
+                for (&tid, &rep) in &vb.topic_read_replies {
+                    let cur = existing.topic_read_replies.get(&tid).copied();
+                    if cur.is_none_or(|c| rep > c) {
+                        existing.topic_read_replies.insert(tid, rep);
+                        stats.changed = true;
+                    }
+                }
+                for &tid in &vb.participated_topics {
+                    if existing.participated_topics.insert(tid) {
+                        stats.changed = true;
+                    }
+                }
+                if let Some(mode) = vb.notification_mode {
+                    if vb.notification_mode_updated_at > existing.notification_mode_updated_at {
+                        if existing.notification_mode != mode
+                            || existing.notification_mode_updated_at
+                                != vb.notification_mode_updated_at
+                        {
+                            existing.notification_mode = mode;
+                            existing.notification_mode_updated_at =
+                                vb.notification_mode_updated_at;
+                            stats.changed = true;
+                        }
+                    } else if existing.notification_mode_updated_at == 0
+                        && vb.notification_mode_updated_at == 0
+                        && existing.notification_mode == NotificationMode::MentionsAndReplies
+                        && mode != NotificationMode::MentionsAndReplies
+                    {
+                        existing.notification_mode = mode;
+                        stats.changed = true;
+                    }
+                }
                 // Apply archived flag and board order when vault metadata is newer.
                 let local_updated = boards.joined_at.get(&vb.owner_vk).copied().unwrap_or(0);
                 if vb.updated_at_ms > local_updated {
@@ -1589,12 +1742,19 @@ fn apply_vault_payload_to_local_inner(
                     old_category_secrets: HashMap::new(),
                     collapsed_groups: Vec::new(),
                     last_visit: 0,
-                    topic_read: HashMap::new(),
-            topic_read_replies: HashMap::new(),
+                    topic_read: vb.topic_read.iter().map(|(&k, &v)| (k, v)).collect(),
+                    topic_read_replies: vb
+                        .topic_read_replies
+                        .iter()
+                        .map(|(&k, &v)| (k, v))
+                        .collect(),
+                    read_all_before: vb.read_all_before,
+                    participated_topics: vb.participated_topics.iter().copied().collect(),
                     topic_drafts: HashMap::new(),
                     pending_uploads: Vec::new(),
                     subscribed_categories: Vec::new(),
-                    notification_mode: NotificationMode::MentionsAndReplies,
+                    notification_mode: vb.notification_mode.unwrap_or(NotificationMode::All),
+                    notification_mode_updated_at: vb.notification_mode_updated_at,
                     mail_visibility: MailVisibility::Hidden,
                     nickname_requests: Vec::new(),
                     current_secret_version: vb.current_secret_version,
@@ -1883,6 +2043,12 @@ mod tests {
                 self_member_info: None,
                 cached_name: Some("Board 1".to_string()),
                 updated_at_ms: 100,
+                notification_mode: None,
+                notification_mode_updated_at: 0,
+                read_all_before: 0,
+                topic_read: BTreeMap::new(),
+                topic_read_replies: BTreeMap::new(),
+                participated_topics: Vec::new(),
             }],
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
@@ -1930,6 +2096,12 @@ mod tests {
                 self_member_info: None,
                 cached_name: Some("Board 2".to_string()),
                 updated_at_ms: 200,
+                notification_mode: None,
+                notification_mode_updated_at: 0,
+                read_all_before: 0,
+                topic_read: BTreeMap::new(),
+                topic_read_replies: BTreeMap::new(),
+                participated_topics: Vec::new(),
             }],
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
@@ -1978,6 +2150,12 @@ mod tests {
             self_member_info: None,
             cached_name: Some(name.to_string()),
             updated_at_ms,
+            notification_mode: None,
+            notification_mode_updated_at: 0,
+            read_all_before: 0,
+            topic_read: BTreeMap::new(),
+            topic_read_replies: BTreeMap::new(),
+            participated_topics: Vec::new(),
         };
 
         // Remote still has `deleted_vk` from t=100; local deleted it at t=200 and added `kept_vk`.
@@ -2135,6 +2313,12 @@ mod tests {
             self_member_info: None,
             cached_name: name.map(str::to_string),
             updated_at_ms,
+            notification_mode: None,
+            notification_mode_updated_at: 0,
+            read_all_before: 0,
+            topic_read: BTreeMap::new(),
+            topic_read_replies: BTreeMap::new(),
+            participated_topics: Vec::new(),
         };
 
         let local = VaultPayloadV1 {
@@ -2232,10 +2416,13 @@ mod tests {
             last_visit: 0,
             topic_read: HashMap::new(),
             topic_read_replies: HashMap::new(),
+            read_all_before: 0,
+            participated_topics: std::collections::HashSet::new(),
             topic_drafts: HashMap::new(),
             pending_uploads: Vec::new(),
             subscribed_categories: Vec::new(),
             notification_mode: crate::board_data::NotificationMode::MentionsAndReplies,
+            notification_mode_updated_at: 0,
             mail_visibility: crate::util::mail::MailVisibility::Hidden,
             nickname_requests: Vec::new(),
             current_secret_version: None,
@@ -2264,5 +2451,112 @@ mod tests {
         assert!(after_board.standalone);
         assert!(boards.forgotten_hd_profiles.is_empty());
         assert!(boards.archived_hd_profile_names.is_empty());
+    }
+
+    #[test]
+    fn merge_vault_payloads_syncs_read_state_notification_mode_and_participated_topics() {
+        let board_vk = ForaSigningKey::from_bytes(&[0x44; 32]).key_set_id();
+        let t1 = MessageId::from_bytes([1u8; 32]);
+        let t2 = MessageId::from_bytes([2u8; 32]);
+        let t3 = MessageId::from_bytes([3u8; 32]);
+
+        let make_entry = |mode: Option<NotificationMode>,
+                          mode_ts: i64,
+                          read_all: i64,
+                          reads: Vec<(MessageId, i64)>,
+                          replies: Vec<(MessageId, u32)>,
+                          participated: Vec<MessageId>| VaultBoardEntry {
+            owner_vk: board_vk,
+            owner_hd_index: Some(0),
+            profile_hd_index: Some(0),
+            derived_identity: false,
+            secrets: BTreeMap::new(),
+            current_secret_version: None,
+            category_secrets: BTreeMap::new(),
+            archived: false,
+            order_index: Some(0),
+            self_authorized_member: None,
+            invite_chain: Vec::new(),
+            self_member_info: None,
+            cached_name: Some("Forum".to_string()),
+            updated_at_ms: 100,
+            notification_mode: mode,
+            notification_mode_updated_at: mode_ts,
+            read_all_before: read_all,
+            topic_read: reads.into_iter().collect(),
+            topic_read_replies: replies.into_iter().collect(),
+            participated_topics: participated,
+        };
+
+        // Desktop marked t1 read at t=500 (5 replies), participated in t1, and set mode=All at t=400.
+        let desktop = VaultPayloadV1 {
+            boards: vec![make_entry(
+                Some(NotificationMode::All),
+                400,
+                300,
+                vec![(t1, 500), (t2, 200)],
+                vec![(t1, 5), (t2, 1)],
+                vec![t1],
+            )],
+            ..Default::default()
+        };
+        // Mobile marked t2 read at t=800 (4 replies), participated in t3, and later set mode=MentionsAndReplies at t=900.
+        let mobile = VaultPayloadV1 {
+            boards: vec![make_entry(
+                Some(NotificationMode::MentionsAndReplies),
+                900,
+                600,
+                vec![(t1, 100), (t2, 800)],
+                vec![(t1, 1), (t2, 4)],
+                vec![t3],
+            )],
+            ..Default::default()
+        };
+
+        let merged = merge_vault_payloads(&desktop, &mobile);
+        let b = &merged.boards[0];
+        assert_eq!(b.notification_mode, Some(NotificationMode::MentionsAndReplies));
+        assert_eq!(b.notification_mode_updated_at, 900);
+        assert_eq!(b.read_all_before, 600);
+        assert_eq!(b.topic_read.get(&t1), Some(&500));
+        assert_eq!(b.topic_read.get(&t2), Some(&800));
+        assert_eq!(b.topic_read_replies.get(&t1), Some(&5));
+        assert_eq!(b.topic_read_replies.get(&t2), Some(&4));
+        assert!(b.participated_topics.contains(&t1));
+        assert!(b.participated_topics.contains(&t3));
+    }
+
+    #[test]
+    fn vault_read_state_and_participated_topics_are_deterministically_bounded() {
+        let mut reads = BTreeMap::new();
+        let mut replies = BTreeMap::new();
+        let mut participated = Vec::new();
+        for i in 0u16..310 {
+            let mut bytes = [0u8; 32];
+            bytes[0] = (i >> 8) as u8;
+            bytes[1] = (i & 0xff) as u8;
+            let tid = MessageId::from_bytes(bytes);
+            reads.insert(tid, i as i64 * 10);
+            replies.insert(tid, i as u32);
+            participated.push(tid);
+        }
+
+        let (bounded_read, bounded_replies) = bound_vault_topic_read(&reads, &replies);
+        assert_eq!(bounded_read.len(), MAX_VAULT_TOPIC_READ_PER_BOARD);
+        assert_eq!(bounded_replies.len(), MAX_VAULT_TOPIC_READ_PER_BOARD);
+        // Oldest entry (ts=0) must be evicted, newest (ts=3090) must be kept.
+        let oldest = MessageId::from_bytes([0u8; 32]);
+        let mut newest_bytes = [0u8; 32];
+        newest_bytes[0] = (309u16 >> 8) as u8;
+        newest_bytes[1] = (309u16 & 0xff) as u8;
+        let newest = MessageId::from_bytes(newest_bytes);
+        assert!(!bounded_read.contains_key(&oldest));
+        assert_eq!(bounded_read.get(&newest), Some(&3090));
+        assert_eq!(bounded_replies.get(&newest), Some(&309));
+
+        let bounded_part = bound_vault_participated(participated, &reads);
+        assert_eq!(bounded_part.len(), MAX_VAULT_PARTICIPATED_TOPICS_PER_BOARD);
+        assert!(bounded_part.contains(&newest));
+        assert!(!bounded_part.contains(&oldest));
     }
 }

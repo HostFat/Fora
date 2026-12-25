@@ -252,16 +252,27 @@ fn TopicNotificationsView() -> Element {
             })
             .collect();
         move |_| {
+            let now_ms = fora_core::board_state::rate_limit::system_time_ms(
+                crate::util::get_current_system_time(),
+            );
+            let mut max_ts = now_ms;
+            let mut sync_vault = false;
             BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.map.get_mut(&owner) {
                     for &(topic_id, last_at, reply_count) in &marks {
+                        max_ts = max_ts.max(last_at);
                         board.mark_topic_read_with_replies(topic_id, last_at, reply_count);
                     }
+                    board.mark_all_read_at(max_ts);
+                    sync_vault = !board.spectator;
                 }
             });
             crate::util::safe_spawn_local(async {
                 let _ = save_boards_to_delegate().await;
             });
+            if sync_vault {
+                crate::components::app::vault_contract::schedule_vault_publish();
+            }
         }
     };
 
@@ -303,14 +314,22 @@ fn TopicNotificationsView() -> Element {
                         value: "{mode_value}",
                         onchange: move |event| {
                             let mode = crate::board_data::NotificationMode::from_str(&event.value());
+                            let now_ms = fora_core::board_state::rate_limit::system_time_ms(
+                                crate::util::get_current_system_time(),
+                            );
+                            let mut sync_vault = false;
                             BOARDS.with_mut(|boards| {
                                 if let Some(board) = boards.map.get_mut(&owner) {
-                                    board.notification_mode = mode;
+                                    board.set_notification_mode(mode, now_ms);
+                                    sync_vault = !board.spectator;
                                 }
                             });
                             crate::util::safe_spawn_local(async {
                                 let _ = save_boards_to_delegate().await;
                             });
+                            if sync_vault {
+                                crate::components::app::vault_contract::schedule_vault_publish();
+                            }
                         },
                         option { value: "all", {t("All activity")} }
                         option { value: "mentions", {t("Mentions & replies")} }

@@ -649,12 +649,15 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     });
 
     use_effect(move || {
-        let (owner, last_read, prev_replies, at, replies) = {
+        let (owner, is_spectator, self_id, already_participated, last_read, prev_replies, at, replies) = {
             let board_guard = board.read();
             let Some(merged_board) = board_guard.as_ref() else {
                 return;
             };
             let owner = merged_board.owner_vk;
+            let is_spectator = merged_board.spectator;
+            let self_id = MemberId::from(&merged_board.self_sk.verifying_key());
+            let already_participated = merged_board.has_participated_in_topic(&topic_id_value);
             let loaded_latest = topic_contract::latest_loaded_post_at(owner, topic_id_value);
             let loaded_replies = topic_contract::loaded_reply_count(owner, topic_id_value);
             let last_read = merged_board.topic_last_read(&topic_id_value);
@@ -677,25 +680,48 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             let index_replies = activity.map(|a| a.activity.reply_count).unwrap_or(0);
             let at = loaded_latest.map_or(index_at, |ts| index_at.max(ts));
             let replies = index_replies.max(loaded_replies);
-            (owner, last_read, prev_replies, at, replies)
+            (
+                owner,
+                is_spectator,
+                self_id,
+                already_participated,
+                last_read,
+                prev_replies,
+                at,
+                replies,
+            )
         };
         if initial_unread_cutoff.peek().is_none() && last_read > 0 && at > last_read {
             initial_unread_cutoff.set(Some(last_read));
         }
         let needs_reply_watermark = prev_replies.is_none_or(|prev| replies > prev);
-        if (at <= last_read || *marked_read.read() >= at) && !needs_reply_watermark {
+        let needs_read_update = (at > last_read && *marked_read.read() < at) || needs_reply_watermark;
+        let needs_participated_backfill = !is_spectator
+            && !already_participated
+            && topic_contract::has_loaded_post_by(owner, topic_id_value, self_id);
+        if !needs_read_update && !needs_participated_backfill {
             return;
         }
-        let next_marked = at.max(*marked_read.peek());
-        marked_read.set(next_marked);
+        if needs_read_update {
+            let next_marked = at.max(*marked_read.peek());
+            marked_read.set(next_marked);
+        }
         BOARDS.with_mut(|boards| {
             if let Some(board) = boards.map.get_mut(&owner) {
-                board.mark_topic_read_with_replies(topic_id_value, at, replies);
+                if needs_read_update {
+                    board.mark_topic_read_with_replies(topic_id_value, at, replies);
+                }
+                if needs_participated_backfill {
+                    board.mark_topic_participated(topic_id_value);
+                }
             }
         });
         spawn(async {
             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
         });
+        if !is_spectator {
+            crate::components::app::vault_contract::schedule_vault_publish();
+        }
     });
 
     {

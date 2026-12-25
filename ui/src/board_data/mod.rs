@@ -233,6 +233,17 @@ pub struct BoardData {
     #[serde(default)]
     pub topic_read_replies: HashMap<MessageId, u32>,
 
+    /// Monotonic floor timestamp set when the user clicks "Mark all read".
+    /// Synced in the Personal Vault so marking all read covers unlimited older topics.
+    #[serde(default)]
+    pub read_all_before: i64,
+
+    /// Persistent set of topic IDs where this user has authored a reply.
+    /// Keeps "Mentions & replies" accurate across page reloads (`F5`) and devices
+    /// even before `TOPIC_CACHE` loads individual topic contracts.
+    #[serde(default)]
+    pub participated_topics: std::collections::HashSet<MessageId>,
+
     /// Unsent reply drafts per topic. Local UI state, never shared.
     #[serde(default)]
     pub topic_drafts: HashMap<MessageId, String>,
@@ -240,6 +251,11 @@ pub struct BoardData {
     /// What this device wants to be notified about on this board.
     #[serde(default)]
     pub notification_mode: NotificationMode,
+
+    /// Epoch-ms timestamp of the most recent explicit `notification_mode` change
+    /// (used for last-write-wins sync across devices via the Personal Vault).
+    #[serde(default)]
+    pub notification_mode_updated_at: i64,
 
     /// Whether this board shows the profile's Freenet Mail address. Local
     /// preference; the address itself travels as a signed action.
@@ -390,7 +406,11 @@ impl BoardData {
     }
 
     pub fn topic_last_read(&self, topic: &MessageId) -> i64 {
-        self.topic_read.get(topic).copied().unwrap_or(0)
+        self.topic_read
+            .get(topic)
+            .copied()
+            .unwrap_or(0)
+            .max(self.read_all_before)
     }
 
     pub fn topic_last_read_replies(&self, topic: &MessageId) -> Option<u32> {
@@ -414,6 +434,29 @@ impl BoardData {
                 *entry = reply_count;
             }
         }
+    }
+
+    pub fn mark_all_read_at(&mut self, at: i64) -> bool {
+        if at > self.read_all_before {
+            self.read_all_before = at;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn mark_topic_participated(&mut self, topic: MessageId) -> bool {
+        self.participated_topics.insert(topic)
+    }
+
+    pub fn has_participated_in_topic(&self, topic: &MessageId) -> bool {
+        self.participated_topics.contains(topic)
+    }
+
+    pub fn set_notification_mode(&mut self, mode: NotificationMode, now_ms: i64) {
+        self.notification_mode = mode;
+        self.notification_mode_updated_at =
+            now_ms.max(self.notification_mode_updated_at.saturating_add(1));
     }
 
     pub fn topic_draft(&self, topic: &MessageId) -> String {

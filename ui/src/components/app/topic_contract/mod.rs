@@ -641,6 +641,9 @@ pub fn topic_involves_or_mentions_member(
     member_id: MemberId,
     nickname: &str,
 ) -> bool {
+    if dioxus::core::Runtime::try_current().is_none() && !cfg!(target_arch = "wasm32") {
+        return false;
+    }
     let tid = *topic_id.as_bytes();
     let cache = TOPIC_CACHE.read();
     for conv in cache.values() {
@@ -675,11 +678,42 @@ pub fn topic_involves_or_mentions_member(
     false
 }
 
-/// Mark a topic as read locally and persist to the delegate after this user
-/// publishes a new topic or reply, so self-authored posts never appear unread.
+/// Non-reactive check for whether `member_id` has authored any non-deleted
+/// reply (or the OP) in any currently loaded part of `topic_id`.
+pub fn has_loaded_post_by(owner: KeySetId, topic_id: MessageId, member_id: MemberId) -> bool {
+    let tid = *topic_id.as_bytes();
+    let cache = TOPIC_CACHE.peek();
+    for conv in cache.values() {
+        if conv.params.board_owner != owner || conv.params.topic_id != tid {
+            continue;
+        }
+        if let TopicPartState::Head(ref head) = conv.state {
+            if head
+                .header
+                .as_ref()
+                .is_some_and(|h| h.header.author == member_id)
+            {
+                return true;
+            }
+        }
+        for post in conv.state.posts().values() {
+            let pid = post.id();
+            if !conv.state.is_deleted(pid) && post.post.author == member_id {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Mark a topic as read and participated locally, persist to the delegate, and
+/// schedule a debounced Vault sync after this user publishes a new topic or
+/// reply, so self-authored posts never appear unread on any device and
+/// "Mentions & replies" stays accurate after reloads.
 fn mark_own_topic_activity_read(owner: KeySetId, topic_id: MessageId, at: i64) {
     let loaded_replies = loaded_reply_count_peek(owner, topic_id);
     let mut changed = false;
+    let mut sync_vault = false;
     BOARDS.with_mut(|boards| {
         if let Some(board) = boards.map.get_mut(&owner) {
             let index_replies = board
@@ -695,12 +729,19 @@ fn mark_own_topic_activity_read(owner: KeySetId, topic_id: MessageId, at: i64) {
                 board.mark_topic_read_with_replies(topic_id, at, replies);
                 changed = true;
             }
+            if board.mark_topic_participated(topic_id) {
+                changed = true;
+            }
+            sync_vault = !board.spectator;
         }
     });
     if changed {
         crate::util::safe_spawn_local(async {
             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
         });
+        if sync_vault {
+            crate::components::app::vault_contract::schedule_vault_publish();
+        }
     }
 }
 
