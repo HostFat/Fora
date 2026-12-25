@@ -52,22 +52,19 @@ pub(crate) fn active_ib_header_title(active_hash: &str) -> String {
             .into_vec()
             .ok()
             .and_then(|v| v.try_into().ok());
-        let alias = crate::components::app::imageboard_contract::IB_PREFS
-            .read()
-            .aliases
-            .get(bid)
-            .cloned();
-        let slug_title = parsed_id.and_then(|id| {
-            if let Some(st) = crate::components::app::imageboard_contract::IB_BOARDS
-                .read()
-                .get(&id)
-            {
+        let cur_id = parsed_id
+            .map(crate::components::app::imageboard_contract::resolve_current_board_instance);
+        let prefs = crate::components::app::imageboard_contract::IB_PREFS.read();
+        let boards = crate::components::app::imageboard_contract::IB_BOARDS.read();
+        let dir = crate::components::app::imageboard_contract::IB_DIRECTORY.read();
+        let alias = prefs.aliases.get(bid).cloned();
+        let slug_title = cur_id.or(parsed_id).and_then(|id| {
+            if let Some(st) = boards.get(&id).or_else(|| parsed_id.and_then(|p| boards.get(&p))) {
                 return Some((st.config.slug.clone(), st.config.title.clone()));
             }
-            crate::components::app::imageboard_contract::IB_DIRECTORY
-                .read()
-                .entries
+            dir.entries
                 .get(&id)
+                .or_else(|| parsed_id.and_then(|p| dir.entries.get(&p)))
                 .map(|e| (e.slug.clone(), e.title.clone()))
         });
         match (slug_title, alias) {
@@ -76,7 +73,10 @@ pub(crate) fn active_ib_header_title(active_hash: &str) -> String {
             }
             (Some((slug, title)), _) => format!("/{slug}/ · {title}"),
             (None, Some(al)) if !al.trim().is_empty() => al.trim().to_string(),
-            _ => t("Imageboards"),
+            _ => crate::components::app::imageboard_contract::resolve_ib_board_display_label(
+                &prefs, &boards, &dir, bid,
+            )
+            .unwrap_or_else(|| t("Imageboards")),
         }
     } else {
         t("Imageboards")
@@ -480,32 +480,25 @@ pub(super) fn collect_favorite_imageboards() -> Vec<(String, String)> {
     }
     let boards = crate::components::app::imageboard_contract::IB_BOARDS.read();
     let dir = crate::components::app::imageboard_contract::IB_DIRECTORY.read();
-    prefs
+    let mut items: Vec<(String, String)> = prefs
         .favorites
         .iter()
         .map(|fav_id| {
-            let label = prefs
-                .aliases
-                .get(fav_id)
-                .filter(|a| !a.trim().is_empty())
-                .cloned()
-                .or_else(|| {
-                    let bytes: [u8; 32] = bs58::decode(fav_id).into_vec().ok()?.try_into().ok()?;
-                    boards
-                        .get(&bytes)
-                        .map(|b| format!("/{}/", b.config.slug))
-                        .or_else(|| dir.entries.get(&bytes).map(|e| format!("/{}/", e.slug)))
-                })
-                .unwrap_or_else(|| {
-                    if fav_id.len() > 8 {
-                        format!("#{}…", &fav_id[..6])
-                    } else {
-                        fav_id.clone()
-                    }
-                });
+            let label = crate::components::app::imageboard_contract::resolve_ib_board_display_label(
+                &prefs, &boards, &dir, fav_id,
+            )
+            .unwrap_or_else(|| {
+                if fav_id.len() > 8 {
+                    format!("#{}…", &fav_id[..6])
+                } else {
+                    fav_id.clone()
+                }
+            });
             (fav_id.clone(), label)
         })
-        .collect()
+        .collect();
+    items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    items
 }
 
 /// Deterministic palette for per-board monogram badges so even identically

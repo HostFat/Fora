@@ -2649,6 +2649,82 @@ fn resolve_board_instance_in_prefs(prefs: &LocalIbPrefs, inst: [u8; 32]) -> [u8;
     inst
 }
 
+/// Pure helper: resolve the best compact display label for an imageboard ID
+/// (`alias` -> live `IB_BOARDS` `/slug/` -> `IB_DIRECTORY` `/slug/` -> persisted
+/// `prefs.board_slugs` `/slug/` -> persisted `prefs.known_boards[id].slug` `/slug/`).
+/// Works even on a cold reload of `#/explore` when `IB_BOARDS` and `IB_DIRECTORY`
+/// are still empty in WASM RAM.
+pub fn resolve_ib_board_display_label(
+    prefs: &LocalIbPrefs,
+    boards: &HashMap<[u8; 32], IbBoardStateV1>,
+    dir: &IbDirectoryStateV1,
+    board_id_b58: &str,
+) -> Option<String> {
+    let raw_inst: Option<[u8; 32]> = bs58::decode(board_id_b58)
+        .into_vec()
+        .ok()
+        .and_then(|v| v.try_into().ok());
+    let cur_inst = raw_inst.map(|inst| resolve_board_instance_in_prefs(prefs, inst));
+    let cur_b58 = cur_inst.map(|inst| bs58::encode(inst).into_string());
+
+    if let Some(alias) = prefs
+        .aliases
+        .get(board_id_b58)
+        .or_else(|| cur_b58.as_deref().and_then(|k| prefs.aliases.get(k)))
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+    {
+        return Some(alias.to_string());
+    }
+
+    if let Some(slug) = cur_inst
+        .and_then(|c| boards.get(&c))
+        .or_else(|| raw_inst.and_then(|r| boards.get(&r)))
+        .map(|b| b.config.slug.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("/{slug}/"));
+    }
+
+    if let Some(slug) = cur_inst
+        .and_then(|c| dir.entries.get(&c))
+        .or_else(|| raw_inst.and_then(|r| dir.entries.get(&r)))
+        .or_else(|| {
+            let target = cur_inst.or(raw_inst)?;
+            dir.entries.values().find(|e| {
+                ib_board_instance_from_parts(e.owner_founding, e.salt, e.fork_of) == target
+            })
+        })
+        .map(|e| e.slug.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("/{slug}/"));
+    }
+
+    if let Some(slug) = prefs
+        .board_slugs
+        .get(board_id_b58)
+        .or_else(|| cur_b58.as_deref().and_then(|k| prefs.board_slugs.get(k)))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("/{slug}/"));
+    }
+
+    if let Some(slug) = prefs
+        .known_boards
+        .get(board_id_b58)
+        .or_else(|| cur_b58.as_deref().and_then(|k| prefs.known_boards.get(k)))
+        .and_then(|r| r.slug.as_deref())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("/{slug}/"));
+    }
+
+    None
+}
+
 /// Resolve the effective notification mode for `board_inst`:
 /// explicit user override first, otherwise `AllPosts` for Owner/Safety Mods and `Off` for others.
 pub fn effective_ib_board_notify_mode(
@@ -3895,6 +3971,14 @@ fn apply_live_ib_state(instance: [u8; 32], raw: &[u8]) {
                         continue;
                     }
                     let key = bs58::encode(cur_inst).into_string();
+                    let entry_slug = entry.slug.trim();
+                    if !entry_slug.is_empty()
+                        && (p.favorites.contains(&key) || p.saved_boards.contains(&key))
+                        && p.board_slugs.get(&key).map(|s| s.as_str()) != Some(entry_slug)
+                    {
+                        p.board_slugs.insert(key.clone(), entry_slug.to_string());
+                        changed = true;
+                    }
                     if let Some(existing) = p.known_boards.get_mut(&key) {
                         if existing.slug.as_deref() != Some(entry.slug.as_str())
                             && !entry.slug.trim().is_empty()
@@ -7381,5 +7465,44 @@ mod tests {
             IbBoardNotificationMode::ReportsOnly
         );
         assert_eq!(decoded.board_last_seen_activity.get(&board_b58), Some(&1_000));
+    }
+
+    #[test]
+    fn favorite_imageboard_label_falls_back_to_persisted_slug_on_cold_reload() {
+        let board_inst = [0x88u8; 32];
+        let board_b58 = bs58::encode(board_inst).into_string();
+        let empty_boards: HashMap<[u8; 32], IbBoardStateV1> = HashMap::new();
+        let empty_dir = IbDirectoryStateV1::default();
+
+        // 1. Falls back to `known_boards[id].slug` when RAM caches are empty (F5 on #/explore).
+        let mut prefs = LocalIbPrefs::default();
+        prefs.known_boards.insert(
+            board_b58.clone(),
+            LocalIbBoardRecord {
+                board_instance: board_inst,
+                owner_founding: [0x11u8; 32],
+                salt: [0x22u8; 16],
+                fork_of: None,
+                owner_seed: None,
+                safety_mod_seed: None,
+                slug: Some("freenet".to_string()),
+            },
+        );
+        assert_eq!(
+            resolve_ib_board_display_label(&prefs, &empty_boards, &empty_dir, &board_b58),
+            Some("/freenet/".to_string())
+        );
+
+        // 2. `board_slugs` takes precedence over `known_boards`, and `aliases` overrides both.
+        prefs.board_slugs.insert(board_b58.clone(), "tech".to_string());
+        assert_eq!(
+            resolve_ib_board_display_label(&prefs, &empty_boards, &empty_dir, &board_b58),
+            Some("/tech/".to_string())
+        );
+        prefs.aliases.insert(board_b58.clone(), "My Tech".to_string());
+        assert_eq!(
+            resolve_ib_board_display_label(&prefs, &empty_boards, &empty_dir, &board_b58),
+            Some("My Tech".to_string())
+        );
     }
 }
