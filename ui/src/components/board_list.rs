@@ -91,6 +91,7 @@ pub(crate) fn ForumsImageboardsToggle(
     on_explore: bool,
     on_imageboards: bool,
     #[props(default = false)] on_media: bool,
+    #[props(default = "hidden sm:inline")] desktop_label_class: &'static str,
 ) -> Element {
     let mut mobile_menu_open = use_signal(|| false);
     let global_unread = use_memo(move || {
@@ -124,7 +125,7 @@ pub(crate) fn ForumsImageboardsToggle(
     let ib_total = ib_summary.total_badge();
     let ib_tooltip =
         crate::components::app::imageboard_contract::format_ib_notification_tooltip(ib_summary);
-    let on_forums_section = !on_imageboards && !on_media;
+    let on_forums_section = on_explore || (!on_imageboards && !on_media);
     let active_label = if on_imageboards {
         t("Imageboards")
     } else if on_media {
@@ -323,10 +324,10 @@ pub(crate) fn ForumsImageboardsToggle(
             button {
                 r#type: "button",
                 role: "tab",
-                aria_selected: if on_explore { "true" } else { "false" },
+                aria_selected: if on_forums_section { "true" } else { "false" },
                 title: "{unread_tooltip}",
                 aria_label: t("Forums"),
-                class: if on_explore {
+                class: if on_forums_section {
                     "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
                 } else {
                     "inline-flex items-center justify-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg text-text-muted hover:text-text hover:bg-panel text-xs sm:text-sm font-medium transition-colors"
@@ -342,7 +343,7 @@ pub(crate) fn ForumsImageboardsToggle(
                     "aria-hidden": "true",
                     g {
                         fill: "none",
-                        stroke: if on_explore { "currentColor" } else { "#007FFF" },
+                        stroke: if on_forums_section { "currentColor" } else { "#007FFF" },
                         stroke_width: "4",
                         stroke_linecap: "round",
                         stroke_linejoin: "round",
@@ -354,10 +355,10 @@ pub(crate) fn ForumsImageboardsToggle(
                         path { d: "M14 16v12M50 16v12" }
                     }
                 }
-                span { class: "hidden sm:inline", {t("Forums")} }
+                span { class: "{desktop_label_class}", {t("Forums")} }
                 if unread_counts.messages > 0 {
                     span {
-                        class: if on_explore {
+                        class: if on_forums_section {
                             "px-1.5 min-w-4 h-4 rounded-full bg-white text-accent text-[10px] leading-4 text-center font-bold flex-shrink-0"
                         } else {
                             "px-1.5 min-w-4 h-4 rounded-full bg-accent text-white text-[10px] leading-4 text-center font-bold flex-shrink-0"
@@ -386,7 +387,7 @@ pub(crate) fn ForumsImageboardsToggle(
                     size: 15,
                     class: if on_imageboards { "flex-shrink-0" } else { "text-accent flex-shrink-0" },
                 }
-                span { class: "hidden sm:inline", {t("Imageboards")} }
+                span { class: "{desktop_label_class}", {t("Imageboards")} }
                 if ib_total > 0 {
                     span {
                         class: if ib_summary.has_urgent() {
@@ -420,7 +421,7 @@ pub(crate) fn ForumsImageboardsToggle(
                     size: 15,
                     class: if on_media { "flex-shrink-0" } else { "text-accent flex-shrink-0" },
                 }
-                span { class: "hidden sm:inline", {t("Media")} }
+                span { class: "{desktop_label_class}", {t("Media")} }
             }
         }
     }
@@ -1297,14 +1298,18 @@ pub fn BoardList() -> Element {
             //   - Home / Explore: [spacer]      | [centered switcher (+ i)] | [This device]
             div { class: "w-full px-2 sm:px-4 lg:px-6 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 py-1.5 min-w-0",
                 // Left slot:
-                // - Inside a forum: mobile Forums | Imageboards icons (`md:hidden`) + desktop avatar & nickname (`hidden md:inline-flex`)
-                // - Explore / Imageboards: Forums | Imageboards buttons across all viewports
+                // - Inside a forum: Forums | Imageboards | Media switcher (compact icon+badge on md..xl, full labels on xl+) + desktop avatar & nickname
+                // - Explore / Imageboards / Media: Forums | Imageboards | Media buttons across all viewports
                 if on_forum_view {
-                    div { class: "flex items-center min-w-0 max-w-full justify-self-start flex-shrink-0 md:flex-shrink",
-                        div { class: "md:hidden",
-                            ForumsImageboardsToggle { on_explore: false, on_imageboards: false, on_media: false }
+                    div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 max-w-full justify-self-start flex-shrink-0 md:flex-shrink",
+                        ForumsImageboardsToggle {
+                            on_explore: false,
+                            on_imageboards: false,
+                            on_media: false,
+                            desktop_label_class: "hidden xl:inline",
                         }
                         if let Some((_, _, ref active_nickname, ref active_avatar, active_is_owner, active_is_admin, _, _, _, _)) = active_identity {
+                            div { class: "hidden md:block h-5 w-px bg-border/80 flex-shrink-0" }
                             button {
                                 r#type: "button",
                                 class: "hidden md:inline-flex items-center gap-2 px-2 py-1 rounded-lg cursor-pointer hover:bg-surface/60 transition-colors text-left min-w-0 max-w-full",

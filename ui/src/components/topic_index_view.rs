@@ -5,8 +5,8 @@ use fora_core::sort::CompactSort;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{topic_contract, topic_meta_contract};
 use crate::components::app::{
-    QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
-    SCROLL_TO_GROUP,
+    QuoteRequest, Route, TopicJumpTarget, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD,
+    PENDING_TOPIC_JUMP, QUOTE_COLLECTION, READING_WIDTH, SCROLL_TO_GROUP,
 };
 use crate::components::category_card::CategoryCard;
 use crate::components::compose_modal::ComposeTopicModal;
@@ -323,13 +323,18 @@ pub fn TopicIndexView(
         crate::components::app::ephemeral_contract::ensure_board_ephemeral_loaded(owner);
         crate::components::app::canary_contract::ensure_canary_loaded(owner);
         crate::components::app::mod_overlay_contract::ensure_subscribed_overlays_loaded(owner);
-        let authors: Vec<fora_core::board_state::member::MemberId> = board_data
+        let mut authors: Vec<fora_core::board_state::member::MemberId> = board_data
             .board_state
             .topics
             .entries
             .iter()
             .map(|entry| entry.entry.author)
             .collect();
+        for act in &board_data.board_state.topics.activity {
+            if let Some(signer) = act.signer {
+                authors.push(signer);
+            }
+        }
         if authors.is_empty() {
             return;
         }
@@ -511,12 +516,17 @@ pub fn TopicIndexView(
             .board_state
             .topics
             .section_of(&entry.entry.topic_id);
-        let last_at = board_data
+        let activity = board_data
             .board_state
             .topics
-            .activity_for(&entry.entry.topic_id)
-            .map(|a| a.activity.last_activity)
-            .unwrap_or(entry.entry.created_at);
+            .activity_for(&entry.entry.topic_id);
+        let cached_reply = topic_contract::latest_loaded_reply_info(owner, entry.entry.topic_id);
+        let (last_author, last_at, _, _) = topic_contract::resolve_topic_last_post(
+            entry.entry.author,
+            entry.entry.created_at,
+            activity,
+            cached_reply,
+        );
         let is_unread = last_at > board_data.topic_last_read(&entry.entry.topic_id);
         let mut targets: Vec<MessageId> = Vec::with_capacity(chain.len() + 1);
         if let Some(s) = sec {
@@ -535,7 +545,7 @@ pub fn TopicIndexView(
             }
             if last_at > agg.2 {
                 agg.2 = last_at;
-                agg.3 = Some(entry.entry.author);
+                agg.3 = Some(last_author);
             }
         }
     }
@@ -2115,18 +2125,36 @@ pub fn TopicIndexView(
                                     .into_iter()
                                     .find(|img| img.thumb.is_some())
                                 });
-                                let reply_count = topics_idx
-                                    .activity_for(&tid_val)
+                                let topic_activity = topics_idx.activity_for(&tid_val);
+                                let reply_count = topic_activity
                                     .map(|activity| activity.activity.reply_count)
                                     .unwrap_or(0);
-                                let pending = topics_idx
-                                    .activity_for(&tid_val)
+                                let pending = topic_activity
                                     .map(|activity| activity.activity.pending_approvals)
                                     .unwrap_or(0);
-                                let last_at = topics_idx
-                                    .activity_for(&tid_val)
-                                    .map(|activity| activity.activity.last_activity)
-                                    .unwrap_or(entry_value.created_at);
+                                let cached_reply =
+                                    topic_contract::latest_loaded_reply_info(owner, tid_val);
+                                let (last_author_id, last_at, last_post_id, has_replies) =
+                                    topic_contract::resolve_topic_last_post(
+                                        entry_value.author,
+                                        entry_value.created_at,
+                                        topic_activity,
+                                        cached_reply,
+                                    );
+                                let last_author_nickname =
+                                    board_data.display_nickname(last_author_id);
+                                let last_author_nick_loading = last_author_nickname.is_none()
+                                    && crate::components::app::profile_contract::is_nickname_loading(
+                                        owner,
+                                        last_author_id,
+                                    );
+                                let last_author = last_author_nickname
+                                    .unwrap_or_else(|| short_id(last_author_id));
+                                let last_post_tooltip = format!(
+                                    "{} · {}",
+                                    t("Jump to last post"),
+                                    format_full_time(last_at)
+                                );
                                 let unread = last_at > board_data.topic_last_read(&tid_val);
                                 let topic_meta = topic_meta_contract::effective_topic_meta(&board_data, tid_val);
                                 let topic_overlay = crate::components::app::mod_overlay_contract::evaluate_topic_overlays(
@@ -2143,6 +2171,10 @@ pub fn TopicIndexView(
                                     .any(|q| q.target == tid_val);
                                 let bid_nav = board_id.clone();
                                 let tid_nav = topic_id_str.clone();
+                                let bid_jump_desktop = board_id.clone();
+                                let tid_jump_desktop = topic_id_str.clone();
+                                let bid_jump_mobile = board_id.clone();
+                                let tid_jump_mobile = topic_id_str.clone();
                                 let nav = navigator;
                                 let bid_link = board_id.clone();
                                 let tid_link = topic_id_str.clone();
@@ -2190,6 +2222,7 @@ pub fn TopicIndexView(
                                         class: "bg-panel border border-border/70 rounded-xl px-4 py-3 hover:border-accent/50 hover:bg-surface/30 transition-colors cursor-pointer",
                                         title: "{preview}",
                                         onclick: move |_| {
+                                            *PENDING_TOPIC_JUMP.write() = None;
                                             nav.push(Route::Topic {
                                                 board_id: bid_nav.clone(),
                                                 topic_id: tid_nav.clone(),
@@ -2297,9 +2330,9 @@ pub fn TopicIndexView(
                                                 }
                                                 div { class: "mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-text-muted",
                                                     span {
-                                                        class: "inline-flex items-center gap-1",
+                                                        class: "inline-flex items-center gap-1 min-w-0 max-w-full",
                                                         title: "{author_title}",
-                                                        {tf("by {author}", &[("author", &author)])}
+                                                        span { class: "truncate", {tf("by {author}", &[("author", &author)])} }
                                                         if author_nick_loading {
                                                             span {
                                                                 class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-70 flex-shrink-0",
@@ -2307,14 +2340,77 @@ pub fn TopicIndexView(
                                                             }
                                                         }
                                                     }
-                                                    span { class: "inline-flex items-center gap-x-1.5 whitespace-nowrap",
-                                                        span {
-                                                            {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
+                                                    span { class: "whitespace-nowrap",
+                                                        {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
+                                                    }
+                                                    // Mobile-only compact last-post indicator (desktop uses the dedicated right column below)
+                                                    if has_replies {
+                                                        span { class: "md:hidden", "·" }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "md:hidden inline-flex items-center gap-1 text-left text-text-muted hover:text-accent transition-colors min-w-0 max-w-full cursor-pointer",
+                                                            title: "{last_post_tooltip}",
+                                                            aria_label: t("Jump to last post"),
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                *PENDING_TOPIC_JUMP.write() = Some(TopicJumpTarget {
+                                                                    board_owner: owner,
+                                                                    topic_id: tid_val,
+                                                                    post_id: last_post_id,
+                                                                });
+                                                                nav.push(Route::Topic {
+                                                                    board_id: bid_jump_mobile.clone(),
+                                                                    topic_id: tid_jump_mobile.clone(),
+                                                                });
+                                                            },
+                                                            span { class: "truncate", {tf("Last: {author}", &[("author", &last_author)])} }
+                                                            if last_author_nick_loading {
+                                                                span {
+                                                                    class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-70 flex-shrink-0",
+                                                                    aria_hidden: "true",
+                                                                }
+                                                            }
+                                                            span { class: "whitespace-nowrap flex-shrink-0", "· {format_time(last_at)}" }
                                                         }
-                                                        span { "·" }
+                                                    } else {
+                                                        span { class: "md:hidden inline-flex items-center gap-x-1.5 whitespace-nowrap",
+                                                            span { "·" }
+                                                            span {
+                                                                title: "{format_full_time(last_at)}",
+                                                                "{format_time(last_at)}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Desktop BitcoinTalk-style Last Post column (clickable jump to last post)
+                                            button {
+                                                r#type: "button",
+                                                class: "hidden md:flex flex-col items-end justify-center text-right w-40 lg:w-48 flex-shrink-0 min-w-0 px-2 py-1 rounded-lg hover:bg-surface/70 transition-colors cursor-pointer group",
+                                                title: "{last_post_tooltip}",
+                                                aria_label: format!("{} — {}", t("Jump to last post"), last_author),
+                                                onclick: move |evt| {
+                                                    evt.stop_propagation();
+                                                    *PENDING_TOPIC_JUMP.write() = Some(TopicJumpTarget {
+                                                        board_owner: owner,
+                                                        topic_id: tid_val,
+                                                        post_id: last_post_id,
+                                                    });
+                                                    nav.push(Route::Topic {
+                                                        board_id: bid_jump_desktop.clone(),
+                                                        topic_id: tid_jump_desktop.clone(),
+                                                    });
+                                                },
+                                                span { class: "text-xs font-medium text-text group-hover:text-accent transition-colors whitespace-nowrap",
+                                                    "{format_time(last_at)}"
+                                                }
+                                                span { class: "mt-0.5 inline-flex items-center justify-end gap-1 text-[11px] text-text-muted min-w-0 max-w-full",
+                                                    span { class: "truncate", {tf("by {author}", &[("author", &last_author)])} }
+                                                    if last_author_nick_loading {
                                                         span {
-                                                            title: "{format_full_time(last_at)}",
-                                                            "{format_time(last_at)}"
+                                                            class: "inline-block w-2.5 h-2.5 rounded-full border border-current border-t-transparent animate-spin opacity-70 flex-shrink-0",
+                                                            aria_hidden: "true",
                                                         }
                                                     }
                                                 }

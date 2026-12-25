@@ -258,32 +258,42 @@ pub fn TopBar() -> Element {
         if sidebar_mode_on_desktop {
         div { class: "hidden md:block border-b border-border bg-bg/80",
             div { class: "w-full px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2",
-                // Profile header. Clicking it opens the identities drawer, the
-                // place where profiles are switched and managed.
-                button {
-                    r#type: "button",
-                    class: "flex items-center gap-2 -ml-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-surface/50 transition-colors text-left min-w-0",
-                    title: t("Identities and backup"),
-                    aria_label: t("Open identities"),
-                    onclick: move |_| open_device(DeviceTab::Identities),
-                    img {
-                        src: "{self_avatar}",
-                        alt: t("Your avatar"),
-                        class: "w-8 h-8 sm:w-9 sm:h-9 rounded-full flex-shrink-0"
+                // Left side: Forums | Imageboards | Media switcher + profile trigger
+                div { class: "flex items-center gap-2 min-w-0",
+                    ForumsImageboardsToggle {
+                        on_explore: false,
+                        on_imageboards: false,
+                        on_media: false,
+                        desktop_label_class: "hidden lg:inline",
                     }
-                    span { class: "text-base sm:text-lg font-medium text-text truncate",
-                        "{self_nickname}"
-                    }
-                    if is_owner {
-                        span { class: "flex-shrink-0 inline-flex items-center", title: t("Forum Owner"),
-                            Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
+                    div { class: "h-5 w-px bg-border/80 flex-shrink-0" }
+                    // Profile header. Clicking it opens the identities drawer, the
+                    // place where profiles are switched and managed.
+                    button {
+                        r#type: "button",
+                        class: "flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-surface/50 transition-colors text-left min-w-0",
+                        title: t("Identities and backup"),
+                        aria_label: t("Open identities"),
+                        onclick: move |_| open_device(DeviceTab::Identities),
+                        img {
+                            src: "{self_avatar}",
+                            alt: t("Your avatar"),
+                            class: "w-8 h-8 sm:w-9 sm:h-9 rounded-full flex-shrink-0"
                         }
-                    } else if is_admin {
-                        span { class: "flex-shrink-0 inline-flex items-center", title: t("Admin"),
-                            Ld { icon: LdCrown, size: 15, class: "text-accent" }
+                        span { class: "text-base sm:text-lg font-medium text-text truncate",
+                            "{self_nickname}"
                         }
+                        if is_owner {
+                            span { class: "flex-shrink-0 inline-flex items-center", title: t("Forum Owner"),
+                                Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
+                            }
+                        } else if is_admin {
+                            span { class: "flex-shrink-0 inline-flex items-center", title: t("Admin"),
+                                Ld { icon: LdCrown, size: 15, class: "text-accent" }
+                            }
+                        }
+                        span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
                     }
-                    span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
                 }
 
                 // Right side: desktop sync chip and icon-only navigation buttons

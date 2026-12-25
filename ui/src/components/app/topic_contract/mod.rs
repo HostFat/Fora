@@ -507,6 +507,79 @@ fn topic_head_peek(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1>
         })
 }
 
+/// Latest non-deleted, non-split reply `(author, created_at, post_id)` across
+/// all loaded parts of a topic in `TOPIC_CACHE`, if any.
+/// Used to refine last-post attribution when a topic is already cached locally
+/// (for example when a moderator signed a pending-approval activity update).
+pub fn latest_loaded_reply_info(
+    owner: KeySetId,
+    topic_id: MessageId,
+) -> Option<(MemberId, i64, MessageId)> {
+    let tid = *topic_id.as_bytes();
+    let cache = TOPIC_CACHE.read();
+    let mut latest: Option<(MemberId, i64, MessageId)> = None;
+    for conv in cache.values() {
+        if conv.params.board_owner != owner || conv.params.topic_id != tid {
+            continue;
+        }
+        for post in conv.state.posts().values() {
+            let pid = post.id();
+            if conv.state.is_deleted(pid) || conv.state.is_split(pid) {
+                continue;
+            }
+            let ts = post.post.created_at;
+            let replace = latest.as_ref().is_none_or(|(_, cur_ts, cur_pid)| {
+                ts > *cur_ts || (ts == *cur_ts && pid.as_bytes() > cur_pid.as_bytes())
+            });
+            if replace {
+                latest = Some((post.post.author, ts, pid));
+            }
+        }
+    }
+    latest
+}
+
+/// Resolve `(last_author, last_at, last_post_id, has_replies)` for a topic row
+/// or section summary card without modifying any contract schema.
+///
+/// Priority:
+/// 1. A cached reply in `TOPIC_CACHE` that is at least as fresh as `activity`
+///    (or matches `activity.last_post_id`) always wins so moderator-signed
+///    approval updates never mask the real reply author.
+/// 2. Otherwise, when `activity` records at least one reply, use `activity.signer`
+///    and `activity.last_activity` (immediately available on-chain without opening
+///    the topic).
+/// 3. Fallback (0 replies or outside the recent activity window): OP author and
+///    topic creation timestamp.
+pub fn resolve_topic_last_post(
+    op_author: MemberId,
+    created_at: i64,
+    activity: Option<&AuthorizedTopicActivityV1>,
+    cached_reply: Option<(MemberId, i64, MessageId)>,
+) -> (MemberId, i64, Option<MessageId>, bool) {
+    let act_replies = activity.map(|a| a.activity.reply_count).unwrap_or(0);
+    let act_ts = activity.map(|a| a.activity.last_activity).unwrap_or(created_at);
+    let act_post_id = activity.and_then(|a| a.activity.last_post_id);
+    let act_signer = activity.and_then(|a| a.signer);
+
+    if let Some((reply_author, reply_ts, reply_id)) = cached_reply {
+        if act_replies == 0 || reply_ts >= act_ts || act_post_id == Some(reply_id) {
+            return (reply_author, reply_ts.max(act_ts), Some(reply_id), true);
+        }
+    }
+
+    if act_replies > 0 {
+        return (
+            act_signer.unwrap_or(op_author),
+            act_ts.max(created_at),
+            act_post_id,
+            true,
+        );
+    }
+
+    (op_author, act_ts.max(created_at), act_post_id, false)
+}
+
 /// Latest post (or topic creation) timestamp across all loaded parts of a topic.
 /// Reading `TOPIC_CACHE` makes callers reactive to newly arrived replies too.
 pub fn latest_loaded_post_at(owner: KeySetId, topic_id: MessageId) -> Option<i64> {
@@ -3498,5 +3571,108 @@ async fn send_contract_request(request: ContractRequest<'static>) -> Result<(), 
         crate::components::app::send_client_request(client_request)
             .await
             .map_err(|error| format!("send topic contract request: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod last_post_tests {
+    use super::resolve_topic_last_post;
+    use fora_core::board_state::member::MemberId;
+    use fora_core::board_state::message::MessageId;
+    use fora_core::board_state::topics::{AuthorizedTopicActivityV1, TopicActivityV1};
+    use fora_core::crypto::{ForaSigningKey, SignatureSet};
+    use fora_core::util::sign_struct;
+
+    fn test_member(seed: u8) -> (ForaSigningKey, MemberId) {
+        let sk = ForaSigningKey::from_bytes(&[seed; 32]);
+        let id = sk.member_id();
+        (sk, id)
+    }
+
+    fn make_activity(
+        topic_id: MessageId,
+        last_activity: i64,
+        last_post_id: Option<MessageId>,
+        reply_count: u32,
+        signer_sk: &ForaSigningKey,
+    ) -> AuthorizedTopicActivityV1 {
+        let value = TopicActivityV1 {
+            topic_id,
+            part: 0,
+            last_activity,
+            last_post_id,
+            reply_count,
+            pending_approvals: 0,
+            generation: 1,
+        };
+        let sig: SignatureSet = sign_struct(&value, signer_sk);
+        AuthorizedTopicActivityV1 {
+            activity: value,
+            signer: Some(signer_sk.member_id()),
+            signer_key: Some(signer_sk.verifying_key()),
+            signature: sig,
+        }
+    }
+
+    #[test]
+    fn falls_back_to_op_when_no_replies_and_no_cache() {
+        let (_, op) = test_member(1);
+        let (author, ts, post_id, has_replies) = resolve_topic_last_post(op, 1_000, None, None);
+        assert_eq!(author, op);
+        assert_eq!(ts, 1_000);
+        assert_eq!(post_id, None);
+        assert!(!has_replies);
+    }
+
+    #[test]
+    fn uses_activity_signer_without_opening_topic() {
+        let (_, op) = test_member(1);
+        let (replier_sk, replier) = test_member(2);
+        let tid = MessageId::from_bytes([10; 32]);
+        let pid = MessageId::from_bytes([11; 32]);
+        let act = make_activity(tid, 2_500, Some(pid), 3, &replier_sk);
+
+        let (author, ts, post_id, has_replies) =
+            resolve_topic_last_post(op, 1_000, Some(&act), None);
+        assert_eq!(author, replier);
+        assert_eq!(ts, 2_500);
+        assert_eq!(post_id, Some(pid));
+        assert!(has_replies);
+    }
+
+    #[test]
+    fn cached_reply_overrides_moderator_approval_signer() {
+        let (_, op) = test_member(1);
+        let (_, replier) = test_member(2);
+        let (mod_sk, _mod_id) = test_member(3);
+        let tid = MessageId::from_bytes([20; 32]);
+        let pid = MessageId::from_bytes([21; 32]);
+        // Moderator approved post `pid`, so `activity.signer` is the moderator
+        let act = make_activity(tid, 3_000, Some(pid), 1, &mod_sk);
+
+        let (author, ts, post_id, has_replies) =
+            resolve_topic_last_post(op, 1_000, Some(&act), Some((replier, 3_000, pid)));
+        assert_eq!(author, replier);
+        assert_eq!(ts, 3_000);
+        assert_eq!(post_id, Some(pid));
+        assert!(has_replies);
+    }
+
+    #[test]
+    fn newer_cached_reply_wins_over_stale_activity() {
+        let (_, op) = test_member(1);
+        let (older_sk, _) = test_member(2);
+        let (_, newer_replier) = test_member(4);
+        let tid = MessageId::from_bytes([30; 32]);
+        let pid_old = MessageId::from_bytes([31; 32]);
+        let pid_new = MessageId::from_bytes([32; 32]);
+        let act = make_activity(tid, 2_000, Some(pid_old), 1, &older_sk);
+
+        let (author, ts, post_id, has_replies) =
+            resolve_topic_last_post(op, 1_000, Some(&act), Some((newer_replier, 4_000, pid_new)));
+        assert_eq!(author, newer_replier);
+        assert_eq!(ts, 4_000);
+        assert_eq!(post_id, Some(pid_new));
+        assert!(has_replies);
     }
 }

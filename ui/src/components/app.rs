@@ -2633,8 +2633,18 @@ pub struct QuoteRequest {
     pub body: String,
 }
 
+/// Pending jump-to-last-post request set when clicking a topic's "Last post"
+/// block in the topic list; consumed once by `TopicView` after posts load.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TopicJumpTarget {
+    pub board_owner: KeySetId,
+    pub topic_id: MessageId,
+    pub post_id: Option<MessageId>,
+}
+
 pub static QUOTE_COLLECTION: GlobalSignal<Vec<QuoteRequest>> = Global::new(Vec::new);
 pub static COMPOSE_REQUEST: GlobalSignal<u64> = Global::new(|| 0);
+pub static PENDING_TOPIC_JUMP: GlobalSignal<Option<TopicJumpTarget>> = Global::new(|| None);
 pub static UPLOAD_PROGRESS: GlobalSignal<std::collections::HashMap<String, (usize, usize)>> =
     Global::new(std::collections::HashMap::new);
 

@@ -15,8 +15,8 @@ use widgets::{PollBlock, ReactionBar, TopicPaginationBar};
 
 use crate::components::app::{topic_contract, topic_meta_contract};
 use crate::components::app::{
-    Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, QUOTE_COLLECTION, READING_WIDTH,
-    SCROLL_TO_GROUP,
+    Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, PENDING_TOPIC_JUMP, QUOTE_COLLECTION,
+    READING_WIDTH, SCROLL_TO_GROUP,
 };
 use crate::components::conversation::image_composer::{
     restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, ImageComposerPanel,
@@ -525,6 +525,89 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         });
     }
 
+    // Handle an explicit "Jump to last post" request from the topic list:
+    // switch to the page holding the target (or last) post and scroll to it.
+    use_effect(move || {
+        let Some(target) = *PENDING_TOPIC_JUMP.read() else {
+            return;
+        };
+        let Some(board_data) = board.read().clone() else {
+            return;
+        };
+        let owner = board_data.owner_vk;
+        if target.board_owner != owner || target.topic_id != topic_id_value {
+            return;
+        }
+        let active_part = board_data.board_state.topics.part_of(&topic_id_value);
+        let Some(head) = topic_contract::topic_head(owner, topic_id_value) else {
+            return;
+        };
+        if head.header.is_none() {
+            return;
+        }
+        let Some(part_state) = topic_contract::topic_state(owner, topic_id_value, active_part)
+        else {
+            return;
+        };
+        let self_id = MemberId::from(&board_data.self_sk.verifying_key());
+        let as_member = crate::components::app::view_as_member();
+        let is_owner = !as_member && !board_data.spectator && board_data.is_active_owner();
+        let (_, scope_chain) = board_data.board_state.topics.section_of(&topic_id_value);
+        let can_moderate =
+            is_owner || (!as_member && !board_data.spectator && board_data.can_moderate(&scope_chain));
+
+        let mut posts: Vec<_> = part_state.posts().values().cloned().collect();
+        posts.compact_sort_by_key(|post| (post.post.created_at, *post.id().as_bytes()));
+        let visible_posts: Vec<_> = posts
+            .into_iter()
+            .filter(|post| !part_state.is_deleted(post.id()))
+            .filter(|post| !part_state.is_split(post.id()))
+            .filter(|post| {
+                let head_trusted = head.is_trusted(post.post.author);
+                part_state.post_is_visible(post, head_trusted)
+                    || post.post.author == self_id
+                    || is_owner
+                    || can_moderate
+            })
+            .collect();
+
+        // Consume the pending jump now that the topic state is loaded.
+        *PENDING_TOPIC_JUMP.write() = None;
+        autoscrolled.set(true);
+
+        if visible_posts.is_empty() {
+            return;
+        }
+
+        let target_idx = target
+            .post_id
+            .and_then(|pid| visible_posts.iter().position(|p| p.id() == pid))
+            .unwrap_or_else(|| visible_posts.len().saturating_sub(1));
+        let target_post_id = visible_posts[target_idx].id();
+        let replies_per_page = (*crate::components::app::REPLIES_PER_PAGE.peek()).max(1);
+        let target_page = target_idx / replies_per_page;
+        reply_page.set(target_page);
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let dom_id = format!("post-{}", bs58::encode(target_post_id.as_bytes()).into_string());
+            spawn(async move {
+                crate::util::sleep(std::time::Duration::from_millis(80)).await;
+                if !scroll_to_element_id(&dom_id) {
+                    crate::util::scroll_conversation_to_bottom("message-scroll");
+                }
+                crate::util::sleep(std::time::Duration::from_millis(160)).await;
+                if !scroll_to_element_id(&dom_id) {
+                    crate::util::scroll_conversation_to_bottom("message-scroll");
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = target_post_id;
+        }
+    });
+
     // Pin long topics to the latest reply on initial open.
     use_effect(move || {
         if *autoscrolled.read() {
@@ -533,6 +616,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
+        if PENDING_TOPIC_JUMP
+            .peek()
+            .as_ref()
+            .is_some_and(|j| j.board_owner == owner && j.topic_id == topic_id_value)
+        {
+            return;
+        }
         crate::components::app::mod_overlay_contract::ensure_subscribed_overlays_loaded(owner);
         let has_posts = topic_contract::topic_head(owner, topic_id_value)
             .is_some_and(|head| !head.posts.is_empty());
