@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "بررسی گزارش‌ها ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "تمدید خودکار ضربان Presidio هنگام باز کردن برد پاک (بدون گزارش در انتظار یا قرنطینه)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "تمدید خودکار هوشمند Presidio در ایمیج‌بردها: با باز کردن بردی که مالک یا ناظر آن هستید، پس از گذشتن نیمی از پنجره Canary ضربان Presidio به‌طور خودکار تمدید می‌شود (فقط وقتی هیچ گزارش باز یا قرنطینه/توقفی وجود نداشته باشد؛ قابل تنظیم در پنل Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "دکمه مستقیم تمدید ضربان داخل بنر انقضا/قرنطینه و همچنین یادآورهای دیداری در #/ib و نشان سراسری ایمیج‌بردها اضافه شد."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "دکمه مستقیم تمدید ضربان داخل بنر انقضا/قرنطینه و همچنین یادآورهای دیداری در #/ib و نشان سراسری ایمیج‌بردها اضافه شد.",
+  "Play video": "پخش ویدیو",
+  "View media": "مشاهده رسانه",
+  "Loading media from Freenet…": "در حال بارگیری رسانه از Freenet…",
+  "Could not preview this media format in the browser.": "پیش‌نمایش این قالب رسانه در مرورگر ممکن نیست.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "پیش‌نمایش‌های قابل کلیک در رسانه (#/media): کلیک یا لمس هر کارت ویدیو یا تصویر اکنون ویدیوها را پخش کرده و تصاویر را در لایت‌باکس داخلی (همراه با ذخیره، اشتراک‌گذاری صفحه و رفتن به گفتگو) نمایش می‌دهد یا صفحات رمزگذاری‌شده و آلبوم‌ها را مستقیماً باز می‌کند."
 }

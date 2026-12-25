@@ -491,6 +491,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 982,
+        items: &[
+            "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

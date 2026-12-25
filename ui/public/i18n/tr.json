@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Bildirimleri incele ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Temiz bir pano açıldığında Presidio nabzını otomatik yenile (bekleyen bildirim veya karantina yokken)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Akıllı Imageboard Presidio otomatik yenileme: sahip olduğunuz veya yönettiğiniz bir panoyu açtığınızda Canary süresinin yarısı geçtiyse Presidio nabzı otomatik yenilenir (yalnızca bekleyen bildirim ve karantina/dondurma yokken; Presidio panelinden kapatılabilir).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Süre dolumu/karantina bandına doğrudan Nabzı Yenile düğmesi, ayrıca #/ib ekranına ve genel Imageboards rozetine görsel Presidio hatırlatmaları eklendi."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Süre dolumu/karantina bandına doğrudan Nabzı Yenile düğmesi, ayrıca #/ib ekranına ve genel Imageboards rozetine görsel Presidio hatırlatmaları eklendi.",
+  "Play video": "Videoyu oynat",
+  "View media": "Medyayı görüntüle",
+  "Loading media from Freenet…": "Medya Freenet'ten yükleniyor…",
+  "Could not preview this media format in the browser.": "Bu medya biçimi tarayıcıda önizlenemedi.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Tıklanabilir Medya (#/media) önizlemeleri: herhangi bir video veya görsel kartına tıklamak artık videoları doğrudan satır içi ışık kutusunda oynatır ve görselleri tam boyutta açar (Kaydet, Sayfayı paylaş ve tartışmaya git ile), şifreli sayfaları ve albümleri ise doğrudan açar."
 }

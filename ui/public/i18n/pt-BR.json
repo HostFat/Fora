@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Revisar denúncias ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Renovar automaticamente o heartbeat do Presidio ao abrir uma board limpa (sem denúncias ou quarentena)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Renovação automática inteligente do Presidio nas Imageboards: ao visitar uma board que você administra ou modera, o heartbeat do Presidio é renovado automaticamente após metade da janela Canary (somente sem denúncias pendentes nem quarentena/bloqueio; configurável no painel Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Adicionado um botão direto Renovar Heartbeat no banner de vencimento/quarentena, além de lembretes visuais em #/ib e no selo global de Imageboards."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Adicionado um botão direto Renovar Heartbeat no banner de vencimento/quarentena, além de lembretes visuais em #/ib e no selo global de Imageboards.",
+  "Play video": "Reproduzir vídeo",
+  "View media": "Ver mídia",
+  "Loading media from Freenet…": "Carregando mídia do Freenet…",
+  "Could not preview this media format in the browser.": "Não foi possível visualizar este formato de mídia no navegador.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Prévias clicáveis em Mídia (#/media): tocar ou clicar em qualquer card de vídeo ou imagem agora reproduz vídeos e abre imagens completas em um lightbox integrado (com Salvar, Compartilhar página e ir para a discussão), ou abre diretamente páginas criptografadas e álbuns."
 }

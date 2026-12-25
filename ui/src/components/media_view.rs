@@ -9,9 +9,10 @@
 //! - Non-favorite Contested / Deboosted imageboards excluded from the unified gallery by default.
 
 use crate::components::app::file_contract::{
-    detect_video_mime_from_bytes, download_file_attachment, extract_file_tokens_with_flags,
-    generate_image_thumbnail_webp, generate_video_thumbnail_webp, is_video_declared,
-    optimize_image_to_webp, trigger_binary_download, FileDownloadStatus, FILE_DOWNLOADS,
+    autoplay_video_by_id, blob_object_url, detect_video_mime_from_bytes, download_file_attachment,
+    extract_file_tokens_with_flags, generate_image_thumbnail_webp, generate_video_thumbnail_webp,
+    is_video_declared, optimize_image_to_webp, trigger_binary_download, FileDownloadStatus,
+    FILE_DOWNLOADS,
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::imageboard_contract::{
@@ -1776,6 +1777,44 @@ pub fn MediaView() -> Element {
     let mut save_link_is_album = use_signal(|| false);
     let mut save_link_error = use_signal(|| Option::<String>::None);
 
+    // Inline media viewer / video player lightbox signals
+    let mut lightbox_item = use_signal(|| Option::<UnifiedMediaItem>::None);
+    let mut lightbox_loading = use_signal(|| false);
+    let mut lightbox_url = use_signal(|| Option::<String>::None);
+    let mut lightbox_owns_url = use_signal(|| false);
+    let mut lightbox_bytes = use_signal(|| Option::<Vec<u8>>::None);
+    let mut lightbox_error = use_signal(|| Option::<String>::None);
+
+    let clear_lightbox = move || {
+        let mut lb_item = lightbox_item;
+        let mut lb_loading = lightbox_loading;
+        let mut lb_url = lightbox_url;
+        let mut lb_owns = lightbox_owns_url;
+        let mut lb_bytes = lightbox_bytes;
+        let mut lb_err = lightbox_error;
+        #[cfg(target_arch = "wasm32")]
+        if *lb_owns.peek() {
+            if let Some(u) = lb_url.peek().as_ref() {
+                let _ = web_sys::Url::revoke_object_url(u);
+            }
+        }
+        lb_item.set(None);
+        lb_loading.set(false);
+        lb_url.set(None);
+        lb_owns.set(false);
+        lb_bytes.set(None);
+        lb_err.set(None);
+    };
+
+    use_drop(move || {
+        #[cfg(target_arch = "wasm32")]
+        if *lightbox_owns_url.peek() {
+            if let Some(u) = lightbox_url.peek().as_ref() {
+                let _ = web_sys::Url::revoke_object_url(u);
+            }
+        }
+    });
+
     use_effect(move || {
         sync_current_hash("/media");
     });
@@ -1794,6 +1833,7 @@ pub fn MediaView() -> Element {
                     if *upload_preparing.peek()
                         || *upload_publishing.peek()
                         || PENDING_STANDALONE_SHARE.peek().is_some()
+                        || lightbox_item.peek().is_some()
                         || crate::components::imageboard_view::IB_LIGHTBOX.peek().is_some()
                     {
                         return false;
@@ -1833,6 +1873,7 @@ pub fn MediaView() -> Element {
                     !*upload_preparing.peek()
                         && !*upload_publishing.peek()
                         && PENDING_STANDALONE_SHARE.peek().is_none()
+                        && lightbox_item.peek().is_none()
                         && crate::components::imageboard_view::IB_LIGHTBOX.peek().is_none()
                 },
                 move |files| {
@@ -2876,6 +2917,20 @@ pub fn MediaView() -> Element {
                             let item_is_encrypted = item.encryption_key_b64.is_some();
                             let item_is_album = item.is_album;
                             let item_album_count = item.album_count;
+                            let preview_external_href: Option<String> = if item.payload_source.is_none()
+                                && (item_is_encrypted || item_is_album)
+                            {
+                                item.standalone_contract_id.as_ref().map(|cid| {
+                                    if let Some(ref k) = item.encryption_key_b64 {
+                                        format!("{}#k={k}", standalone_page_local_url(cid))
+                                    } else {
+                                        standalone_page_local_url(cid)
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            let item_for_preview = item.clone();
                             let item_for_share = item.clone();
                             let item_for_save = item.clone();
 
@@ -2883,19 +2938,117 @@ pub fn MediaView() -> Element {
                                 div {
                                     key: "{item_key}",
                                     class: "rounded-xl border border-border bg-panel overflow-hidden flex flex-col",
-                                    // Preview box
-                                    div { class: "relative aspect-[16/10] bg-black/85 flex items-center justify-center overflow-hidden border-b border-border/60",
+                                    // Clickable preview box (opens inline player/lightbox or standalone encrypted/album page)
+                                    div {
+                                        class: "group relative aspect-[16/10] bg-black/85 flex items-center justify-center overflow-hidden border-b border-border/60 cursor-pointer",
+                                        role: "button",
+                                        tabindex: "0",
+                                        title: if is_vid {
+                                            t("Play video")
+                                        } else if item_is_album {
+                                            t("Open album")
+                                        } else {
+                                            t("View media")
+                                        },
+                                        aria_label: if is_vid {
+                                            t("Play video")
+                                        } else if item_is_album {
+                                            t("Open album")
+                                        } else {
+                                            t("View media")
+                                        },
+                                        onclick: move |_| {
+                                            if let Some(ref ext_href) = preview_external_href {
+                                                #[cfg(target_arch = "wasm32")]
+                                                if let Some(win) = web_sys::window() {
+                                                    let _ = win.open_with_url_and_target(ext_href, "_blank");
+                                                }
+                                                #[cfg(not(target_arch = "wasm32"))]
+                                                let _ = ext_href;
+                                                return;
+                                            }
+                                            let chosen = item_for_preview.clone();
+                                            let chosen_key = chosen.key.clone();
+                                            // Clean up any previous owned blob URL first.
+                                            clear_lightbox();
+                                            if let Some(ps) = chosen.payload_source.clone() {
+                                                let mime = chosen.mime.clone();
+                                                let fname = chosen.filename.clone();
+                                                let is_v = is_video_mime_or_name(&mime, &fname);
+                                                lightbox_item.set(Some(chosen));
+                                                lightbox_loading.set(true);
+                                                lightbox_error.set(None);
+                                                spawn(async move {
+                                                    match resolve_payload_bytes(&ps).await {
+                                                        Ok(bytes) => {
+                                                            let verified_mime = if is_v {
+                                                                detect_video_mime_from_bytes(&fname, &bytes)
+                                                                    .unwrap_or(mime.as_str())
+                                                                    .to_string()
+                                                            } else {
+                                                                fora_media_page_core::detect_canonical_media_format(&bytes)
+                                                                    .map(|f| f.mime.to_string())
+                                                                    .unwrap_or(mime)
+                                                            };
+                                                            let still_same = lightbox_item
+                                                                .peek()
+                                                                .as_ref()
+                                                                .is_some_and(|cur| cur.key == chosen_key);
+                                                            if !still_same {
+                                                                return;
+                                                            }
+                                                            if let Some(obj_url) = blob_object_url(&bytes, &verified_mime) {
+                                                                lightbox_url.set(Some(obj_url));
+                                                                lightbox_owns_url.set(true);
+                                                                lightbox_bytes.set(Some(bytes));
+                                                                lightbox_loading.set(false);
+                                                                if is_v {
+                                                                    autoplay_video_by_id("fora-media-lightbox-video");
+                                                                }
+                                                            } else {
+                                                                lightbox_error.set(Some(t("Could not preview this media format in the browser.")));
+                                                                lightbox_loading.set(false);
+                                                            }
+                                                        }
+                                                        Err(err) => {
+                                                            let still_same = lightbox_item
+                                                                .peek()
+                                                                .as_ref()
+                                                                .is_some_and(|cur| cur.key == chosen_key);
+                                                            if still_same {
+                                                                lightbox_error.set(Some(err));
+                                                                lightbox_loading.set(false);
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            } else if let Some(ref cid) = chosen.standalone_contract_id {
+                                                let direct_url = standalone_asset_local_url(
+                                                    cid,
+                                                    &chosen.mime,
+                                                    &chosen.filename,
+                                                );
+                                                let is_v = is_video_mime_or_name(&chosen.mime, &chosen.filename);
+                                                lightbox_item.set(Some(chosen));
+                                                lightbox_url.set(Some(direct_url));
+                                                lightbox_owns_url.set(false);
+                                                lightbox_loading.set(false);
+                                                if is_v {
+                                                    autoplay_video_by_id("fora-media-lightbox-video");
+                                                }
+                                            }
+                                        },
                                         if let Some(ref src) = item.thumb_src {
                                             img {
                                                 src: "{src}",
                                                 alt: "{item.filename}",
                                                 loading: "lazy",
-                                                class: "w-full h-full object-contain block",
+                                                class: "w-full h-full object-contain block transition-transform duration-150 group-hover:scale-[1.02]",
                                             }
                                             if is_vid {
-                                                div { class: "absolute inset-0 flex items-center justify-center bg-black/20 pointer-events-none",
-                                                    div { class: "w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center",
-                                                        Ld { icon: LdPlay, size: 15, class: "translate-x-0.5" }
+                                                div { class: "absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/35 transition-colors pointer-events-none",
+                                                    div { class: "w-10 h-10 rounded-full bg-black/75 group-hover:bg-accent text-white flex items-center justify-center shadow-lg transition-colors",
+                                                        Ld { icon: LdPlay, size: 16, class: "translate-x-0.5" }
                                                     }
                                                 }
                                             }
@@ -2904,7 +3057,9 @@ pub fn MediaView() -> Element {
                                                 if item_is_encrypted {
                                                     Ld { icon: LdLock, size: 26, class: "text-amber-400" }
                                                 } else if is_vid {
-                                                    Ld { icon: LdFilm, size: 26, class: "text-accent" }
+                                                    div { class: "w-10 h-10 rounded-full bg-black/75 group-hover:bg-accent text-white flex items-center justify-center shadow-lg transition-colors",
+                                                        Ld { icon: LdPlay, size: 16, class: "translate-x-0.5" }
+                                                    }
                                                 } else {
                                                     Ld { icon: LdImage, size: 26, class: "text-accent" }
                                                 }
@@ -3256,6 +3411,230 @@ pub fn MediaView() -> Element {
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline Media Lightbox / Video Player modal
+            if let Some(lb_item) = lightbox_item.read().clone() {
+                {
+                    let lb_is_vid = is_video_mime_or_name(&lb_item.mime, &lb_item.filename);
+                    let lb_badge = format_badge_for_media(&lb_item.mime, &lb_item.filename);
+                    let lb_size = format_human_bytes(lb_item.total_bytes);
+                    let lb_heading = if !lb_item.title.trim().is_empty() {
+                        lb_item.title.clone()
+                    } else {
+                        lb_item.filename.clone()
+                    };
+                    let lb_loading = *lightbox_loading.read();
+                    let lb_url = lightbox_url.read().clone();
+                    let lb_err = lightbox_error.read().clone();
+                    let lb_primary_src = lb_item.primary_source().cloned();
+                    let lb_standalone_open = lb_item.standalone_contract_id.as_ref().map(|cid| {
+                        if let Some(ref k) = lb_item.encryption_key_b64 {
+                            format!("{}#k={k}", standalone_page_local_url(cid))
+                        } else {
+                            let is_canonical = parse_sha256_hex_32(&lb_item.sha256_hex)
+                                .is_some_and(|sha| cid == &canonical_media_page_contract_id(sha, lb_item.nsfw));
+                            let first_pub = lb_item.first_public_source();
+                            let only_priv = lb_item.all_sources_private_or_unlisted();
+                            if is_canonical && !only_priv {
+                                standalone_page_local_url_with_context(
+                                    cid,
+                                    &lb_item.title,
+                                    first_pub.map(|s| s.route.as_str()),
+                                    first_pub.map(|s| s.label.as_str()),
+                                )
+                            } else {
+                                standalone_page_local_url(cid)
+                            }
+                        }
+                    });
+                    let lb_item_share = lb_item.clone();
+                    let lb_fname_dl = lb_item.filename.clone();
+                    let lb_mime_dl = lb_item.mime.clone();
+                    let lb_direct_dl_url = if lb_item.payload_source.is_none() {
+                        lb_url.clone()
+                    } else {
+                        None
+                    };
+                    rsx! {
+                        div {
+                            class: "fixed inset-0 z-[140] bg-black/90 flex flex-col items-center justify-center p-3 sm:p-5 gap-3",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "{lb_heading}",
+                            tabindex: "0",
+                            onmounted: move |evt| {
+                                spawn(async move {
+                                    let _ = evt.set_focus(true).await;
+                                });
+                            },
+                            onkeydown: move |evt: KeyboardEvent| {
+                                if evt.key() == Key::Escape {
+                                    clear_lightbox();
+                                }
+                            },
+                            onclick: move |_| clear_lightbox(),
+                            // Top header
+                            div {
+                                class: "w-full max-w-4xl flex items-center justify-between gap-3 text-white text-xs",
+                                onclick: move |e: MouseEvent| e.stop_propagation(),
+                                div { class: "flex items-center gap-2 min-w-0",
+                                    span { class: "font-semibold truncate", title: "{lb_heading}", "{lb_heading}" }
+                                    span { class: "px-1.5 py-0.5 rounded bg-white/15 font-mono text-[10px] flex-shrink-0",
+                                        "{lb_badge} · {lb_size}"
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "h-8 w-8 inline-flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white flex-shrink-0 transition-colors",
+                                    title: t("Close"),
+                                    aria_label: t("Close"),
+                                    onclick: move |_| clear_lightbox(),
+                                    Ld { icon: LdX, size: 16 }
+                                }
+                            }
+                            // Media stage
+                            div {
+                                class: "relative flex items-center justify-center max-w-full max-h-[75vh] min-h-[180px] min-w-[220px]",
+                                onclick: move |e: MouseEvent| e.stop_propagation(),
+                                if lb_loading {
+                                    div { class: "flex flex-col items-center justify-center gap-3 p-6 rounded-2xl bg-panel/90 border border-border text-xs text-text",
+                                        span { class: "h-6 w-6 animate-spin rounded-full border-2 border-accent border-t-transparent" }
+                                        span { {t("Loading media from Freenet…")} }
+                                    }
+                                } else if let Some(ref err) = lb_err {
+                                    div { class: "max-w-md p-4 rounded-xl bg-red-950/90 border border-red-500/40 text-xs text-red-200 text-center space-y-2",
+                                        p { "{err}" }
+                                    }
+                                } else if let Some(ref url) = lb_url {
+                                    if lb_is_vid {
+                                        video {
+                                            id: "fora-media-lightbox-video",
+                                            src: "{url}",
+                                            controls: true,
+                                            autoplay: true,
+                                            playsinline: true,
+                                            class: "max-w-[94vw] max-h-[75vh] rounded-xl bg-black shadow-2xl",
+                                        }
+                                    } else {
+                                        img {
+                                            src: "{url}",
+                                            alt: "{lb_item.filename}",
+                                            class: "max-w-[94vw] max-h-[75vh] object-contain rounded-xl shadow-2xl bg-black",
+                                        }
+                                    }
+                                }
+                            }
+                            // Bottom action bar
+                            div {
+                                class: "flex flex-wrap items-center justify-center gap-2 text-xs",
+                                onclick: move |e: MouseEvent| e.stop_propagation(),
+                                if let Some(src) = lb_primary_src {
+                                    {
+                                        let route = src.route.clone();
+                                        let label = src.label.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors max-w-[240px]",
+                                                title: "{label}",
+                                                onclick: move |_| {
+                                                    clear_lightbox();
+                                                    navigate_hash(&route);
+                                                },
+                                                Ld { icon: LdLink, size: 13, class: "flex-shrink-0" }
+                                                span { class: "truncate", "{label}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(open_href) = lb_standalone_open {
+                                    a {
+                                        href: "{open_href}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors",
+                                        Ld { icon: LdExternalLink, size: 13 }
+                                        span { {t("Open page")} }
+                                    }
+                                } else if lb_item_share.payload_source.is_some() {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors",
+                                        onclick: move |_| {
+                                            let Some(ps) = lb_item_share.payload_source.clone() else {
+                                                return;
+                                            };
+                                            let first_pub = lb_item_share.first_public_source().cloned();
+                                            let only_private = lb_item_share.all_sources_private_or_unlisted();
+                                            let kind_label = if lb_item_share
+                                                .sources
+                                                .iter()
+                                                .any(|s| s.is_private_or_unlisted && s.is_forum)
+                                            {
+                                                t("Private forum")
+                                            } else {
+                                                t("Unlisted imageboard")
+                                            };
+                                            clear_lightbox();
+                                            open_standalone_share_modal(PendingStandaloneShare {
+                                                sha256_hex: lb_item_share.sha256_hex.clone(),
+                                                filename: lb_item_share.filename.clone(),
+                                                mime: lb_item_share.mime.clone(),
+                                                total_bytes: lb_item_share.total_bytes,
+                                                width: lb_item_share.width,
+                                                height: lb_item_share.height,
+                                                default_title: if only_private {
+                                                    String::new()
+                                                } else {
+                                                    lb_item_share.title.clone()
+                                                },
+                                                default_nsfw: lb_item_share.nsfw,
+                                                thumb_webp_b64: lb_item_share.thumb_webp_b64.clone(),
+                                                is_private_or_unlisted: only_private,
+                                                privacy_source_kind: kind_label,
+                                                public_source_route: first_pub.as_ref().map(|s| s.route.clone()),
+                                                public_source_label: first_pub.as_ref().map(|s| s.label.clone()),
+                                                payload_source: ps,
+                                            });
+                                        },
+                                        Ld { icon: LdGlobe, size: 13 }
+                                        span { {t("Share page")} }
+                                    }
+                                }
+                                if let Some(dl_href) = lb_direct_dl_url {
+                                    a {
+                                        href: "{dl_href}",
+                                        download: "{lb_fname_dl}",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors",
+                                        Ld { icon: LdDownload, size: 13 }
+                                        span { {t("Save")} }
+                                    }
+                                } else if lightbox_bytes.read().is_some() {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors",
+                                        onclick: move |_| {
+                                            if let Some(bytes) = lightbox_bytes.peek().as_ref() {
+                                                if let Err(err) = trigger_binary_download(&lb_fname_dl, &lb_mime_dl, bytes) {
+                                                    crate::components::app::toasts::show_error(err);
+                                                }
+                                            }
+                                        },
+                                        Ld { icon: LdDownload, size: 13 }
+                                        span { {t("Save")} }
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors",
+                                    onclick: move |_| clear_lightbox(),
+                                    {t("Close")}
                                 }
                             }
                         }

@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Esamina segnalazioni ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Rinnova automaticamente l'heartbeat Presidio all'apertura di una board pulita (senza segnalazioni o quarantena)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Auto-rinnovo intelligente del Presidio sulle Imageboards: aprendo una board di cui sei Owner o Moderatore, l'heartbeat Presidio si rinnova automaticamente trascorsa metà della finestra Canary (solo con zero segnalazioni pendenti e nessuna quarantena/freeze attiva; configurabile nel pannello Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Aggiunto un pulsante diretto Rinnova Heartbeat nel banner rosso/ambra di scadenza o quarantena, più promemoria visivi su #/ib e nel badge globale Imageboards."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Aggiunto un pulsante diretto Rinnova Heartbeat nel banner rosso/ambra di scadenza o quarantena, più promemoria visivi su #/ib e nel badge globale Imageboards.",
+  "Play video": "Riproduci video",
+  "View media": "Visualizza media",
+  "Loading media from Freenet…": "Caricamento media da Freenet…",
+  "Could not preview this media format in the browser.": "Impossibile visualizzare questo formato media nel browser.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Anteprime cliccabili in Media (#/media): cliccando su qualsiasi card video o immagine ora il video parte e le immagini si aprono a schermo intero in un lightbox inline (con Salva, Condividi pagina e link alla discussione), mentre le pagine cifrate e gli album si aprono direttamente."
 }

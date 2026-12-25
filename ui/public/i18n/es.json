@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Revisar reportes ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Renovar automáticamente el latido de Presidio al abrir un tablón limpio (sin reportes ni cuarentena)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Renovación automática inteligente de Presidio en Imageboards: al entrar en un tablón que administras o moderas, el latido de Presidio se renueva automáticamente tras pasar la mitad de la ventana Canary (solo sin reportes pendientes ni cuarentena/congelación; configurable en el panel Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Se añadió un botón directo Renovar latido dentro del aviso de vencimiento/cuarentena, además de recordatorios visuales en #/ib y en la insignia global de Imageboards."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Se añadió un botón directo Renovar latido dentro del aviso de vencimiento/cuarentena, además de recordatorios visuales en #/ib y en la insignia global de Imageboards.",
+  "Play video": "Reproducir vídeo",
+  "View media": "Ver archivo",
+  "Loading media from Freenet…": "Cargando archivo desde Freenet…",
+  "Could not preview this media format in the browser.": "No se pudo previsualizar este formato en el navegador.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Vistas previas clicables en Media (#/media): al tocar o hacer clic en cualquier tarjeta de vídeo o imagen ahora se reproduce el vídeo y se abre la imagen completa en un visor inline (con Guardar, Compartir página e ir a la discusión), o se abren directamente las páginas cifradas y álbumes."
 }

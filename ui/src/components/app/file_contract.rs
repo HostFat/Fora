@@ -469,6 +469,11 @@ pub fn blob_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {
     web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn blob_object_url(_bytes: &[u8], _verified_mime: &str) -> Option<String> {
+    None
+}
+
 /// Create a browser `blob:` URL for verified video bytes (caller must revoke it on cleanup).
 #[cfg(target_arch = "wasm32")]
 pub fn video_object_url(bytes: &[u8], verified_mime: &str) -> Option<String> {

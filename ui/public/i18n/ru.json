@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Проверить жалобы ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Автоматически продлевать сигнал Presidio при открытии чистой доски (без жалоб и карантина)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Умное автопродление Presidio на имиджбордах: при открытии вашей или модерируемой доски сигнал Presidio продлевается автоматически после прохождения половины окна Canary (только при отсутствии открытых жалоб и карантина/заморозки; настраивается в панели Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Добавлена прямая кнопка «Продлить сигнал» в баннере просрочки/карантина, а также визуальные напоминания на #/ib и в общем счётчике Имиджборд."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Добавлена прямая кнопка «Продлить сигнал» в баннере просрочки/карантина, а также визуальные напоминания на #/ib и в общем счётчике Имиджборд.",
+  "Play video": "Воспроизвести видео",
+  "View media": "Открыть медиа",
+  "Loading media from Freenet…": "Загрузка медиа из Freenet…",
+  "Could not preview this media format in the browser.": "Не удалось отобразить этот формат медиа в браузере.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Кликабельные превью в Медиа (#/media): нажатие на карточку видео или изображения теперь сразу воспроизводит видео и открывает фото во встроенном лайтбоксе (с сохранением, публикацией страницы и переходом к обсуждению), а зашифрованные страницы и альбомы открываются напрямую."
 }

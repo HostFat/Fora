@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "通報を確認 ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "問題のない板を開いたときにPresidioハートビートを自動更新する（未対応通報や隔離がない場合のみ）",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "ImageboardsのスマートPresidio自動更新：オーナーまたはモデレーターの板を開くと、Canary期間の半分を過ぎていて未対応の通報や隔離・凍結がない場合のみPresidioハートビートを自動更新します（Presidioパネルで設定可能）。",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "期限超過・隔離バナー内に直接「ハートビートを更新」ボタンを追加し、#/ib およびグローバルImageboardsバッジに視覚的なリマインダーを表示するようにしました。"
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "期限超過・隔離バナー内に直接「ハートビートを更新」ボタンを追加し、#/ib およびグローバルImageboardsバッジに視覚的なリマインダーを表示するようにしました。",
+  "Play video": "動画を再生",
+  "View media": "メディアを表示",
+  "Loading media from Freenet…": "Freenetからメディアを読み込み中…",
+  "Could not preview this media format in the browser.": "このメディア形式はブラウザでプレビューできませんでした。",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "メディア (#/media) のプレビューをクリック可能に：動画や画像のカードをタップ／クリックすると、インラインのライトボックス内で動画再生や原寸画像表示（保存・ページ共有・スレッド移動付き）ができ、暗号化ページやアルバムは直接開けるようになりました。"
 }

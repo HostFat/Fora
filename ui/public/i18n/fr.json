@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Voir les signalements ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Renouveler automatiquement le signal Presidio à l'ouverture d'une board saine (sans signalement ni quarantaine)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Renouvellement automatique intelligent du Presidio sur les Imageboards : visiter une board que vous possédez ou modérez renouvelle automatiquement son signal Presidio une fois la moitié de la fenêtre Canary écoulée (uniquement sans signalement en attente ni quarantaine/gel, configurable dans le panneau Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Ajout d'un bouton direct Renouveler le signal dans la bannière d'expiration/quarantaine, ainsi que de rappels visuels sur #/ib et dans le badge global Imageboards."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Ajout d'un bouton direct Renouveler le signal dans la bannière d'expiration/quarantaine, ainsi que de rappels visuels sur #/ib et dans le badge global Imageboards.",
+  "Play video": "Lire la vidéo",
+  "View media": "Voir le média",
+  "Loading media from Freenet…": "Chargement du média depuis Freenet…",
+  "Could not preview this media format in the browser.": "Impossible d'afficher ce format de média dans le navigateur.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Aperçus cliquables dans Média (#/media) : cliquer ou appuyer sur une carte vidéo ou image lance la lecture ou ouvre l'image en grand dans une visionneuse intégrée (avec Enregistrer, Partager et lien vers la discussion), ou ouvre directement les pages chiffrées et albums."
 }

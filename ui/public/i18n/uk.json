@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Перевірити скарги ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Автоматично продовжувати сигнал Presidio при відкритті чистої дошки (без скарг і карантину)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Розумне автопродовження Presidio на іміджбордах: при відкритті вашої або модерованої дошки сигнал Presidio продовжується автоматично після половини вікна Canary (лише за відсутності відкритих скарг і карантину/заморозки; налаштовується в панелі Presidio).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Додано пряму кнопку продовження сигналу в банері прострочення/карантину, а також візуальні нагадування на #/ib і в глобальному лічильнику Іміджбордів."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Додано пряму кнопку продовження сигналу в банері прострочення/карантину, а також візуальні нагадування на #/ib і в глобальному лічильнику Іміджбордів.",
+  "Play video": "Відтворити відео",
+  "View media": "Переглянути медіа",
+  "Loading media from Freenet…": "Завантаження медіа з Freenet…",
+  "Could not preview this media format in the browser.": "Не вдалося переглянути цей формат медіа у браузері.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Клікабельні прев'ю в Медіа (#/media): натискання на картку відео або зображення тепер одразу відтворює відео та відкриває повне зображення у вбудованому лайтбоксі (зі збереженням, поширенням сторінки та переходом до обговорення), а зашифровані сторінки й альбоми відкриваються напряму."
 }

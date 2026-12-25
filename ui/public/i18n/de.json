@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "Meldungen prüfen ({n})",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "Presidio-Heartbeat beim Öffnen eines sauberen Boards automatisch verlängern (ohne offene Meldungen oder Quarantäne)",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "Intelligente automatische Presidio-Verlängerung auf Imageboards: Beim Öffnen eines eigenen oder moderierten Boards wird der Presidio-Heartbeat nach Ablauf der halben Canary-Frist automatisch erneuert (nur ohne offene Meldungen und ohne Quarantäne/Sperre, im Presidio-Panel konfigurierbar).",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Direkter „Heartbeat verlängern“-Button im Überfällig-/Quarantäne-Banner sowie visuelle Presidio-Hinweise auf #/ib und im globalen Imageboards-Badge hinzugefügt."
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "Direkter „Heartbeat verlängern“-Button im Überfällig-/Quarantäne-Banner sowie visuelle Presidio-Hinweise auf #/ib und im globalen Imageboards-Badge hinzugefügt.",
+  "Play video": "Video abspielen",
+  "View media": "Medium ansehen",
+  "Loading media from Freenet…": "Medium wird aus Freenet geladen…",
+  "Could not preview this media format in the browser.": "Dieses Medienformat kann im Browser nicht angezeigt werden.",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "Klickbare Medienvorschauen (#/media): Ein Klick oder Tippen auf eine Video- oder Bildkarte spielt Videos direkt ab und öffnet Bilder in einer Inline-Lightbox (mit Speichern, Seite teilen und Sprung zur Diskussion) oder öffnet verschlüsselte Seiten/Alben direkt."
 }

@@ -3202,5 +3202,10 @@
   "Review reports ({n})": "檢視檢舉（{n}）",
   "Auto-renew Presidio heartbeat when opening a clean board (no pending reports or quarantine)": "開啟無異常看板時自動續期 Presidio 心跳（僅在無待處理檢舉或隔離時）",
   "Smart Imageboard Presidio auto-renew: visiting an imageboard you own or moderate now automatically renews its Presidio heartbeat once half the Canary window has passed (only when zero reports are pending and no quarantine/freeze is active, configurable in the Presidio panel).": "智慧圖版 Presidio 自動續期：當你開啟自己擁有或管理的看板且已過 Canary 視窗一半時，在無待處理檢舉且無隔離/凍結的情況下會自動續期 Presidio 心跳（可在 Presidio 面板中設定）。",
-  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "在逾期/隔離橫幅中新增直接續期按鈕，並在 #/ib 與全域 Imageboards 徽章中加入到期/逾期提醒。"
+  "Added a direct Renew Heartbeat button inside the overdue/quarantine banner, plus visual Presidio due/overdue reminders on #/ib and in the global Imageboards badge.": "在逾期/隔離橫幅中新增直接續期按鈕，並在 #/ib 與全域 Imageboards 徽章中加入到期/逾期提醒。",
+  "Play video": "播放影片",
+  "View media": "檢視媒體",
+  "Loading media from Freenet…": "正在從 Freenet 載入媒體…",
+  "Could not preview this media format in the browser.": "無法在瀏覽器中預覽此媒體格式。",
+  "Clickable Media (#/media) previews: tapping or clicking any video or image card now plays videos and opens full images right inside an inline lightbox (with Save, Share page, and discussion jump), or opens encrypted/album pages directly.": "媒體 (#/media) 預覽支援點擊檢視：點擊任意影片或圖片卡片即可在內建燈箱中直接播放影片或檢視原圖（支援儲存、分享頁面與跳轉討論），加密頁面與相簿則可直接開啟。"
 }
