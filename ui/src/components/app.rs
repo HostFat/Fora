@@ -119,6 +119,8 @@ pub enum Route {
     ImageboardThread { board_id: String, thread_id: String },
     #[route("/media")]
     Media,
+    #[route("/media/save/:payload")]
+    MediaSave { payload: String },
     #[route("/feed")]
     Feed,
     #[route("/invite/:invite_code")]
@@ -3949,6 +3951,32 @@ fn ImageboardThread(board_id: String, thread_id: String) -> Element {
 fn Media() -> Element {
     rsx! {
         crate::components::media_view::MediaView {}
+    }
+}
+
+#[component]
+fn MediaSave(payload: String) -> Element {
+    let mut handled = use_signal(|| false);
+    use_effect(move || {
+        if *handled.peek() {
+            return;
+        }
+        handled.set(true);
+        match crate::util::media_share::decode_save_media_payload(&payload) {
+            Ok(rec) => {
+                crate::util::media_share::record_media_share(rec);
+                crate::components::app::toasts::show(t("Saved to your Media list."));
+            }
+            Err(err) => {
+                crate::components::app::toasts::show_error(err);
+            }
+        }
+        navigate_hash("/media");
+    });
+    rsx! {
+        div { class: "flex-1 min-h-0 flex items-center justify-center p-6 text-xs text-text-muted",
+            {t("Saving to your Media list…")}
+        }
     }
 }
 

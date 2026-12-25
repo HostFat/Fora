@@ -11,7 +11,7 @@
 use crate::components::app::file_contract::{
     detect_video_mime_from_bytes, download_file_attachment, extract_file_tokens_with_flags,
     generate_image_thumbnail_webp, generate_video_thumbnail_webp, is_video_declared,
-    trigger_binary_download, FileDownloadStatus, FILE_DOWNLOADS,
+    optimize_image_to_webp, trigger_binary_download, FileDownloadStatus, FILE_DOWNLOADS,
 };
 use crate::components::app::freenet_api::freenet_synchronizer::SynchronizerStatus;
 use crate::components::app::imageboard_contract::{
@@ -36,21 +36,26 @@ use crate::i18n::{t, tf};
 use crate::util::images::{request_image, ImageStatus, IMAGES};
 use crate::util::media_share::{
     build_context_query, canonical_media_page_contract_id, close_standalone_share_modal,
-    find_existing_share_by_sha256, format_badge_for_media, format_human_bytes,
-    is_video_mime_or_name, lookup_discovered_canonical_page, lookup_discovered_canonical_page_hex,
-    open_standalone_share_modal, parse_sha256_hex_32, probe_canonical_media_page,
-    publish_standalone_media, remove_media_share_from_history, resolve_payload_bytes,
-    short_contract_id, standalone_asset_local_url, standalone_page_local_url,
+    export_media_shares_json, find_existing_share_by_sha256, format_badge_for_media,
+    format_human_bytes, import_media_shares_json, is_video_mime_or_name,
+    lookup_discovered_canonical_page, lookup_discovered_canonical_page_hex,
+    open_standalone_share_modal, parse_sha256_hex_32, parse_standalone_media_url,
+    probe_canonical_media_page, publish_standalone_album, publish_standalone_media,
+    record_media_share, remove_media_share_from_history, resolve_payload_bytes, short_contract_id,
+    standalone_asset_local_url, standalone_asset_share_url, standalone_page_local_url,
     standalone_page_local_url_with_context, standalone_page_share_url,
-    standalone_page_share_url_with_context, LocalMediaShareRecord, PendingStandaloneShare,
-    StandalonePayloadSource, StandalonePublishRequest, MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES,
+    standalone_page_share_url_with_context, standalone_record_local_url,
+    standalone_record_share_url, AlbumItemInput, AlbumPublishRequest, LocalMediaShareRecord,
+    PendingStandaloneShare, StandalonePayloadSource, StandalonePublishRequest,
+    MAX_ALBUM_ITEMS, MAX_ALBUM_TOTAL_BYTES, MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES,
     MAX_DIRECT_IMAGE_BYTES, MAX_RESHARE_MEDIA_BYTES, MEDIA_SHARES, PENDING_STANDALONE_SHARE,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdCheck, LdCopy, LdDownload, LdExternalLink, LdEye, LdEyeOff, LdFilm, LdGlobe, LdImage, LdLink,
-    LdLock, LdPlay, LdSearch, LdShieldAlert, LdTrash2, LdUpload, LdX,
+    LdArrowDown, LdArrowUp, LdBookmark, LdCheck, LdCopy, LdDownload, LdExternalLink, LdEye,
+    LdEyeOff, LdFilm, LdGlobe, LdImage, LdLink, LdLock, LdPlay, LdPlus, LdSearch, LdShieldAlert,
+    LdTrash2, LdUpload, LdX,
 };
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::privacy::PrivacyMode;
@@ -74,11 +79,71 @@ struct StagedDirectUpload {
     mime: String,
     width: u32,
     height: u32,
+    /// Original raw bytes uploaded by the user (untouched; used when `Keep original file` is checked).
+    original_bytes: Vec<u8>,
+    /// EXIF-stripped version of the original file (same as `original_bytes` for GIF/video).
     bytes: Vec<u8>,
+    /// Optional WebP-optimized copy (`max 2048px`, EXIF stripped) for static non-GIF images.
+    webp_opt: Option<(Vec<u8>, u32, u32)>,
     is_video: bool,
+    is_gif: bool,
     exif_stripped: bool,
     thumb_webp_b64: Option<String>,
     preview_data_url: Option<String>,
+    caption: String,
+}
+
+impl StagedDirectUpload {
+    fn can_optimize_static_image(&self) -> bool {
+        !self.is_video && !self.is_gif
+    }
+
+    fn effective_payload(&self, keep_original: bool) -> (Vec<u8>, String, String, u32, u32, bool) {
+        if keep_original {
+            return (
+                self.original_bytes.clone(),
+                self.filename.clone(),
+                self.mime.clone(),
+                self.width,
+                self.height,
+                false,
+            );
+        }
+        if let Some((ref wb, ww, wh)) = self.webp_opt {
+            let stem = self
+                .filename
+                .rsplit_once('.')
+                .map(|(s, _)| s)
+                .unwrap_or(&self.filename);
+            let webp_name = format!("{stem}.webp");
+            return (
+                wb.clone(),
+                webp_name,
+                "image/webp".to_string(),
+                ww,
+                wh,
+                true,
+            );
+        }
+        (
+            self.bytes.clone(),
+            self.filename.clone(),
+            self.mime.clone(),
+            self.width,
+            self.height,
+            self.exif_stripped,
+        )
+    }
+
+    fn effective_size(&self, keep_original: bool) -> usize {
+        if keep_original {
+            self.original_bytes.len()
+        } else if let Some((ref wb, _, _)) = self.webp_opt {
+            wb.len()
+        } else {
+            self.bytes.len()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +174,12 @@ struct UnifiedMediaItem {
     /// Standalone contract ID if this item is already published (either a `MyShares` record
     /// or a matched existing share for this Imageboard/Forum item).
     standalone_contract_id: Option<String>,
+    /// Present when the standalone page/album is end-to-end encrypted (`#k=<key>`).
+    encryption_key_b64: Option<String>,
+    /// True when this standalone container is a multi-media Album.
+    is_album: bool,
+    /// Number of items inside the album (0 for single-file pages).
+    album_count: u32,
     /// All known in-app discussion/board/forum locations where this exact file appears.
     sources: Vec<MediaSourceRef>,
     /// Present for Imageboard/Forum items that can be downloaded or shared standalone.
@@ -249,6 +320,12 @@ fn merge_unified_media_items(raw: Vec<UnifiedMediaItem>) -> Vec<UnifiedMediaItem
     let mut index_by_sha: HashMap<String, usize> = HashMap::new();
 
     for mut item in raw {
+        // Keep encrypted shares and multi-media albums as distinct cards (never merge
+        // encrypted copies with public copies of the same SHA-256).
+        if item.encryption_key_b64.is_some() || item.is_album {
+            merged.push(item);
+            continue;
+        }
         let sha_key = item.sha256_hex.trim().to_ascii_lowercase();
         if sha_key.is_empty() {
             merged.push(item);
@@ -401,11 +478,15 @@ async fn prepare_direct_upload_bytes(
             mime: verified.to_string(),
             width: vw,
             height: vh,
+            original_bytes: raw_bytes.clone(),
             bytes: raw_bytes,
+            webp_opt: None,
             is_video: true,
+            is_gif: false,
             exif_stripped: false,
             thumb_webp_b64,
             preview_data_url,
+            caption: String::new(),
         });
     }
 
@@ -462,17 +543,24 @@ async fn prepare_direct_upload_bytes(
         });
     }
 
-    // Strip EXIF/XMP/comment metadata on static images (keep animated GIFs intact).
+    // Strip EXIF/XMP/comment metadata on static images (keep animated GIFs intact),
+    // and also pre-compute a compact WebP copy (longest side <= 2048 px) for default upload.
     let (final_bytes, exif_stripped) = if is_gif {
-        (raw_bytes, false)
+        (raw_bytes.clone(), false)
     } else {
         match crate::util::image_meta::strip_metadata(&raw_bytes) {
             Some(stripped) => {
                 let changed = stripped.len() != raw_bytes.len() || stripped != raw_bytes;
                 (stripped, changed)
             }
-            None => (raw_bytes, false),
+            None => (raw_bytes.clone(), false),
         }
+    };
+
+    let webp_opt = if is_gif {
+        None
+    } else {
+        optimize_image_to_webp(&final_bytes, safe_img_mime, 2048).await
     };
 
     let (thumb_webp, iw, ih) = match generate_image_thumbnail_webp(&final_bytes, safe_img_mime).await
@@ -490,11 +578,15 @@ async fn prepare_direct_upload_bytes(
         mime: safe_img_mime.to_string(),
         width: iw,
         height: ih,
+        original_bytes: raw_bytes,
         bytes: final_bytes,
+        webp_opt,
         is_video: false,
+        is_gif,
         exif_stripped,
         thumb_webp_b64,
         preview_data_url,
+        caption: String::new(),
     })
 }
 
@@ -516,7 +608,10 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
             .as_ref()
             .map(|b64| format!("data:image/webp;base64,{b64}"))
             .or_else(|| {
-                if !is_video_mime_or_name(&rec.mime, &rec.filename) {
+                if rec.encryption_key_b64.is_none()
+                    && !rec.is_album
+                    && !is_video_mime_or_name(&rec.mime, &rec.filename)
+                {
                     Some(standalone_asset_local_url(
                         &rec.contract_id,
                         &rec.mime,
@@ -556,6 +651,9 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
             created_at_ms: rec.created_at_ms,
             thumb_src,
             standalone_contract_id: Some(rec.contract_id.clone()),
+            encryption_key_b64: rec.encryption_key_b64.clone(),
+            is_album: rec.is_album,
+            album_count: rec.album_count,
             sources,
             payload_source: None,
             thumb_webp_b64: rec.thumb_webp_b64.clone(),
@@ -761,6 +859,9 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                     created_at_ms: post_ts as i64,
                     thumb_src,
                     standalone_contract_id: existing_cid,
+                    encryption_key_b64: None,
+                    is_album: false,
+                    album_count: 0,
                     sources: vec![MediaSourceRef {
                         route,
                         label: board_label.clone(),
@@ -944,6 +1045,9 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                     created_at_ms: ts,
                     thumb_src,
                     standalone_contract_id: existing_cid,
+                    encryption_key_b64: None,
+                    is_album: false,
+                    album_count: 0,
                     sources: vec![MediaSourceRef {
                         route: route.clone(),
                         label,
@@ -1030,6 +1134,9 @@ fn collect_unified_media(show_nsfw: bool) -> Vec<UnifiedMediaItem> {
                     created_at_ms: ts,
                     thumb_src,
                     standalone_contract_id: existing_cid,
+                    encryption_key_b64: None,
+                    is_album: false,
+                    album_count: 0,
                     sources: vec![MediaSourceRef {
                         route: route.clone(),
                         label,
@@ -1095,6 +1202,7 @@ pub fn StandaloneShareModal() -> Element {
     // Strict unconditional hook ordering before any early return.
     let mut title_input = use_signal(String::new);
     let mut nsfw_flag = use_signal(|| false);
+    let mut encrypt_flag = use_signal(|| false);
     let mut include_backlink = use_signal(|| true);
     let mut last_req_key = use_signal(String::new);
     let mut publishing = use_signal(|| false);
@@ -1116,6 +1224,7 @@ pub fn StandaloneShareModal() -> Element {
                     last_req_key.set(key);
                     title_input.set(req.default_title.clone());
                     nsfw_flag.set(req.default_nsfw);
+                    encrypt_flag.set(req.is_private_or_unlisted);
                     include_backlink
                         .set(!req.is_private_or_unlisted && req.public_source_route.is_some());
                     publishing.set(false);
@@ -1129,6 +1238,7 @@ pub fn StandaloneShareModal() -> Element {
             None => {
                 if !last_req_key.peek().is_empty() {
                     last_req_key.set(String::new());
+                    encrypt_flag.set(false);
                     publishing.set(false);
                     progress_msg.set(None);
                     error_msg.set(None);
@@ -1263,7 +1373,7 @@ pub fn StandaloneShareModal() -> Element {
                     }
 
                     // Privacy warning for Private E2E forums & Unlisted imageboards
-                    if req.is_private_or_unlisted && pub_result.is_none() {
+                    if req.is_private_or_unlisted && pub_result.is_none() && !*encrypt_flag.read() {
                         div { class: "p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-400 space-y-1.5",
                             div { class: "flex items-center gap-1.5 font-semibold text-xs",
                                 Ld { icon: LdShieldAlert, size: 15, class: "flex-shrink-0" }
@@ -1276,7 +1386,7 @@ pub fn StandaloneShareModal() -> Element {
                     }
 
                     // Canonical page already discovered on Freenet (published by any user)
-                    if pub_result.is_none() && !req.is_private_or_unlisted {
+                    if pub_result.is_none() && !req.is_private_or_unlisted && !*encrypt_flag.read() {
                         if let Some(found_cid) = discovered_existing_cid.read().clone() {
                             {
                                 let cur_title = title_input.read().clone();
@@ -1354,43 +1464,41 @@ pub fn StandaloneShareModal() -> Element {
 
                     if let Some((rec, reused)) = pub_result {
                         {
-                            let is_canonical = parse_sha256_hex_32(&rec.sha256_hex)
-                                .is_some_and(|sha| rec.contract_id == canonical_media_page_contract_id(sha, rec.nsfw));
-                            let (open_href, share_url_copy, has_ctx) = if is_canonical {
-                                let open = standalone_page_local_url_with_context(
-                                    &rec.contract_id,
-                                    &rec.title,
-                                    rec.source_route.as_deref(),
-                                    rec.source_label.as_deref(),
-                                );
-                                let share = standalone_page_share_url_with_context(
-                                    &rec.contract_id,
-                                    &rec.title,
-                                    rec.source_route.as_deref(),
-                                    rec.source_label.as_deref(),
-                                );
-                                let ctx = !build_context_query(
+                            let is_encrypted = rec.encryption_key_b64.is_some();
+                            let open_href = standalone_record_local_url(&rec);
+                            let share_url_copy = standalone_record_share_url(&rec);
+                            let is_canonical = !is_encrypted
+                                && !rec.is_album
+                                && parse_sha256_hex_32(&rec.sha256_hex).is_some_and(|sha| {
+                                    rec.contract_id
+                                        == canonical_media_page_contract_id(sha, rec.nsfw)
+                                });
+                            let has_ctx = is_canonical
+                                && !build_context_query(
                                     &rec.title,
                                     rec.source_route.as_deref(),
                                     rec.source_label.as_deref(),
                                 )
                                 .is_empty();
-                                (open, share, ctx)
-                            } else {
-                                (
-                                    standalone_page_local_url(&rec.contract_id),
-                                    standalone_page_share_url(&rec.contract_id),
-                                    false,
-                                )
-                            };
                             let short_url = standalone_page_share_url(&rec.contract_id);
+                            let raw_url_copy = if !is_encrypted && !rec.is_album {
+                                Some(standalone_asset_share_url(
+                                    &rec.contract_id,
+                                    &rec.mime,
+                                    &rec.filename,
+                                ))
+                            } else {
+                                None
+                            };
                             let short_cid = short_contract_id(&rec.contract_id);
                             rsx! {
                                 div { class: "p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2.5",
                                     div { class: "flex items-center gap-2 text-emerald-400 font-semibold",
                                         Ld { icon: LdCheck, size: 15 }
                                         span {
-                                            {if reused {
+                                            {if is_encrypted {
+                                                t("Encrypted standalone page published on Freenet.")
+                                            } else if reused {
                                                 t("Standalone page already exists — reused.")
                                             } else {
                                                 t("Standalone page published on Freenet.")
@@ -1399,7 +1507,9 @@ pub fn StandaloneShareModal() -> Element {
                                     }
                                     div { class: "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-panel border border-border font-mono text-[11px] text-text-muted",
                                         span { class: "truncate", title: "{rec.contract_id}", "{short_cid}" }
-                                        span { class: "text-[10px] text-emerald-400 flex-shrink-0", {t("Immutable")} }
+                                        span { class: "text-[10px] text-emerald-400 flex-shrink-0",
+                                            {if is_encrypted { t("Encrypted") } else { t("Immutable") }}
+                                        }
                                     }
                                     div { class: "flex items-center gap-2 flex-wrap pt-0.5",
                                         a {
@@ -1419,6 +1529,19 @@ pub fn StandaloneShareModal() -> Element {
                                             },
                                             Ld { icon: LdCopy, size: 13 }
                                             span { {t("Copy link")} }
+                                        }
+                                        if let Some(raw_url) = raw_url_copy {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors",
+                                                title: t("Copy direct raw file link"),
+                                                onclick: move |_| {
+                                                    crate::util::copy_to_clipboard(&raw_url);
+                                                    crate::components::app::toasts::show(t("Raw media link copied."));
+                                                },
+                                                Ld { icon: LdImage, size: 12 }
+                                                span { {t("Copy raw")} }
+                                            }
                                         }
                                         if has_ctx {
                                             button {
@@ -1453,6 +1576,21 @@ pub fn StandaloneShareModal() -> Element {
                                     oninput: move |e| title_input.set(e.value()),
                                 }
                             }
+                            label { class: "flex items-start gap-2 text-xs text-text cursor-pointer select-none",
+                                input {
+                                    r#type: "checkbox",
+                                    class: "accent-accent mt-0.5",
+                                    disabled: is_busy,
+                                    checked: *encrypt_flag.read(),
+                                    onchange: move |e| encrypt_flag.set(e.checked()),
+                                }
+                                div { class: "min-w-0",
+                                    span { class: "font-medium", {t("Encrypt (only people with the link can view)")} }
+                                    p { class: "text-[11px] text-text-muted",
+                                        {t("Encrypted in your browser; decryption key stays in the URL. No raw link.")}
+                                    }
+                                }
+                            }
                             label { class: "flex items-center gap-2 text-xs text-text cursor-pointer select-none",
                                 input {
                                     r#type: "checkbox",
@@ -1463,7 +1601,7 @@ pub fn StandaloneShareModal() -> Element {
                                 }
                                 span { {t("Mark as NSFW (blurred until visitor clicks)")} }
                             }
-                            if !req.is_private_or_unlisted && req.public_source_route.is_some() {
+                            if !*encrypt_flag.read() && !req.is_private_or_unlisted && req.public_source_route.is_some() {
                                 label { class: "flex items-center gap-2 text-xs text-text cursor-pointer select-none",
                                     input {
                                         r#type: "checkbox",
@@ -1511,8 +1649,9 @@ pub fn StandaloneShareModal() -> Element {
                                     let r = req_for_publish.clone();
                                     let chosen_title = title_input.peek().clone();
                                     let chosen_nsfw = *nsfw_flag.peek();
+                                    let chosen_encrypt = *encrypt_flag.peek();
                                     let chosen_backlink =
-                                        !r.is_private_or_unlisted && *include_backlink.peek();
+                                        !chosen_encrypt && !r.is_private_or_unlisted && *include_backlink.peek();
                                     publishing.set(true);
                                     error_msg.set(None);
                                     progress_msg.set(Some(t("Loading media bytes…")));
@@ -1545,8 +1684,9 @@ pub fn StandaloneShareModal() -> Element {
                                             } else {
                                                 None
                                             },
-                                            allow_dedup: true,
+                                            allow_dedup: !chosen_encrypt,
                                             max_bytes: MAX_RESHARE_MEDIA_BYTES,
+                                            encrypt: chosen_encrypt,
                                         };
                                         match publish_standalone_media(pub_req, |step| {
                                             progress_msg.set(Some(t(step)));
@@ -1566,10 +1706,16 @@ pub fn StandaloneShareModal() -> Element {
                                         }
                                     });
                                 },
-                                Ld { icon: LdGlobe, size: 13 }
+                                if *encrypt_flag.read() {
+                                    Ld { icon: LdLock, size: 13 }
+                                } else {
+                                    Ld { icon: LdGlobe, size: 13 }
+                                }
                                 span {
                                     {if is_busy {
                                         t("Publishing…")
+                                    } else if *encrypt_flag.read() {
+                                        t("Publish encrypted page")
                                     } else if req.is_private_or_unlisted {
                                         t("Create public copy")
                                     } else {
@@ -1595,6 +1741,8 @@ pub fn MediaView() -> Element {
     let mut staged = use_signal(|| Option::<StagedDirectUpload>::None);
     let mut upload_title = use_signal(String::new);
     let mut upload_nsfw = use_signal(|| false);
+    let mut upload_encrypt = use_signal(|| false);
+    let mut upload_keep_original = use_signal(|| false);
     let mut upload_preparing = use_signal(|| false);
     let mut upload_publishing = use_signal(|| false);
     let mut upload_status = use_signal(|| Option::<String>::None);
@@ -1607,6 +1755,26 @@ pub fn MediaView() -> Element {
     let mut prefetched_forum_topics = use_signal(HashSet::<(KeySetId, [u8; 32])>::new);
     let mut prefetched_forum_thumbs = use_signal(HashSet::<[u8; 32]>::new);
     let mut active_sync_tasks = use_signal(|| 0usize);
+
+    // Multi-media Album modal signals
+    let mut album_modal_open = use_signal(|| false);
+    let mut album_title = use_signal(String::new);
+    let mut album_nsfw = use_signal(|| false);
+    let mut album_encrypt = use_signal(|| false);
+    let mut album_keep_originals = use_signal(|| false);
+    let mut album_items = use_signal(Vec::<StagedDirectUpload>::new);
+    let mut album_preparing = use_signal(|| false);
+    let mut album_publishing = use_signal(|| false);
+    let mut album_status = use_signal(|| Option::<String>::None);
+    let mut album_error = use_signal(|| Option::<String>::None);
+    let mut album_published = use_signal(|| Option::<LocalMediaShareRecord>::None);
+
+    // Save standalone link modal signals
+    let mut save_link_modal_open = use_signal(|| false);
+    let mut save_link_url = use_signal(String::new);
+    let mut save_link_title = use_signal(String::new);
+    let mut save_link_is_album = use_signal(|| false);
+    let mut save_link_error = use_signal(|| Option::<String>::None);
 
     use_effect(move || {
         sync_current_hash("/media");
@@ -2184,34 +2352,84 @@ pub fn MediaView() -> Element {
                                     }
                                 }
                             }
-                            div { class: "flex-1 min-w-[200px] space-y-2",
-                                div { class: "flex items-start justify-between gap-2",
-                                    div { class: "min-w-0",
-                                        p { class: "text-xs font-semibold text-text truncate", title: "{st.filename}", "{st.filename}" }
-                                        div { class: "flex items-center gap-1.5 flex-wrap text-[11px] text-text-muted font-mono mt-0.5",
-                                            span { class: "px-1.5 py-0.5 rounded bg-panel border border-border text-text font-semibold text-[10px]",
-                                                "{format_badge_for_media(&st.mime, &st.filename)}"
+                            div { class: "flex-1 min-w-[200px] space-y-2.5",
+                                {
+                                    let keep_orig = *upload_keep_original.read();
+                                    let (_, eff_name, eff_mime, eff_w, eff_h, eff_exif_removed) =
+                                        st.effective_payload(keep_orig);
+                                    let eff_len = st.effective_size(keep_orig) as u64;
+                                    let orig_len = st.original_bytes.len() as u64;
+                                    let is_webp_optimized = !keep_orig && st.webp_opt.is_some();
+                                    rsx! {
+                                        div { class: "flex items-start justify-between gap-2",
+                                            div { class: "min-w-0",
+                                                p { class: "text-xs font-semibold text-text truncate", title: "{eff_name}", "{eff_name}" }
+                                                div { class: "flex items-center gap-1.5 flex-wrap text-[11px] text-text-muted font-mono mt-0.5",
+                                                    span { class: "px-1.5 py-0.5 rounded bg-panel border border-border text-text font-semibold text-[10px]",
+                                                        "{format_badge_for_media(&eff_mime, &eff_name)}"
+                                                    }
+                                                    if eff_w > 0 && eff_h > 0 {
+                                                        span { "{eff_w}×{eff_h}" }
+                                                    }
+                                                    span { "{format_human_bytes(eff_len)}" }
+                                                    if is_webp_optimized && eff_len < orig_len {
+                                                        span { class: "text-emerald-400 font-sans",
+                                                            {tf("(was {orig})", &[("orig", &format_human_bytes(orig_len))])}
+                                                        }
+                                                    }
+                                                    if eff_exif_removed {
+                                                        span { class: "text-emerald-400 font-sans", {t("EXIF removed")} }
+                                                    }
+                                                }
                                             }
-                                            if st.width > 0 && st.height > 0 {
-                                                span { "{st.width}×{st.height}" }
-                                            }
-                                            span { "{format_human_bytes(st.bytes.len() as u64)}" }
-                                            if st.exif_stripped {
-                                                span { class: "text-emerald-400 font-sans", {t("EXIF removed")} }
+                                            button {
+                                                r#type: "button",
+                                                class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-panel text-text-muted hover:text-text flex-shrink-0",
+                                                aria_label: t("Clear file"),
+                                                title: t("Clear file"),
+                                                disabled: is_busy,
+                                                onclick: move |_| {
+                                                    staged.set(None);
+                                                    upload_error.set(None);
+                                                },
+                                                Ld { icon: LdX, size: 14 }
                                             }
                                         }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-panel text-text-muted hover:text-text flex-shrink-0",
-                                        aria_label: t("Clear file"),
-                                        title: t("Clear file"),
-                                        disabled: is_busy,
-                                        onclick: move |_| {
-                                            staged.set(None);
-                                            upload_error.set(None);
-                                        },
-                                        Ld { icon: LdX, size: 14 }
+                                }
+                                div { class: "flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs",
+                                    label { class: "inline-flex items-center gap-1.5 text-text cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "accent-accent",
+                                            disabled: is_busy,
+                                            checked: *upload_encrypt.read(),
+                                            onchange: move |e| upload_encrypt.set(e.checked()),
+                                        }
+                                        Ld { icon: LdLock, size: 12, class: "text-amber-400" }
+                                        span { {t("Encrypt (only people with the link can view)")} }
+                                    }
+                                    if st.can_optimize_static_image() {
+                                        label { class: "inline-flex items-center gap-1.5 text-text cursor-pointer select-none",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "accent-accent",
+                                                disabled: is_busy,
+                                                checked: *upload_keep_original.read(),
+                                                onchange: move |e| upload_keep_original.set(e.checked()),
+                                            }
+                                            span { {t("Keep original file")} }
+                                        }
+                                    }
+                                }
+                                if *upload_keep_original.read() && st.can_optimize_static_image() {
+                                    p { class: "text-[11px] text-amber-400",
+                                        {t("No compression: original file metadata (such as GPS/camera EXIF) is kept.")}
+                                    }
+                                }
+                                if *upload_encrypt.read() {
+                                    p { class: "text-[11px] text-text-muted",
+                                        {t("Encrypted in your browser; decryption key stays in the URL. No raw link.")}
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2.5",
@@ -2245,7 +2463,11 @@ pub fn MediaView() -> Element {
                                                     let cur = st_pub.clone();
                                                     let chosen_title = upload_title.peek().clone();
                                                     let chosen_nsfw = *upload_nsfw.peek();
-                                                    let max_limit = if cur.is_video || cur.mime == "image/gif" {
+                                                    let chosen_encrypt = *upload_encrypt.peek();
+                                                    let keep_orig = *upload_keep_original.peek();
+                                                    let (bytes, filename, mime, width, height, _) =
+                                                        cur.effective_payload(keep_orig);
+                                                    let max_limit = if cur.is_video || cur.is_gif {
                                                         MAX_DIRECT_ANIMATED_OR_VIDEO_BYTES
                                                     } else {
                                                         MAX_DIRECT_IMAGE_BYTES
@@ -2255,18 +2477,19 @@ pub fn MediaView() -> Element {
                                                     upload_status.set(Some(t("Preparing Freenet web container…")));
                                                     spawn(async move {
                                                         let req = StandalonePublishRequest {
-                                                            bytes: cur.bytes,
-                                                            filename: cur.filename,
-                                                            mime: cur.mime,
-                                                            width: cur.width,
-                                                            height: cur.height,
+                                                            bytes,
+                                                            filename,
+                                                            mime,
+                                                            width,
+                                                            height,
                                                             title: chosen_title,
                                                             nsfw: chosen_nsfw,
                                                             thumb_webp_b64: cur.thumb_webp_b64,
                                                             public_source_route: None,
                                                             public_source_label: None,
-                                                            allow_dedup: true,
+                                                            allow_dedup: !chosen_encrypt,
                                                             max_bytes: max_limit,
+                                                            encrypt: chosen_encrypt,
                                                         };
                                                         match publish_standalone_media(req, |step| {
                                                             upload_status.set(Some(t(step)));
@@ -2289,10 +2512,16 @@ pub fn MediaView() -> Element {
                                                         }
                                                     });
                                                 },
-                                                Ld { icon: LdGlobe, size: 13 }
+                                                if *upload_encrypt.read() {
+                                                    Ld { icon: LdLock, size: 13 }
+                                                } else {
+                                                    Ld { icon: LdGlobe, size: 13 }
+                                                }
                                                 span {
                                                     {if *upload_publishing.read() {
                                                         t("Publishing…")
+                                                    } else if *upload_encrypt.read() {
+                                                        t("Publish encrypted")
                                                     } else {
                                                         t("Publish page")
                                                     }}
@@ -2365,28 +2594,17 @@ pub fn MediaView() -> Element {
                 }
                 if let Some((rec, reused)) = last_pub_cur {
                     {
-                        let is_canonical = parse_sha256_hex_32(&rec.sha256_hex)
-                            .is_some_and(|sha| rec.contract_id == canonical_media_page_contract_id(sha, rec.nsfw));
-                        let (open_href, share_url) = if is_canonical {
-                            (
-                                standalone_page_local_url_with_context(
-                                    &rec.contract_id,
-                                    &rec.title,
-                                    rec.source_route.as_deref(),
-                                    rec.source_label.as_deref(),
-                                ),
-                                standalone_page_share_url_with_context(
-                                    &rec.contract_id,
-                                    &rec.title,
-                                    rec.source_route.as_deref(),
-                                    rec.source_label.as_deref(),
-                                ),
-                            )
+                        let is_encrypted = rec.encryption_key_b64.is_some();
+                        let open_href = standalone_record_local_url(&rec);
+                        let share_url = standalone_record_share_url(&rec);
+                        let raw_url = if !is_encrypted && !rec.is_album {
+                            Some(standalone_asset_share_url(
+                                &rec.contract_id,
+                                &rec.mime,
+                                &rec.filename,
+                            ))
                         } else {
-                            (
-                                standalone_page_local_url(&rec.contract_id),
-                                standalone_page_share_url(&rec.contract_id),
-                            )
+                            None
                         };
                         let short_cid = short_contract_id(&rec.contract_id);
                         rsx! {
@@ -2394,7 +2612,9 @@ pub fn MediaView() -> Element {
                                 div { class: "flex items-center gap-2 min-w-0",
                                     Ld { icon: LdCheck, size: 15, class: "text-emerald-400 flex-shrink-0" }
                                     span { class: "text-emerald-400 font-semibold truncate",
-                                        {if reused {
+                                        {if is_encrypted {
+                                            t("Published encrypted page")
+                                        } else if reused {
                                             t("Reused existing standalone page")
                                         } else {
                                             t("Published standalone page")
@@ -2402,7 +2622,7 @@ pub fn MediaView() -> Element {
                                     }
                                     span { class: "font-mono text-[11px] text-text-muted hidden sm:inline", "{short_cid}" }
                                 }
-                                div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                div { class: "flex items-center gap-1.5 flex-wrap flex-shrink-0",
                                     a {
                                         href: "{open_href}",
                                         target: "_blank",
@@ -2421,8 +2641,106 @@ pub fn MediaView() -> Element {
                                         Ld { icon: LdCopy, size: 12 }
                                         span { {t("Copy link")} }
                                     }
+                                    if let Some(raw_copy) = raw_url {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text font-medium transition-colors",
+                                            title: t("Copy direct raw file link"),
+                                            onclick: move |_| {
+                                                crate::util::copy_to_clipboard(&raw_copy);
+                                                crate::components::app::toasts::show(t("Raw media link copied."));
+                                            },
+                                            Ld { icon: LdImage, size: 12 }
+                                            span { {t("Copy raw")} }
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Personal Media actions bar: New album, Save link, Export / Import list
+            div { class: "flex flex-wrap items-center justify-between gap-2",
+                div { class: "flex items-center gap-1.5 flex-wrap",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors",
+                        onclick: move |_| {
+                            album_published.set(None);
+                            album_error.set(None);
+                            album_status.set(None);
+                            album_modal_open.set(true);
+                        },
+                        Ld { icon: LdPlus, size: 14 }
+                        span { {t("New album")} }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors",
+                        onclick: move |_| {
+                            save_link_url.set(String::new());
+                            save_link_title.set(String::new());
+                            save_link_is_album.set(false);
+                            save_link_error.set(None);
+                            save_link_modal_open.set(true);
+                        },
+                        Ld { icon: LdBookmark, size: 13 }
+                        span { {t("Save link")} }
+                    }
+                }
+                div { class: "flex items-center gap-1.5 flex-wrap",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors",
+                        title: t("Export your saved media & encrypted links as JSON"),
+                        onclick: move |_| {
+                            let json = export_media_shares_json();
+                            if let Err(err) = trigger_binary_download(
+                                "fora-media-list.json",
+                                "application/json",
+                                json.as_bytes(),
+                            ) {
+                                crate::components::app::toasts::show_error(err);
+                            } else {
+                                crate::components::app::toasts::show(t("Media list exported."));
+                            }
+                        },
+                        Ld { icon: LdDownload, size: 13 }
+                        span { {t("Export list")} }
+                    }
+                    label {
+                        class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors cursor-pointer",
+                        title: t("Import a saved media JSON list"),
+                        Ld { icon: LdUpload, size: 13 }
+                        span { {t("Import list")} }
+                        input {
+                            r#type: "file",
+                            class: "hidden",
+                            accept: "application/json,.json",
+                            onchange: move |evt| {
+                                let Some(file) = evt.files().into_iter().next() else {
+                                    return;
+                                };
+                                spawn(async move {
+                                    match file.read_bytes().await {
+                                        Ok(raw) => {
+                                            let text = String::from_utf8_lossy(&raw);
+                                            match import_media_shares_json(&text) {
+                                                Ok(n) => crate::components::app::toasts::show(tf(
+                                                    "Imported {count} media item(s).",
+                                                    &[("count", &n.to_string())],
+                                                )),
+                                                Err(err) => crate::components::app::toasts::show_error(err),
+                                            }
+                                        }
+                                        Err(err) => crate::components::app::toasts::show_error(
+                                            format!("Could not read file: {err}"),
+                                        ),
+                                    }
+                                });
+                            },
                         }
                     }
                 }
@@ -2536,14 +2854,28 @@ pub fn MediaView() -> Element {
                             let item_key_expand = item_key.clone();
                             let standalone_cid_open = item.standalone_contract_id.clone();
                             let standalone_cid_copy = item.standalone_contract_id.clone();
+                            let standalone_cid_raw = if item.encryption_key_b64.is_none() && !item.is_album {
+                                item.standalone_contract_id.clone()
+                            } else {
+                                None
+                            };
                             let standalone_cid_remove = if item.in_my_shares {
                                 item.standalone_contract_id.clone()
                             } else {
                                 None
                             };
-                            let standalone_asset_dl = item.standalone_contract_id.as_ref().map(|cid| {
-                                standalone_asset_local_url(cid, &item.mime, &item.filename)
-                            });
+                            let standalone_asset_dl = if item.encryption_key_b64.is_none() && !item.is_album {
+                                item.standalone_contract_id.as_ref().map(|cid| {
+                                    standalone_asset_local_url(cid, &item.mime, &item.filename)
+                                })
+                            } else {
+                                None
+                            };
+                            let item_enc_key_open = item.encryption_key_b64.clone();
+                            let item_enc_key_copy = item.encryption_key_b64.clone();
+                            let item_is_encrypted = item.encryption_key_b64.is_some();
+                            let item_is_album = item.is_album;
+                            let item_album_count = item.album_count;
                             let item_for_share = item.clone();
                             let item_for_save = item.clone();
 
@@ -2569,19 +2901,33 @@ pub fn MediaView() -> Element {
                                             }
                                         } else {
                                             div { class: "flex flex-col items-center justify-center gap-1.5 text-text-muted px-4 text-center",
-                                                if is_vid {
+                                                if item_is_encrypted {
+                                                    Ld { icon: LdLock, size: 26, class: "text-amber-400" }
+                                                } else if is_vid {
                                                     Ld { icon: LdFilm, size: 26, class: "text-accent" }
                                                 } else {
                                                     Ld { icon: LdImage, size: 26, class: "text-accent" }
                                                 }
-                                                span { class: "text-[11px] truncate max-w-full", "{item.filename}" }
+                                                span { class: "text-[11px] truncate max-w-full", "{display_heading}" }
                                             }
                                         }
-                                        // Top-left badges (NSFW / Standalone / Private / Unlisted)
+                                        // Top-left badges (NSFW / Encrypted / Album / Standalone / Private / Unlisted)
                                         div { class: "absolute top-2 left-2 flex items-center gap-1 flex-wrap",
                                             if item.nsfw {
                                                 span { class: "px-1.5 py-0.5 rounded bg-red-600/90 text-white text-[10px] font-bold shadow",
                                                     "NSFW"
+                                                }
+                                            }
+                                            if item_is_encrypted {
+                                                span { class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-amber-300 border border-amber-400/40 text-[10px] font-semibold",
+                                                    Ld { icon: LdLock, size: 9 }
+                                                    span { {t("Encrypted")} }
+                                                }
+                                            }
+                                            if item_is_album {
+                                                span { class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-sky-300 border border-sky-400/40 text-[10px] font-semibold",
+                                                    Ld { icon: LdImage, size: 9 }
+                                                    span { {tf("Album ({count})", &[("count", &item_album_count.max(1).to_string())])} }
                                                 }
                                             }
                                             if item.in_my_shares && !item.sources.is_empty() {
@@ -2598,8 +2944,14 @@ pub fn MediaView() -> Element {
                                             }
                                         }
                                         // Bottom-right format + size badge
-                                        span { class: "absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white/95 font-mono text-[10px] leading-none",
-                                            "{badge} · {size_label}"
+                                        if item.total_bytes > 0 {
+                                            span { class: "absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white/95 font-mono text-[10px] leading-none",
+                                                if item_is_album {
+                                                    {format!("{} · {size_label}", tf("{count} items", &[("count", &item_album_count.max(1).to_string())]))}
+                                                } else {
+                                                    "{badge} · {size_label}"
+                                                }
+                                            }
                                         }
                                     }
 
@@ -2692,19 +3044,25 @@ pub fn MediaView() -> Element {
                                         div { class: "flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/50",
                                             if let Some(cid) = standalone_cid_open {
                                                 {
-                                                    let is_canonical = parse_sha256_hex_32(&item.sha256_hex)
-                                                        .is_some_and(|sha| cid == canonical_media_page_contract_id(sha, item.nsfw));
-                                                    let first_pub = item.first_public_source();
-                                                    let only_priv = item.all_sources_private_or_unlisted();
-                                                    let href = if is_canonical && !only_priv {
-                                                        standalone_page_local_url_with_context(
-                                                            &cid,
-                                                            &item.title,
-                                                            first_pub.map(|s| s.route.as_str()),
-                                                            first_pub.map(|s| s.label.as_str()),
-                                                        )
-                                                    } else {
+                                                    let href = if let Some(ref k) = item_enc_key_open {
+                                                        format!("{}#k={k}", standalone_page_local_url(&cid))
+                                                    } else if item_is_album {
                                                         standalone_page_local_url(&cid)
+                                                    } else {
+                                                        let is_canonical = parse_sha256_hex_32(&item.sha256_hex)
+                                                            .is_some_and(|sha| cid == canonical_media_page_contract_id(sha, item.nsfw));
+                                                        let first_pub = item.first_public_source();
+                                                        let only_priv = item.all_sources_private_or_unlisted();
+                                                        if is_canonical && !only_priv {
+                                                            standalone_page_local_url_with_context(
+                                                                &cid,
+                                                                &item.title,
+                                                                first_pub.map(|s| s.route.as_str()),
+                                                                first_pub.map(|s| s.label.as_str()),
+                                                            )
+                                                        } else {
+                                                            standalone_page_local_url(&cid)
+                                                        }
                                                     };
                                                     rsx! {
                                                         a {
@@ -2715,7 +3073,7 @@ pub fn MediaView() -> Element {
                                                             title: t("Open standalone Freenet page"),
                                                             aria_label: t("Open page"),
                                                             Ld { icon: LdExternalLink, size: 11 }
-                                                            span { {t("Open page")} }
+                                                            span { {if item_is_album { t("Open album") } else { t("Open page") }} }
                                                         }
                                                     }
                                                 }
@@ -2768,19 +3126,25 @@ pub fn MediaView() -> Element {
 
                                             if let Some(cid) = standalone_cid_copy {
                                                 {
-                                                    let is_canonical = parse_sha256_hex_32(&item.sha256_hex)
-                                                        .is_some_and(|sha| cid == canonical_media_page_contract_id(sha, item.nsfw));
-                                                    let first_pub = item.first_public_source();
-                                                    let only_priv = item.all_sources_private_or_unlisted();
-                                                    let copy_url = if is_canonical && !only_priv {
-                                                        standalone_page_share_url_with_context(
-                                                            &cid,
-                                                            &item.title,
-                                                            first_pub.map(|s| s.route.as_str()),
-                                                            first_pub.map(|s| s.label.as_str()),
-                                                        )
-                                                    } else {
+                                                    let copy_url = if let Some(ref k) = item_enc_key_copy {
+                                                        format!("{}#k={k}", standalone_page_share_url(&cid))
+                                                    } else if item_is_album {
                                                         standalone_page_share_url(&cid)
+                                                    } else {
+                                                        let is_canonical = parse_sha256_hex_32(&item.sha256_hex)
+                                                            .is_some_and(|sha| cid == canonical_media_page_contract_id(sha, item.nsfw));
+                                                        let first_pub = item.first_public_source();
+                                                        let only_priv = item.all_sources_private_or_unlisted();
+                                                        if is_canonical && !only_priv {
+                                                            standalone_page_share_url_with_context(
+                                                                &cid,
+                                                                &item.title,
+                                                                first_pub.map(|s| s.route.as_str()),
+                                                                first_pub.map(|s| s.label.as_str()),
+                                                            )
+                                                        } else {
+                                                            standalone_page_share_url(&cid)
+                                                        }
                                                     };
                                                     rsx! {
                                                         button {
@@ -2794,6 +3158,30 @@ pub fn MediaView() -> Element {
                                                             },
                                                             Ld { icon: LdCopy, size: 11 }
                                                             span { class: "hidden sm:inline", {t("Copy link")} }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if let Some(cid_raw) = standalone_cid_raw {
+                                                {
+                                                    let raw_copy_url = standalone_asset_share_url(
+                                                        &cid_raw,
+                                                        &item.mime,
+                                                        &item.filename,
+                                                    );
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-[11px] font-medium transition-colors",
+                                                            title: t("Copy direct raw file link"),
+                                                            aria_label: t("Copy raw"),
+                                                            onclick: move |_| {
+                                                                crate::util::copy_to_clipboard(&raw_copy_url);
+                                                                crate::components::app::toasts::show(t("Raw media link copied."));
+                                                            },
+                                                            Ld { icon: LdImage, size: 11 }
+                                                            span { class: "hidden sm:inline", {t("Raw")} }
                                                         }
                                                     }
                                                 }
@@ -2911,6 +3299,462 @@ pub fn MediaView() -> Element {
                     }
                 }
             }
+
+            // Create Multi-Media Album modal
+            if *album_modal_open.read() {
+                {
+                    let cur_items = album_items.read().clone();
+                    let keep_orig = *album_keep_originals.read();
+                    let total_album_bytes: u64 = cur_items
+                        .iter()
+                        .map(|it| it.effective_size(keep_orig) as u64)
+                        .sum();
+                    let album_busy = *album_preparing.read() || *album_publishing.read();
+                    let over_limit = total_album_bytes > MAX_ALBUM_TOTAL_BYTES;
+                    let pub_rec = album_published.read().clone();
+                    rsx! {
+                        div {
+                            class: "fixed inset-0 z-[130] bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: t("New album"),
+                            onclick: move |_| {
+                                if !*album_publishing.peek() {
+                                    album_modal_open.set(false);
+                                }
+                            },
+                            div {
+                                class: "w-full max-w-lg rounded-2xl border border-border bg-panel shadow-2xl p-4 sm:p-5 space-y-3.5 text-xs my-auto max-h-[90vh] overflow-y-auto",
+                                onclick: move |e: MouseEvent| e.stop_propagation(),
+                                div { class: "flex items-center justify-between gap-2",
+                                    h3 { class: "text-sm font-bold text-text", {t("Create standalone album")} }
+                                    button {
+                                        r#type: "button",
+                                        class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-surface text-text-muted hover:text-text",
+                                        disabled: album_busy,
+                                        aria_label: t("Close"),
+                                        onclick: move |_| album_modal_open.set(false),
+                                        Ld { icon: LdX, size: 15 }
+                                    }
+                                }
+
+                                if let Some(rec) = pub_rec {
+                                    {
+                                        let open_href = standalone_record_local_url(&rec);
+                                        let copy_href = standalone_record_share_url(&rec);
+                                        let is_enc = rec.encryption_key_b64.is_some();
+                                        rsx! {
+                                            div { class: "p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2.5",
+                                                div { class: "flex items-center gap-2 text-emerald-400 font-semibold",
+                                                    Ld { icon: LdCheck, size: 15 }
+                                                    span {
+                                                        {if is_enc {
+                                                            t("Encrypted album published on Freenet.")
+                                                        } else {
+                                                            t("Album published on Freenet.")
+                                                        }}
+                                                    }
+                                                }
+                                                div { class: "flex items-center gap-2 flex-wrap",
+                                                    a {
+                                                        href: "{open_href}",
+                                                        target: "_blank",
+                                                        rel: "noopener noreferrer",
+                                                        class: "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold",
+                                                        Ld { icon: LdExternalLink, size: 13 }
+                                                        span { {t("Open album")} }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text font-medium",
+                                                        onclick: move |_| {
+                                                            crate::util::copy_to_clipboard(&copy_href);
+                                                            crate::components::app::toasts::show(t("Album link copied."));
+                                                        },
+                                                        Ld { icon: LdCopy, size: 13 }
+                                                        span { {t("Copy link")} }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    input {
+                                        r#type: "text",
+                                        class: "w-full h-8 px-2.5 rounded-lg bg-surface border border-border text-xs text-text focus:outline-none focus:border-accent",
+                                        placeholder: t("Album title (optional)"),
+                                        maxlength: "120",
+                                        disabled: album_busy,
+                                        value: "{album_title}",
+                                        oninput: move |e| album_title.set(e.value()),
+                                    }
+                                    div { class: "flex flex-wrap items-center gap-x-4 gap-y-1.5",
+                                        label { class: "inline-flex items-center gap-1.5 text-text cursor-pointer select-none",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "accent-accent",
+                                                disabled: album_busy,
+                                                checked: *album_encrypt.read(),
+                                                onchange: move |e| album_encrypt.set(e.checked()),
+                                            }
+                                            Ld { icon: LdLock, size: 12, class: "text-amber-400" }
+                                            span { {t("Encrypt album")} }
+                                        }
+                                        label { class: "inline-flex items-center gap-1.5 text-text cursor-pointer select-none",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "accent-accent",
+                                                disabled: album_busy,
+                                                checked: *album_nsfw.read(),
+                                                onchange: move |e| album_nsfw.set(e.checked()),
+                                            }
+                                            span { "NSFW" }
+                                        }
+                                        label { class: "inline-flex items-center gap-1.5 text-text cursor-pointer select-none",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "accent-accent",
+                                                disabled: album_busy,
+                                                checked: *album_keep_originals.read(),
+                                                onchange: move |e| album_keep_originals.set(e.checked()),
+                                            }
+                                            span { {t("Keep original files")} }
+                                        }
+                                    }
+
+                                    label {
+                                        class: "flex items-center justify-center gap-2 p-3.5 rounded-xl border border-dashed border-border hover:border-accent/60 bg-surface/60 hover:bg-surface transition-colors cursor-pointer",
+                                        Ld { icon: LdUpload, size: 16, class: "text-accent" }
+                                        span { class: "font-medium text-text",
+                                            {if *album_preparing.read() {
+                                                t("Preparing files…")
+                                            } else {
+                                                tf(
+                                                    "Add images or videos ({cur}/{max} · max 15 MiB total)",
+                                                    &[
+                                                        ("cur", &cur_items.len().to_string()),
+                                                        ("max", &MAX_ALBUM_ITEMS.to_string()),
+                                                    ],
+                                                )
+                                            }}
+                                        }
+                                        input {
+                                            r#type: "file",
+                                            multiple: true,
+                                            class: "hidden",
+                                            accept: "image/png,image/jpeg,image/webp,image/gif,image/avif,video/webm,video/mp4,video/ogg,video/quicktime",
+                                            disabled: album_busy || cur_items.len() >= MAX_ALBUM_ITEMS,
+                                            onchange: move |evt| {
+                                                let picked = evt.files();
+                                                if picked.is_empty() {
+                                                    return;
+                                                }
+                                                album_preparing.set(true);
+                                                album_error.set(None);
+                                                spawn(async move {
+                                                    let mut errs: Vec<String> = Vec::new();
+                                                    for file in picked {
+                                                        if album_items.peek().len() >= MAX_ALBUM_ITEMS {
+                                                            break;
+                                                        }
+                                                        let fname = file.name();
+                                                        let mime = file.content_type().unwrap_or_default();
+                                                        match file.read_bytes().await {
+                                                            Ok(raw) => {
+                                                                match prepare_direct_upload_bytes(fname, mime, raw.to_vec()).await {
+                                                                    Ok(prep) => album_items.with_mut(|v| v.push(prep)),
+                                                                    Err(err) => errs.push(err),
+                                                                }
+                                                            }
+                                                            Err(err) => errs.push(format!("Could not read file: {err}")),
+                                                        }
+                                                    }
+                                                    if !errs.is_empty() {
+                                                        album_error.set(Some(errs.join(" · ")));
+                                                    }
+                                                    album_preparing.set(false);
+                                                });
+                                            },
+                                        }
+                                    }
+
+                                    if !cur_items.is_empty() {
+                                        div { class: "space-y-2 max-h-60 overflow-y-auto pr-1",
+                                            for (idx, it) in cur_items.iter().enumerate() {
+                                                {
+                                                    let total_n = cur_items.len();
+                                                    let eff_sz = format_human_bytes(it.effective_size(keep_orig) as u64);
+                                                    let cap_val = it.caption.clone();
+                                                    rsx! {
+                                                        div {
+                                                            key: "alb-item-{idx}-{it.filename}",
+                                                            class: "flex items-center gap-2 p-2 rounded-lg bg-surface border border-border",
+                                                            if let Some(ref prev) = it.preview_data_url {
+                                                                img {
+                                                                    src: "{prev}",
+                                                                    alt: "{it.filename}",
+                                                                    class: "w-11 h-11 rounded object-cover bg-black flex-shrink-0",
+                                                                }
+                                                            } else {
+                                                                div { class: "w-11 h-11 rounded bg-panel border border-border flex items-center justify-center text-accent flex-shrink-0",
+                                                                    Ld { icon: LdFilm, size: 16 }
+                                                                }
+                                                            }
+                                                            div { class: "flex-1 min-w-0 space-y-1",
+                                                                div { class: "flex items-center justify-between gap-2 text-[11px]",
+                                                                    span { class: "truncate font-medium text-text", "{it.filename}" }
+                                                                    span { class: "font-mono text-text-muted flex-shrink-0", "{eff_sz}" }
+                                                                }
+                                                                input {
+                                                                    r#type: "text",
+                                                                    class: "w-full h-7 px-2 rounded bg-panel border border-border text-[11px] text-text focus:outline-none focus:border-accent",
+                                                                    placeholder: t("Caption (optional)"),
+                                                                    maxlength: "120",
+                                                                    disabled: album_busy,
+                                                                    value: "{cap_val}",
+                                                                    oninput: move |e| {
+                                                                        let v = e.value();
+                                                                        album_items.with_mut(|list| {
+                                                                            if let Some(slot) = list.get_mut(idx) {
+                                                                                slot.caption = v;
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                }
+                                                            }
+                                                            div { class: "flex flex-col gap-0.5 flex-shrink-0",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-5 w-5 inline-flex items-center justify-center rounded hover:bg-panel text-text-muted hover:text-text disabled:opacity-30",
+                                                                    disabled: album_busy || idx == 0,
+                                                                    aria_label: t("Move up"),
+                                                                    onclick: move |_| {
+                                                                        album_items.with_mut(|list| {
+                                                                            if idx > 0 && idx < list.len() {
+                                                                                list.swap(idx - 1, idx);
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    Ld { icon: LdArrowUp, size: 11 }
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-5 w-5 inline-flex items-center justify-center rounded hover:bg-panel text-text-muted hover:text-text disabled:opacity-30",
+                                                                    disabled: album_busy || idx + 1 >= total_n,
+                                                                    aria_label: t("Move down"),
+                                                                    onclick: move |_| {
+                                                                        album_items.with_mut(|list| {
+                                                                            if idx + 1 < list.len() {
+                                                                                list.swap(idx, idx + 1);
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    Ld { icon: LdArrowDown, size: 11 }
+                                                                }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-red-500/15 text-text-muted hover:text-red-400 flex-shrink-0",
+                                                                disabled: album_busy,
+                                                                aria_label: t("Remove"),
+                                                                onclick: move |_| {
+                                                                    album_items.with_mut(|list| {
+                                                                        if idx < list.len() {
+                                                                            list.remove(idx);
+                                                                        }
+                                                                    });
+                                                                },
+                                                                Ld { icon: LdTrash2, size: 12 }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex items-center justify-between text-[11px] font-mono",
+                                            span { class: if over_limit { "text-red-400 font-semibold" } else { "text-text-muted" },
+                                                "{cur_items.len()} / {MAX_ALBUM_ITEMS} · {format_human_bytes(total_album_bytes)} / {format_human_bytes(MAX_ALBUM_TOTAL_BYTES)}"
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(msg) = album_status.read().clone() {
+                                        div { class: "flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-border text-text-muted",
+                                            span { class: "h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent flex-shrink-0" }
+                                            span { "{msg}" }
+                                        }
+                                    }
+                                    if let Some(err) = album_error.read().clone() {
+                                        div { class: "px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 break-words",
+                                            "{err}"
+                                        }
+                                    }
+
+                                    div { class: "flex items-center justify-end gap-2 pt-1",
+                                        button {
+                                            r#type: "button",
+                                            class: "h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium",
+                                            disabled: album_busy,
+                                            onclick: move |_| album_modal_open.set(false),
+                                            {t("Cancel")}
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white font-semibold",
+                                            disabled: album_busy || cur_items.is_empty() || over_limit,
+                                            onclick: move |_| {
+                                                let staged_list = album_items.peek().clone();
+                                                let keep_o = *album_keep_originals.peek();
+                                                let items: Vec<AlbumItemInput> = staged_list
+                                                    .into_iter()
+                                                    .map(|it| {
+                                                        let (bytes, filename, mime, width, height, _) =
+                                                            it.effective_payload(keep_o);
+                                                        AlbumItemInput {
+                                                            bytes,
+                                                            filename,
+                                                            mime,
+                                                            width,
+                                                            height,
+                                                            caption: it.caption,
+                                                            thumb_webp_b64: it.thumb_webp_b64,
+                                                        }
+                                                    })
+                                                    .collect();
+                                                let req = AlbumPublishRequest {
+                                                    title: album_title.peek().clone(),
+                                                    nsfw: *album_nsfw.peek(),
+                                                    encrypt: *album_encrypt.peek(),
+                                                    items,
+                                                };
+                                                album_publishing.set(true);
+                                                album_error.set(None);
+                                                album_status.set(Some(t("Preparing Freenet web container…")));
+                                                spawn(async move {
+                                                    match publish_standalone_album(req, |step| {
+                                                        album_status.set(Some(t(step)));
+                                                    })
+                                                    .await
+                                                    {
+                                                        Ok(res) => {
+                                                            album_published.set(Some(res.record));
+                                                            album_items.set(Vec::new());
+                                                            album_title.set(String::new());
+                                                            album_nsfw.set(false);
+                                                            album_status.set(None);
+                                                            album_publishing.set(false);
+                                                        }
+                                                        Err(err) => {
+                                                            album_error.set(Some(err));
+                                                            album_status.set(None);
+                                                            album_publishing.set(false);
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                            if *album_encrypt.read() {
+                                                Ld { icon: LdLock, size: 13 }
+                                            } else {
+                                                Ld { icon: LdGlobe, size: 13 }
+                                            }
+                                            span {
+                                                {if *album_publishing.read() {
+                                                    t("Publishing…")
+                                                } else {
+                                                    t("Publish album")
+                                                }}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Save standalone link modal
+            if *save_link_modal_open.read() {
+                div {
+                    class: "fixed inset-0 z-[130] bg-black/70 flex items-center justify-center p-4",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: t("Save link"),
+                    onclick: move |_| save_link_modal_open.set(false),
+                    div {
+                        class: "w-full max-w-md rounded-2xl border border-border bg-panel shadow-2xl p-4 space-y-3 text-xs",
+                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                        div { class: "flex items-center justify-between gap-2",
+                            h3 { class: "text-sm font-bold text-text", {t("Save standalone Freenet media link")} }
+                            button {
+                                r#type: "button",
+                                class: "h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-surface text-text-muted hover:text-text",
+                                aria_label: t("Close"),
+                                onclick: move |_| save_link_modal_open.set(false),
+                                Ld { icon: LdX, size: 14 }
+                            }
+                        }
+                        p { class: "text-text-muted leading-relaxed",
+                            {t("Paste any Freenet standalone page, encrypted #k= link, or album URL to keep it in your private Media list and Vault.")}
+                        }
+                        input {
+                            r#type: "text",
+                            class: "w-full h-8 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono text-text focus:outline-none focus:border-accent",
+                            placeholder: "http://127.0.0.1:7509/v1/contract/web/…",
+                            value: "{save_link_url}",
+                            oninput: move |e| save_link_url.set(e.value()),
+                        }
+                        input {
+                            r#type: "text",
+                            class: "w-full h-8 px-2.5 rounded-lg bg-surface border border-border text-xs text-text focus:outline-none focus:border-accent",
+                            placeholder: t("Title / label (optional)"),
+                            maxlength: "120",
+                            value: "{save_link_title}",
+                            oninput: move |e| save_link_title.set(e.value()),
+                        }
+                        label { class: "inline-flex items-center gap-1.5 text-text cursor-pointer select-none",
+                            input {
+                                r#type: "checkbox",
+                                class: "accent-accent",
+                                checked: *save_link_is_album.read(),
+                                onchange: move |e| save_link_is_album.set(e.checked()),
+                            }
+                            span { {t("This link is a multi-media album")} }
+                        }
+                        if let Some(err) = save_link_error.read().clone() {
+                            div { class: "px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 break-words",
+                                "{err}"
+                            }
+                        }
+                        div { class: "flex items-center justify-end gap-2 pt-1",
+                            button {
+                                r#type: "button",
+                                class: "h-8 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium",
+                                onclick: move |_| save_link_modal_open.set(false),
+                                {t("Cancel")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: "h-8 px-3.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold",
+                                onclick: move |_| {
+                                    let url = save_link_url.peek().clone();
+                                    let title = save_link_title.peek().clone();
+                                    let is_alb = *save_link_is_album.peek();
+                                    match parse_standalone_media_url(&url, &title, is_alb) {
+                                        Ok(rec) => {
+                                            record_media_share(rec);
+                                            save_link_modal_open.set(false);
+                                            crate::components::app::toasts::show(t("Saved to your Media list."));
+                                        }
+                                        Err(err) => save_link_error.set(Some(err)),
+                                    }
+                                },
+                                {t("Save")}
+                            }
+                        }
+                    }
+                }
+            }
             }
             crate::components::app::AppFooter {}
         }
@@ -2939,6 +3783,9 @@ mod tests {
             created_at_ms: ts,
             thumb_src: None,
             standalone_contract_id: None,
+            encryption_key_b64: None,
+            is_album: false,
+            album_count: 0,
             sources: Vec::new(),
             payload_source: None,
             thumb_webp_b64: None,

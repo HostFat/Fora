@@ -478,6 +478,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Global Imageboards notifications: a live badge on the Imageboards tab (and browser tab title) now tracks pending Presidio reports (highlighted in red), unread Watched Thread replies, and new posts on boards you own or moderate — with clickable live toasts and per-board Notifications mode (All posts / Reports only / Off) inside the Presidio panel.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 979,
+        items: &[
+            "Media (#/media) upgrades: end-to-end encrypted standalone pages & multi-media Albums (ChaCha20-Poly1305 with the key kept only in the #k= URL fragment, zero plaintext metadata on Freenet), default WebP optimization (max 2048px, EXIF stripped) with a Keep original file option, 1-click Copy raw link, Save to Fora link import, and portable JSON list Export/Import.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

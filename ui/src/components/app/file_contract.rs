@@ -775,6 +775,115 @@ pub async fn generate_image_thumbnail_webp(
     None
 }
 
+/// Optimize a static raster image (PNG/JPEG/WebP/AVIF — never animated GIF) into
+/// a compact WebP with longest side <= `max_dim` (e.g. 2048 px), stripping EXIF/XMP.
+/// Returns `Some((webp_bytes, out_w, out_h))` when conversion succeeds and either
+/// downscales the image or reduces its byte size.
+#[cfg(target_arch = "wasm32")]
+pub async fn optimize_image_to_webp(
+    bytes: &[u8],
+    verified_mime: &str,
+    max_dim: u32,
+) -> Option<(Vec<u8>, u32, u32)> {
+    use base64::{engine::general_purpose::STANDARD as STD_B64, Engine as _};
+    use wasm_bindgen::{JsCast, JsValue};
+
+    if verified_mime.eq_ignore_ascii_case("image/gif") || bytes.starts_with(b"GIF8") {
+        return None;
+    }
+
+    let obj_url = blob_object_url(bytes, verified_mime)?;
+    let result = async {
+        let document = web_sys::window()?.document()?;
+        let img = web_sys::HtmlImageElement::new().ok()?;
+        img.set_src(&obj_url);
+        let _ = wasm_bindgen_futures::JsFuture::from(img.decode()).await;
+
+        if !img.complete() {
+            for _ in 0..40 {
+                if img.complete() {
+                    break;
+                }
+                crate::util::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        let iw = img.natural_width();
+        let ih = img.natural_height();
+        if iw == 0 || ih == 0 {
+            return None;
+        }
+
+        let max_side = max_dim.max(256) as f64;
+        let longest = iw.max(ih) as f64;
+        let scale = if longest > max_side {
+            max_side / longest
+        } else {
+            1.0
+        };
+        let cw = ((iw as f64) * scale).round().max(1.0) as u32;
+        let ch = ((ih as f64) * scale).round().max(1.0) as u32;
+        let resized = cw < iw || ch < ih;
+
+        let canvas: web_sys::HtmlCanvasElement =
+            document.create_element("canvas").ok()?.dyn_into().ok()?;
+        canvas.set_width(cw);
+        canvas.set_height(ch);
+        let ctx: web_sys::CanvasRenderingContext2d = canvas
+            .get_context("2d")
+            .ok()??
+            .dyn_into()
+            .ok()?;
+        ctx.draw_image_with_html_image_element_and_dw_and_dh(
+            &img,
+            0.0,
+            0.0,
+            cw as f64,
+            ch as f64,
+        )
+        .ok()?;
+
+        let mut best: Option<Vec<u8>> = None;
+        for quality in [0.86f64, 0.78f64, 0.68f64] {
+            if let Ok(data_url) = canvas.to_data_url_with_type_and_encoder_options(
+                "image/webp",
+                &JsValue::from_f64(quality),
+            ) {
+                if let Some(b64) = data_url.strip_prefix("data:image/webp;base64,") {
+                    if let Ok(raw) = STD_B64.decode(b64) {
+                        if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WEBP" {
+                            let ok_size = raw.len() <= 1_200_000;
+                            best = Some(raw);
+                            if ok_size {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let out = best?;
+        if resized || out.len() < bytes.len() {
+            Some((out, cw, ch))
+        } else {
+            None
+        }
+    }
+    .await;
+
+    let _ = web_sys::Url::revoke_object_url(&obj_url);
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn optimize_image_to_webp(
+    _bytes: &[u8],
+    _verified_mime: &str,
+    _max_dim: u32,
+) -> Option<(Vec<u8>, u32, u32)> {
+    None
+}
+
 /// Normalize browser-reported MIME type to our contract whitelist.
 /// Video containers (`WebM`, `MP4`, `M4V`, `OGV`, `MOV`) are stored under
 /// `application/octet-stream` so `fora-file-contract` stays byte-identical while
