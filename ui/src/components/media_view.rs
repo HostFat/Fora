@@ -2912,6 +2912,7 @@ pub fn MediaView() -> Element {
                 }
             }
             }
+            crate::components::app::AppFooter {}
         }
     }
 }
