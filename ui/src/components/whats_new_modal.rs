@@ -530,6 +530,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed Sign in with Viso on custom domains (using a same-origin relative path for Freenet's shell bridge) and added an Opening Viso indicator, toast errors, and a direct Open Viso fallback link.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 989,
+        items: &[
+            "Fixed Sign in with Viso return URLs on self-hosted personal Freenet peers behind custom domain names so Viso returns directly to Fora (/v1/contract/web/...) instead of the peer root.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

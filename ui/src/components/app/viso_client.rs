@@ -187,6 +187,56 @@ pub async fn fetch_viso_persona(viso_pk: &VerifyingKey) -> Result<VerifiedVisoPe
     verify_viso_identity_state(viso_pk, &raw_bytes)
 }
 
+/// Compute `(viso_origin, return_url, return_base, canonical_base)` from the
+/// active browser location.
+///
+/// Always preserves `/v1/contract/web/<id>/` (or `/v2/contract/web/<id>/`) in
+/// `return_base` whenever Fora is served under a contract-web path — including
+/// self-hosted personal Freenet peers behind a public domain name (such as
+/// `https://my-peer-address.com/v1/contract/web/<id>/`), even when a reverse
+/// proxy or browser strips `document.referrer`.
+pub fn compute_viso_location_bases(
+    protocol: &str,
+    host: &str,
+    pathname: &str,
+) -> (String, String, String, String) {
+    let origin = format!("{protocol}//{host}");
+    let base_path = crate::util::site_base_path_from_pathname(pathname);
+    let has_contract_path = base_path.starts_with("/v1/contract/web/")
+        || base_path.starts_with("/v2/contract/web/");
+    let viso_origin = crate::util::links::freenet_origin_for_location(protocol, host, &base_path);
+    let return_base = if has_contract_path {
+        format!("{origin}{base_path}")
+    } else {
+        format!("{origin}/")
+    };
+    let canonical_base = format!(
+        "http://127.0.0.1:7509/v1/contract/web/{}/",
+        crate::util::DEFAULT_SITE_CONTRACT_ID
+    );
+    let is_default_contract_path = base_path
+        == format!(
+            "/v1/contract/web/{}/",
+            crate::util::DEFAULT_SITE_CONTRACT_ID
+        )
+        || base_path
+            == format!(
+                "/v2/contract/web/{}/",
+                crate::util::DEFAULT_SITE_CONTRACT_ID
+            );
+    let effective_canonical = if is_default_contract_path {
+        canonical_base
+    } else {
+        return_base.clone()
+    };
+    (
+        viso_origin,
+        return_base.clone(),
+        return_base,
+        effective_canonical,
+    )
+}
+
 fn current_location_bases() -> Result<(String, String, String, String), String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -195,35 +245,7 @@ fn current_location_bases() -> Result<(String, String, String, String), String> 
         let protocol = loc.protocol().unwrap_or_else(|_| "http:".to_string());
         let host = loc.host().unwrap_or_else(|_| "127.0.0.1:7509".to_string());
         let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
-        let origin = format!("{protocol}//{host}");
-        let is_custom = crate::util::is_custom_domain_host(&host);
-        let viso_origin = crate::util::external_app_origin_for_host(&protocol, &host);
-        let return_base = if is_custom {
-            format!("{origin}/")
-        } else {
-            format!("{origin}{pathname}")
-        };
-        let canonical_base = format!(
-            "http://127.0.0.1:7509/v1/contract/web/{}/",
-            crate::util::DEFAULT_SITE_CONTRACT_ID
-        );
-        // Only pass canonical_base when pathname matches the default site contract (v1 or v2).
-        let is_default_contract_path = pathname
-            == format!(
-                "/v1/contract/web/{}/",
-                crate::util::DEFAULT_SITE_CONTRACT_ID
-            )
-            || pathname
-                == format!(
-                    "/v2/contract/web/{}/",
-                    crate::util::DEFAULT_SITE_CONTRACT_ID
-                );
-        let effective_canonical = if is_default_contract_path {
-            canonical_base
-        } else {
-            return_base.clone()
-        };
-        Ok((viso_origin, return_base.clone(), return_base, effective_canonical))
+        Ok(compute_viso_location_bases(&protocol, &host, &pathname))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -525,5 +547,50 @@ pub async fn maybe_handle_viso_callback() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_viso_location_bases;
+
+    #[test]
+    fn self_hosted_peer_domain_preserves_contract_path_in_return_url() {
+        let id = crate::util::DEFAULT_SITE_CONTRACT_ID;
+        let path = format!("/v1/contract/web/{id}/");
+        let (viso_origin, return_url, return_base, canonical) =
+            compute_viso_location_bases("https:", "my-peer-address.com", &path);
+        assert_eq!(viso_origin, "https://my-peer-address.com");
+        assert_eq!(
+            return_url,
+            format!("https://my-peer-address.com/v1/contract/web/{id}/")
+        );
+        assert_eq!(return_base, return_url);
+        assert_eq!(canonical, format!("http://127.0.0.1:7509/v1/contract/web/{id}/"));
+    }
+
+    #[test]
+    fn top_level_custom_domain_without_contract_path_uses_root_and_public_proxy() {
+        let (viso_origin, return_url, return_base, canonical) =
+            compute_viso_location_bases("https:", "fora.example.org", "/");
+        assert_eq!(viso_origin, crate::util::PUBLIC_FREENET_PROXY_ORIGIN);
+        assert_eq!(return_url, "https://fora.example.org/");
+        assert_eq!(return_base, "https://fora.example.org/");
+        assert_eq!(canonical, "https://fora.example.org/");
+    }
+
+    #[test]
+    fn local_node_and_mirror_contract_paths_work_cleanly() {
+        let (viso_origin, return_url, _, canonical) = compute_viso_location_bases(
+            "http:",
+            "127.0.0.1:7509",
+            "/v1/contract/web/CustomMirror123/index.html",
+        );
+        assert_eq!(viso_origin, "http://127.0.0.1:7509");
+        assert_eq!(
+            return_url,
+            "http://127.0.0.1:7509/v1/contract/web/CustomMirror123/"
+        );
+        assert_eq!(canonical, return_url);
     }
 }

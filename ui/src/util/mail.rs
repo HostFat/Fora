@@ -97,7 +97,12 @@ pub fn app_url() -> String {
                 .location()
                 .host()
                 .unwrap_or_else(|_| "127.0.0.1:7509".to_string());
-            let origin = crate::util::external_app_origin_for_host(&scheme, &host);
+            let pathname = window
+                .location()
+                .pathname()
+                .unwrap_or_else(|_| "/".to_string());
+            let origin =
+                crate::util::links::freenet_origin_for_location(&scheme, &host, &pathname);
             return format!("{origin}/v1/contract/web/{MAIL_CONTAINER_ID}/");
         }
     }
