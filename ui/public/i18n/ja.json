@@ -475,6 +475,7 @@
   "Classic Board": "クラシック表示",
   "Cleaner Imageboard headers: unified the duplicate thread Watch/Watched bells into one single Bell popover with a 1-click Watch-this-thread toggle, and moved the Privacy button to the upper row on mobile inside boards.": "画像掲示板のヘッダーを整理：スレッド内の重複していたベルボタンを1つに統合してワンクリックで当該スレッドをウォッチ可能にし、モバイルのボード内ではプライバシーボタンを上段へ移動しました。",
   "Cleaner Media gallery (#/media): show a single primary source link per card with a compact inline '+N' toggle only when the same file appears across distinct boards or forums, and deduplicate delisted/migrated board instances and same-board threads.": "メディアギャラリー (#/media) を整理：カードごとに主要な出典リンクを1つだけ表示し、同じファイルが別のボードやフォーラムにもある場合のみ「+N」をインライン表示。削除・移行済みボードや同一ボード内の重複も統合しました。",
+  "Cleaner forum post layout: moved Follow author into the left author sidebar on every post (OP and replies), moved Follow, Bookmark, and Report into the top-right post header on desktop, and removed the empty default thumbs-up shortcut so only active reactions and Add reaction appear below each message.": "フォーラム投稿レイアウトを整理：すべての投稿（OPおよび返信）で「投稿者をフォロー」を左側の投稿者欄へ移動し、デスクトップでは「フォロー」「ブックマーク」「報告」を投稿ヘッダー右上へ配置、空のデフォルト👍ショートカットを削除して下部には有効なリアクションと「リアクションを追加」のみを表示するようにしました。",
   "Clear": "クリア",
   "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.": "このデバイスに保存されたすべてのフォーラム、アイデンティティ、キャッシュ画像を消去します。フォーラム自体はFreenet上に残ります。",
   "Clear file": "ファイルをクリア",

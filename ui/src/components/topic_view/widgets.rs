@@ -180,9 +180,9 @@ pub(super) fn ReactionBar(
     }
 
     let read_only = is_own_post || !can_react;
-    // GitHub/Discord style: display all reactions that have at least 1 vote
-    // (sorted by count descending so votes never disappear), plus a single
-    // quick 👍 shortcut when not yet present and the '+' picker for all 6+ emoji.
+    // GitHub/Discord style: display only reactions that have at least 1 vote
+    // (sorted by count descending so votes never disappear), plus the '+'
+    // picker for all 6+ emoji (no pre-populated zero-count 👍 shortcut).
     let mut active_with_counts: Vec<(String, usize)> = reactions
         .iter()
         .filter(|(_, members)| !members.is_empty())
@@ -190,10 +190,7 @@ pub(super) fn ReactionBar(
         .collect();
     active_with_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let mut ordered_emojis: Vec<String> = active_with_counts.into_iter().map(|(e, _)| e).collect();
-    if !read_only && !ordered_emojis.iter().any(|e| e == "👍") {
-        ordered_emojis.push("👍".to_string());
-    }
+    let ordered_emojis: Vec<String> = active_with_counts.into_iter().map(|(e, _)| e).collect();
 
     if read_only && ordered_emojis.is_empty() {
         return rsx! {};

@@ -543,6 +543,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Tightened local cache limits on public/hosted Freenet gateways (1 MiB for image renewal copies, 128 KiB each for Forum and Imageboard Time Machine snapshots) to stay well within hosted delegate storage quotas without changing limits on local nodes.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 991,
+        items: &[
+            "Cleaner forum post layout: moved Follow author into the left author sidebar on every post (OP and replies), moved Follow, Bookmark, and Report into the top-right post header on desktop, and removed the empty default thumbs-up shortcut so only active reactions and Add reaction appear below each message.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

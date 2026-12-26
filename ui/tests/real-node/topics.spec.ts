@@ -927,6 +927,7 @@ test("reactions and polls survive a reload", async ({ page }) => {
   await joinWithInvite(page, inviteLink, `PollVoter-${suffix}`, boardName);
   await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Best option?")).toBeVisible({ timeout: 60_000 });
+  await app.getByRole("button", { name: "Add reaction", exact: true }).first().click();
   await app.getByRole("button", { name: /👍/ }).first().click();
   await expect(app.getByRole("button", { name: /👍.*1/ })).toBeVisible({
     timeout: 30_000,

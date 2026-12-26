@@ -2471,6 +2471,59 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             }
                         }
+                        if header.header.author != self_id {
+                            {
+                                let fa_bid = board_id.clone();
+                                let fa_mid = header.header.author.to_string();
+                                let fa_id = crate::components::bookmarks_modal::follow_author_key(&fa_bid, &fa_mid);
+                                let fa_followed = crate::components::bookmarks_modal::is_followed(&fa_id);
+                                let fa_board_name = board_data.display_name();
+                                let fa_name = author.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: if fa_followed {
+                                            "mt-1 inline-flex items-center justify-center gap-1 px-2 py-0.5 w-fit max-w-full rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors cursor-pointer"
+                                        } else {
+                                            "mt-1 inline-flex items-center justify-center gap-1 px-2 py-0.5 w-fit max-w-full rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors cursor-pointer"
+                                        },
+                                        title: if fa_followed {
+                                            tf("Unfollow {author}", &[("author", &fa_name)])
+                                        } else {
+                                            tf("Follow {author}", &[("author", &fa_name)])
+                                        },
+                                        aria_label: if fa_followed {
+                                            tf("Unfollow {author}", &[("author", &fa_name)])
+                                        } else {
+                                            tf("Follow {author}", &[("author", &fa_name)])
+                                        },
+                                        onclick: move |_| {
+                                            let added = crate::components::bookmarks_modal::toggle_follow(
+                                                crate::components::bookmarks_modal::SavedFollowV1 {
+                                                    id: fa_id.clone(),
+                                                    kind: crate::components::bookmarks_modal::FollowKindV1::Author,
+                                                    target: fa_mid.clone(),
+                                                    board_id: Some(fa_bid.clone()),
+                                                    board_name: fa_board_name.clone(),
+                                                    label: fa_name.clone(),
+                                                    saved_at_ms: 0,
+                                                    updated_at_ms: 0,
+                                                },
+                                            );
+                                            crate::components::app::toasts::show(if added {
+                                                tf("Following {author}.", &[("author", &fa_name)])
+                                            } else {
+                                                tf("Unfollowed {author}.", &[("author", &fa_name)])
+                                            });
+                                        },
+                                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdUserPlus, size: 12 }
+                                        span { class: "truncate",
+                                            {if fa_followed { t("Following author") } else { t("Follow author") }}
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Right message column (full remaining width)
@@ -2506,6 +2559,138 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             }
                             div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                {
+                                    let ft_bid = board_id.clone();
+                                    let ft_tid = bs58::encode(topic_id_value.as_bytes()).into_string();
+                                    let ft_id = crate::components::bookmarks_modal::follow_topic_key(&ft_bid, &ft_tid);
+                                    let ft_followed = crate::components::bookmarks_modal::is_followed(&ft_id);
+                                    let ft_board_name = board_data.display_name();
+                                    let ft_title = title.clone();
+                                    let bm_bid = board_id.clone();
+                                    let bm_tid = ft_tid.clone();
+                                    let bm_id = crate::components::bookmarks_modal::bookmark_key(&bm_bid, &bm_tid, None);
+                                    let saved = crate::components::bookmarks_modal::is_bookmarked(&bm_id);
+                                    let bm_board_name = ft_board_name.clone();
+                                    let bm_title = title.clone();
+                                    let bm_excerpt: String = body.chars().take(160).collect();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if ft_followed {
+                                                "inline-flex items-center gap-1 px-2 py-0.5 text-xs rounded border border-accent/60 bg-accent/15 text-accent font-medium transition-colors cursor-pointer"
+                                            } else {
+                                                "inline-flex items-center gap-1 px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text transition-colors cursor-pointer"
+                                            },
+                                            title: if ft_followed { t("Unfollow topic") } else { t("Follow topic") },
+                                            aria_label: if ft_followed { t("Unfollow topic") } else { t("Follow topic") },
+                                            onclick: move |_| {
+                                                let added = crate::components::bookmarks_modal::toggle_follow(
+                                                    crate::components::bookmarks_modal::SavedFollowV1 {
+                                                        id: ft_id.clone(),
+                                                        kind: crate::components::bookmarks_modal::FollowKindV1::Topic,
+                                                        target: ft_tid.clone(),
+                                                        board_id: Some(ft_bid.clone()),
+                                                        board_name: ft_board_name.clone(),
+                                                        label: ft_title.clone(),
+                                                        saved_at_ms: 0,
+                                                        updated_at_ms: 0,
+                                                    },
+                                                );
+                                                crate::components::app::toasts::show(if added {
+                                                    t("Following this topic.")
+                                                } else {
+                                                    t("Unfollowed this topic.")
+                                                });
+                                            },
+                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdBell, size: 12 }
+                                            span { {if ft_followed { t("Following") } else { t("Follow") }} }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: if saved {
+                                                "inline-flex items-center justify-center px-1.5 py-1 text-xs rounded border border-accent/60 bg-accent/15 text-accent transition-colors cursor-pointer"
+                                            } else {
+                                                "inline-flex items-center justify-center px-1.5 py-1 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text transition-colors cursor-pointer"
+                                            },
+                                            title: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                            aria_label: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                            onclick: move |_| {
+                                                let added = crate::components::bookmarks_modal::toggle_bookmark(
+                                                    crate::components::bookmarks_modal::SavedBookmarkV1 {
+                                                        id: bm_id.clone(),
+                                                        board_id: bm_bid.clone(),
+                                                        board_name: bm_board_name.clone(),
+                                                        topic_id: bm_tid.clone(),
+                                                        post_id: None,
+                                                        title: bm_title.clone(),
+                                                        excerpt: bm_excerpt.clone(),
+                                                        note: String::new(),
+                                                        saved_at_ms: fora_core::board_state::rate_limit::system_time_ms(
+                                                            crate::util::get_current_system_time(),
+                                                        ),
+                                                        updated_at_ms: 0,
+                                                    },
+                                                );
+                                                crate::components::app::toasts::show(if added {
+                                                    t("Saved to Bookmarks.")
+                                                } else {
+                                                    t("Removed from Bookmarks.")
+                                                });
+                                            },
+                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
+                                        }
+                                    }
+                                }
+                                if can_report {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center justify-center px-1.5 py-1 text-xs rounded border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors cursor-pointer",
+                                        title: t("Report topic"),
+                                        aria_label: t("Report topic"),
+                                        onclick: move |_| {
+                                            let owner = board_data.owner_vk;
+                                            crate::components::confirm_modal::ask_confirm_with_input(
+                                                t("Report topic"),
+                                                t("Why are you reporting this topic?"),
+                                                t("Report"),
+                                                t("Reason"),
+                                                t("Why are you reporting this topic?"),
+                                                move |reason| {
+                                                    let reason = reason.trim().to_string();
+                                                    if reason.is_empty() {
+                                                        crate::components::app::toasts::show_error(
+                                                            t("Please enter a reason for the report."),
+                                                        );
+                                                        return;
+                                                    }
+                                                    spawn(async move {
+                                                        match topic_contract::report_post(
+                                                            owner,
+                                                            topic_id_value,
+                                                            None,
+                                                            ReportReason::Other,
+                                                            reason,
+                                                        )
+                                                        .await
+                                                        {
+                                                            Ok(()) => {
+                                                                crate::components::app::toasts::show(
+                                                                    t("Report submitted."),
+                                                                );
+                                                            }
+                                                            Err(e) => {
+                                                                crate::components::app::toasts::show_error(
+                                                                    tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        },
+                                        Ld { icon: LdFlag, size: 12 }
+                                    }
+                                }
                                 if can_open_mod_actions {
                                     button {
                                         r#type: "button",
@@ -2869,8 +3054,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                         }
 
-                        // Compact post footer (Reactions, Quote, Report icon, mobile actions on one aligned row)
-                        div { class: "px-3 sm:px-4 pb-2.5 pt-1 flex items-center gap-1.5 flex-wrap",
+                        // Compact post footer (Desktop: reactions only; Mobile: reactions + compact actions)
+                        {
+                            let op_has_visible_reactions = head_reactions_enabled
+                                && ((can_participate && !head_is_sealed && header.header.author != self_id)
+                                    || head_reactions.values().any(|m| !m.is_empty()));
+                            let op_footer_class = if op_has_visible_reactions {
+                                "px-3 sm:px-4 pb-2.5 pt-1 flex items-center gap-1.5 flex-wrap"
+                            } else {
+                                "px-3 sm:px-4 pb-2.5 pt-1 flex md:hidden items-center gap-1.5 flex-wrap"
+                            };
+                            rsx! {
+                        div { class: "{op_footer_class}",
                             ReactionBar {
                                 reactions: head_reactions,
                                 member_names: head_reactor_names,
@@ -2904,9 +3099,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     button {
                                         r#type: "button",
                                         class: if saved {
-                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
+                                            "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
                                         } else {
-                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
+                                            "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
                                         },
                                         title: if saved { t("Remove bookmark") } else { t("Bookmark") },
                                         aria_label: if saved { t("Remove bookmark") } else { t("Bookmark") },
@@ -2955,9 +3150,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     button {
                                         r#type: "button",
                                         class: if ft_followed {
-                                            "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
+                                            "md:hidden inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
                                         } else {
-                                            "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
+                                            "md:hidden inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
                                         },
                                         title: if ft_followed { t("Unfollow topic") } else { t("Follow topic") },
                                         aria_label: if ft_followed { t("Unfollow topic") } else { t("Follow topic") },
@@ -2989,9 +3184,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: if fa_followed {
-                                                "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
+                                                "md:hidden inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
                                             } else {
-                                                "inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
+                                                "md:hidden inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
                                             },
                                             title: if fa_followed {
                                                 tf("Unfollow {author}", &[("author", &fa_name)])
@@ -3023,9 +3218,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 });
                                             },
                                             Ld { icon: dioxus_free_icons::icons::ld_icons::LdUserPlus, size: 12 }
-                                            span { class: "hidden md:inline",
-                                                {if fa_followed { t("Following author") } else { t("Follow author") }}
-                                            }
                                         }
                                     }
                                 }
@@ -3053,7 +3245,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             if can_report {
                                 button {
                                     r#type: "button",
-                                    class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors",
+                                    class: "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors",
                                     title: t("Report topic"),
                                     aria_label: t("Report topic"),
                                     onclick: move |_| {
@@ -3170,6 +3362,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         }
                                     }
                                 }
+                            }
+                        }
                             }
                         }
                     }
@@ -3710,6 +3904,59 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 }
                                             }
                                         }
+                                        if post_author_id != self_id {
+                                            {
+                                                let fa_bid = board_id.clone();
+                                                let fa_mid = post_author_id.to_string();
+                                                let fa_id = crate::components::bookmarks_modal::follow_author_key(&fa_bid, &fa_mid);
+                                                let fa_followed = crate::components::bookmarks_modal::is_followed(&fa_id);
+                                                let fa_board_name = board_data.display_name();
+                                                let fa_name = author.clone();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if fa_followed {
+                                                            "mt-1 inline-flex items-center justify-center gap-1 px-2 py-0.5 w-fit max-w-full rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors cursor-pointer"
+                                                        } else {
+                                                            "mt-1 inline-flex items-center justify-center gap-1 px-2 py-0.5 w-fit max-w-full rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors cursor-pointer"
+                                                        },
+                                                        title: if fa_followed {
+                                                            tf("Unfollow {author}", &[("author", &fa_name)])
+                                                        } else {
+                                                            tf("Follow {author}", &[("author", &fa_name)])
+                                                        },
+                                                        aria_label: if fa_followed {
+                                                            tf("Unfollow {author}", &[("author", &fa_name)])
+                                                        } else {
+                                                            tf("Follow {author}", &[("author", &fa_name)])
+                                                        },
+                                                        onclick: move |_| {
+                                                            let added = crate::components::bookmarks_modal::toggle_follow(
+                                                                crate::components::bookmarks_modal::SavedFollowV1 {
+                                                                    id: fa_id.clone(),
+                                                                    kind: crate::components::bookmarks_modal::FollowKindV1::Author,
+                                                                    target: fa_mid.clone(),
+                                                                    board_id: Some(fa_bid.clone()),
+                                                                    board_name: fa_board_name.clone(),
+                                                                    label: fa_name.clone(),
+                                                                    saved_at_ms: 0,
+                                                                    updated_at_ms: 0,
+                                                                },
+                                                            );
+                                                            crate::components::app::toasts::show(if added {
+                                                                tf("Following {author}.", &[("author", &fa_name)])
+                                                            } else {
+                                                                tf("Unfollowed {author}.", &[("author", &fa_name)])
+                                                            });
+                                                        },
+                                                        Ld { icon: dioxus_free_icons::icons::ld_icons::LdUserPlus, size: 12 }
+                                                        span { class: "truncate",
+                                                            {if fa_followed { t("Following author") } else { t("Follow author") }}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if author_banned {
                                             span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/12 text-icon-danger w-fit", {t("Banned")} }
                                         }
@@ -3754,6 +4001,100 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 }
                                             }
                                             div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                {
+                                                    let bm_bid = board_id.clone();
+                                                    let bm_tid = bs58::encode(topic_id_value.as_bytes()).into_string();
+                                                    let bm_pid = bs58::encode(id.as_bytes()).into_string();
+                                                    let bm_id = crate::components::bookmarks_modal::bookmark_key(
+                                                        &bm_bid,
+                                                        &bm_tid,
+                                                        Some(&bm_pid),
+                                                    );
+                                                    let saved = crate::components::bookmarks_modal::is_bookmarked(&bm_id);
+                                                    let bm_board_name = board_data.display_name();
+                                                    let bm_title = format!("Re: {title}");
+                                                    let bm_excerpt: String = content.chars().take(160).collect();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: if saved {
+                                                                "inline-flex items-center justify-center px-1.5 py-1 text-xs rounded border border-accent/60 bg-accent/15 text-accent transition-colors cursor-pointer"
+                                                            } else {
+                                                                "inline-flex items-center justify-center px-1.5 py-1 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text transition-colors cursor-pointer"
+                                                            },
+                                                            title: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                                            aria_label: if saved { t("Remove bookmark") } else { t("Bookmark") },
+                                                            onclick: move |_| {
+                                                                let added = crate::components::bookmarks_modal::toggle_bookmark(
+                                                                    crate::components::bookmarks_modal::SavedBookmarkV1 {
+                                                                        id: bm_id.clone(),
+                                                                        board_id: bm_bid.clone(),
+                                                                        board_name: bm_board_name.clone(),
+                                                                        topic_id: bm_tid.clone(),
+                                                                        post_id: Some(bm_pid.clone()),
+                                                                        title: bm_title.clone(),
+                                                                        excerpt: bm_excerpt.clone(),
+                                                                        note: String::new(),
+                                                                        saved_at_ms: fora_core::board_state::rate_limit::system_time_ms(
+                                                                            crate::util::get_current_system_time(),
+                                                                        ),
+                                                                        updated_at_ms: 0,
+                                                                    },
+                                                                );
+                                                                crate::components::app::toasts::show(if added {
+                                                                    t("Saved to Bookmarks.")
+                                                                } else {
+                                                                    t("Removed from Bookmarks.")
+                                                                });
+                                                            },
+                                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
+                                                        }
+                                                    }
+                                                }
+                                                if can_report {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center justify-center px-1.5 py-1 text-xs rounded border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors cursor-pointer",
+                                                        title: t("Report reply"),
+                                                        aria_label: t("Report reply"),
+                                                        onclick: move |_| {
+                                                            let owner = owner;
+                                                            crate::components::confirm_modal::ask_confirm_with_input(
+                                                                t("Report reply"),
+                                                                t("Why are you reporting this reply?"),
+                                                                t("Report"),
+                                                                t("Reason"),
+                                                                t("Why are you reporting this reply?"),
+                                                                move |reason| {
+                                                                    let reason = reason.trim().to_string();
+                                                                    if reason.is_empty() {
+                                                                        crate::components::app::toasts::show_error(
+                                                                            t("Please enter a reason for the report."),
+                                                                        );
+                                                                        return;
+                                                                    }
+                                                                    spawn(async move {
+                                                                        match topic_contract::report_post(
+                                                                            owner, topic_id_value, Some(id), ReportReason::Other, reason,
+                                                                        ).await {
+                                                                            Ok(()) => {
+                                                                                crate::components::app::toasts::show(
+                                                                                    t("Report submitted."),
+                                                                                );
+                                                                            }
+                                                                            Err(e) => {
+                                                                                crate::components::app::toasts::show_error(
+                                                                                    tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                },
+                                                            );
+                                                        },
+                                                        Ld { icon: LdFlag, size: 12 }
+                                                    }
+                                                }
                                                 if can_open_mod_actions && !has_poll {
                                                     button {
                                                         r#type: "button",
@@ -4160,8 +4501,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             }
                                         }
 
-                                        // Compact footer (Reactions, Quote, Report icon, mobile Mod menu on one aligned row)
-                                        div { class: "px-3 sm:px-4 pb-2.5 pt-1 flex items-center gap-1.5 flex-wrap relative",
+                                        // Compact footer (Desktop: reactions only; Mobile: reactions + compact actions)
+                                        {
+                                            let post_has_visible_reactions = reactions_enabled
+                                                && ((can_participate && !is_sealed_page && post_author_id != self_id)
+                                                    || post_reactions.values().any(|m| !m.is_empty()));
+                                            let post_footer_class = if post_has_visible_reactions {
+                                                "px-3 sm:px-4 pb-2.5 pt-1 flex items-center gap-1.5 flex-wrap relative"
+                                            } else {
+                                                "px-3 sm:px-4 pb-2.5 pt-1 flex md:hidden items-center gap-1.5 flex-wrap relative"
+                                            };
+                                            rsx! {
+                                        div { class: "{post_footer_class}",
                                             ReactionBar {
                                                 reactions: post_reactions,
                                                 member_names: post_reactor_names,
@@ -4196,13 +4547,20 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     .unwrap_or_else(|| t("Forum"));
                                                 let bm_title = format!("Re: {title}");
                                                 let bm_excerpt: String = content.chars().take(160).collect();
+                                                let fa_bid = board_id.clone();
+                                                let fa_mid = post_author_id.to_string();
+                                                let fa_id = crate::components::bookmarks_modal::follow_author_key(&fa_bid, &fa_mid);
+                                                let fa_followed = crate::components::bookmarks_modal::is_followed(&fa_id);
+                                                let fa_board_name = bm_board_name.clone();
+                                                let fa_name = author.clone();
+                                                let show_follow_author = post_author_id != self_id;
                                                 rsx! {
                                                     button {
                                                         r#type: "button",
                                                         class: if saved {
-                                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
+                                                            "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
                                                         } else {
-                                                            "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
+                                                            "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
                                                         },
                                                         title: if saved { t("Remove bookmark") } else { t("Bookmark") },
                                                         aria_label: if saved { t("Remove bookmark") } else { t("Bookmark") },
@@ -4231,6 +4589,46 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         },
                                                         Ld { icon: dioxus_free_icons::icons::ld_icons::LdBookmark, size: 12 }
                                                     }
+                                                    if show_follow_author {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: if fa_followed {
+                                                                "md:hidden inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent text-[11px] font-medium transition-colors"
+                                                            } else {
+                                                                "md:hidden inline-flex items-center justify-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text text-[11px] transition-colors"
+                                                            },
+                                                            title: if fa_followed {
+                                                                tf("Unfollow {author}", &[("author", &fa_name)])
+                                                            } else {
+                                                                tf("Follow {author}", &[("author", &fa_name)])
+                                                            },
+                                                            aria_label: if fa_followed {
+                                                                tf("Unfollow {author}", &[("author", &fa_name)])
+                                                            } else {
+                                                                tf("Follow {author}", &[("author", &fa_name)])
+                                                            },
+                                                            onclick: move |_| {
+                                                                let added = crate::components::bookmarks_modal::toggle_follow(
+                                                                    crate::components::bookmarks_modal::SavedFollowV1 {
+                                                                        id: fa_id.clone(),
+                                                                        kind: crate::components::bookmarks_modal::FollowKindV1::Author,
+                                                                        target: fa_mid.clone(),
+                                                                        board_id: Some(fa_bid.clone()),
+                                                                        board_name: fa_board_name.clone(),
+                                                                        label: fa_name.clone(),
+                                                                        saved_at_ms: 0,
+                                                                        updated_at_ms: 0,
+                                                                    },
+                                                                );
+                                                                crate::components::app::toasts::show(if added {
+                                                                    tf("Following {author}.", &[("author", &fa_name)])
+                                                                } else {
+                                                                    tf("Unfollowed {author}.", &[("author", &fa_name)])
+                                                                });
+                                                            },
+                                                            Ld { icon: dioxus_free_icons::icons::ld_icons::LdUserPlus, size: 12 }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if can_edit_meta && !has_poll {
@@ -4238,9 +4636,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     r#type: "button",
                                                     disabled: *meta_busy.read(),
                                                     class: if is_accepted_solution {
-                                                        "inline-flex items-center gap-1 h-6 px-2 rounded-full border border-emerald-500/50 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-[11px] font-medium transition-colors"
+                                                        "md:hidden inline-flex items-center gap-1 h-6 px-2 rounded-full border border-emerald-500/50 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 text-[11px] font-medium transition-colors"
                                                     } else {
-                                                        "inline-flex items-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-emerald-500/50 hover:text-emerald-500 text-[11px] transition-colors"
+                                                        "md:hidden inline-flex items-center gap-1 h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-emerald-500/50 hover:text-emerald-500 text-[11px] transition-colors"
                                                     },
                                                     title: if is_accepted_solution {
                                                         t("Remove accepted solution mark")
@@ -4308,7 +4706,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             if can_report {
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors",
+                                                    class: "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors",
                                                     title: t("Report reply"),
                                                     aria_label: t("Report reply"),
                                                     onclick: move |_| {
@@ -4554,6 +4952,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         }
                                                     }
                                                 }
+                                            }
+                                        }
                                             }
                                         }
                                     }
