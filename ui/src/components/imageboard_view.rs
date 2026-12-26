@@ -7926,29 +7926,42 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
         });
     }
 
-    let mut last_fetched_board = use_signal(|| None::<[u8; 32]>);
-    use_effect(move || {
+    let mut last_fetched_board = use_signal(|| None::<([u8; 32], u64)>);
+    let mut board_retry_nonce = use_signal(|| 0u64);
+    use_effect(use_reactive!(|board_bytes| {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
+        let attempt = *board_retry_nonce.read();
         if ready {
             if let Some(inst) = board_bytes {
-                if *last_fetched_board.peek() == Some(inst) {
+                if *last_fetched_board.peek() == Some((inst, attempt)) {
                     return;
                 }
-                last_fetched_board.set(Some(inst));
+                last_fetched_board.set(Some((inst, attempt)));
                 ensure_subscribed_overlays_loaded(KeySetId::from_bytes(inst));
                 if let Some(cached) = IB_BOARDS.peek().get(&inst).cloned() {
                     record_board_observation(inst, &cached);
                 }
+                // Fetch the target board immediately at t=0 (hits local Freenet node
+                // cache in milliseconds) instead of blocking behind `fetch_beta_directory`.
+                crate::util::safe_spawn_local(async move {
+                    let first = fetch_ib_board_with_migration(inst, true).await;
+                    if first.is_err() && !IB_BOARDS.peek().contains_key(&inst) {
+                        crate::util::sleep(std::time::Duration::from_secs(4)).await;
+                        if !IB_BOARDS.peek().contains_key(&inst) {
+                            let _ = fetch_ib_board_with_migration(inst, true).await;
+                        }
+                    }
+                    sync_directory_entry_if_owner(inst).await;
+                });
                 crate::util::safe_spawn_local(async move {
                     fetch_beta_directory().await;
-                    let _ = fetch_ib_board_with_migration(inst, true).await;
                     sync_directory_entry_if_owner(inst).await;
                 });
             }
         }
-    });
+    }));
     use_effect(move || {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
@@ -8103,13 +8116,25 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                         span { {t("Loading imageboard from Freenet…")} }
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "px-3 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
-                    onclick: move |_| {
-                        navigate_hash("/ib");
-                    },
-                    {t("Back to Imageboards")}
+                div { class: "flex items-center justify-center gap-2 flex-wrap",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text cursor-pointer",
+                        onclick: move |_| {
+                            let next = board_retry_nonce.peek().wrapping_add(1);
+                            board_retry_nonce.set(next);
+                        },
+                        Ld { icon: LdRefreshCw, size: 12 }
+                        span { {t("Retry")} }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text cursor-pointer",
+                        onclick: move |_| {
+                            navigate_hash("/ib");
+                        },
+                        {t("Back to Imageboards")}
+                    }
                 }
             }
         };
@@ -11288,7 +11313,7 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
         clear_active_ib_route_if_matches(b, t);
     });
 
-    use_effect(move || {
+    use_effect(use_reactive!(|board_bytes, thread_bytes| {
         let ready = cfg!(feature = "no-sync")
             || (*SYNC_STATUS.read() == SynchronizerStatus::Connected
                 && WEB_API.read().is_some());
@@ -11300,14 +11325,31 @@ pub fn ImageboardThreadView(board_id: String, thread_id: String) -> Element {
                     PowSignalScope::ImageboardsDirectory,
                     pow_engine,
                 );
+                // Fetch board & thread immediately without waiting for `fetch_beta_directory`.
+                let has_board_params =
+                    crate::components::app::imageboard_contract::resolve_board_record_readonly(
+                        b_inst,
+                    )
+                    .is_some();
+                if has_board_params {
+                    crate::util::safe_spawn_local(async move {
+                        let _ = fetch_ib_board_with_migration(b_inst, true).await;
+                    });
+                    crate::util::safe_spawn_local(async move {
+                        let _ = fetch_ib_thread_with_migration(b_inst, tid, true).await;
+                    });
+                } else {
+                    crate::util::safe_spawn_local(async move {
+                        let _ = fetch_ib_board_with_migration(b_inst, true).await;
+                        let _ = fetch_ib_thread_with_migration(b_inst, tid, true).await;
+                    });
+                }
                 crate::util::safe_spawn_local(async move {
                     fetch_beta_directory().await;
-                    let _ = fetch_ib_board_with_migration(b_inst, true).await;
-                    let _ = fetch_ib_thread_with_migration(b_inst, tid, true).await;
                 });
             }
         }
-    });
+    }));
 
     // Background self-heal: if Board.last_replies holds valid non-removed replies missing from
     // the loaded standalone Thread contract, silently merge & republish them once for all peers.

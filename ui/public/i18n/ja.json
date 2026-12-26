@@ -939,6 +939,7 @@
   "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "Freenet の高速読み込みとコンテナ軽量化：Core / Extensions 契約コンテナ分割（各約750KB）と UI WASM の5分割並列ダウンロード。",
   "Faster Imageboard typing: isolated New Thread, Quick Reply, Thread Reply, and Edit forms so keystrokes no longer re-render the full board or thread.": "画像掲示板の入力を高速化：新規スレッド・クイック返信・スレッド返信・編集フォームを分離し、キー入力のたびにボード全体を再描画しないようにしました。",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "手動リロード不要でより高速なコントラクト自動引き継ぎ：探索はタイムアウト時にも旧ディレクトリの復元を開始し、Imageboards は 20 秒ではなく 7 秒後に旧ディレクトリ取り込みを開始します。",
+  "Faster direct Imageboard & thread links: opening a direct /#/ib/... link now fetches the board and thread immediately in parallel with the directory (instead of waiting for directory and legacy probes), skips redundant legacy probes during cold startup, parallelizes legacy checks, and adds a Retry button.": "画像掲示板・スレッドへの直接リンクを高速化：/#/ib/... の直接リンクを開いた際、ディレクトリの取得やレガシー探索を待たずにボードとスレッドを即座に並列取得し、コールド起動時の重複レガシー探索をスキップ・並列化し、「再試行」ボタンを追加しました。",
   "Favorite": "お気に入り",
   "Favorites": "お気に入り",
   "Favorites:": "お気に入り:",

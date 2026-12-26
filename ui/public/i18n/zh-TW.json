@@ -939,6 +939,7 @@
   "Faster Freenet loading & lighter containers: split Core/Extensions immutable contract containers (~750 KB each) and 5 parallel UI WASM chunks.": "更快的 Freenet 載入與更輕量的容器：核心/擴充合約容器拆分（各約 750 KB）以及 5 個併發載入的 UI WASM 分塊。",
   "Faster Imageboard typing: isolated New Thread, Quick Reply, Thread Reply, and Edit forms so keystrokes no longer re-render the full board or thread.": "圖板輸入更流暢：隔離了新討論串、快速回覆、討論串回覆與編輯表單，按鍵時不再重新繪製整個看板或討論串。",
   "Faster automatic contract carry-forward without manual page refreshes: Explore now triggers legacy directory recovery on timeout too, and Imageboards starts legacy directory import after 7s instead of 20s.": "更快的合約自動承接，無需手動重新整理：探索頁在逾時時也會觸發舊版目錄復原，貼圖板則在 7 秒（原 20 秒）後即啟動舊版目錄匯入。",
+  "Faster direct Imageboard & thread links: opening a direct /#/ib/... link now fetches the board and thread immediately in parallel with the directory (instead of waiting for directory and legacy probes), skips redundant legacy probes during cold startup, parallelizes legacy checks, and adds a Retry button.": "更快的圖版與貼文直連載入：開啟 /#/ib/... 直連時現與目錄並行立即拉取版塊與貼文（不再等待目錄與舊版探測），冷啟動時跳過重複舊版探測、並行執行舊版檢查，並新增「重試」按鈕。",
   "Favorite": "加入我的最愛",
   "Favorites": "我的最愛",
   "Favorites:": "收藏：",

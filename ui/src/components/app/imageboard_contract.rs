@@ -4441,10 +4441,29 @@ pub async fn fetch_beta_directory() {
         }
     }
 
+    // On a cold direct link, WebSocket connection often becomes ready before
+    // `IB_PREFS` finishes loading from `chat_delegate`. Wait briefly for prefs
+    // before deciding whether legacy directory probes are needed, so already-
+    // migrated nodes do not spend seconds probing legacy generations unnecessarily.
+    let mut already_probed_now = already_probed;
+    if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed_now {
+        if !*IB_PREFS_LOADED_SIGNAL.peek() {
+            for _ in 0..16 {
+                crate::util::sleep(std::time::Duration::from_millis(150)).await;
+                if *IB_PREFS_LOADED_SIGNAL.peek() {
+                    break;
+                }
+            }
+        }
+        already_probed_now = LEGACY_DIR_PROBED.load(Ordering::SeqCst)
+            || IB_PREFS.peek().legacy_dir_probed_code_hash.as_deref()
+                == Some(active_code_hash_b58.as_str());
+    }
+
     // Lazy backward probe across legacy Imageboard WASM generations (e.g. v1..v5)
     // once per active contract code hash so existing Beta Directory boards carry
     // forward automatically without re-showing the migration banner on every reload.
-    if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed {
+    if !LEGACY_IMAGEBOARD_CONTRACTS.is_empty() && !already_probed_now {
         let show_migrating_banner = !live_ok || IB_DIRECTORY.peek().entries.is_empty();
         let _migrating_guard = if show_migrating_banner {
             *IB_DIRECTORY_MIGRATING.write() = true;
@@ -4452,13 +4471,22 @@ pub async fn fetch_beta_directory() {
         } else {
             None
         };
+        let legacy_ids: Vec<[u8; 32]> = LEGACY_IMAGEBOARD_CONTRACTS
+            .iter()
+            .rev()
+            .take(5)
+            .map(|gen| ib_instance_bytes_for_code_hash(gen.code_hash, &dir_params))
+            .filter(|&legacy_dir_id| legacy_dir_id != dir_id)
+            .collect();
+        let probe_results = futures::future::join_all(
+            legacy_ids
+                .into_iter()
+                .map(|legacy_dir_id| get_ib_contract_with_timeout(legacy_dir_id, false, 7)),
+        )
+        .await;
         let mut carried_any = false;
-        for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
-            let legacy_dir_id = ib_instance_bytes_for_code_hash(gen.code_hash, &dir_params);
-            if legacy_dir_id == dir_id {
-                continue;
-            }
-            if let Ok(raw) = get_ib_contract_with_timeout(legacy_dir_id, false, 7).await {
+        for res in probe_results {
+            if let Ok(raw) = res {
                 if let Ok(ImageboardStateV1::BetaDirectory(mut legacy_dir)) =
                     fora_core::cbor_de::decode_slice::<ImageboardStateV1>(&raw)
                 {
@@ -4614,12 +4642,24 @@ async fn fetch_ib_board_with_migration_inner(
         fork_of: rec.fork_of,
     };
     let _ib_mig_guard = subscribe.then(IbActiveMigrationGuard::enter);
-    for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
-        let legacy_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
-        if legacy_inst == cur_inst {
-            continue;
-        }
-        if let Ok(raw) = get_ib_contract_with_timeout(legacy_inst, false, 8).await {
+    let legacy_candidates: Vec<[u8; 32]> = LEGACY_IMAGEBOARD_CONTRACTS
+        .iter()
+        .rev()
+        .take(5)
+        .map(|gen| ib_instance_bytes_for_code_hash(gen.code_hash, &board_params))
+        .filter(|&legacy_inst| legacy_inst != cur_inst)
+        .collect();
+    let probe_results = futures::future::join_all(legacy_candidates.into_iter().map(
+        |legacy_inst| async move {
+            (
+                legacy_inst,
+                get_ib_contract_with_timeout(legacy_inst, false, 8).await,
+            )
+        },
+    ))
+    .await;
+    for (legacy_inst, res) in probe_results {
+        if let Ok(raw) = res {
             if let Ok(ImageboardStateV1::Board(board)) =
                 fora_core::cbor_de::decode_slice::<ImageboardStateV1>(&raw)
             {
@@ -4699,19 +4739,36 @@ pub async fn fetch_ib_thread_with_migration(
         fork_of: rec.fork_of,
     };
     let _ib_mig_guard = subscribe.then(IbActiveMigrationGuard::enter);
-    for gen in LEGACY_IMAGEBOARD_CONTRACTS.iter().rev().take(5) {
-        let legacy_board_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
-        if legacy_board_inst == cur_board {
-            continue;
-        }
-        let legacy_t_params = ImageboardParamsV1::Thread {
-            protocol_version: PROTOCOL_VERSION,
-            board_instance: legacy_board_inst,
-            owner_founding: rec.owner_founding,
-            thread_id,
-        };
-        let legacy_t_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &legacy_t_params);
-        if let Ok(raw) = get_ib_contract_with_timeout(legacy_t_inst, false, 8).await {
+    let legacy_candidates: Vec<([u8; 32], [u8; 32])> = LEGACY_IMAGEBOARD_CONTRACTS
+        .iter()
+        .rev()
+        .take(5)
+        .filter_map(|gen| {
+            let legacy_board_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &board_params);
+            if legacy_board_inst == cur_board {
+                return None;
+            }
+            let legacy_t_params = ImageboardParamsV1::Thread {
+                protocol_version: PROTOCOL_VERSION,
+                board_instance: legacy_board_inst,
+                owner_founding: rec.owner_founding,
+                thread_id,
+            };
+            let legacy_t_inst = ib_instance_bytes_for_code_hash(gen.code_hash, &legacy_t_params);
+            Some((legacy_board_inst, legacy_t_inst))
+        })
+        .collect();
+    let probe_results = futures::future::join_all(legacy_candidates.into_iter().map(
+        |(legacy_board_inst, legacy_t_inst)| async move {
+            (
+                legacy_board_inst,
+                get_ib_contract_with_timeout(legacy_t_inst, false, 8).await,
+            )
+        },
+    ))
+    .await;
+    for (legacy_board_inst, res) in probe_results {
+        if let Ok(raw) = res {
             if let Ok(ImageboardStateV1::Thread(mut ts)) =
                 fora_core::cbor_de::decode_slice::<ImageboardStateV1>(&raw)
             {
