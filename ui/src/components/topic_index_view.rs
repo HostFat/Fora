@@ -28,6 +28,16 @@ use fora_core::board_state::topics::TopicFlagKind;
 use fora_core::board_state::BoardModeV1;
 use std::collections::HashMap;
 
+/// Whether pinned topics should float above unpinned topics in the current
+/// topic list view:
+/// - Inside a specific section: always `true`.
+/// - On the forum home ("Recent Topics"): only `true` when the forum has no
+///   sections at all (flat forum), so pinned threads from individual sections
+///   do not clog "Recent Topics".
+fn should_prioritize_pinned_topics(has_active_section: bool, has_any_sections: bool) -> bool {
+    has_active_section || !has_any_sections
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReorderDragItem {
     Group(MessageId),
@@ -719,11 +729,17 @@ pub fn TopicIndexView(
     }
 
     let current_sort = *sort_mode.read();
+    let prioritize_pinned =
+        should_prioritize_pinned_topics(active_filter.is_some(), !topic_sections.is_empty());
     topics.compact_sort_by(|left, right| {
-        let left_pinned = board_data.board_state.topics.is_pinned(&left.entry.topic_id);
-        let right_pinned = board_data.board_state.topics.is_pinned(&right.entry.topic_id);
-        right_pinned
-            .cmp(&left_pinned)
+        let pin_ord = if prioritize_pinned {
+            let left_pinned = board_data.board_state.topics.is_pinned(&left.entry.topic_id);
+            let right_pinned = board_data.board_state.topics.is_pinned(&right.entry.topic_id);
+            right_pinned.cmp(&left_pinned)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        pin_ord
             .then_with(|| match current_sort {
                 SortMode::RecentActivity => {
                     let left_at = board_data
@@ -2769,5 +2785,18 @@ pub fn TopicIndexView(
                 crate::components::app::AppFooter {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_prioritize_pinned_topics;
+
+    #[test]
+    fn recent_topics_on_sectioned_forum_does_not_force_pinned_to_top() {
+        assert!(!should_prioritize_pinned_topics(false, true));
+        assert!(should_prioritize_pinned_topics(true, true));
+        assert!(should_prioritize_pinned_topics(false, false));
+        assert!(should_prioritize_pinned_topics(true, false));
     }
 }

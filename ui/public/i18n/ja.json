@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "フォーラム PoW ≥ {bits}b",
   "Forum Public Key": "フォーラム公開鍵",
   "Forum Public Key (ID)": "フォーラム公開鍵 (ID)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "フォーラムの「最近のトピック」は、各セクションのピン留めスレッドを強制的に上位表示せず、最新のアクティビティ順または作成日時順のみで並ぶようになりました（ピン留めトピックは各セクション内およびセクションのないフラットなフォーラムでは引き続き上部に固定されます）。",
   "Forum Settings": "フォーラム設定",
   "Forum added to blacklist.": "フォーラムをブラックリストに追加しました。",
   "Forum avatar": "フォーラムアバター",

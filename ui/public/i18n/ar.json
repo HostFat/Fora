@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "PoW المنتدى ≥ {bits}b",
   "Forum Public Key": "المفتاح العام للمنتدى",
   "Forum Public Key (ID)": "المفتاح العام للمنتدى (المعرّف)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "أصبحت قائمة «المواضيع الحديثة» في المنتدى تُرتّب حصريًا حسب النشاط الأحدث أو تاريخ الإنشاء دون فرض بقاء المواضيع المثبّتة من كل قسم في الأعلى (تبقى المواضيع المثبّتة في أعلى أقسامها، وفي المنتديات المسطّحة دون أقسام).",
   "Forum Settings": "إعدادات المنتدى",
   "Forum added to blacklist.": "تمت إضافة المنتدى إلى القائمة السوداء.",
   "Forum avatar": "الصورة الرمزية في المنتدى",

@@ -510,6 +510,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Encrypted Vault sync for forum read state and notification settings: read topics, Mark all read, per-forum notification mode (All vs Mentions & replies vs Muted), and the topics you replied to now stay in sync across devices and survive page reloads.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 986,
+        items: &[
+            "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "PoW انجمن ≥ {bits}b",
   "Forum Public Key": "کلید عمومی انجمن",
   "Forum Public Key (ID)": "کلید عمومی انجمن (شناسه)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "بخش «موضوع‌های اخیر» در انجمن‌ها اکنون دقیقاً بر اساس آخرین فعالیت یا جدیدترین تاریخ ایجاد مرتب می‌شود و موضوع‌های سنجاق‌شده همه بخش‌ها را بالای فهرست نگه نمی‌دارد (موضوع‌های سنجاق‌شده در بخش خودشان و در انجمن‌های بدون بخش همچنان در بالا می‌مانند).",
   "Forum Settings": "تنظیمات انجمن",
   "Forum added to blacklist.": "انجمن به فهرست سیاه اضافه شد.",
   "Forum avatar": "آواتار انجمن",

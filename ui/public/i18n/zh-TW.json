@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "論壇 PoW ≥ {bits}b",
   "Forum Public Key": "論壇公鑰",
   "Forum Public Key (ID)": "論壇公鑰 (ID)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "論壇「最新主題」現嚴格依最近活躍度或建立時間排序，不再將各版塊的置頂帖強行置頂（置頂主題仍固定在各自版塊頂部，以及無版塊的扁平論壇頂部）。",
   "Forum Settings": "論壇設定",
   "Forum added to blacklist.": "已將論壇加入黑名單。",
   "Forum avatar": "論壇頭像",

@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "PoW foro ≥ {bits}b",
   "Forum Public Key": "Clave pública del foro",
   "Forum Public Key (ID)": "Clave pública del foro (ID)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "«Temas recientes» en los foros ahora ordena estrictamente por actividad reciente o fecha de creación sin fijar arriba los temas anclados de cada sección (los temas anclados siguen fijos arriba dentro de su propia sección y en foros sin secciones).",
   "Forum Settings": "Configuración del foro",
   "Forum added to blacklist.": "Foro añadido a la lista negra.",
   "Forum avatar": "Avatar del foro",

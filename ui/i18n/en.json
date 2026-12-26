@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "Forum PoW ≥ {bits}b",
   "Forum Public Key": "Forum Public Key",
   "Forum Public Key (ID)": "Forum Public Key (ID)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).",
   "Forum Settings": "Forum Settings",
   "Forum added to blacklist.": "Forum added to blacklist.",
   "Forum avatar": "Forum avatar",

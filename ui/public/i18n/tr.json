@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "Forum PoW ≥ {bits}b",
   "Forum Public Key": "Forum Açık Anahtarı",
   "Forum Public Key (ID)": "Forum Genel Anahtarı (ID)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "Forumlardaki «Son Konular» artık her bölümdeki sabitlenmiş konuları en üste zorlamadan yalnızca son etkinliğe veya oluşturulma tarihine göre sıralanır (sabitlenmiş konular kendi bölümlerinin ve bölümü olmayan düz forumların en üstünde kalır).",
   "Forum Settings": "Forum Ayarları",
   "Forum added to blacklist.": "Forum kara listeye eklendi.",
   "Forum avatar": "Forum avatarı",

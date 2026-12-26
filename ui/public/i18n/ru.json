@@ -1024,6 +1024,7 @@
   "Forum PoW ≥ {bits}b": "PoW форума ≥ {bits}b",
   "Forum Public Key": "Публичный ключ форума",
   "Forum Public Key (ID)": "Публичный ключ форума (ID)",
+  "Forum Recent Topics now sorts strictly by recent activity or newest creation date without forcing pinned threads from every section to the top (pinned topics stay fixed at the top inside their own sections, and on flat forums without sections).": "Раздел «Недавние темы» на форумах теперь сортируется строго по последней активности или дате создания, не поднимая закреплённые темы из всех разделов наверх (закреплённые темы остаются наверху внутри своих разделов и на форумах без разделов).",
   "Forum Settings": "Настройки форума",
   "Forum added to blacklist.": "Форум добавлен в чёрный список.",
   "Forum avatar": "Аватар форума",
