@@ -1025,12 +1025,101 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             }
         }
         let _tick = crate::components::app::SYNC_TICK.read();
+        let _mig_progress = crate::components::app::contract_migration::CONTRACT_MIGRATION_PROGRESS.read();
+        let head_cid = topic_contract::topic_instance_id(owner, topic_id_value, 0);
         let topic_cid = topic_contract::topic_instance_id(owner, topic_id_value, part);
         let migrating_topic = crate::components::app::contract_migration::is_probe_active(
             crate::components::app::contract_migration::ContractKind::Topic,
-            topic_cid,
-        ) || crate::components::app::contract_migration::board_migration_status(owner)
-            .is_some();
+            head_cid,
+        ) || (topic_cid != head_cid
+            && crate::components::app::contract_migration::is_probe_active(
+                crate::components::app::contract_migration::ContractKind::Topic,
+                topic_cid,
+            ))
+            || crate::components::app::contract_migration::board_migration_status(owner).is_some();
+        let topic_not_found = {
+            let nf = topic_contract::TOPIC_NOT_FOUND.read();
+            nf.contains(&head_cid) || nf.contains(&topic_cid)
+        };
+        if topic_not_found && !migrating_topic && !is_loading {
+            let nav_back = navigator;
+            let topics_idx = &board_data.board_state.topics;
+            let activity = topics_idx.activity_for(&topic_id_value);
+            let index_at = activity
+                .map(|a| a.activity.last_activity)
+                .or_else(|| {
+                    topics_idx
+                        .entries
+                        .iter()
+                        .find(|e| e.entry.topic_id == topic_id_value)
+                        .map(|e| e.entry.created_at)
+                })
+                .unwrap_or(0);
+            let index_replies = activity.map(|a| a.activity.reply_count).unwrap_or(0);
+            let still_unread = index_at > board_data.topic_last_read(&topic_id_value);
+            let is_spectator = board_data.spectator;
+            return rsx! {
+                div { class: "max-w-3xl mx-auto px-4 py-8",
+                    div { class: "bg-panel border border-border rounded-xl p-6 flex flex-col gap-4",
+                        p { class: "text-sm text-text-muted break-words",
+                            {t("This discussion was not found on Freenet. It may be from an older version that is no longer hosted by any peer.")}
+                        }
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium cursor-pointer",
+                                onclick: move |_| {
+                                    topic_contract::reset_topic_retry_state(head_cid);
+                                    if topic_cid != head_cid {
+                                        topic_contract::reset_topic_retry_state(topic_cid);
+                                    }
+                                    error.set(None);
+                                    loaded_part.set(None);
+                                    *load_retry.write() += 1;
+                                },
+                                {t("Retry")}
+                            }
+                            if still_unread && !is_spectator {
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-hover text-text text-sm cursor-pointer",
+                                    onclick: move |_| {
+                                        let now = fora_core::board_state::rate_limit::system_time_ms(
+                                            crate::util::get_current_system_time(),
+                                        );
+                                        let mark_at = now.max(index_at);
+                                        BOARDS.with_mut(|boards| {
+                                            if let Some(b) = boards.map.get_mut(&owner) {
+                                                b.mark_topic_read_with_replies(
+                                                    topic_id_value,
+                                                    mark_at,
+                                                    index_replies,
+                                                );
+                                            }
+                                        });
+                                        crate::util::safe_spawn_local(async {
+                                            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+                                        });
+                                        crate::components::app::vault_contract::schedule_vault_publish();
+                                    },
+                                    {t("Mark as read")}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-hover text-text text-sm cursor-pointer",
+                                onclick: move |_| {
+                                    nav_back.push(Route::Posts {
+                                        board_id: board_id.clone(),
+                                    });
+                                },
+                                {t("Back")}
+                            }
+                        }
+                    }
+                }
+            };
+        }
         rsx! {
             div { class: "max-w-3xl mx-auto px-4 py-8 flex items-center gap-2.5 text-text-muted text-sm",
                 span { class: "h-4 w-4 flex-shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent" }

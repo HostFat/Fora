@@ -269,6 +269,25 @@ pub struct TopicConversation {
 pub static TOPIC_CACHE: GlobalSignal<HashMap<ContractInstanceId, TopicConversation>> =
     Global::new(HashMap::new);
 
+/// Topic contract instance IDs for which the Freenet node returned `NotFound`.
+/// Cleared as soon as a `GetResponse`/`PutResponse`/`Update*` arrives or the user clicks Retry.
+pub static TOPIC_NOT_FOUND: GlobalSignal<std::collections::HashSet<ContractInstanceId>> =
+    Global::new(std::collections::HashSet::new);
+
+/// Clear cached `NotFound`, fetch cooldown, and exhausted legacy probe state so
+/// a manual Retry re-fetches the topic cleanly from Freenet.
+pub fn reset_topic_retry_state(contract_id: ContractInstanceId) {
+    TOPIC_NOT_FOUND.write().remove(&contract_id);
+    TOPIC_LAST_FETCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&contract_id);
+    crate::components::app::contract_migration::clear_exhausted_probe(
+        crate::components::app::contract_migration::ContractKind::Topic,
+        contract_id,
+    );
+}
+
 /// Per-topic last-fetch timestamps to prevent redundant GET requests while an
 /// unsynced topic fetch/re-subscription is already in flight.
 static TOPIC_LAST_FETCH: std::sync::LazyLock<Mutex<HashMap<ContractInstanceId, i64>>> =
@@ -3469,6 +3488,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                 }
             });
+            TOPIC_NOT_FOUND.write().remove(key.id());
             TOPIC_LAST_FETCH
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3479,6 +3499,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::PutResponse { key } => {
+            TOPIC_NOT_FOUND.write().remove(key.id());
             mark_synced(&key);
             crate::components::app::outbox::mark_confirmed(*key.id());
             if let Err(err) = send_contract_request(ContractRequest::Subscribe {
@@ -3494,10 +3515,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
         }
         ContractResponse::UpdateResponse { key, .. } => {
+            TOPIC_NOT_FOUND.write().remove(key.id());
             mark_synced(&key);
             crate::components::app::outbox::mark_confirmed(*key.id());
         }
         ContractResponse::UpdateNotification { key, update } => {
+            TOPIC_NOT_FOUND.write().remove(key.id());
             if is_known_topic(key.id()) && !apply_topic_update_notification(key.id(), update) {
                 fetch_topic(*key.id()).await?;
             }
@@ -3516,6 +3539,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             dioxus::logger::tracing::debug!(
                 "Topic contract not found on network: {instance_id}"
             );
+            TOPIC_NOT_FOUND.write().insert(instance_id);
             let probe_params = TOPIC_CACHE
                 .peek()
                 .get(&instance_id)

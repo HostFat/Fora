@@ -5,7 +5,7 @@
 //! - Active (7d): most discussed topics over the last 7 days
 
 use crate::board_data::NotificationMode;
-use crate::components::app::{topic_contract, topic_meta_contract, BOARDS, READING_WIDTH};
+use crate::components::app::{topic_contract, topic_meta_contract, Route, BOARDS, READING_WIDTH};
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
@@ -74,6 +74,7 @@ fn balance_consecutive_by_board(items: Vec<FeedTopicItem>, max_run: usize) -> Ve
 
 #[component]
 pub fn FeedView() -> Element {
+    let navigator = navigator();
     let mut tab = use_signal(|| FeedTab::Recent);
     let mut selected_board = use_signal(String::new);
     let mut balance_noisy_forums = use_signal(|| true);
@@ -305,13 +306,22 @@ pub fn FeedView() -> Element {
                     div { class: "flex flex-col gap-2",
                         for item in visible {
                             {
-                                let href = format!("#/forum/{}/topic/{}", item.board_id, item.topic_id_b58);
+                                let nav = navigator;
+                                let bid_nav = item.board_id.clone();
+                                let tid_nav = item.topic_id_b58.clone();
                                 let time_str = crate::util::format_dm_message_time(item.last_activity);
                                 rsx! {
-                                    a {
+                                    button {
                                         key: "feed-{item.board_id}-{item.topic_id_b58}",
-                                        href: "{href}",
-                                        class: "block rounded-xl border border-border/80 bg-panel hover:border-accent/50 hover:bg-surface/40 transition-colors px-4 py-3 space-y-1.5",
+                                        r#type: "button",
+                                        class: "w-full text-left block rounded-xl border border-border/80 bg-panel hover:border-accent/50 hover:bg-surface/40 transition-colors px-4 py-3 space-y-1.5 cursor-pointer",
+                                        onclick: move |_| {
+                                            *crate::components::app::PENDING_TOPIC_JUMP.write() = None;
+                                            nav.push(Route::Topic {
+                                                board_id: bid_nav.clone(),
+                                                topic_id: tid_nav.clone(),
+                                            });
+                                        },
                                         div { class: "flex items-center justify-between gap-2 flex-wrap text-[11px] text-text-muted",
                                             div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
                                                 span { class: "px-2 py-0.5 rounded-full bg-surface border border-border font-semibold text-accent truncate max-w-[200px]",

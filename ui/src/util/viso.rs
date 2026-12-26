@@ -248,12 +248,33 @@ pub fn prepare_viso_delegation_connect(
     (url, pending)
 }
 
+/// Extract a same-origin relative path (`"/v1/contract/web/..."`) from a full
+/// `http(s)://host/v1/contract/web/...` URL for Freenet's sandbox shell
+/// `navigate` bridge.
+///
+/// `freenetBridge` enforces `resolved.origin === location.origin` before
+/// applying `crossContractTarget(..., CLEAN_URLS, PUBLIC_ORIGIN)`. Passing an
+/// absolute cross-origin URL (such as `https://web.freenet.org/...` from a
+/// custom domain) causes the shell to silently drop the navigation; passing
+/// the relative contract path satisfies the same-origin check on both local
+/// nodes and custom domains.
+pub fn shell_navigate_href(url: &str) -> &str {
+    if let Some(scheme_pos) = url.find("://") {
+        let after_scheme = &url[scheme_pos + 3..];
+        if let Some(slash_pos) = after_scheme.find('/') {
+            return &after_scheme[slash_pos..];
+        }
+    }
+    url
+}
+
 /// Navigate to Viso using the Freenet sandbox shell bridge when framed, or
 /// directly when top-level.
 pub fn navigate_to_viso(url: &str) {
     #[cfg(target_arch = "wasm32")]
     {
-        if crate::util::navigate_in_shell(url) {
+        let shell_href = shell_navigate_href(url);
+        if crate::util::navigate_in_shell(shell_href) {
             return;
         }
         if let Some(win) = web_sys::window() {
@@ -713,5 +734,25 @@ mod tests {
         let mut forged_cbor = Vec::new();
         ciborium::ser::into_writer(&forged_state, &mut forged_cbor).unwrap();
         assert!(verify_viso_identity_state(&pk, &forged_cbor).is_ok());
+    }
+
+    #[test]
+    fn shell_navigate_href_strips_origin_for_custom_domain_bridge() {
+        assert_eq!(
+            shell_navigate_href(
+                "https://web.freenet.org/v1/contract/web/GzHy3j/?connect=v1&key=v1"
+            ),
+            "/v1/contract/web/GzHy3j/?connect=v1&key=v1"
+        );
+        assert_eq!(
+            shell_navigate_href(
+                "http://127.0.0.1:7509/v1/contract/web/GzHy3j/?connect=v1"
+            ),
+            "/v1/contract/web/GzHy3j/?connect=v1"
+        );
+        assert_eq!(
+            shell_navigate_href("/v1/contract/web/GzHy3j/?connect=v1"),
+            "/v1/contract/web/GzHy3j/?connect=v1"
+        );
     }
 }

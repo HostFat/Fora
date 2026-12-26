@@ -522,6 +522,14 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Faster direct Imageboard & thread links: opening a direct /#/ib/... link now fetches the board and thread immediately in parallel with the directory (instead of waiting for directory and legacy probes), skips redundant legacy probes during cold startup, parallelizes legacy checks, and adds a Retry button.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 988,
+        items: &[
+            "Fixed Unified Feed (#/feed) links so opening a topic stays inside the app without reloading the Freenet iframe or dropping the WebSocket.",
+            "Topics that are no longer found on Freenet now stop spinning after migration checks complete and offer Retry, Mark as read, and Back actions.",
+            "Fixed Sign in with Viso on custom domains (using a same-origin relative path for Freenet's shell bridge) and added an Opening Viso indicator, toast errors, and a direct Open Viso fallback link.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

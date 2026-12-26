@@ -239,7 +239,9 @@ fn now_ms_u64() -> u64 {
 }
 
 /// Start "Sign in / Generate with Viso" (`key=v1` deterministic identity derivation).
-pub async fn start_viso_identity_connect() -> Result<(), String> {
+/// Returns the target Viso URL so callers can show a direct fallback link if
+/// navigation is ignored by an older Freenet shell.
+pub async fn start_viso_identity_connect() -> Result<String, String> {
     let (origin, return_url, return_base, canonical_base) = current_location_bases()?;
     let viso_id = VISO_SITE_CONTRACT_ID.peek().trim().to_string();
     if viso_id.is_empty() {
@@ -258,15 +260,16 @@ pub async fn start_viso_identity_connect() -> Result<(), String> {
         .map_err(|e| format!("Failed to serialize pending Viso connect: {e}"))?;
     save_raw_value_to_delegate(VISO_PENDING_STORAGE_KEY, bytes).await?;
     navigate_to_viso(&url);
-    Ok(())
+    Ok(url)
 }
 
 /// Start 1-click Viso delegation (`wd1.<member_id_hex>.<nonce>`) to bind a Viso
 /// persona (and its `ante` PoW) on-chain to an existing Fora profile.
+/// Returns the target Viso URL for fallback rendering if navigation stalls.
 pub async fn start_viso_delegation_connect(
     profile_id: String,
     member_id: MemberId,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let (origin, return_url, return_base, canonical_base) = current_location_bases()?;
     let viso_id = VISO_SITE_CONTRACT_ID.peek().trim().to_string();
     if viso_id.is_empty() {
@@ -289,7 +292,7 @@ pub async fn start_viso_delegation_connect(
         .map_err(|e| format!("Failed to serialize pending Viso delegation: {e}"))?;
     save_raw_value_to_delegate(VISO_PENDING_STORAGE_KEY, bytes).await?;
     navigate_to_viso(&url);
-    Ok(())
+    Ok(url)
 }
 
 /// Refresh Viso persona metadata (`profile`, `ante`, `poh:github`) for an

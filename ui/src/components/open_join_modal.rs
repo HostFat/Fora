@@ -63,6 +63,7 @@ pub fn OpenJoinModal() -> Element {
     let mut cancel_flag = use_signal(|| Rc::new(Cell::new(false)));
     let mut busy_label = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
+    let mut viso_fallback_url = use_signal(|| None::<String>);
     let mut last_board = use_signal(|| None::<KeySetId>);
     let mut standalone_id = use_signal(|| false);
 
@@ -79,6 +80,7 @@ pub fn OpenJoinModal() -> Element {
             cancel_flag.peek().set(true);
             last_board.set(target);
             error.set(None);
+            viso_fallback_url.set(None);
             busy_label.set(None);
             mining.set(false);
             nickname_customized.set(false);
@@ -528,9 +530,21 @@ pub fn OpenJoinModal() -> Element {
                                                 let member_id = prof.signing_key.member_id();
                                                 move |_| {
                                                     let p_id = p_id.clone();
+                                                    error.set(None);
+                                                    viso_fallback_url.set(None);
+                                                    busy_label.set(Some(t("Opening Viso…")));
                                                     spawn(async move {
-                                                        if let Err(e) = viso_client::start_viso_delegation_connect(p_id, member_id).await {
-                                                            error.set(Some(e));
+                                                        match viso_client::start_viso_delegation_connect(p_id, member_id).await {
+                                                            Ok(url) => {
+                                                                crate::util::sleep(std::time::Duration::from_millis(1500)).await;
+                                                                busy_label.set(None);
+                                                                viso_fallback_url.set(Some(url));
+                                                            }
+                                                            Err(e) => {
+                                                                busy_label.set(None);
+                                                                crate::components::app::toasts::show_error(e.clone());
+                                                                error.set(Some(e));
+                                                            }
                                                         }
                                                     });
                                                 }
@@ -580,6 +594,18 @@ pub fn OpenJoinModal() -> Element {
                     } else if let Some(lbl) = busy_label.read().as_ref() {
                         p { class: "text-xs text-text-muted", "{lbl}" }
                     }
+                    if let Some(ref viso_url) = *viso_fallback_url.read() {
+                        div { class: "rounded-lg bg-surface border border-border px-3 py-2 text-xs text-text-muted flex items-center justify-between gap-2 flex-wrap",
+                            span { {t("Viso did not open automatically.")} }
+                            a {
+                                href: "{viso_url}",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                class: "text-accent hover:underline font-medium",
+                                {t("Open Viso ↗")}
+                            }
+                        }
+                    }
 
                     if active_profile.is_none() {
                         label { class: "flex items-start gap-2.5 cursor-pointer pt-1 border-t border-border/50",
@@ -609,9 +635,21 @@ pub fn OpenJoinModal() -> Element {
                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
                             disabled: is_busy,
                             onclick: move |_| {
+                                error.set(None);
+                                viso_fallback_url.set(None);
+                                busy_label.set(Some(t("Opening Viso…")));
                                 spawn(async move {
-                                    if let Err(e) = viso_client::start_viso_identity_connect().await {
-                                        error.set(Some(e));
+                                    match viso_client::start_viso_identity_connect().await {
+                                        Ok(url) => {
+                                            crate::util::sleep(std::time::Duration::from_millis(1500)).await;
+                                            busy_label.set(None);
+                                            viso_fallback_url.set(Some(url));
+                                        }
+                                        Err(e) => {
+                                            busy_label.set(None);
+                                            crate::components::app::toasts::show_error(e.clone());
+                                            error.set(Some(e));
+                                        }
                                     }
                                 });
                             },

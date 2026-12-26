@@ -480,6 +480,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut pow_cancel = use_signal(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     let mut identity_action_busy = use_signal(|| None::<String>);
     let mut identity_action_error = use_signal(|| None::<String>);
+    let mut viso_fallback_url = use_signal(|| None::<String>);
     let mut viso_id_draft = use_signal(|| crate::components::app::VISO_SITE_CONTRACT_ID.peek().clone());
     let mut backup_name = use_signal(|| None::<String>);
     let mut backup_error = use_signal(|| None::<String>);
@@ -982,10 +983,27 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         move |_| {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
+                                                                            viso_fallback_url.set(None);
+                                                                            identity_action_busy.set(Some(t("Opening Viso…")));
                                                                             crate::util::safe_spawn_local(async move {
-                                                                                if let Err(e) = crate::components::app::viso_client::start_viso_delegation_connect(id, member_id).await {
-                                                                                    if let Ok(mut err) = identity_action_error.try_write() {
-                                                                                        *err = Some(e);
+                                                                                match crate::components::app::viso_client::start_viso_delegation_connect(id, member_id).await {
+                                                                                    Ok(url) => {
+                                                                                        crate::util::sleep(std::time::Duration::from_millis(1500)).await;
+                                                                                        if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                                                            *busy = None;
+                                                                                        }
+                                                                                        if let Ok(mut fb) = viso_fallback_url.try_write() {
+                                                                                            *fb = Some(url);
+                                                                                        }
+                                                                                    }
+                                                                                    Err(e) => {
+                                                                                        if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                                                            *busy = None;
+                                                                                        }
+                                                                                        crate::components::app::toasts::show_error(e.clone());
+                                                                                        if let Ok(mut err) = identity_action_error.try_write() {
+                                                                                            *err = Some(e);
+                                                                                        }
                                                                                     }
                                                                                 }
                                                                             });
@@ -1248,6 +1266,18 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                             if let Some(busy_msg) = identity_action_busy.read().as_ref() {
                                 p { class: "text-xs text-text-muted", "{busy_msg}" }
                             }
+                            if let Some(ref viso_url) = *viso_fallback_url.read() {
+                                div { class: "rounded-xl border border-border bg-surface p-3 text-xs text-text-muted flex items-center justify-between gap-2 flex-wrap",
+                                    span { {t("Viso did not open automatically.")} }
+                                    a {
+                                        href: "{viso_url}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "text-accent hover:underline font-medium",
+                                        {t("Open Viso ↗")}
+                                    }
+                                }
+                            }
                             if let Some(err_msg) = identity_action_error.read().as_ref() {
                                 div { class: "rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-icon-danger space-y-1.5",
                                     p { "{err_msg}" }
@@ -1496,10 +1526,27 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
                                         onclick: move |_| {
                                             identity_action_error.set(None);
+                                            viso_fallback_url.set(None);
+                                            identity_action_busy.set(Some(t("Opening Viso…")));
                                             crate::util::safe_spawn_local(async move {
-                                                if let Err(e) = crate::components::app::viso_client::start_viso_identity_connect().await {
-                                                    if let Ok(mut err) = identity_action_error.try_write() {
-                                                        *err = Some(e);
+                                                match crate::components::app::viso_client::start_viso_identity_connect().await {
+                                                    Ok(url) => {
+                                                        crate::util::sleep(std::time::Duration::from_millis(1500)).await;
+                                                        if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                            *busy = None;
+                                                        }
+                                                        if let Ok(mut fb) = viso_fallback_url.try_write() {
+                                                            *fb = Some(url);
+                                                        }
+                                                    }
+                                                    Err(e) => {
+                                                        if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                            *busy = None;
+                                                        }
+                                                        crate::components::app::toasts::show_error(e.clone());
+                                                        if let Ok(mut err) = identity_action_error.try_write() {
+                                                            *err = Some(e);
+                                                        }
                                                     }
                                                 }
                                             });

@@ -708,6 +708,13 @@ pub fn is_probe_active(kind: ContractKind, current_id: ContractInstanceId) -> bo
         .unwrap_or(false)
 }
 
+/// Allow a manual Retry to re-attempt legacy probes for a single contract target.
+pub fn clear_exhausted_probe(kind: ContractKind, current_id: ContractInstanceId) {
+    if let Ok(mut exhausted) = EXHAUSTED_PROBES.lock() {
+        exhausted.remove(&(kind, current_id));
+    }
+}
+
 /// True when `recorded` matches the section contract instance ID for `(owner, section, page 0)`
 /// derived from any known historical entry in `LEGACY_SECTION_CONTRACTS`.
 pub fn is_known_legacy_section_contract(
