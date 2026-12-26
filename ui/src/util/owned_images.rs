@@ -19,8 +19,26 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use crate::util::safe_spawn_local as spawn_local;
 
-/// Bytes of raw blob state kept for renewal. Older uploads are dropped first.
+/// Bytes of raw blob state kept for renewal on local/LAN/Tailscale nodes.
+/// Older uploads are dropped first.
 pub const MAX_OWNED_BYTES: usize = 24 * 1024 * 1024;
+/// Tighter renewal-cache cap when running on a public/hosted Freenet gateway
+/// (e.g. `try.freenet.org` / `web.freenet.org`), where hosted delegate secret
+/// storage defaults to 4 MiB total across all keys and delegate generations.
+pub const MAX_OWNED_BYTES_HOSTED: usize = 1024 * 1024;
+
+/// Effective byte budget for `owned_images_data` based on gateway locality.
+pub const fn effective_max_owned_bytes(is_remote_gateway: bool) -> usize {
+    if is_remote_gateway {
+        MAX_OWNED_BYTES_HOSTED
+    } else {
+        MAX_OWNED_BYTES
+    }
+}
+
+fn entry_byte_size(entry: &OwnedImage) -> usize {
+    entry.state.len() + entry.chunks.iter().map(|chunk| chunk.state.len()).sum::<usize>()
+}
 /// A blob untouched for this long is put back on the network.
 const RENEW_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The automatic pass runs at most once a day.
@@ -158,15 +176,22 @@ pub fn merge_entries_with_tombstones(
 }
 
 fn enforce_budget(entries: &mut Vec<OwnedImage>) {
+    let is_remote = crate::util::is_running_on_remote_gateway();
+    enforce_budget_with_limit(entries, effective_max_owned_bytes(is_remote), !is_remote);
+}
+
+fn enforce_budget_with_limit(
+    entries: &mut Vec<OwnedImage>,
+    max_bytes: usize,
+    allow_oversized_single: bool,
+) {
+    if !allow_oversized_single {
+        entries.retain(|entry| entry_byte_size(entry) <= max_bytes);
+    }
     loop {
-        let total: usize = entries
-            .iter()
-            .map(|entry| {
-                entry.state.len()
-                    + entry.chunks.iter().map(|chunk| chunk.state.len()).sum::<usize>()
-            })
-            .sum();
-        if total <= MAX_OWNED_BYTES || entries.len() <= 1 {
+        let total: usize = entries.iter().map(entry_byte_size).sum();
+        if total <= max_bytes || (allow_oversized_single && entries.len() <= 1) || entries.is_empty()
+        {
             break;
         }
         entries.remove(0);
@@ -252,6 +277,11 @@ pub fn record(image: &ImageRef, copy: BlobCopy) {
         renewed_at: now_ms(),
         published: false,
     };
+    if crate::util::is_running_on_remote_gateway()
+        && entry_byte_size(&entry) > MAX_OWNED_BYTES_HOSTED
+    {
+        return;
+    }
     let mut unforgotten = vec![image.instance];
     if let Some(thumb) = &image.thumb {
         unforgotten.push(thumb.instance);
@@ -749,5 +779,30 @@ mod tests {
         tombstones.insert([1u8; 32]);
         merge_entries_with_tombstones(&mut current, vec![entry(1, 10, 4)], &tombstones);
         assert!(current.is_empty());
+    }
+
+    #[test]
+    fn hosted_gateway_budget_caps_owned_images_and_skips_oversized_entries() {
+        assert_eq!(effective_max_owned_bytes(false), MAX_OWNED_BYTES);
+        assert_eq!(effective_max_owned_bytes(true), MAX_OWNED_BYTES_HOSTED);
+        assert_eq!(MAX_OWNED_BYTES_HOSTED, 1024 * 1024);
+
+        let small_a = entry(1, 10, 400 * 1024);
+        let small_b = entry(2, 20, 400 * 1024);
+        let oversized = entry(3, 30, 1500 * 1024);
+        let mut entries = vec![small_a, small_b, oversized];
+        enforce_budget_with_limit(&mut entries, effective_max_owned_bytes(true), false);
+
+        // Oversized > 1 MiB blob is dropped without evicting smaller cached avatars/images.
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].image.instance, [1u8; 32]);
+        assert_eq!(entries[1].image.instance, [2u8; 32]);
+
+        // Pushing another 400 KiB image trims the oldest so total stays <= 1 MiB.
+        entries.push(entry(4, 40, 400 * 1024));
+        enforce_budget_with_limit(&mut entries, effective_max_owned_bytes(true), false);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].image.instance, [2u8; 32]);
+        assert_eq!(entries[1].image.instance, [4u8; 32]);
     }
 }

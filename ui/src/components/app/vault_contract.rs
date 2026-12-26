@@ -52,8 +52,20 @@ static LATEST_REMOTE_SNAPSHOT: LazyLock<Mutex<Option<VaultStateV1>>> =
 static PENDING_SENT_SNAPSHOT: LazyLock<Mutex<Option<VaultStateV1>>> =
     LazyLock::new(|| Mutex::new(None));
 static PUBLISHED_ON_NETWORK: AtomicBool = AtomicBool::new(false);
+/// Debounce window for urgent Vault mutations (keys, profiles, boards,
+/// bookmarks, notification mode, Mark all read).
+pub const URGENT_VAULT_PUBLISH_DELAY_MS: u64 = 2_500;
+/// Longer debounce window for high-frequency read-cursor mutations (opening
+/// topics or reading replies) so browsing stays well within Freenet's
+/// per-contract outbound bandwidth budget (`freenet-core#5057`).
+pub const LAZY_VAULT_PUBLISH_DELAY_MS: u64 = 25_000;
+
 #[cfg(not(feature = "no-sync"))]
 static PUBLISH_SCHEDULED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(feature = "no-sync"))]
+static LAZY_PUBLISH_SCHEDULED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(feature = "no-sync"))]
+static LAZY_TIMER_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(not(feature = "no-sync"))]
 static PUBLISH_DIRTY: AtomicBool = AtomicBool::new(false);
 #[cfg(not(feature = "no-sync"))]
@@ -576,7 +588,8 @@ fn apply_remote_vault_state_nonblocking(
     }
 }
 
-/// Schedule a debounced (~2.5s) encrypted publish of the Personal Vault.
+/// Schedule a debounced (~2.5s) encrypted publish of the Personal Vault for
+/// high-priority changes (keys, profiles, boards, bookmarks, explicit actions).
 pub fn schedule_vault_publish() {
     #[cfg(not(feature = "no-sync"))]
     {
@@ -586,14 +599,62 @@ pub fn schedule_vault_publish() {
         if !store.vault_sync_enabled {
             return;
         }
+        // Supersede any pending lazy timer — this urgent flush will carry all
+        // pending read-state changes within 2.5s.
+        LAZY_TIMER_GEN.fetch_add(1, Ordering::SeqCst);
+        LAZY_PUBLISH_SCHEDULED.store(false, Ordering::SeqCst);
         if PUBLISH_SCHEDULED.swap(true, Ordering::SeqCst) {
             return;
         }
         crate::util::safe_spawn_local(async {
-            crate::util::sleep(std::time::Duration::from_millis(2500)).await;
+            crate::util::sleep(std::time::Duration::from_millis(
+                URGENT_VAULT_PUBLISH_DELAY_MS,
+            ))
+            .await;
             PUBLISH_SCHEDULED.store(false, Ordering::SeqCst);
             if let Err(err) = sync_vault_now().await {
                 debug!("Background personal vault publish skipped/failed: {err}");
+            }
+        });
+    }
+}
+
+/// Schedule a longer-debounced (~25s) encrypted publish of the Personal Vault
+/// for high-frequency read-cursor updates (opening topics, reading replies).
+/// Coalesces rapid browsing into a single Vault update to respect Freenet's
+/// per-contract outbound bandwidth budgets (`freenet-core#5057`), while an
+/// urgent `schedule_vault_publish()` or `sync_vault_now()` supersedes it.
+pub fn schedule_vault_publish_lazy() {
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let Some(store) = crate::util::with_runtime(|| HD_STORE.peek().clone()) else {
+            return;
+        };
+        if !store.vault_sync_enabled {
+            return;
+        }
+        // An urgent publish is already queued and will flush within 2.5s.
+        if PUBLISH_SCHEDULED.load(Ordering::SeqCst) {
+            return;
+        }
+        if LAZY_PUBLISH_SCHEDULED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let gen = LAZY_TIMER_GEN.load(Ordering::SeqCst);
+        crate::util::safe_spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(
+                LAZY_VAULT_PUBLISH_DELAY_MS,
+            ))
+            .await;
+            if LAZY_TIMER_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            LAZY_PUBLISH_SCHEDULED.store(false, Ordering::SeqCst);
+            if PUBLISH_SCHEDULED.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Err(err) = sync_vault_now().await {
+                debug!("Background lazy personal vault publish skipped/failed: {err}");
             }
         });
     }
@@ -619,6 +680,10 @@ pub async fn sync_vault_now() -> Result<u64, String> {
             PUBLISH_DIRTY.store(true, Ordering::SeqCst);
             return Ok(store.last_vault_revision);
         }
+        // Supersede any pending lazy timer before snapshotting current state,
+        // so mutations arriving after this point start a fresh lazy window.
+        LAZY_TIMER_GEN.fetch_add(1, Ordering::SeqCst);
+        LAZY_PUBLISH_SCHEDULED.store(false, Ordering::SeqCst);
         let _guard = SyncInFlightGuard;
 
         set_vault_sync_status(VaultSyncStatus::Syncing);

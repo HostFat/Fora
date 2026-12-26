@@ -536,6 +536,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed Sign in with Viso return URLs on self-hosted personal Freenet peers behind custom domain names so Viso returns directly to Fora (/v1/contract/web/...) instead of the peer root.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 990,
+        items: &[
+            "Coalesced Personal Vault sync for topic read-state updates (25s debounce) to reduce background network traffic and stay within Freenet's per-contract bandwidth budgets, while keeping key, profile, board, and bookmark sync immediate.",
+            "Tightened local cache limits on public/hosted Freenet gateways (1 MiB for image renewal copies, 128 KiB each for Forum and Imageboard Time Machine snapshots) to stay well within hosted delegate storage quotas without changing limits on local nodes.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

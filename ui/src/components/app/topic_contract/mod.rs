@@ -759,7 +759,7 @@ fn mark_own_topic_activity_read(owner: KeySetId, topic_id: MessageId, at: i64) {
             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
         });
         if sync_vault {
-            crate::components::app::vault_contract::schedule_vault_publish();
+            crate::components::app::vault_contract::schedule_vault_publish_lazy();
         }
     }
 }

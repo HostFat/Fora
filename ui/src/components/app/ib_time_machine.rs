@@ -24,7 +24,16 @@ const MAX_SNAPSHOT_FULL_REPLY_THREADS: usize = 16;
 const MAX_SNAPSHOT_REPLIES_PER_THREAD: usize = 60;
 const MAX_PERSISTED_BOARDS: usize = 20;
 const MAX_DELEGATE_PAYLOAD_BYTES: usize = 512 * 1024;
+const MAX_DELEGATE_PAYLOAD_BYTES_HOSTED: usize = 128 * 1024;
 const DELEGATE_PERSIST_DEBOUNCE_MS: u64 = 90_000;
+
+pub(crate) const fn effective_delegate_payload_budget(is_remote_gateway: bool) -> usize {
+    if is_remote_gateway {
+        MAX_DELEGATE_PAYLOAD_BYTES_HOSTED
+    } else {
+        MAX_DELEGATE_PAYLOAD_BYTES
+    }
+}
 
 static IB_TIME_MACHINE_LOADED: AtomicBool = AtomicBool::new(false);
 static IB_DELEGATE_PERSIST_GEN: AtomicU64 = AtomicU64::new(0);
@@ -216,9 +225,8 @@ fn flush_ib_time_machine_to_delegate_now() {
             .iter()
             .map(|(inst, rec)| (bs58::encode(inst).into_string(), rec.clone()))
             .collect();
-        if let Some(bytes) =
-            encode_persisted_ib_time_machine_budgeted(entries, MAX_DELEGATE_PAYLOAD_BYTES)
-        {
+        let budget = effective_delegate_payload_budget(crate::util::is_running_on_remote_gateway());
+        if let Some(bytes) = encode_persisted_ib_time_machine_budgeted(entries, budget) {
             crate::util::safe_spawn_local(async move {
                 crate::components::app::chat_delegate::store_auxiliary_key(
                     crate::components::app::chat_delegate::IB_TIME_MACHINE_STORAGE_KEY,
@@ -1035,5 +1043,18 @@ mod tests {
                 "persisted delegate record must strip `previous`"
             );
         }
+    }
+
+    #[test]
+    fn hosted_gateway_tightens_ib_time_machine_delegate_budget() {
+        assert_eq!(
+            effective_delegate_payload_budget(false),
+            MAX_DELEGATE_PAYLOAD_BYTES
+        );
+        assert_eq!(
+            effective_delegate_payload_budget(true),
+            MAX_DELEGATE_PAYLOAD_BYTES_HOSTED
+        );
+        assert_eq!(MAX_DELEGATE_PAYLOAD_BYTES_HOSTED, 128 * 1024);
     }
 }

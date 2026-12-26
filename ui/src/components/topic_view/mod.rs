@@ -720,7 +720,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
         });
         if !is_spectator {
-            crate::components::app::vault_contract::schedule_vault_publish();
+            crate::components::app::vault_contract::schedule_vault_publish_lazy();
         }
     });
 
