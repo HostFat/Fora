@@ -562,6 +562,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Progressive handling of unattended Imageboards: canary-expired boards are excluded from Popular Threads, display a direct banner linking to an actively moderated same-slug board when one exists, and automatically move to the collapsible Abandoned / Unattended section after 3 days past Canary expiry if a healthy replacement exists (or 14 days without one) — immediately returning if the owner renews Presidio.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 994,
+        items: &[
+            "Fixed Imageboards device-local preferences (including Compact vs Detailed directory layout, Classic vs Catalog view, and filter toggles) resetting on reload due to early directory sync overwriting delegate storage before persisted preferences finished loading.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

@@ -426,6 +426,11 @@ pub struct VaultIbPrefsV1 {
 const IB_PREFS_STORAGE_KEY: &str = "fora-imageboards-beta-v1";
 
 static IB_PREFS_LOADED: AtomicBool = AtomicBool::new(false);
+/// Set when `save_ib_prefs` is called before `ib_prefs_v1` has finished loading
+/// from `chat_delegate`, so the merged preferences are flushed cleanly once
+/// `apply_persisted_ib_prefs` runs instead of overwriting delegate storage with
+/// unloaded defaults.
+static IB_PREFS_PENDING_PERSIST: AtomicBool = AtomicBool::new(false);
 /// Reactive mirror of `IB_PREFS_LOADED` so Dioxus `use_effect` hooks wait for
 /// persisted `LocalIbPrefs` from `chat_delegate` before baselining notifications.
 pub static IB_PREFS_LOADED_SIGNAL: GlobalSignal<bool> = Global::new(|| false);
@@ -831,8 +836,10 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
     if !*IB_PREFS_LOADED_SIGNAL.peek() {
         *IB_PREFS_LOADED_SIGNAL.write() = true;
     }
+    let pending_before_load = IB_PREFS_PENDING_PERSIST.swap(false, Ordering::SeqCst);
     let Some(bytes) = raw else {
-        let should_persist = IB_PREFS.peek().device_thread_id_salt.is_some();
+        let should_persist =
+            pending_before_load || IB_PREFS.peek().device_thread_id_salt.is_some();
         if should_persist {
             let snap = IB_PREFS.peek().clone();
             save_ib_prefs(&snap);
@@ -843,12 +850,16 @@ pub fn apply_persisted_ib_prefs(raw: Option<Vec<u8>>) {
         .ok()
         .or_else(|| fora_core::cbor_de::decode_slice::<LocalIbPrefs>(&bytes).ok());
     let Some(loaded) = parsed else {
+        if pending_before_load {
+            let snap = IB_PREFS.peek().clone();
+            save_ib_prefs(&snap);
+        }
         return;
     };
     let mut new_view_mode_to_sync: Option<IbViewMode> = None;
     let cur_view_mode_before = *IB_VIEW_MODE.peek();
     IB_PREFS.with_mut(|cur| {
-        let mut needs_persist = false;
+        let mut needs_persist = pending_before_load;
         if cur.device_mod_seed.is_none() {
             cur.device_mod_seed = loaded.device_mod_seed;
         }
@@ -1861,6 +1872,14 @@ fn load_ib_prefs() -> LocalIbPrefs {
     LocalIbPrefs::default()
 }
 
+/// Pure guard: delegate writes for `ib_prefs_v1` must be deferred until
+/// `apply_persisted_ib_prefs` has loaded existing preferences, so an early
+/// directory sync (`known_boards` population) never overwrites persisted
+/// device-local preferences (`dir_layout`, `view_mode`, filters) with defaults.
+pub(crate) const fn should_defer_ib_prefs_delegate_write(ib_prefs_loaded: bool) -> bool {
+    !ib_prefs_loaded
+}
+
 pub fn save_ib_prefs(prefs: &LocalIbPrefs) {
     let mut to_save = prefs.clone();
     to_save.view_mode = *IB_VIEW_MODE.peek();
@@ -1879,14 +1898,20 @@ pub fn save_ib_prefs(prefs: &LocalIbPrefs) {
         }
     }
     #[cfg(not(feature = "no-sync"))]
-    if let Some(bytes) = json_bytes {
-        crate::util::safe_spawn_local(async move {
-            crate::components::app::chat_delegate::store_auxiliary_key(
-                crate::components::app::chat_delegate::IB_PREFS_STORAGE_KEY,
-                bytes,
-            )
-            .await;
-        });
+    {
+        if should_defer_ib_prefs_delegate_write(IB_PREFS_LOADED.load(Ordering::SeqCst)) {
+            IB_PREFS_PENDING_PERSIST.store(true, Ordering::SeqCst);
+            return;
+        }
+        if let Some(bytes) = json_bytes {
+            crate::util::safe_spawn_local(async move {
+                crate::components::app::chat_delegate::store_auxiliary_key(
+                    crate::components::app::chat_delegate::IB_PREFS_STORAGE_KEY,
+                    bytes,
+                )
+                .await;
+            });
+        }
     }
     #[cfg(feature = "no-sync")]
     let _ = json_bytes;
@@ -7725,5 +7750,19 @@ mod tests {
         assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, false, false, false, false, hb + 8 * day));
         assert!(!should_auto_renew_presidio_from_flags(hb, 14, false, true, false, false, false, hb + 8 * day));
         assert!(!should_auto_renew_presidio_from_flags(hb, 14, true, true, false, false, false, hb + 15 * day));
+    }
+
+    #[test]
+    fn ib_prefs_delegate_writes_defer_before_load_and_preserve_dir_layout() {
+        assert!(should_defer_ib_prefs_delegate_write(false));
+        assert!(!should_defer_ib_prefs_delegate_write(true));
+
+        let mut prefs = LocalIbPrefs::default();
+        assert_eq!(prefs.dir_layout, IbDirLayout::Compact);
+        prefs.dir_layout = IbDirLayout::Detailed;
+        let encoded = freenet_stdlib::prelude::serde_json::to_vec(&prefs).unwrap();
+        let decoded: LocalIbPrefs =
+            freenet_stdlib::prelude::serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.dir_layout, IbDirLayout::Detailed);
     }
 }
