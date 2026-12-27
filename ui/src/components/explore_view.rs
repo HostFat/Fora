@@ -1161,8 +1161,26 @@ pub fn ExploreView() -> Element {
                             }
                         }
 
-                        if !active_filter_pills.is_empty() || filtered_out_count > 0 {
+                        if !active_filter_pills.is_empty() || filtered_out_count > 0 || hidden_count > 0 {
                             div { class: "flex items-center gap-1.5 flex-wrap pt-0.5",
+                                if hidden_count > 0 {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warning-bg border border-amber-500/45 text-warn-fg hover:border-amber-500 text-[11px] font-medium transition-colors cursor-pointer",
+                                        title: t("Manage hidden forums"),
+                                        onclick: move |_| {
+                                            blacklist_error.set(None);
+                                            blacklist_modal_open.set(true);
+                                        },
+                                        Ld { icon: LdEyeOff, size: 11 }
+                                        span {
+                                            {tf(
+                                                "{count} hidden forum(s)",
+                                                &[("count", &hidden_count.to_string())],
+                                            )}
+                                        }
+                                    }
+                                }
                                 if filtered_out_count > 0 {
                                     span {
                                         class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warning-bg border border-amber-500/45 text-warn-fg text-[11px] font-medium",

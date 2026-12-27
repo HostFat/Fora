@@ -46,8 +46,10 @@ pub fn reset_spectator_fetch(owner_vk: &KeySetId) {
 }
 
 /// Immediately mark a read-only preview board as unavailable (e.g. after fast
-/// timeout or explicit `"contract not found"` response from the node) and
-/// auto-hide its Explore directory entry on this device.
+/// timeout or explicit `"contract not found"` response from the node) so the
+/// preview stops spinning and offers manual Retry / Remove & Hide controls.
+/// Never auto-blacklists the forum in Explore — transient cold-node timeouts
+/// or network hiccups must not permanently hide a live community.
 pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
     let still_awaiting = BOARDS.peek().map.get(&owner_vk).is_some_and(|b| {
         b.spectator && b.is_awaiting_initial_sync()
@@ -55,7 +57,6 @@ pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
     if !still_awaiting {
         return;
     }
-    let was_already_unavailable = is_spectator_unavailable_peek(&owner_vk);
     let now = crate::util::get_current_system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as f64)
@@ -68,17 +69,6 @@ pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
         }
         entry.2 = true;
     });
-    if !was_already_unavailable {
-        if let Some(listing) =
-            crate::components::app::directory_contract::listing_for_board_peek(&owner_vk)
-        {
-            let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
-            crate::components::app::hide_directory_board(b58, listing.name);
-            crate::components::app::toasts::show(crate::i18n::t(
-                "Forum could not be reached on Freenet and was hidden from Explore.",
-            ));
-        }
-    }
 }
 
 /// Send one `ContractRequest::Get` for a single read-only preview board and
@@ -132,8 +122,8 @@ async fn send_spectator_get(owner_vk: KeySetId) -> bool {
 /// - Waits for `WEB_API` to become available before starting the countdown
 /// - t = 0s: immediate `GET`
 /// - t = 5s: quick second `GET` if state has not arrived
-/// - t = 12s: mark unavailable (and auto-hide from Explore) only if at least
-///   one `GET` was actually transmitted and still went unanswered
+/// - t = 12s: mark unavailable (stopping the spinner) only if at least one
+///   `GET` was actually transmitted and still went unanswered
 fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
     crate::util::safe_spawn_local(async move {
         for _ in 0..30 {
@@ -308,7 +298,7 @@ pub async fn fetch_pending_spectator_boards() {
     for (owner_vk, prev_count, was_unavailable) in pending {
         // Once `SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS` attempts have already been
         // sent and their full backoff window has elapsed without a response,
-        // mark unavailable (and auto-hide from Explore) before sending further retries.
+        // mark unavailable before sending further retries.
         if prev_count >= SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS && !was_unavailable {
             mark_spectator_unavailable(owner_vk);
         }

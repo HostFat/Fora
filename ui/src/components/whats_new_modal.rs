@@ -549,6 +549,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Cleaner forum post layout: moved Follow author into the left author sidebar on every post (OP and replies), moved Follow, Bookmark, and Report into the top-right post header on desktop, and removed the empty default thumbs-up shortcut so only active reactions and Add reaction appear below each message.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 992,
+        items: &[
+            "Fixed public forums being permanently auto-hidden from Explore after a temporary 12-second preview timeout or cold-node NotFound, and added a clickable hidden-forums pill directly on Explore so any locally hidden forum can be restored in one click.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {
