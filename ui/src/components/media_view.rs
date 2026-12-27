@@ -2702,12 +2702,14 @@ pub fn MediaView() -> Element {
                 }
             }
 
-            // Personal Media actions bar: New album, Save link, Export / Import list
-            div { class: "flex flex-wrap items-center justify-between gap-2",
-                div { class: "flex items-center gap-1.5 flex-wrap",
+            // Personal Media actions bar: single row on mobile (Export/Import icon-only on < sm)
+            div { class: "flex items-center justify-between gap-1.5",
+                div { class: "flex items-center gap-1.5 min-w-0",
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors",
+                        class: "inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors whitespace-nowrap",
+                        title: t("New album"),
+                        aria_label: t("New album"),
                         onclick: move |_| {
                             album_published.set(None);
                             album_error.set(None);
@@ -2719,7 +2721,9 @@ pub fn MediaView() -> Element {
                     }
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors",
+                        class: "inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors whitespace-nowrap",
+                        title: t("Save link"),
+                        aria_label: t("Save link"),
                         onclick: move |_| {
                             save_link_url.set(String::new());
                             save_link_title.set(String::new());
@@ -2731,11 +2735,12 @@ pub fn MediaView() -> Element {
                         span { {t("Save link")} }
                     }
                 }
-                div { class: "flex items-center gap-1.5 flex-wrap",
+                div { class: "flex items-center gap-1.5 flex-shrink-0",
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors",
+                        class: "inline-flex items-center justify-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors whitespace-nowrap",
                         title: t("Export your saved media & encrypted links as JSON"),
+                        aria_label: t("Export list"),
                         onclick: move |_| {
                             let json = export_media_shares_json();
                             if let Err(err) = trigger_binary_download(
@@ -2749,13 +2754,14 @@ pub fn MediaView() -> Element {
                             }
                         },
                         Ld { icon: LdDownload, size: 13 }
-                        span { {t("Export list")} }
+                        span { class: "hidden sm:inline", {t("Export list")} }
                     }
                     label {
-                        class: "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors cursor-pointer",
+                        class: "inline-flex items-center justify-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                         title: t("Import a saved media JSON list"),
+                        aria_label: t("Import list"),
                         Ld { icon: LdUpload, size: 13 }
-                        span { {t("Import list")} }
+                        span { class: "hidden sm:inline", {t("Import list")} }
                         input {
                             r#type: "file",
                             class: "hidden",

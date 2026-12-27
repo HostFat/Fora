@@ -555,6 +555,13 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed public forums being permanently auto-hidden from Explore after a temporary 12-second preview timeout or cold-node NotFound, and added a clickable hidden-forums pill directly on Explore so any locally hidden forum can be restored in one click.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 993,
+        items: &[
+            "Media (#/media) mobile actions bar now fits on a single row (New album & Save link with labels, compact Export & Import icons on narrow screens).",
+            "Progressive handling of unattended Imageboards: canary-expired boards are excluded from Popular Threads, display a direct banner linking to an actively moderated same-slug board when one exists, and automatically move to the collapsible Abandoned / Unattended section after 3 days past Canary expiry if a healthy replacement exists (or 14 days without one) — immediately returning if the owner renews Presidio.",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

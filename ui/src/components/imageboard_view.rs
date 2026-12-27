@@ -115,9 +115,43 @@ fn format_age_short(ts_ms: u64, _now: u64) -> String {
     crate::util::format_dm_message_time(ts_ms as i64)
 }
 
+const MS_PER_DAY: u64 = 86_400_000;
+/// Grace period after Canary expiry when another healthy (non-deboosted) board
+/// with the same slug is already active in the directory.
+const UNATTENDED_GRACE_WITH_REPLACEMENT_DAYS: u64 = 3;
+/// Grace period after Canary expiry when no healthy replacement exists for that
+/// slug yet, giving the community time to notice and fork.
+const UNATTENDED_GRACE_WITHOUT_REPLACEMENT_DAYS: u64 = 14;
+
+fn canary_overdue_ms(last_heartbeat_ms: u64, window_days: u16, now: u64) -> u64 {
+    let window_ms = (window_days as u64).saturating_mul(MS_PER_DAY);
+    now.saturating_sub(last_heartbeat_ms).saturating_sub(window_ms)
+}
+
 fn is_canary_expired(last_heartbeat_ms: u64, window_days: u16, now: u64) -> bool {
-    let window_ms = (window_days as u64).saturating_mul(86_400_000);
-    now.saturating_sub(last_heartbeat_ms) > window_ms
+    canary_overdue_ms(last_heartbeat_ms, window_days, now) > 0
+}
+
+/// Returns `true` when an imageboard has been unattended past its Canary
+/// deadline long enough to collapse into `Abandoned / Unattended`:
+/// - 3 days past Canary expiry if a healthy same-slug replacement exists;
+/// - 14 days past Canary expiry if no healthy replacement exists yet.
+fn is_long_unattended_board(
+    last_heartbeat_ms: u64,
+    window_days: u16,
+    now: u64,
+    has_healthy_same_slug_replacement: bool,
+) -> bool {
+    let overdue = canary_overdue_ms(last_heartbeat_ms, window_days, now);
+    if overdue == 0 {
+        return false;
+    }
+    let grace_days = if has_healthy_same_slug_replacement {
+        UNATTENDED_GRACE_WITH_REPLACEMENT_DAYS
+    } else {
+        UNATTENDED_GRACE_WITHOUT_REPLACEMENT_DAYS
+    };
+    overdue >= grace_days.saturating_mul(MS_PER_DAY)
 }
 
 /// Returns the currently selected non-empty text on the page (if any).
@@ -3553,6 +3587,75 @@ pub fn ImageboardsBetaView() -> Element {
         .filter(|(inst, _)| prefs.hidden_boards.contains(&bs58::encode(inst).into_string()))
         .count()
         + hidden_unlisted_count;
+    // Pre-evaluate community PoW Signal (`Deboosted / Contested`) so we can
+    // tell which slugs already have a healthy, non-deboosted active board
+    // before computing the 3-day vs 14-day unattended grace period.
+    let pow_engine = prefs.pow_signal_engine;
+    let (pow_snapshot, all_dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
+    let pow_filter_on = *IB_POW_SIGNAL_FILTER_ON.read();
+    let mut healthy_slug_boards: BTreeMap<String, Vec<[u8; 32]>> = BTreeMap::new();
+    for (inst, e) in &entries {
+        let eff_stepped = e.owner_stepped_down
+            || live_boards
+                .get(inst)
+                .is_some_and(|lb| lb.config.owner_stepped_down);
+        let eff_frozen = live_boards
+            .get(inst)
+            .map(|lb| lb.is_media_frozen())
+            .unwrap_or(e.media_frozen);
+        let eff_last_hb = live_boards
+            .get(inst)
+            .map(|lb| lb.presidio.last_heartbeat_ms.max(e.last_heartbeat_ms))
+            .unwrap_or(e.last_heartbeat_ms);
+        let eff_window_days = live_boards
+            .get(inst)
+            .map(|lb| lb.config.canary_window_days)
+            .unwrap_or(e.canary_window_days);
+        if eff_stepped || eff_frozen || is_canary_expired(eff_last_hb, eff_window_days, now) {
+            continue;
+        }
+        let pow_tid = ib_pow_signal_target_id(*inst);
+        let median_deboost =
+            median_deboost_for_target(&pow_snapshot, &all_dir_targets, pow_tid);
+        let eval = evaluate_signal(
+            PowSignalScope::ImageboardsDirectory,
+            &pow_snapshot,
+            pow_tid,
+            0,
+            median_deboost,
+        );
+        if pow_filter_on && eval.status == PowSignalStatus::Deboosted {
+            continue;
+        }
+        healthy_slug_boards
+            .entry(e.slug.to_ascii_lowercase())
+            .or_default()
+            .push(*inst);
+    }
+
+    let is_entry_abandoned_or_unattended =
+        |inst: &[u8; 32], e: &fora_imageboard_core::IbDirectoryEntryV1| -> bool {
+            let eff_stepped = e.owner_stepped_down
+                || live_boards
+                    .get(inst)
+                    .is_some_and(|lb| lb.config.owner_stepped_down);
+            if eff_stepped {
+                return true;
+            }
+            let eff_last_hb = live_boards
+                .get(inst)
+                .map(|lb| lb.presidio.last_heartbeat_ms.max(e.last_heartbeat_ms))
+                .unwrap_or(e.last_heartbeat_ms);
+            let eff_window_days = live_boards
+                .get(inst)
+                .map(|lb| lb.config.canary_window_days)
+                .unwrap_or(e.canary_window_days);
+            let has_healthy_replacement = healthy_slug_boards
+                .get(&e.slug.to_ascii_lowercase())
+                .is_some_and(|ids| ids.iter().any(|id| id != inst));
+            is_long_unattended_board(eff_last_hb, eff_window_days, now, has_healthy_replacement)
+        };
+
     let hidden_abandoned_count = entries
         .iter()
         .filter(|(inst, e)| {
@@ -3561,16 +3664,13 @@ pub fn ImageboardsBetaView() -> Element {
                 .get(inst)
                 .map(|lb| lb.config.effective_content_rating())
                 .unwrap_or_else(|| e.effective_content_rating());
-            let stepped = e.owner_stepped_down
-                || live_boards
-                    .get(inst)
-                    .is_some_and(|lb| lb.config.owner_stepped_down);
+            let abandoned_or_unattended = is_entry_abandoned_or_unattended(inst, e);
             let rating_visible = match rating {
                 ContentRatingV2::Nsfw => allow_nsfw,
                 ContentRatingV2::Spicy => allow_spicy,
                 ContentRatingV2::General | ContentRatingV2::Unset => true,
             };
-            stepped
+            abandoned_or_unattended
                 && !show_abandoned
                 && !prefs.favorites.contains(&b58)
                 && (include_hidden || !prefs.hidden_boards.contains(&b58))
@@ -3597,11 +3697,10 @@ pub fn ImageboardsBetaView() -> Element {
             if matches!(rating, ContentRatingV2::Spicy) && !allow_spicy {
                 return false;
             }
-            let stepped = e.owner_stepped_down
-                || live_boards
-                    .get(inst)
-                    .is_some_and(|lb| lb.config.owner_stepped_down);
-            if stepped && !show_abandoned && !prefs.favorites.contains(&b58) {
+            if is_entry_abandoned_or_unattended(inst, e)
+                && !show_abandoned
+                && !prefs.favorites.contains(&b58)
+            {
                 return false;
             }
         }
@@ -3618,12 +3717,30 @@ pub fn ImageboardsBetaView() -> Element {
         let b_b58 = bs58::encode(b_inst).into_string();
         let a_fav = prefs.favorites.contains(&a_b58);
         let b_fav = prefs.favorites.contains(&b_b58);
+        let a_hb = live_boards
+            .get(a_inst)
+            .map(|lb| lb.presidio.last_heartbeat_ms.max(a.last_heartbeat_ms))
+            .unwrap_or(a.last_heartbeat_ms);
+        let a_win = live_boards
+            .get(a_inst)
+            .map(|lb| lb.config.canary_window_days)
+            .unwrap_or(a.canary_window_days);
         let a_ok = !a.owner_stepped_down
-            && !a.media_frozen
-            && !is_canary_expired(a.last_heartbeat_ms, a.canary_window_days, now);
+            && !live_boards.get(a_inst).is_some_and(|lb| lb.config.owner_stepped_down)
+            && !live_boards.get(a_inst).map(|lb| lb.is_media_frozen()).unwrap_or(a.media_frozen)
+            && !is_canary_expired(a_hb, a_win, now);
+        let b_hb = live_boards
+            .get(b_inst)
+            .map(|lb| lb.presidio.last_heartbeat_ms.max(b.last_heartbeat_ms))
+            .unwrap_or(b.last_heartbeat_ms);
+        let b_win = live_boards
+            .get(b_inst)
+            .map(|lb| lb.config.canary_window_days)
+            .unwrap_or(b.canary_window_days);
         let b_ok = !b.owner_stepped_down
-            && !b.media_frozen
-            && !is_canary_expired(b.last_heartbeat_ms, b.canary_window_days, now);
+            && !live_boards.get(b_inst).is_some_and(|lb| lb.config.owner_stepped_down)
+            && !live_boards.get(b_inst).map(|lb| lb.is_media_frozen()).unwrap_or(b.media_frozen)
+            && !is_canary_expired(b_hb, b_win, now);
         b_fav
             .cmp(&a_fav)
             .then_with(|| b_ok.cmp(&a_ok))
@@ -3638,11 +3755,7 @@ pub fn ImageboardsBetaView() -> Element {
         *slug_counts.entry(e.slug.clone()).or_default() += 1;
     }
 
-    // Evaluate community PoW Signal (`Deboosted / Contested`) across recent 72h epoch shards,
-    // aggregating historical contract generations into each board's immutable `board_scope_id`.
-    let pow_engine = prefs.pow_signal_engine;
-    let (pow_snapshot, all_dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
-    let pow_filter_on = *IB_POW_SIGNAL_FILTER_ON.read();
+    // Partition entries into visible vs `Deboosted / Contested` using the PoW Signal snapshot above.
     let mut visible_entries: Vec<(
         [u8; 32],
         fora_imageboard_core::IbDirectoryEntryV1,
@@ -3711,8 +3824,12 @@ pub fn ImageboardsBetaView() -> Element {
                 board.config.canary_window_days,
                 now,
             );
+            // Exclude unattended (canary-expired) and abandoned boards from Popular Threads.
+            if canary_expired || board.config.owner_stepped_down {
+                continue;
+            }
             let is_quarantined_epoch =
-                board.is_media_frozen() || board.is_media_quarantined() || canary_expired;
+                board.is_media_frozen() || board.is_media_quarantined();
             let cur_epoch = board.presidio.epoch;
             let b_slug = board.config.slug.clone();
             let b_title = if board.config.title.trim().is_empty() {
@@ -5496,16 +5613,16 @@ pub fn ImageboardsBetaView() -> Element {
                         div { class: "p-3 rounded-xl border border-border bg-panel/60 text-xs text-text-muted flex flex-wrap items-center justify-between gap-2",
                             span {
                                 {if show_abandoned {
-                                    t("Showing abandoned boards (where the owner officially stepped down).")
+                                    t("Showing abandoned and long-unattended boards.")
                                 } else {
-                                    tf("{n} abandoned board(s) (owner stepped down) hidden by default.", &[("n", &hidden_abandoned_count.to_string())])
+                                    tf("{n} abandoned or unattended board(s) hidden by default.", &[("n", &hidden_abandoned_count.to_string())])
                                 }}
                             }
                             button {
                                 r#type: "button",
-                                class: "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0",
+                                class: "px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text font-medium transition-colors flex-shrink-0 cursor-pointer",
                                 onclick: move |_| set_ib_show_abandoned(!show_abandoned),
-                                {if show_abandoned { t("Hide abandoned") } else { t("Show abandoned") }}
+                                {if show_abandoned { t("Hide abandoned / unattended") } else { t("Show abandoned / unattended") }}
                             }
                         }
                     }
@@ -9131,6 +9248,141 @@ pub fn ImageboardBoardView(board_id: String) -> Element {
                                         {t("Dismiss alert")}
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Active replacement board callout when this board is abandoned or canary-overdue
+                    if owner_stepped_down || canary_expired {
+                        {
+                            let cur_slug_lower = board.config.slug.to_ascii_lowercase();
+                            let dir_snap = IB_DIRECTORY.read();
+                            let live_snap = IB_BOARDS.read();
+                            let pow_engine = IB_PREFS.read().pow_signal_engine;
+                            let pow_filter_on = *IB_POW_SIGNAL_FILTER_ON.read();
+                            let (pow_snapshot, all_dir_targets) = read_ib_pow_signal_snapshot(pow_engine);
+                            let active_replacement = dir_snap
+                                .entries
+                                .values()
+                                .filter_map(|e| {
+                                    let resolved = ib_board_instance_from_parts(
+                                        e.owner_founding,
+                                        e.salt,
+                                        e.fork_of,
+                                    );
+                                    if resolved == board_inst
+                                        || e.slug.to_ascii_lowercase() != cur_slug_lower
+                                        || dir_snap.delisted.contains_key(&e.board_instance)
+                                        || dir_snap.delisted.contains_key(&resolved)
+                                    {
+                                        return None;
+                                    }
+                                    let eff_stepped = e.owner_stepped_down
+                                        || live_snap
+                                            .get(&resolved)
+                                            .is_some_and(|lb| lb.config.owner_stepped_down);
+                                    let eff_frozen = live_snap
+                                        .get(&resolved)
+                                        .map(|lb| lb.is_media_frozen())
+                                        .unwrap_or(e.media_frozen);
+                                    let eff_hb = live_snap
+                                        .get(&resolved)
+                                        .map(|lb| lb.presidio.last_heartbeat_ms.max(e.last_heartbeat_ms))
+                                        .unwrap_or(e.last_heartbeat_ms);
+                                    let eff_win = live_snap
+                                        .get(&resolved)
+                                        .map(|lb| lb.config.canary_window_days)
+                                        .unwrap_or(e.canary_window_days);
+                                    if eff_stepped
+                                        || eff_frozen
+                                        || is_canary_expired(eff_hb, eff_win, now)
+                                    {
+                                        return None;
+                                    }
+                                    if pow_filter_on {
+                                        let pow_tid = ib_pow_signal_target_id(resolved);
+                                        let median_deboost = median_deboost_for_target(
+                                            &pow_snapshot,
+                                            &all_dir_targets,
+                                            pow_tid,
+                                        );
+                                        let eval = evaluate_signal(
+                                            PowSignalScope::ImageboardsDirectory,
+                                            &pow_snapshot,
+                                            pow_tid,
+                                            0,
+                                            median_deboost,
+                                        );
+                                        if eval.status == PowSignalStatus::Deboosted {
+                                            return None;
+                                        }
+                                    }
+                                    Some((resolved, e))
+                                })
+                                .max_by_key(|(_, e)| (e.reply_count, e.thread_count, e.updated_at_ms))
+                                .map(|(resolved, e)| {
+                                    (
+                                        resolved,
+                                        e.slug.clone(),
+                                        e.thread_count,
+                                        e.reply_count,
+                                    )
+                                });
+
+                            if let Some((alt_inst, alt_slug, alt_threads, alt_replies)) = active_replacement {
+                                let alt_b58 = bs58::encode(alt_inst).into_string();
+                                let alt_sid = short_id_b58(&alt_inst);
+                                let overdue_days = (canary_overdue_ms(
+                                    board.presidio.last_heartbeat_ms,
+                                    board.config.canary_window_days,
+                                    now,
+                                ) / MS_PER_DAY)
+                                    .max(1);
+                                let msg = if owner_stepped_down {
+                                    tf(
+                                        "This board is abandoned. An actively moderated /{slug}/ board is available ({threads} threads, {replies} replies · #{id}).",
+                                        &[
+                                            ("slug", &alt_slug),
+                                            ("threads", &alt_threads.to_string()),
+                                            ("replies", &alt_replies.to_string()),
+                                            ("id", &alt_sid),
+                                        ],
+                                    )
+                                } else {
+                                    tf(
+                                        "This board has been unattended for {days} day(s). An actively moderated /{slug}/ board is available ({threads} threads, {replies} replies · #{id}).",
+                                        &[
+                                            ("days", &overdue_days.to_string()),
+                                            ("slug", &alt_slug),
+                                            ("threads", &alt_threads.to_string()),
+                                            ("replies", &alt_replies.to_string()),
+                                            ("id", &alt_sid),
+                                        ],
+                                    )
+                                };
+                                let open_lbl = tf("Open active /{slug}/", &[("slug", &alt_slug)]);
+                                rsx! {
+                                    div { class: "rounded-xl border border-accent/45 bg-accent/10 p-3.5 text-xs flex flex-wrap items-center justify-between gap-3",
+                                        div { class: "space-y-0.5 min-w-0 flex-1",
+                                            p { class: "font-semibold text-accent",
+                                                {tf("An active /{slug}/ board is available", &[("slug", &alt_slug)])}
+                                            }
+                                            p { class: "text-text-muted",
+                                                "{msg}"
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors flex-shrink-0 cursor-pointer",
+                                            onclick: move |_| {
+                                                navigate_hash(&format!("/ib/{alt_b58}"));
+                                            },
+                                            "{open_lbl}"
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
                             }
                         }
                     }
@@ -12840,5 +13092,42 @@ mod tests {
         );
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].thread_id, [9; 32]);
+    }
+
+    #[test]
+    fn unattended_imageboard_grace_periods_depend_on_healthy_replacement() {
+        let hb = 1_000_000_000u64;
+        let window_days = 7u16;
+        let expiry = hb + (window_days as u64) * MS_PER_DAY;
+
+        // Within Canary window or right at expiry: never unattended.
+        assert!(!is_long_unattended_board(hb, window_days, expiry, true));
+        assert!(!is_long_unattended_board(hb, window_days, expiry, false));
+
+        // 2 days overdue: still inside 3-day grace period even with a healthy replacement.
+        let two_days_over = expiry + 2 * MS_PER_DAY;
+        assert!(!is_long_unattended_board(hb, window_days, two_days_over, true));
+        assert!(!is_long_unattended_board(hb, window_days, two_days_over, false));
+
+        // 3 days overdue: collapses if a healthy replacement exists, stays visible if not.
+        let three_days_over = expiry + 3 * MS_PER_DAY;
+        assert!(is_long_unattended_board(hb, window_days, three_days_over, true));
+        assert!(!is_long_unattended_board(hb, window_days, three_days_over, false));
+
+        // 13 days overdue without replacement: still visible so users can fork it.
+        let thirteen_days_over = expiry + 13 * MS_PER_DAY;
+        assert!(!is_long_unattended_board(hb, window_days, thirteen_days_over, false));
+
+        // 14 days overdue without replacement: collapses into Abandoned / Unattended.
+        let fourteen_days_over = expiry + 14 * MS_PER_DAY;
+        assert!(is_long_unattended_board(hb, window_days, fourteen_days_over, false));
+
+        // If the old owner returns and renews heartbeat, it immediately recovers.
+        assert!(!is_long_unattended_board(
+            fourteen_days_over,
+            window_days,
+            fourteen_days_over + 1000,
+            true
+        ));
     }
 }
