@@ -162,6 +162,7 @@
   "Album title (optional)": "Título del álbum (opcional)",
   "Alias": "Alias",
   "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.": "Alineada la altura de los botones de la barra de acciones en Imageboards (Favorito, Copiar enlace, Fork, Presidio y + Nuevo hilo) a una altura compacta uniforme.",
+  "Aligned local delegate storage caps with freenet-core's 16 MiB per-value and 64 MiB per-delegate limits: image renewal copies and queued pending uploads now cap at 7 MiB raw locally (512 KiB hosted) with strict serialized size enforcement (15 MiB local / 1 MiB hosted).": "Se alinearon los límites de almacenamiento local del delegado con los límites de freenet-core (16 MiB por valor y 64 MiB por delegado): las copias de renovación de imágenes y las subidas pendientes ahora tienen un límite de 7 MiB en bruto en local (512 KiB alojado) con control estricto del tamaño serializado (15 MiB local / 1 MiB alojado).",
   "Alignment": "Alineación",
   "All": "Todos",
   "All Content": "Todo el contenido",

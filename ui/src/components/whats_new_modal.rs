@@ -568,6 +568,12 @@ pub const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
             "Fixed Imageboards device-local preferences (including Compact vs Detailed directory layout, Classic vs Catalog view, and filter toggles) resetting on reload due to early directory sync overwriting delegate storage before persisted preferences finished loading.",
         ],
     },
+    ReleaseNoteEntry {
+        version: 995,
+        items: &[
+            "Aligned local delegate storage caps with freenet-core's 16 MiB per-value and 64 MiB per-delegate limits: image renewal copies and queued pending uploads now cap at 7 MiB raw locally (512 KiB hosted) with strict serialized size enforcement (15 MiB local / 1 MiB hosted).",
+        ],
+    },
 ];
 
 fn notes_for_transition(last_seen: Option<u64>, current: u64) -> Vec<&'static ReleaseNoteEntry> {

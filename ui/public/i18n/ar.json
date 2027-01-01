@@ -162,6 +162,7 @@
   "Album title (optional)": "عنوان الألبوم (اختياري)",
   "Alias": "اسم مستعار",
   "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.": "توحيد ارتفاع أزرار شريط إجراءات لوحة الصور (المفضلة، نسخ الرابط، Fork، Presidio، وموضوع جديد) بارتفاع مدمج متناسق.",
+  "Aligned local delegate storage caps with freenet-core's 16 MiB per-value and 64 MiB per-delegate limits: image renewal copies and queued pending uploads now cap at 7 MiB raw locally (512 KiB hosted) with strict serialized size enforcement (15 MiB local / 1 MiB hosted).": "مواءمة حدود التخزين المحلي للمفوض مع حدود freenet-core البالغة 16 MiB لكل قيمة و64 MiB لكل مفوض: تقتصر نسخ تجديد الصور والرفوعات المعلقة الآن على 7 MiB خام محليًا (512 KiB مستضاف) مع فرض صارم للحجم المتسلسل (15 MiB محلي / 1 MiB مستضاف).",
   "Alignment": "المحاذاة",
   "All": "الكل",
   "All Content": "كل المحتوى",

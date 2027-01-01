@@ -20,19 +20,36 @@ use std::time::Duration;
 use crate::util::safe_spawn_local as spawn_local;
 
 /// Bytes of raw blob state kept for renewal on local/LAN/Tailscale nodes.
-/// Older uploads are dropped first.
-pub const MAX_OWNED_BYTES: usize = 24 * 1024 * 1024;
+/// Kept at 7 MiB raw (~13–14 MiB CBOR since `Vec<u8>` encodes ~1.9× in CBOR)
+/// so the serialized `owned_images_data` key stays safely under `freenet-core`
+/// v0.2.177's 16 MiB per-value hard ceiling (and within the 64 MiB per-delegate
+/// local quota even with overwrite snapshots).
+pub const MAX_OWNED_BYTES: usize = 7 * 1024 * 1024;
 /// Tighter renewal-cache cap when running on a public/hosted Freenet gateway
-/// (e.g. `try.freenet.org` / `web.freenet.org`), where hosted delegate secret
-/// storage defaults to 4 MiB total across all keys and delegate generations.
-pub const MAX_OWNED_BYTES_HOSTED: usize = 1024 * 1024;
+/// (512 KiB raw ≈ ≤1 MiB CBOR), where hosted delegate secret storage defaults
+/// to 4 MiB total across all keys and delegate generations.
+pub const MAX_OWNED_BYTES_HOSTED: usize = 512 * 1024;
+/// Hard serialized CBOR ceiling for `owned_images_data` on local nodes (safety
+/// margin below `freenet-core` v0.2.177's 16 MiB single-value refusal limit).
+pub const MAX_OWNED_SERIALIZED_BYTES: usize = 15 * 1024 * 1024;
+/// Hard serialized CBOR ceiling for `owned_images_data` on hosted gateways.
+pub const MAX_OWNED_SERIALIZED_BYTES_HOSTED: usize = 1024 * 1024;
 
-/// Effective byte budget for `owned_images_data` based on gateway locality.
+/// Effective raw-byte budget for `owned_images_data` based on gateway locality.
 pub const fn effective_max_owned_bytes(is_remote_gateway: bool) -> usize {
     if is_remote_gateway {
         MAX_OWNED_BYTES_HOSTED
     } else {
         MAX_OWNED_BYTES
+    }
+}
+
+/// Effective serialized CBOR byte cap for `owned_images_data`.
+pub const fn effective_max_owned_serialized_bytes(is_remote_gateway: bool) -> usize {
+    if is_remote_gateway {
+        MAX_OWNED_SERIALIZED_BYTES_HOSTED
+    } else {
+        MAX_OWNED_SERIALIZED_BYTES
     }
 }
 
@@ -177,7 +194,7 @@ pub fn merge_entries_with_tombstones(
 
 fn enforce_budget(entries: &mut Vec<OwnedImage>) {
     let is_remote = crate::util::is_running_on_remote_gateway();
-    enforce_budget_with_limit(entries, effective_max_owned_bytes(is_remote), !is_remote);
+    enforce_budget_with_limit(entries, effective_max_owned_bytes(is_remote), false);
 }
 
 fn enforce_budget_with_limit(
@@ -193,6 +210,23 @@ fn enforce_budget_with_limit(
         if total <= max_bytes || (allow_oversized_single && entries.len() <= 1) || entries.is_empty()
         {
             break;
+        }
+        entries.remove(0);
+    }
+}
+
+/// Serialize `entries` to CBOR while strictly honoring `max_serialized_bytes`
+/// so a delegate `StoreRequest` never hits `freenet-core`'s 16 MiB per-value cap.
+fn encode_owned_images_budgeted(
+    entries: &mut Vec<OwnedImage>,
+    max_serialized_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    loop {
+        let mut buffer = Vec::new();
+        ciborium::ser::into_writer(entries, &mut buffer)
+            .map_err(|error| format!("Failed to serialize owned images: {error}"))?;
+        if buffer.len() <= max_serialized_bytes || entries.is_empty() {
+            return Ok(buffer);
         }
         entries.remove(0);
     }
@@ -225,12 +259,22 @@ pub async fn save_if_dirty() -> Result<(), String> {
             merge_entries_with_tombstones(&mut boards.owned_images, stored, &tombstones)
         });
     }
+    let is_remote = crate::util::is_running_on_remote_gateway();
+    let max_serialized = effective_max_owned_serialized_bytes(is_remote);
     let value = {
-        let owned = BOARDS.read().owned_images.clone();
-        let mut buffer = Vec::new();
-        if let Err(error) = ciborium::ser::into_writer(&owned, &mut buffer) {
-            OWNED_IMAGES_DIRTY.store(true, Ordering::SeqCst);
-            return Err(format!("Failed to serialize owned images: {error}"));
+        let mut owned = BOARDS.read().owned_images.clone();
+        let before_len = owned.len();
+        let buffer = match encode_owned_images_budgeted(&mut owned, max_serialized) {
+            Ok(buf) => buf,
+            Err(err) => {
+                OWNED_IMAGES_DIRTY.store(true, Ordering::SeqCst);
+                return Err(err);
+            }
+        };
+        if owned.len() != before_len {
+            BOARDS.with_mut(|boards| {
+                boards.owned_images = owned;
+            });
         }
         buffer
     };
@@ -277,9 +321,8 @@ pub fn record(image: &ImageRef, copy: BlobCopy) {
         renewed_at: now_ms(),
         published: false,
     };
-    if crate::util::is_running_on_remote_gateway()
-        && entry_byte_size(&entry) > MAX_OWNED_BYTES_HOSTED
-    {
+    let max_owned = effective_max_owned_bytes(crate::util::is_running_on_remote_gateway());
+    if entry_byte_size(&entry) > max_owned {
         return;
     }
     let mut unforgotten = vec![image.instance];
@@ -784,25 +827,35 @@ mod tests {
     #[test]
     fn hosted_gateway_budget_caps_owned_images_and_skips_oversized_entries() {
         assert_eq!(effective_max_owned_bytes(false), MAX_OWNED_BYTES);
+        assert_eq!(MAX_OWNED_BYTES, 7 * 1024 * 1024);
         assert_eq!(effective_max_owned_bytes(true), MAX_OWNED_BYTES_HOSTED);
-        assert_eq!(MAX_OWNED_BYTES_HOSTED, 1024 * 1024);
+        assert_eq!(MAX_OWNED_BYTES_HOSTED, 512 * 1024);
+        assert!(MAX_OWNED_SERIALIZED_BYTES < 16 * 1024 * 1024);
+        assert_eq!(MAX_OWNED_SERIALIZED_BYTES_HOSTED, 1024 * 1024);
 
-        let small_a = entry(1, 10, 400 * 1024);
-        let small_b = entry(2, 20, 400 * 1024);
-        let oversized = entry(3, 30, 1500 * 1024);
+        let small_a = entry(1, 10, 200 * 1024);
+        let small_b = entry(2, 20, 200 * 1024);
+        let oversized = entry(3, 30, 800 * 1024);
         let mut entries = vec![small_a, small_b, oversized];
         enforce_budget_with_limit(&mut entries, effective_max_owned_bytes(true), false);
 
-        // Oversized > 1 MiB blob is dropped without evicting smaller cached avatars/images.
+        // Oversized > 512 KiB blob is dropped without evicting smaller cached avatars/images.
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].image.instance, [1u8; 32]);
         assert_eq!(entries[1].image.instance, [2u8; 32]);
 
-        // Pushing another 400 KiB image trims the oldest so total stays <= 1 MiB.
-        entries.push(entry(4, 40, 400 * 1024));
+        // Pushing another 200 KiB image trims the oldest so total stays <= 512 KiB.
+        entries.push(entry(4, 40, 200 * 1024));
         enforce_budget_with_limit(&mut entries, effective_max_owned_bytes(true), false);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].image.instance, [2u8; 32]);
         assert_eq!(entries[1].image.instance, [4u8; 32]);
+
+        // Serialized CBOR cap drops oldest entries so delegate StoreRequest stays under ceiling.
+        let mut big = vec![entry(10, 10, 4096), entry(11, 20, 4096)];
+        let encoded = encode_owned_images_budgeted(&mut big, 5000).unwrap();
+        assert!(encoded.len() <= 5000);
+        assert_eq!(big.len(), 1);
+        assert_eq!(big[0].image.instance, [11u8; 32]);
     }
 }

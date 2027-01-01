@@ -162,6 +162,7 @@
   "Album title (optional)": "アルバムのタイトル（任意）",
   "Alias": "別名",
   "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.": "画像掲示板アクションバーのボタン高さ（お気に入り・リンクコピー・Fork・Presidio・+ 新規スレッド）を均一なコンパクトサイズに揃えました。",
+  "Aligned local delegate storage caps with freenet-core's 16 MiB per-value and 64 MiB per-delegate limits: image renewal copies and queued pending uploads now cap at 7 MiB raw locally (512 KiB hosted) with strict serialized size enforcement (15 MiB local / 1 MiB hosted).": "ローカルdelegateの保存上限をfreenet-coreの1値あたり16 MiB・delegateあたり64 MiBの上限に合わせました：画像更新用コピーと保留中アップロードはローカル7 MiB（ホスト型512 KiB）に制限され、シリアライズ後のサイズも厳密に制御されます（ローカル15 MiB / ホスト型1 MiB）。",
   "Alignment": "配置",
   "All": "すべて",
   "All Content": "すべて表示",

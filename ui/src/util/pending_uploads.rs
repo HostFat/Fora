@@ -83,9 +83,76 @@ pub fn decode_store(bytes: &[u8]) -> Option<PendingUploadsStoreV1> {
     }
 }
 
-/// Bytes we keep in the delegate for pending uploads, per board. Larger
-/// uploads stay in memory only and are reported to the composer.
-pub const MAX_PENDING_BYTES: usize = 24 * 1024 * 1024;
+/// Total bytes kept in the delegate across ALL boards for pending uploads on
+/// local/LAN/Tailscale nodes. Kept at 7 MiB raw (~13–14 MiB CBOR since
+/// `Vec<u8>` encodes ~1.9× in CBOR) so the serialized single key
+/// `pending_uploads_data` stays well below `freenet-core` v0.2.177's 16 MiB
+/// per-value hard ceiling (and combined with `owned_images_data` + overwrite
+/// snapshots stays safely inside the 64 MiB per-delegate local quota).
+/// Larger uploads stay in memory only and are reported to the composer.
+pub const MAX_PENDING_BYTES: usize = 7 * 1024 * 1024;
+/// Tighter total pending-upload cap on public/hosted Freenet gateways
+/// (512 KiB raw ≈ ≤1 MiB CBOR, under the 4 MiB default hosted delegate quota).
+pub const MAX_PENDING_BYTES_HOSTED: usize = 512 * 1024;
+/// Hard serialized CBOR ceiling for `pending_uploads_data` on local nodes.
+pub const MAX_PENDING_SERIALIZED_BYTES: usize = 15 * 1024 * 1024;
+/// Hard serialized CBOR ceiling for `pending_uploads_data` on hosted gateways.
+pub const MAX_PENDING_SERIALIZED_BYTES_HOSTED: usize = 1024 * 1024;
+
+/// Effective global pending-upload raw-byte budget based on gateway locality.
+pub const fn effective_max_pending_bytes(is_remote_gateway: bool) -> usize {
+    if is_remote_gateway {
+        MAX_PENDING_BYTES_HOSTED
+    } else {
+        MAX_PENDING_BYTES
+    }
+}
+
+/// Effective serialized CBOR byte cap for `pending_uploads_data`.
+pub const fn effective_max_pending_serialized_bytes(is_remote_gateway: bool) -> usize {
+    if is_remote_gateway {
+        MAX_PENDING_SERIALIZED_BYTES_HOSTED
+    } else {
+        MAX_PENDING_SERIALIZED_BYTES
+    }
+}
+
+/// Serialize `store` to CBOR while strictly honoring `max_serialized_bytes`
+/// by trimming the oldest queued uploads across boards if necessary.
+fn encode_pending_store_budgeted(
+    store: &mut PendingUploadsStoreV1,
+    max_serialized_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    loop {
+        let mut buffer = Vec::new();
+        ciborium::ser::into_writer(store, &mut buffer)
+            .map_err(|error| format!("Failed to serialize pending uploads: {error}"))?;
+        if buffer.len() <= max_serialized_bytes {
+            return Ok(buffer);
+        }
+        // Deterministically pick the board with the largest queued byte total
+        // (tie-breaking by KeySetId bytes) and drop its oldest pending upload.
+        let victim_key = store
+            .queues
+            .iter()
+            .filter(|(_, entries)| !entries.is_empty())
+            .max_by(|(ka, ea), (kb, eb)| {
+                let sa: usize = ea.iter().map(|p| p.bytes.len()).sum();
+                let sb: usize = eb.iter().map(|p| p.bytes.len()).sum();
+                sa.cmp(&sb).then_with(|| ka.as_bytes().cmp(kb.as_bytes()))
+            })
+            .map(|(k, _)| *k);
+        let Some(k) = victim_key else {
+            return Ok(buffer);
+        };
+        if let Some(entries) = store.queues.get_mut(&k) {
+            entries.remove(0);
+            if entries.is_empty() {
+                store.queues.remove(&k);
+            }
+        }
+    }
+}
 
 /// The queue changed and `pending_uploads_data` has to be rewritten.
 static PENDING_UPLOADS_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -126,15 +193,24 @@ pub fn upsert(board: KeySetId, record: PendingUpload) {
             queue.retain(|existing| existing != &record.id);
         }
     }
+    let max_pending = effective_max_pending_bytes(crate::util::is_running_on_remote_gateway());
     BOARDS.with_mut(|boards| {
+        let global_total: usize = boards
+            .map
+            .values()
+            .flat_map(|b| b.pending_uploads.iter())
+            .map(|p| p.bytes.len())
+            .sum();
         if let Some(b) = boards.map.get_mut(&board) {
             if let Some(slot) = b.pending_uploads.iter_mut().find(|p| p.id == record.id) {
-                *slot = record;
-            } else {
-                let total: usize = b.pending_uploads.iter().map(|p| p.bytes.len()).sum();
-                if total + record.bytes.len() <= MAX_PENDING_BYTES {
-                    b.pending_uploads.push(record);
+                let next_total = global_total
+                    .saturating_sub(slot.bytes.len())
+                    .saturating_add(record.bytes.len());
+                if next_total <= max_pending {
+                    *slot = record;
                 }
+            } else if global_total.saturating_add(record.bytes.len()) <= max_pending {
+                b.pending_uploads.push(record);
             }
         }
     });
@@ -221,14 +297,23 @@ pub fn apply_store(store: Option<PendingUploadsStoreV1>) {
             }
         }
     }
+    let max_pending = effective_max_pending_bytes(crate::util::is_running_on_remote_gateway());
     BOARDS.with_mut(|boards| {
+        for (key, board) in boards.map.iter_mut() {
+            board
+                .pending_uploads
+                .retain(|pending| !is_removed(key, &pending.id));
+        }
+        let mut global_total: usize = boards
+            .map
+            .values()
+            .flat_map(|b| b.pending_uploads.iter())
+            .map(|p| p.bytes.len())
+            .sum();
         for (key, entries) in &store.queues {
             let Some(board) = boards.map.get_mut(key) else {
                 continue;
             };
-            board
-                .pending_uploads
-                .retain(|pending| !is_removed(key, &pending.id));
             for entry in entries {
                 if board
                     .pending_uploads
@@ -240,8 +325,8 @@ pub fn apply_store(store: Option<PendingUploadsStoreV1>) {
                 if is_removed(key, &entry.id) {
                     continue;
                 }
-                let total: usize = board.pending_uploads.iter().map(|p| p.bytes.len()).sum();
-                if total + entry.bytes.len() <= MAX_PENDING_BYTES {
+                if global_total.saturating_add(entry.bytes.len()) <= max_pending {
+                    global_total = global_total.saturating_add(entry.bytes.len());
                     board.pending_uploads.push(entry.clone());
                 }
             }
@@ -318,13 +403,17 @@ pub async fn save_if_dirty() -> Result<(), String> {
                     }
                 })
                 .collect();
-            let store = PendingUploadsStoreV1 { queues, removed };
-            let mut buffer = Vec::new();
-            if let Err(error) = ciborium::ser::into_writer(&store, &mut buffer) {
-                mark_dirty();
-                return Err(format!("Failed to serialize pending uploads: {error}"));
+            let mut store = PendingUploadsStoreV1 { queues, removed };
+            let max_serialized = effective_max_pending_serialized_bytes(
+                crate::util::is_running_on_remote_gateway(),
+            );
+            match encode_pending_store_budgeted(&mut store, max_serialized) {
+                Ok(buffer) => buffer,
+                Err(err) => {
+                    mark_dirty();
+                    return Err(err);
+                }
             }
-            buffer
         };
         let request = ChatDelegateRequestMsg::StoreRequest {
             key: ChatDelegateKey::new(PENDING_UPLOADS_STORAGE_KEY.to_vec()),
@@ -408,5 +497,38 @@ mod tests {
             queue.back().map(String::as_str),
             Some(format!("id-{}", MAX_TOMBSTONES_PER_BOARD + 9).as_str())
         );
+    }
+
+    #[test]
+    fn pending_upload_budgets_respect_local_and_hosted_delegate_limits() {
+        assert_eq!(effective_max_pending_bytes(false), MAX_PENDING_BYTES);
+        assert_eq!(MAX_PENDING_BYTES, 7 * 1024 * 1024);
+        assert_eq!(effective_max_pending_bytes(true), MAX_PENDING_BYTES_HOSTED);
+        assert_eq!(MAX_PENDING_BYTES_HOSTED, 512 * 1024);
+        assert!(MAX_PENDING_SERIALIZED_BYTES < 16 * 1024 * 1024);
+        assert_eq!(MAX_PENDING_SERIALIZED_BYTES_HOSTED, 1024 * 1024);
+
+        let board_a = ForaSigningKey::from_bytes(&[1u8; 32]).key_set_id();
+        let board_b = ForaSigningKey::from_bytes(&[2u8; 32]).key_set_id();
+        // Each 4096-byte 0xAB Vec<u8> encodes as ~8192+ bytes in CBOR (2 bytes per int >= 24).
+        let mk_sized = |id: &str, len: usize| {
+            let mut p = entry(id);
+            p.bytes = vec![0xAB; len];
+            p
+        };
+        let mut store = PendingUploadsStoreV1 {
+            queues: HashMap::from([
+                (board_a, vec![mk_sized("a1", 4096), mk_sized("a2", 4096)]),
+                (board_b, vec![mk_sized("b1", 4096)]),
+            ]),
+            removed: HashMap::new(),
+        };
+        // 3 entries ≈ ~25 KB serialized; 2 entries ≈ ~17 KB serialized -> 18_500 budget drops exactly 1.
+        let encoded = encode_pending_store_budgeted(&mut store, 18_500).unwrap();
+        assert!(encoded.len() <= 18_500);
+        // Trimmed oldest from the largest board (board_a) while keeping the rest.
+        assert_eq!(store.queues[&board_a].len(), 1);
+        assert_eq!(store.queues[&board_a][0].id, "a2");
+        assert_eq!(store.queues[&board_b].len(), 1);
     }
 }

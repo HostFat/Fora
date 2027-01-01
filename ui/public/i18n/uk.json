@@ -162,6 +162,7 @@
   "Album title (optional)": "Назва альбому (необов'язково)",
   "Alias": "Псевдонім",
   "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.": "Вирівняно єдину компактну висоту кнопок панелі дій іміджборду (Обране, Копіювати посилання, Fork, Presidio та + Новий тред).",
+  "Aligned local delegate storage caps with freenet-core's 16 MiB per-value and 64 MiB per-delegate limits: image renewal copies and queued pending uploads now cap at 7 MiB raw locally (512 KiB hosted) with strict serialized size enforcement (15 MiB local / 1 MiB hosted).": "Локальні ліміти сховища делегата узгоджено з обмеженнями freenet-core (16 МіБ на значення та 64 МіБ на делегат): копії поновлення зображень і черга відкладених завантажень обмежені 7 МіБ локально (512 КіБ на хостингу) із суворим контролем серіалізованого розміру (15 МіБ локально / 1 МіБ на хостингу).",
   "Alignment": "Вирівнювання",
   "All": "Усі",
   "All Content": "Увесь контент",

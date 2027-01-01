@@ -162,6 +162,7 @@
   "Album title (optional)": "相册标题（可选）",
   "Alias": "别名",
   "Aligned Imageboard action bar button heights (Favorite, Copy link, Fork, Presidio, and + New thread) to a uniform compact height.": "统一了贴图版操作栏按钮（收藏、复制链接、Fork、Presidio 和 + 新主题）的紧凑高度。",
+  "Aligned local delegate storage caps with freenet-core's 16 MiB per-value and 64 MiB per-delegate limits: image renewal copies and queued pending uploads now cap at 7 MiB raw locally (512 KiB hosted) with strict serialized size enforcement (15 MiB local / 1 MiB hosted).": "将本地 delegate 存储上限与 freenet-core 的单值 16 MiB 及单 delegate 64 MiB 限制对齐：图片续期副本和待上传队列现均限制在本地 7 MiB 原始大小（托管网关 512 KiB），并严格限制序列化后大小（本地 15 MiB / 托管 1 MiB）。",
   "Alignment": "对齐方式",
   "All": "全部",
   "All Content": "全部内容",
